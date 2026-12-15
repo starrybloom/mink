@@ -13,3 +13,5 @@ DerivedData/
 /target
 .agents/
 .claude/
+Styles/.gen/
+.brilliant/trash/
