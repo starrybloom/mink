@@ -8,6 +8,7 @@ public struct HomeTypeSelectorPopover: View {
     private let selectedFilter: WorkspaceTypeFilter
     private let highlightedFilter: WorkspaceTypeFilter?
     private let onSelect: (WorkspaceTypeFilter) -> Void
+    @State private var hoveredFilter: WorkspaceTypeFilter?
 
     public init(
         selectedFilter: WorkspaceTypeFilter,
@@ -36,6 +37,9 @@ public struct HomeTypeSelectorPopover: View {
                     row(for: filter)
                 }
                 .buttonStyle(.plain)
+                .onHover { hovering in
+                    hoveredFilter = hovering ? filter : (hoveredFilter == filter ? nil : hoveredFilter)
+                }
                 .accessibilityLabel(Text(filter.title))
                 .accessibilityValue(Text(filter == selectedFilter ? "Selected" : ""))
                 .accessibilityIdentifier("home.typeFilter.\(filter.rawValue)")
@@ -56,7 +60,8 @@ public struct HomeTypeSelectorPopover: View {
     }
 
     private func row(for filter: WorkspaceTypeFilter) -> some View {
-        let isHighlighted = filter == highlightedFilter
+        let effectiveHighlight = hoveredFilter ?? highlightedFilter
+        let isHighlighted = filter == effectiveHighlight
         let isSelected = filter == selectedFilter
         return ZStack(alignment: .topLeading) {
             if isHighlighted {
@@ -66,7 +71,11 @@ public struct HomeTypeSelectorPopover: View {
 
             if isSelected {
                 MinkIcon(.check, size: 14)
-                    .foregroundStyle(MinkPalette.homeTextPrimary.color)
+                    .foregroundStyle(
+                        isHighlighted
+                            ? MinkPalette.homeTextOnPrimary.color
+                            : MinkPalette.homeTextPrimary.color
+                    )
                     .homePlaced(x: 7, y: 7, width: 14, height: 14)
             }
 
@@ -78,7 +87,7 @@ public struct HomeTypeSelectorPopover: View {
                         : MinkPalette.homeTextPrimary.color
                 )
                 .lineLimit(1)
-                .homePlaced(x: 28, y: 6, width: 140, height: 16, alignment: .leading)
+                .homeTextPlaced(x: 28, y: 6, width: 140, height: 16, alignment: .leading)
         }
         .frame(width: 173, height: 29, alignment: .topLeading)
         .contentShape(RoundedRectangle(cornerRadius: 5))

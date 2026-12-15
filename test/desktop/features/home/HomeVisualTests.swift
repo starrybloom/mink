@@ -79,8 +79,8 @@ extension DesktopAppKitTestSuite {
             maskedPointRects: [trafficLightMask],
             namedPointRegions: namedPointRegions,
             channelTolerance: 14,
-            minSSIM: 0.95,
-            maxMismatchPercent: 5.0,
+            minSSIM: 0.98,
+            maxMismatchPercent: 2.0,
             sourceLocation: sourceLocation
         )
         let regions = report.regionMetrics.keys.sorted().map { key in
@@ -169,6 +169,125 @@ extension DesktopAppKitTestSuite {
             referenceName: "home-no-recents-light",
             appearance: .aqua
         )
+    }
+
+    // MARK: - Responsive, empty-filter, and popover interaction snapshots
+
+    @Test("Home responsive layout renders cleanly at 1024x680 without window chrome")
+    func homeResponsiveLayoutRendersAtExpandedSize() throws {
+        clearPendingMainRunLoopStop()
+        defer { clearPendingMainRunLoopStop() }
+
+        let expandedSize = CGSize(width: 1024, height: 680)
+        let viewModel = openViewModel()
+        let image = try harness.renderView(
+            HomeView(viewModel: viewModel, showsWindowChrome: false),
+            size: expandedSize,
+            appearance: .darkAqua
+        )
+
+        #expect(image.width == Int(expandedSize.width * harness.scaleFactor))
+        #expect(image.height == Int(expandedSize.height * harness.scaleFactor))
+
+        let rgba = try RGBAImage(image: image)
+        // Sample the right-most background area (x=960pt, y=340pt) to confirm
+        // the recents pane expanded beyond the canonical 866pt width.
+        let sampleX = 960 * Int(harness.scaleFactor)
+        let sampleY = 340 * Int(harness.scaleFactor)
+        let base = (sampleY * rgba.width + sampleX) * 4
+        #expect(rgba.pixels[base + 3] == 255)
+        #expect(abs(Int(rgba.pixels[base]) - 0x21) <= 4)
+        #expect(abs(Int(rgba.pixels[base + 1]) - 0x24) <= 4)
+        #expect(abs(Int(rgba.pixels[base + 2]) - 0x2A) <= 4)
+
+        // Sample the extended left sidebar bottom (x=100pt, y=650pt) to confirm
+        // the sidebar fills the full 680pt height.
+        let sidebarX = 100 * Int(harness.scaleFactor)
+        let sidebarY = 650 * Int(harness.scaleFactor)
+        let sidebarBase = (sidebarY * rgba.width + sidebarX) * 4
+        #expect(rgba.pixels[sidebarBase + 3] == 255)
+        #expect(abs(Int(rgba.pixels[sidebarBase]) - 0x29) <= 4)
+        #expect(abs(Int(rgba.pixels[sidebarBase + 1]) - 0x2D) <= 4)
+        #expect(abs(Int(rgba.pixels[sidebarBase + 2]) - 0x35) <= 4)
+
+        let elements = AccessibilityAuditHelper.audit(
+            HomeView(viewModel: viewModel, showsWindowChrome: false),
+            size: expandedSize
+        )
+        let identifiers = Set(elements.compactMap(\.identifier))
+        #expect(identifiers.contains("home.settings"))
+        #expect(identifiers.contains("home.searchField"))
+        #expect(identifiers.contains("home.typeSelector"))
+        #expect(identifiers.contains("home.openSelected"))
+        #expect(identifiers.contains("home.showInFinder"))
+        clearPendingMainRunLoopStop()
+    }
+
+    @Test("Home empty-filter state shows No matching projects, hides footer, and clears filter")
+    func homeEmptyFilterStateAndClearAction() throws {
+        clearPendingMainRunLoopStop()
+        defer { clearPendingMainRunLoopStop() }
+
+        let viewModel = openViewModel()
+        viewModel.searchQuery = "nonexistent-workspace-xyz"
+        #expect(!viewModel.recents.isEmpty)
+        #expect(viewModel.filteredWorkspaces.isEmpty)
+
+        let image = try harness.renderView(
+            HomeView(viewModel: viewModel, showsWindowChrome: false),
+            size: size,
+            appearance: .darkAqua
+        )
+        #expect(image.width == Int(size.width * harness.scaleFactor))
+        #expect(image.height == Int(size.height * harness.scaleFactor))
+
+        let elements = AccessibilityAuditHelper.audit(
+            HomeView(viewModel: viewModel, showsWindowChrome: false),
+            size: size
+        )
+        let identifiers = Set(elements.compactMap(\.identifier))
+        #expect(identifiers.contains("home.clearFilter"))
+        #expect(identifiers.contains("home.searchField.clear"))
+        #expect(!identifiers.contains("home.openSelected"))
+        #expect(!identifiers.contains("home.showInFinder"))
+
+        viewModel.resetFilters()
+        #expect(viewModel.searchQuery.isEmpty)
+        #expect(viewModel.typeFilter == .all)
+        #expect(viewModel.filteredWorkspaces.count == viewModel.recents.count)
+        clearPendingMainRunLoopStop()
+    }
+
+    @Test("Home type selector popover exposes filters when open and disappears when dismissed")
+    func homeTypeSelectorPopoverDismissal() throws {
+        clearPendingMainRunLoopStop()
+        defer { clearPendingMainRunLoopStop() }
+
+        let viewModel = projectSelectorViewModel()
+        #expect(viewModel.isTypeSelectorOpen)
+
+        let openElements = AccessibilityAuditHelper.audit(
+            HomeView(viewModel: viewModel, showsWindowChrome: false),
+            size: size
+        )
+        let openIdentifiers = Set(openElements.compactMap(\.identifier))
+        #expect(openIdentifiers.contains("home.typeFilter.all"))
+        #expect(openIdentifiers.contains("home.typeFilter.solutions"))
+        #expect(openIdentifiers.contains("home.typeFilter.projects"))
+
+        viewModel.dismissTypeSelector()
+        #expect(!viewModel.isTypeSelectorOpen)
+        #expect(viewModel.highlightedTypeFilter == nil)
+
+        let dismissedElements = AccessibilityAuditHelper.audit(
+            HomeView(viewModel: viewModel, showsWindowChrome: false),
+            size: size
+        )
+        let dismissedIdentifiers = Set(dismissedElements.compactMap(\.identifier))
+        #expect(!dismissedIdentifiers.contains("home.typeFilter.all"))
+        #expect(!dismissedIdentifiers.contains("home.typeFilter.solutions"))
+        #expect(!dismissedIdentifiers.contains("home.typeFilter.projects"))
+        clearPendingMainRunLoopStop()
     }
     }
 }

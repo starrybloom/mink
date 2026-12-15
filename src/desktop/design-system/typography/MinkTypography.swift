@@ -93,18 +93,29 @@ public enum MinkTypography {
         "JetBrains Mono Variable",
     ]
 
+    private static let normalizedInterFamilyNames: Set<String> = [
+        "inter",
+        "inter variable",
+        "intervariable",
+    ]
+    private static let normalizedJetBrainsMonoFamilyNames: Set<String> = [
+        "jetbrains mono",
+        "jetbrainsmono",
+        "jetbrains mono variable",
+    ]
+
     public static var isInterAvailable: Bool {
-        !interFontFamilyNames.filter { NSFont(name: $0, size: 12) != nil }.isEmpty
-            || NSFontManager.shared.availableFontFamilies.contains {
-                $0.localizedCaseInsensitiveContains("inter")
-            }
+        hasAvailableFont(
+            preferredNames: interFontFamilyNames,
+            allowedFamilies: normalizedInterFamilyNames
+        )
     }
 
     public static var isJetBrainsMonoAvailable: Bool {
-        !jetBrainsMonoFontFamilyNames.filter { NSFont(name: $0, size: 12) != nil }.isEmpty
-            || NSFontManager.shared.availableFontFamilies.contains {
-                $0.localizedCaseInsensitiveContains("jetbrains mono")
-            }
+        hasAvailableFont(
+            preferredNames: jetBrainsMonoFontFamilyNames,
+            allowedFamilies: normalizedJetBrainsMonoFamilyNames
+        )
     }
 
     public static func spec(for style: Style) -> StyleSpec {
@@ -217,6 +228,20 @@ public enum MinkTypography {
         return registered
     }
 
+    private static func normalizeFamilyName(_ familyName: String) -> String {
+        familyName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func hasAvailableFont(
+        preferredNames: [String],
+        allowedFamilies: Set<String>
+    ) -> Bool {
+        preferredNames.contains { NSFont(name: $0, size: 12) != nil }
+            || NSFontManager.shared.availableFontFamilies.contains {
+                allowedFamilies.contains(normalizeFamilyName($0))
+            }
+    }
+
     private static func installedFont(
         family: Family,
         size: CGFloat,
@@ -226,30 +251,36 @@ public enum MinkTypography {
         case .ui:
             return findFont(
                 preferredNames: interFontFamilyNames,
-                containsFamily: "inter",
+                allowedFamilies: normalizedInterFamilyNames,
                 size: size,
                 weight: weight
             )
         case .monospaced:
             return findFont(
                 preferredNames: jetBrainsMonoFontFamilyNames,
-                containsFamily: "jetbrains mono",
+                allowedFamilies: normalizedJetBrainsMonoFamilyNames,
                 size: size,
                 weight: weight
             )
         }
     }
 
+    private static let opticalSizeAxisTag = 1_869_640_570 // 'opsz'
+    private static let weightAxisTag = 2_003_265_652 // 'wght'
+
     private static func findFont(
         preferredNames: [String],
-        containsFamily: String,
+        allowedFamilies: Set<String>,
         size: CGFloat,
         weight: Weight
     ) -> NSFont? {
         let manager = NSFontManager.shared
-        let familyCandidates = manager.availableFontFamilies.filter {
-            $0.localizedCaseInsensitiveContains(containsFamily)
-        } + preferredNames
+        var seen: Set<String> = []
+        let familyCandidates = (
+            manager.availableFontFamilies.filter {
+                allowedFamilies.contains(normalizeFamilyName($0))
+            } + preferredNames
+        ).filter { seen.insert($0).inserted }
 
         for candidate in familyCandidates {
             if let weighted = manager.font(
@@ -258,12 +289,41 @@ public enum MinkTypography {
                 weight: weight.fontManagerWeight,
                 size: size
             ) {
-                return weighted
+                return normalizedOpticalSizeIfNeeded(weighted, weight: weight)
             }
             if let named = NSFont(name: candidate, size: size) {
-                return named
+                return normalizedOpticalSizeIfNeeded(named, weight: weight)
             }
         }
         return nil
+    }
+
+    /// Pins Inter Variable's `opsz` axis to its 14pt text default at larger
+    /// heading sizes so advance metrics match static Inter / Pencil specs.
+    private static func normalizedOpticalSizeIfNeeded(
+        _ font: NSFont,
+        weight: Weight
+    ) -> NSFont {
+        guard font.pointSize > 14,
+              let axes = CTFontCopyVariationAxes(font as CTFont) as? [[String: Any]]
+        else {
+            return font
+        }
+        let hasOpsz = axes.contains {
+            ($0[kCTFontVariationAxisIdentifierKey as String] as? Int) == opticalSizeAxisTag
+        }
+        guard hasOpsz else { return font }
+
+        var variations: [Int: Double] = [opticalSizeAxisTag: 14.0]
+        let hasWght = axes.contains {
+            ($0[kCTFontVariationAxisIdentifierKey as String] as? Int) == weightAxisTag
+        }
+        if hasWght {
+            variations[weightAxisTag] = Double(weight.rawValue)
+        }
+        let descriptor = font.fontDescriptor.addingAttributes([
+            NSFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): variations,
+        ])
+        return NSFont(descriptor: descriptor, size: font.pointSize) ?? font
     }
 }

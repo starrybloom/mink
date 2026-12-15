@@ -484,6 +484,59 @@ struct HomeViewModelTests {
         #expect(viewModel.visibleWorkspaces.allSatisfy { $0.kind == .solution })
     }
 
+    @Test("Dismissing type selector closes popover and clears highlighted filter")
+    func dismissingTypeSelectorClearsHighlight() {
+        let viewModel = makeViewModel()
+        viewModel.isTypeSelectorOpen = true
+        viewModel.highlightedTypeFilter = .projects
+
+        viewModel.dismissTypeSelector()
+
+        #expect(!viewModel.isTypeSelectorOpen)
+        #expect(viewModel.highlightedTypeFilter == nil)
+    }
+
+    @Test("Reset filters clears search query, type filter, and popover state")
+    func resetFiltersRestoresAllWorkspaces() {
+        let viewModel = makeViewModel()
+        #expect(!viewModel.hasActiveFilters)
+
+        viewModel.searchQuery = "does-not-match-anything"
+        viewModel.typeFilter = .projects
+        viewModel.isTypeSelectorOpen = true
+        viewModel.highlightedTypeFilter = .solutions
+
+        #expect(viewModel.hasActiveFilters)
+        #expect(viewModel.filteredWorkspaces.isEmpty)
+
+        viewModel.resetFilters()
+
+        #expect(!viewModel.hasActiveFilters)
+        #expect(viewModel.searchQuery.isEmpty)
+        #expect(viewModel.typeFilter == .all)
+        #expect(!viewModel.isTypeSelectorOpen)
+        #expect(viewModel.highlightedTypeFilter == nil)
+        #expect(viewModel.filteredWorkspaces.count == viewModel.recents.count)
+    }
+
+    @Test("Remove missing workspaces removes only missing entries and reconciles selection")
+    func removeMissingWorkspacesRemovesOnlyMissingEntries() throws {
+        let recents = try missingAtlasRecents()
+        let atlasID = try atlasID(in: recents)
+        let viewModel = makeViewModel(recents: recents)
+        viewModel.selectedWorkspaceID = atlasID
+        viewModel.highlightedWorkspaceID = atlasID
+        #expect(viewModel.hasMissingWorkspaces)
+
+        viewModel.removeMissingWorkspaces()
+
+        #expect(!viewModel.hasMissingWorkspaces)
+        #expect(viewModel.recents.count == 5)
+        #expect(!viewModel.recents.contains { $0.id == atlasID })
+        #expect(viewModel.selectedWorkspaceID == nil)
+        #expect(viewModel.highlightedWorkspaceID == nil)
+    }
+
     // MARK: - Single-request action intents
 
     @Test("Each launch action dispatches exactly its own callback once")

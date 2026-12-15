@@ -8,6 +8,7 @@ public struct HomeLaunchSidebarView: View {
     private let viewModel: HomeViewModel
     private let showsTrafficLights: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @State private var hoveredAction: HomeLaunchAction?
 
     public init(
         viewModel: HomeViewModel,
@@ -18,24 +19,30 @@ public struct HomeLaunchSidebarView: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .topLeading) {
-            Rectangle()
-                .fill(MinkPalette.homeSidebarBackground.color)
-                .frame(width: 354, height: 540)
+        GeometryReader { proxy in
+            let height = max(proxy.size.height, MinkMetrics.homeWindowSize.height)
+            let settingsY = max(height - 54, 434)
 
-            if showsTrafficLights {
-                trafficLights
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(MinkPalette.homeSidebarBackground.color)
+                    .frame(width: MinkMetrics.homeSidebarWidth, height: height)
+
+                if showsTrafficLights {
+                    trafficLights
+                }
+                welcomeMark
+
+                launchButton(.newProject, y: 241)
+                launchButton(.openProjectOrSolution, y: 289)
+                launchButton(.openFolder, y: 337)
+                launchButton(.cloneRepository, y: 385)
+
+                settingsButton(y: settingsY)
             }
-            welcomeMark
-
-            launchButton(.newProject, y: 241)
-            launchButton(.openProjectOrSolution, y: 289)
-            launchButton(.openFolder, y: 337)
-            launchButton(.cloneRepository, y: 385)
-
-            settingsButton
+            .frame(width: MinkMetrics.homeSidebarWidth, height: height, alignment: .topLeading)
         }
-        .frame(width: 354, height: 540, alignment: .topLeading)
+        .frame(width: MinkMetrics.homeSidebarWidth)
     }
 
     // MARK: - Welcome block
@@ -74,6 +81,7 @@ public struct HomeLaunchSidebarView: View {
 
     private func launchButton(_ action: HomeLaunchAction, y: CGFloat) -> some View {
         let isPrimary = action == .newProject
+        let isHovered = hoveredAction == action
         let foreground = isPrimary
             ? MinkPalette.homeTextOnPrimary.color
             : MinkPalette.homeTextPrimary.color
@@ -88,6 +96,7 @@ public struct HomeLaunchSidebarView: View {
             : MinkPalette.homeSecondaryActionBorder.color
 
         return Button {
+            viewModel.dismissTypeSelector()
             viewModel.perform(action)
         } label: {
             ZStack(alignment: .topLeading) {
@@ -99,14 +108,14 @@ public struct HomeLaunchSidebarView: View {
                     .font(MinkTypography.font(for: .control))
                     .foregroundStyle(foreground)
                     .lineLimit(1)
-                    .homePlaced(x: 41, y: 11, width: 200, height: 16, alignment: .leading)
+                    .homeTextPlaced(x: 41, y: 11, width: 200, height: 16, alignment: .leading)
 
                 if let shortcut = action.shortcut {
                     Text(shortcut)
                         .font(MinkTypography.font(for: .label))
                         .foregroundStyle(shortcutColor)
                         .lineLimit(1)
-                        .homePlaced(
+                        .homeTextPlaced(
                             x: 248,
                             y: 11,
                             width: 49,
@@ -126,32 +135,56 @@ public struct HomeLaunchSidebarView: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: MinkMetrics.homeActionCornerRadius))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+            HomeInteractiveButtonStyle(
+                cornerRadius: MinkMetrics.homeActionCornerRadius,
+                isPrimary: isPrimary,
+                isHovered: isHovered
+            )
+        )
+        .onHover { hovering in
+            hoveredAction = hovering ? action : (hoveredAction == action ? nil : hoveredAction)
+        }
         .accessibilityIdentifier(accessibilityIdentifier(for: action))
         .homePlaced(x: 22, y: y, width: 310, height: 38)
     }
 
-    private var settingsButton: some View {
-        Button {
+    private func settingsButton(y: CGFloat) -> some View {
+        let isHovered = hoveredAction == .settings
+        let textColor = isHovered
+            ? MinkPalette.homeTextPrimary.color
+            : MinkPalette.homeTextSecondary.color
+
+        return Button {
+            viewModel.dismissTypeSelector()
             viewModel.perform(.settings)
         } label: {
             ZStack(alignment: .topLeading) {
                 MinkIcon(.settings, size: 17)
-                    .foregroundStyle(MinkPalette.homeTextSecondary.color)
+                    .foregroundStyle(textColor)
                     .homePlaced(x: 7, y: 9, width: 17, height: 17)
 
                 Text(HomeLaunchAction.settings.title)
                     .font(MinkTypography.font(for: .body))
-                    .foregroundStyle(MinkPalette.homeTextSecondary.color)
+                    .foregroundStyle(textColor)
                     .lineLimit(1)
-                    .homePlaced(x: 32, y: 9, width: 100, height: 16, alignment: .leading)
+                    .homeTextPlaced(x: 32, y: 9, width: 100, height: 16, alignment: .leading)
             }
             .frame(width: 160, height: 38, alignment: .topLeading)
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+            HomeInteractiveButtonStyle(
+                cornerRadius: 6,
+                isPrimary: false,
+                isHovered: isHovered
+            )
+        )
+        .onHover { hovering in
+            hoveredAction = hovering ? .settings : (hoveredAction == .settings ? nil : hoveredAction)
+        }
         .accessibilityIdentifier("home.settings")
-        .homePlaced(x: 16, y: 486, width: 160, height: 38)
+        .homePlaced(x: 16, y: y, width: 160, height: 38)
     }
 
     // MARK: - Mapping

@@ -28,6 +28,7 @@ public final class HomeViewModel {
     }
     public var isTypeSelectorOpen: Bool = false
     public var highlightedTypeFilter: WorkspaceTypeFilter?
+    public var highlightedWorkspaceID: RecentWorkspace.ID?
     public var selectedWorkspaceID: RecentWorkspace.ID?
     public private(set) var recoveryError: String?
 
@@ -80,6 +81,14 @@ public final class HomeViewModel {
     /// both preserving the recency order of `recents`.
     public var visibleWorkspaces: [RecentWorkspace] {
         pinnedWorkspaces + recentlyOpenedWorkspaces
+    }
+
+    public var hasMissingWorkspaces: Bool {
+        recents.contains(where: \.isMissing)
+    }
+
+    public var hasActiveFilters: Bool {
+        !searchQuery.isEmpty || typeFilter != .all
     }
 
     public var selectedWorkspace: RecentWorkspace? {
@@ -194,6 +203,13 @@ public final class HomeViewModel {
         highlightedTypeFilter = nil
     }
 
+    /// Resets search query and type filter to their default unfiltered state.
+    public func resetFilters() {
+        searchQuery = ""
+        typeFilter = .all
+        dismissTypeSelector()
+    }
+
     // MARK: - Pinning
 
     public func togglePin(for id: RecentWorkspace.ID) {
@@ -270,6 +286,22 @@ public final class HomeViewModel {
         if selectedWorkspaceID == id {
             selectedWorkspaceID = nil
         }
+        if highlightedWorkspaceID == id {
+            highlightedWorkspaceID = nil
+        }
+    }
+
+    /// Removes every workspace currently marked missing from recents.
+    public func removeMissingWorkspaces() {
+        let missingIDs = Set(recents.filter(\.isMissing).map(\.id))
+        guard !missingIDs.isEmpty else { return }
+        recents.removeAll { missingIDs.contains($0.id) }
+        if let selectedWorkspaceID, missingIDs.contains(selectedWorkspaceID) {
+            self.selectedWorkspaceID = nil
+        }
+        if let highlightedWorkspaceID, missingIDs.contains(highlightedWorkspaceID) {
+            self.highlightedWorkspaceID = nil
+        }
     }
 
     // MARK: - Single-request action intents
@@ -306,9 +338,13 @@ public final class HomeViewModel {
     // MARK: - Helpers
 
     private func reconcileSelection() {
-        guard let selectedWorkspaceID else { return }
-        if !visibleWorkspaces.contains(where: { $0.id == selectedWorkspaceID }) {
+        if let selectedWorkspaceID,
+           !visibleWorkspaces.contains(where: { $0.id == selectedWorkspaceID }) {
             self.selectedWorkspaceID = nil
+        }
+        if let highlightedWorkspaceID,
+           !visibleWorkspaces.contains(where: { $0.id == highlightedWorkspaceID }) {
+            self.highlightedWorkspaceID = nil
         }
     }
 

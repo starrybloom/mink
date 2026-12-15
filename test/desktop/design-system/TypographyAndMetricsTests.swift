@@ -30,10 +30,18 @@ struct TypographyAndMetricsTests {
     }
 
     @Test func typographyResolvesInterAndJetBrainsMonoWithSystemFallback() {
+        let allowedInterFamilies: Set<String> = ["inter", "inter variable", "intervariable"]
+        let allowedJetBrainsFamilies: Set<String> = [
+            "jetbrains mono",
+            "jetbrainsmono",
+            "jetbrains mono variable",
+        ]
+
         let uiFont = MinkTypography.nsFont(for: .body)
         #expect(uiFont.pointSize == 13)
         if MinkTypography.isInterAvailable {
-            #expect(uiFont.familyName?.lowercased().contains("inter") == true)
+            let normalized = uiFont.familyName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            #expect(allowedInterFamilies.contains(normalized))
         } else {
             #expect(uiFont.fontName == NSFont.systemFont(ofSize: 13, weight: .regular).fontName)
         }
@@ -41,7 +49,8 @@ struct TypographyAndMetricsTests {
         let monoFont = MinkTypography.nsFont(for: .code)
         #expect(monoFont.pointSize == 15)
         if MinkTypography.isJetBrainsMonoAvailable {
-            #expect(monoFont.familyName?.lowercased().contains("jetbrains mono") == true)
+            let normalized = monoFont.familyName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            #expect(allowedJetBrainsFamilies.contains(normalized))
         } else {
             #expect(
                 monoFont.fontName
@@ -80,16 +89,63 @@ struct TypographyAndMetricsTests {
         #expect(fallbackMono.pointSize == 13)
     }
 
+    @Test func typographyNeverResolvesSignPainterOrSubstringImpostors() {
+        let allowedInterFamilies: Set<String> = ["inter", "inter variable", "intervariable"]
+        let allowedJetBrainsFamilies: Set<String> = [
+            "jetbrains mono",
+            "jetbrainsmono",
+            "jetbrains mono variable",
+        ]
+
+        // Regression test: macOS includes "SignPainter" which contains the substring "inter".
+        // Family lookup must use exact normalized family matching, never substring contains.
+        for style in MinkTypography.Style.allCases {
+            let font = MinkTypography.nsFont(for: style)
+            let family = font.familyName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let fontName = font.fontName.lowercased()
+            #expect(!family.contains("signpainter"), "\(style) resolved SignPainter family: \(family)")
+            #expect(!fontName.contains("signpainter"), "\(style) resolved SignPainter font: \(fontName)")
+
+            let spec = MinkTypography.spec(for: style)
+            switch spec.family {
+            case .ui:
+                if MinkTypography.isInterAvailable {
+                    #expect(allowedInterFamilies.contains(family), "\(style) unexpected UI family: \(family)")
+                } else {
+                    let expected = NSFont.systemFont(ofSize: spec.size, weight: spec.weight.nsFontWeight)
+                    #expect(font.fontName == expected.fontName)
+                }
+            case .monospaced:
+                if MinkTypography.isJetBrainsMonoAvailable {
+                    #expect(allowedJetBrainsFamilies.contains(family), "\(style) unexpected mono family: \(family)")
+                } else {
+                    let expected = NSFont.monospacedSystemFont(ofSize: spec.size, weight: spec.weight.nsFontWeight)
+                    #expect(font.fontName == expected.fontName)
+                }
+            }
+        }
+
+        for weight in MinkTypography.Weight.allCases {
+            let uiFont = MinkTypography.nsFont(size: 14, weight: weight, family: .ui)
+            let monoFont = MinkTypography.nsFont(size: 14, weight: weight, family: .monospaced)
+            #expect(!(uiFont.familyName?.localizedCaseInsensitiveContains("signpainter") ?? false))
+            #expect(!uiFont.fontName.localizedCaseInsensitiveContains("signpainter"))
+            #expect(!(monoFont.familyName?.localizedCaseInsensitiveContains("signpainter") ?? false))
+            #expect(!monoFont.fontName.localizedCaseInsensitiveContains("signpainter"))
+        }
+    }
+
     @Test func fontWeightChangesResolvedFontWhenInterAvailable() {
         guard MinkTypography.isInterAvailable else { return }
+        let allowedInterFamilies: Set<String> = ["inter", "inter variable", "intervariable"]
         let medium = MinkTypography.nsFont(for: .rowTitle)
         let semibold = MinkTypography.nsFont(for: .homeTitle)
         let regular = MinkTypography.nsFont(for: .body)
 
         #expect(medium.fontName != regular.fontName)
         #expect(semibold.fontName != regular.fontName)
-        #expect(medium.familyName?.lowercased().contains("inter") == true)
-        #expect(semibold.familyName?.lowercased().contains("inter") == true)
+        #expect(allowedInterFamilies.contains(medium.familyName?.lowercased() ?? ""))
+        #expect(allowedInterFamilies.contains(semibold.familyName?.lowercased() ?? ""))
     }
 
     @Test func glyphCoverageAndBoundingMetricsForMultilingualText() throws {
