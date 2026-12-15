@@ -3,8 +3,8 @@ import SwiftUI
 
 @MainActor
 public enum MinkTheme {
-    public static let accent = Color.accentColor
-    public static let background = Color(nsColor: .windowBackgroundColor)
-    public static let sidebar = Color(nsColor: .underPageBackgroundColor)
+    public static let accent = MinkPalette.accent.color
+    public static let background = MinkPalette.canvas.color
+    public static let sidebar = MinkPalette.rail.color
     public static let cornerRadius: CGFloat = 10
 }

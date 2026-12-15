@@ -1,0 +1,292 @@
+import AppKit
+import SwiftUI
+
+/// Adaptive semantic palette extracted from the `02 System` Pencil screens
+/// (Light and Dark) in `test/desktop/visual/specs/`.
+public enum MinkPalette {
+    // MARK: - Home
+
+    public static let homeWindowBackground = MinkColorToken(lightHex: "#FAFBFC", darkHex: "#21242A")
+    public static let homeWindowBorder = MinkColorToken(lightHex: "#ACB4BF", darkHex: "#50545B")
+    public static let homeSidebarBackground = MinkColorToken(lightHex: "#E9EEF4", darkHex: "#292D35")
+    public static let homePaneDivider = MinkColorToken(lightHex: "#CAD2DC", darkHex: "#16191E")
+    public static let homeFooterDivider = MinkColorToken(lightHex: "#DDE2E8", darkHex: "#393E48")
+
+    public static let homePrimaryActionFill = MinkColorToken(lightHex: "#266BCB", darkHex: "#266BCB")
+    public static let homePrimaryActionBorder = MinkColorToken(lightHex: "#FFFFFF18", darkHex: "#FFFFFF18")
+    public static let homeSecondaryActionFill = MinkColorToken(lightHex: "#FFFFFFB3", darkHex: "#FFFFFF0B")
+    public static let homeSecondaryActionBorder = MinkColorToken(lightHex: "#162A431A", darkHex: "#FFFFFF13")
+
+    public static let homeSearchBackground = MinkColorToken(lightHex: "#E9EDF2", darkHex: "#171A20")
+    public static let homeTypeSelectorFill = MinkColorToken(lightHex: "#EDF0F4", darkHex: "#343941")
+    public static let homeTypeSelectorBorder = MinkColorToken(lightHex: "#C8CED6", darkHex: "#515660")
+    public static let homeSelectedRow = MinkColorToken(lightHex: "#D9E9FB", darkHex: "#344E6D")
+    public static let homePopoverFill = MinkColorToken(lightHex: "#FDFDFD", darkHex: "#363A41")
+    public static let homePopoverBorder = MinkColorToken(lightHex: "#C8CED6", darkHex: "#515660")
+
+    public static let homeMissingCardFill = MinkColorToken(lightHex: "#FFF5E3", darkHex: "#37312B")
+    public static let homeMissingCardBorder = MinkColorToken(lightHex: "#EACD99", darkHex: "#64513D")
+    public static let homeMissingRetryFill = MinkColorToken(lightHex: "#FFFFFF", darkHex: "#484644")
+    public static let homeMissingRetryBorder = MinkColorToken(lightHex: "#D8CBB7", darkHex: "#615B53")
+    public static let homeMissingLocateFill = MinkColorToken(lightHex: "#2469C8", darkHex: "#2469C8")
+    public static let homeMissingWarn = MinkColorToken(lightHex: "#8D5207", darkHex: "#F5C47C")
+
+    // Exact home text tokens from `home-*-{light,dark}.json`.
+    public static let homeTextPrimary = MinkColorToken(lightHex: "#202832", darkHex: "#E7EAF0")
+    public static let homeTextSecondary = MinkColorToken(lightHex: "#566475", darkHex: "#ABB4C2")
+    public static let homeTextSubtle = MinkColorToken(lightHex: "#506074", darkHex: "#ABB4C2")
+    public static let homeTextDescription = MinkColorToken(lightHex: "#536073", darkHex: "#B2BCCB")
+    public static let homeTextSelectedPrimary = MinkColorToken(lightHex: "#202832", darkHex: "#E7EAF0")
+    public static let homeTextSelectedSecondary = MinkColorToken(lightHex: "#334E6B", darkHex: "#CCDBEE")
+    public static let homeTextLink = MinkColorToken(lightHex: "#185FA9", darkHex: "#93C7FF")
+    public static let homeTextOnPrimary = MinkColorToken(lightHex: "#FFFFFF", darkHex: "#FFFFFF")
+    public static let homeShortcutOnPrimary = MinkColorToken(lightHex: "#DFEEFF", darkHex: "#DFEEFF")
+    public static let homeEmptyTitle = MinkColorToken(lightHex: "#202832", darkHex: "#EBEEF4")
+
+    public static let windowControlClose = MinkColorToken(lightHex: "#FF6059", darkHex: "#FF6059")
+    public static let windowControlMinimize = MinkColorToken(lightHex: "#FFBE30", darkHex: "#FFBE30")
+    public static let windowControlZoom = MinkColorToken(lightHex: "#29C941", darkHex: "#29C941")
+
+    // MARK: - Workbench & Toolbar
+
+    public static let canvas = MinkColorToken(lightHex: "#F9FAFB", darkHex: "#202329")
+    public static let bar = MinkColorToken(lightHex: "#E9EDF2", darkHex: "#292D34")
+    public static let rail = MinkColorToken(lightHex: "#F2F4F7", darkHex: "#23262D")
+    public static let console = MinkColorToken(lightHex: "#F5F7F9", darkHex: "#1D2026")
+    public static let statusBar = MinkColorToken(lightHex: "#E9EDF2", darkHex: "#2A2F36")
+    public static let breadcrumbBar = MinkColorToken(lightHex: "#F3F5F8", darkHex: "#24272E")
+    public static let navigatorGradientTop = MinkColorToken(lightHex: "#E8EEF5F5", darkHex: "#343C48F5")
+    public static let navigatorGradientBottom = MinkColorToken(lightHex: "#DFE6EEF5", darkHex: "#292E37F5")
+    public static let toolbarPillBackground = MinkColorToken(lightHex: "#E9EDF2", darkHex: "#30343B")
+    public static let segmentedTrack = MinkColorToken(lightHex: "#17294214", darkHex: "#171A2088")
+    public static let segmentedActive = MinkColorToken(lightHex: "#FFFFFF", darkHex: "#525963")
+    public static let sidebarSelectedDocument = MinkColorToken(lightHex: "#C5DFD7", darkHex: "#496761")
+    public static let selection = MinkColorToken(lightHex: "#D9E9FB", darkHex: "#344E6C")
+    public static let hairline = MinkColorToken(lightHex: "#D8DFE6", darkHex: "#15181D")
+    public static let railDivider = MinkColorToken(lightHex: "#C8CFD7", darkHex: "#171A20")
+    public static let toolGroupDivider = MinkColorToken(lightHex: "#C8CFD7", darkHex: "#41464F")
+    public static let activeToolTabFill = MinkColorToken(lightHex: "#E8EEF5", darkHex: "#333B47")
+    public static let hoverHighlightFill = MinkColorToken(lightHex: "#223C570D", darkHex: "#FFFFFF0C")
+    public static let hoverHighlightBorder = MinkColorToken(lightHex: "#13264008", darkHex: "#FFFFFF06")
+    public static let mediaBar = MinkColorToken(lightHex: "#E9EDF2", darkHex: "#30343B")
+
+    public static let pausedLineStopPositions: [Double] = [0, 0.22, 0.75, 1]
+    public static let pausedLineStop0 = MinkColorToken(lightHex: "#FFE39B", darkHex: "#FFBD501A")
+    public static let pausedLineStop1 = MinkColorToken(lightHex: "#FFEBB8", darkHex: "#FFBD5026")
+    public static let pausedLineStop2 = MinkColorToken(lightHex: "#FFF5DA", darkHex: "#FFBD500A")
+    public static let pausedLineStop3 = MinkColorToken(lightHex: "#FFEEC3", darkHex: "#FFBD5014")
+    public static let pausedLineStops: [MinkColorToken] = [
+        pausedLineStop0,
+        pausedLineStop1,
+        pausedLineStop2,
+        pausedLineStop3,
+    ]
+    public static let pausedEdge = MinkColorToken(lightHex: "#D48A11", darkHex: "#FFCA78")
+
+    public static let breakpointFill = MinkColorToken(lightHex: "#C53D3E", darkHex: "#F47474")
+    public static let breakpointStroke = MinkColorToken(lightHex: "#B82D37", darkHex: "#FF9F96")
+    public static let breakpointIndicator = MinkColorToken(lightHex: "#C53D3E", darkHex: "#F4847E")
+    public static let indentGuide = MinkColorToken(lightHex: "#DCE1E6", darkHex: "#373B43")
+    public static let initializerGuide = MinkColorToken(lightHex: "#DCE1E6", darkHex: "#3F444D")
+    public static let scrollThumb = MinkColorToken(lightHex: "#25344836", darkHex: "#FFFFFF29")
+    public static let contextSeparator = MinkColorToken(lightHex: "#25344836", darkHex: "#FFFFFF33")
+
+    public static let selectedConsole = MinkColorToken(lightHex: "#FFFFFF", darkHex: "#434850")
+    public static let filterFieldBackground = MinkColorToken(lightHex: "#FFFFFFB0", darkHex: "#161A2066")
+    public static let running = MinkColorToken(lightHex: "#2866A0", darkHex: "#85BEFF")
+    public static let paused = MinkColorToken(lightHex: "#905200", darkHex: "#FFCA78")
+    public static let pausedBadge = MinkColorToken(lightHex: "#92520B", darkHex: "#EDC38D")
+    public static let stop = MinkColorToken(lightHex: "#C53D3E", darkHex: "#F18C86")
+    public static let hotReload = MinkColorToken(lightHex: "#92520B", darkHex: "#EDAB78")
+    public static let insertionPoint = MinkColorToken(lightHex: "#2866A0", darkHex: "#8ABFF4")
+
+    // MARK: - Text
+
+    public static let ink = MinkColorToken(lightHex: "#262C34", darkHex: "#DFE3EA")
+    public static let sub = MinkColorToken(lightHex: "#546171", darkHex: "#A6AFBC")
+    public static let muted = MinkColorToken(lightHex: "#566475", darkHex: "#ABB4C2")
+    public static let onPrimary = MinkColorToken(lightHex: "#FFFFFF", darkHex: "#FFFFFF")
+    public static let onSelected = MinkColorToken(lightHex: "#202832", darkHex: "#E7EAF0")
+    public static let onSelectedSecondary = MinkColorToken(lightHex: "#334E6B", darkHex: "#D3DFED")
+    public static let code = MinkColorToken(lightHex: "#23272D", darkHex: "#DCDCDC")
+    public static let gutter = MinkColorToken(lightHex: "#647183", darkHex: "#93A2B2")
+
+    // MARK: - Feedback
+
+    public static let pass = MinkColorToken(lightHex: "#146F59", darkHex: "#92D9BC")
+    public static let warn = MinkColorToken(lightHex: "#945408", darkHex: "#FFCA78")
+    public static let fail = MinkColorToken(lightHex: "#A23544", darkHex: "#F59A99")
+    public static let link = MinkColorToken(lightHex: "#2363A0", darkHex: "#8ABFF4")
+    public static let accent = MinkColorToken(lightHex: "#266BCB", darkHex: "#85BEFF")
+    public static let focusRing = MinkColorToken(lightHex: "#266BCB", darkHex: "#85BEFF")
+
+    // MARK: - Syntax
+
+    public static let keyword = MinkColorToken(lightHex: "#0000C5", darkHex: "#569CD6")
+    public static let type = MinkColorToken(lightHex: "#197C7B", darkHex: "#4EC9B0")
+    public static let symbol = MinkColorToken(lightHex: "#005586", darkHex: "#9CDCFE")
+    public static let interface = MinkColorToken(lightHex: "#347951", darkHex: "#B8D7A3")
+    public static let method = MinkColorToken(lightHex: "#795E26", darkHex: "#DCDCAA")
+    public static let flow = MinkColorToken(lightHex: "#982784", darkHex: "#C586C0")
+    public static let number = MinkColorToken(lightHex: "#176A4C", darkHex: "#B5CEA8")
+    public static let string = MinkColorToken(lightHex: "#A31515", darkHex: "#CE9178")
+    public static let comment = MinkColorToken(lightHex: "#167526", darkHex: "#74A85C")
+    public static let codeLens = MinkColorToken(lightHex: "#2866A0", darkHex: "#8ABFF4")
+    public static let inlineDebug = MinkColorToken(lightHex: "#486E61", darkHex: "#9BB8AB")
+
+    // MARK: - Icon tints
+
+    public static let iconSolution = MinkColorToken(lightHex: "#7151A1", darkHex: "#C3AEF6")
+    public static let iconProject = MinkColorToken(lightHex: "#2866A0", darkHex: "#8ABFF4")
+    public static let iconCSharp = MinkColorToken(lightHex: "#146F59", darkHex: "#92D9BC")
+    public static let iconJson = MinkColorToken(lightHex: "#915906", darkHex: "#E7BF7F")
+    public static let iconGit = MinkColorToken(lightHex: "#A4472D", darkHex: "#EE987B")
+    public static let iconDebug = MinkColorToken(lightHex: "#247358", darkHex: "#8CCDB6")
+    public static let iconPullRequest = MinkColorToken(lightHex: "#695895", darkHex: "#B7ACDE")
+    public static let iconNuGet = MinkColorToken(lightHex: "#2269A2", darkHex: "#85BDEA")
+    public static let iconOutline = MinkColorToken(lightHex: "#425E7B", darkHex: "#B5C9E0")
+    public static let iconConfig = MinkColorToken(lightHex: "#3A4B61", darkHex: "#D3DFED")
+    public static let iconTests = MinkColorToken(lightHex: "#167255", darkHex: "#86CEAE")
+    public static let iconReadme = MinkColorToken(lightHex: "#2566A4", darkHex: "#8BBFF5")
+
+    // MARK: - Resolution helpers
+
+    /// Resolves a text role for a specific surface. Selected surfaces switch to
+    /// the selected-row text tokens so contrast stays above WCAG AA.
+    public static func textColor(
+        for role: MinkTextRole,
+        on surface: MinkTextSurface
+    ) -> MinkColorToken {
+        if surface.isSelected {
+            switch role {
+            case .primary:
+                return onSelected
+            case .secondary, .muted:
+                return onSelectedSecondary
+            }
+        }
+        switch role {
+        case .primary:
+            return ink
+        case .secondary:
+            return sub
+        case .muted:
+            return muted
+        }
+    }
+
+    /// All semantic color tokens exposed by the palette, for auditing and tests.
+    public static let allTokens: [MinkNamedColorToken] = [
+        MinkNamedColorToken(name: "homeWindowBackground", token: homeWindowBackground),
+        MinkNamedColorToken(name: "homeWindowBorder", token: homeWindowBorder),
+        MinkNamedColorToken(name: "homeSidebarBackground", token: homeSidebarBackground),
+        MinkNamedColorToken(name: "homePaneDivider", token: homePaneDivider),
+        MinkNamedColorToken(name: "homeFooterDivider", token: homeFooterDivider),
+        MinkNamedColorToken(name: "homePrimaryActionFill", token: homePrimaryActionFill),
+        MinkNamedColorToken(name: "homePrimaryActionBorder", token: homePrimaryActionBorder),
+        MinkNamedColorToken(name: "homeSecondaryActionFill", token: homeSecondaryActionFill),
+        MinkNamedColorToken(name: "homeSecondaryActionBorder", token: homeSecondaryActionBorder),
+        MinkNamedColorToken(name: "homeSearchBackground", token: homeSearchBackground),
+        MinkNamedColorToken(name: "homeTypeSelectorFill", token: homeTypeSelectorFill),
+        MinkNamedColorToken(name: "homeTypeSelectorBorder", token: homeTypeSelectorBorder),
+        MinkNamedColorToken(name: "homeSelectedRow", token: homeSelectedRow),
+        MinkNamedColorToken(name: "homePopoverFill", token: homePopoverFill),
+        MinkNamedColorToken(name: "homePopoverBorder", token: homePopoverBorder),
+        MinkNamedColorToken(name: "homeMissingCardFill", token: homeMissingCardFill),
+        MinkNamedColorToken(name: "homeMissingCardBorder", token: homeMissingCardBorder),
+        MinkNamedColorToken(name: "homeMissingRetryFill", token: homeMissingRetryFill),
+        MinkNamedColorToken(name: "homeMissingRetryBorder", token: homeMissingRetryBorder),
+        MinkNamedColorToken(name: "homeMissingLocateFill", token: homeMissingLocateFill),
+        MinkNamedColorToken(name: "homeMissingWarn", token: homeMissingWarn),
+        MinkNamedColorToken(name: "homeTextPrimary", token: homeTextPrimary),
+        MinkNamedColorToken(name: "homeTextSecondary", token: homeTextSecondary),
+        MinkNamedColorToken(name: "homeTextSubtle", token: homeTextSubtle),
+        MinkNamedColorToken(name: "homeTextDescription", token: homeTextDescription),
+        MinkNamedColorToken(name: "homeTextSelectedPrimary", token: homeTextSelectedPrimary),
+        MinkNamedColorToken(name: "homeTextSelectedSecondary", token: homeTextSelectedSecondary),
+        MinkNamedColorToken(name: "homeTextLink", token: homeTextLink),
+        MinkNamedColorToken(name: "homeTextOnPrimary", token: homeTextOnPrimary),
+        MinkNamedColorToken(name: "homeShortcutOnPrimary", token: homeShortcutOnPrimary),
+        MinkNamedColorToken(name: "homeEmptyTitle", token: homeEmptyTitle),
+        MinkNamedColorToken(name: "windowControlClose", token: windowControlClose),
+        MinkNamedColorToken(name: "windowControlMinimize", token: windowControlMinimize),
+        MinkNamedColorToken(name: "windowControlZoom", token: windowControlZoom),
+        MinkNamedColorToken(name: "canvas", token: canvas),
+        MinkNamedColorToken(name: "bar", token: bar),
+        MinkNamedColorToken(name: "rail", token: rail),
+        MinkNamedColorToken(name: "console", token: console),
+        MinkNamedColorToken(name: "statusBar", token: statusBar),
+        MinkNamedColorToken(name: "breadcrumbBar", token: breadcrumbBar),
+        MinkNamedColorToken(name: "navigatorGradientTop", token: navigatorGradientTop),
+        MinkNamedColorToken(name: "navigatorGradientBottom", token: navigatorGradientBottom),
+        MinkNamedColorToken(name: "toolbarPillBackground", token: toolbarPillBackground),
+        MinkNamedColorToken(name: "segmentedTrack", token: segmentedTrack),
+        MinkNamedColorToken(name: "segmentedActive", token: segmentedActive),
+        MinkNamedColorToken(name: "sidebarSelectedDocument", token: sidebarSelectedDocument),
+        MinkNamedColorToken(name: "selection", token: selection),
+        MinkNamedColorToken(name: "hairline", token: hairline),
+        MinkNamedColorToken(name: "railDivider", token: railDivider),
+        MinkNamedColorToken(name: "toolGroupDivider", token: toolGroupDivider),
+        MinkNamedColorToken(name: "activeToolTabFill", token: activeToolTabFill),
+        MinkNamedColorToken(name: "hoverHighlightFill", token: hoverHighlightFill),
+        MinkNamedColorToken(name: "hoverHighlightBorder", token: hoverHighlightBorder),
+        MinkNamedColorToken(name: "mediaBar", token: mediaBar),
+        MinkNamedColorToken(name: "pausedLineStop0", token: pausedLineStop0),
+        MinkNamedColorToken(name: "pausedLineStop1", token: pausedLineStop1),
+        MinkNamedColorToken(name: "pausedLineStop2", token: pausedLineStop2),
+        MinkNamedColorToken(name: "pausedLineStop3", token: pausedLineStop3),
+        MinkNamedColorToken(name: "pausedEdge", token: pausedEdge),
+        MinkNamedColorToken(name: "breakpointFill", token: breakpointFill),
+        MinkNamedColorToken(name: "breakpointStroke", token: breakpointStroke),
+        MinkNamedColorToken(name: "breakpointIndicator", token: breakpointIndicator),
+        MinkNamedColorToken(name: "indentGuide", token: indentGuide),
+        MinkNamedColorToken(name: "initializerGuide", token: initializerGuide),
+        MinkNamedColorToken(name: "scrollThumb", token: scrollThumb),
+        MinkNamedColorToken(name: "contextSeparator", token: contextSeparator),
+        MinkNamedColorToken(name: "selectedConsole", token: selectedConsole),
+        MinkNamedColorToken(name: "filterFieldBackground", token: filterFieldBackground),
+        MinkNamedColorToken(name: "running", token: running),
+        MinkNamedColorToken(name: "paused", token: paused),
+        MinkNamedColorToken(name: "pausedBadge", token: pausedBadge),
+        MinkNamedColorToken(name: "stop", token: stop),
+        MinkNamedColorToken(name: "hotReload", token: hotReload),
+        MinkNamedColorToken(name: "insertionPoint", token: insertionPoint),
+        MinkNamedColorToken(name: "ink", token: ink),
+        MinkNamedColorToken(name: "sub", token: sub),
+        MinkNamedColorToken(name: "muted", token: muted),
+        MinkNamedColorToken(name: "onPrimary", token: onPrimary),
+        MinkNamedColorToken(name: "onSelected", token: onSelected),
+        MinkNamedColorToken(name: "onSelectedSecondary", token: onSelectedSecondary),
+        MinkNamedColorToken(name: "code", token: code),
+        MinkNamedColorToken(name: "gutter", token: gutter),
+        MinkNamedColorToken(name: "pass", token: pass),
+        MinkNamedColorToken(name: "warn", token: warn),
+        MinkNamedColorToken(name: "fail", token: fail),
+        MinkNamedColorToken(name: "link", token: link),
+        MinkNamedColorToken(name: "accent", token: accent),
+        MinkNamedColorToken(name: "focusRing", token: focusRing),
+        MinkNamedColorToken(name: "keyword", token: keyword),
+        MinkNamedColorToken(name: "type", token: type),
+        MinkNamedColorToken(name: "symbol", token: symbol),
+        MinkNamedColorToken(name: "interface", token: interface),
+        MinkNamedColorToken(name: "method", token: method),
+        MinkNamedColorToken(name: "flow", token: flow),
+        MinkNamedColorToken(name: "number", token: number),
+        MinkNamedColorToken(name: "string", token: string),
+        MinkNamedColorToken(name: "comment", token: comment),
+        MinkNamedColorToken(name: "codeLens", token: codeLens),
+        MinkNamedColorToken(name: "inlineDebug", token: inlineDebug),
+        MinkNamedColorToken(name: "iconSolution", token: iconSolution),
+        MinkNamedColorToken(name: "iconProject", token: iconProject),
+        MinkNamedColorToken(name: "iconCSharp", token: iconCSharp),
+        MinkNamedColorToken(name: "iconJson", token: iconJson),
+        MinkNamedColorToken(name: "iconGit", token: iconGit),
+        MinkNamedColorToken(name: "iconDebug", token: iconDebug),
+        MinkNamedColorToken(name: "iconPullRequest", token: iconPullRequest),
+        MinkNamedColorToken(name: "iconNuGet", token: iconNuGet),
+        MinkNamedColorToken(name: "iconOutline", token: iconOutline),
+        MinkNamedColorToken(name: "iconConfig", token: iconConfig),
+        MinkNamedColorToken(name: "iconTests", token: iconTests),
+        MinkNamedColorToken(name: "iconReadme", token: iconReadme),
+    ]
+}
