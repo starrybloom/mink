@@ -8,7 +8,7 @@ publish = false
 path = "lsp.rs"
 
 [dependencies]
-mink-runtime = { path = "../runtime" }
+uniffi = "0.33.0"
 
 [[test]]
 name = "lsp_server"

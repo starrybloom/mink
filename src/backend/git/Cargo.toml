@@ -8,7 +8,7 @@ publish = false
 path = "git.rs"
 
 [dependencies]
-mink-runtime = { path = "../runtime" }
+uniffi = "0.33.0"
 
 [[test]]
 name = "git_branch"

@@ -19,7 +19,7 @@ public final class GitViewModel: ObservableObject {
 
     public func refresh() {
         branchIsValid = service.isBranchNameValid(branchName)
-        summary = service.commitSummary(oid: commitOID, subject: commitSubject) ?? ""
+        summary = service.commitSummary(oid: commitOID, subject: commitSubject)
         serverCommand = service.languageServerCommand(for: "typescript") ?? "Unsupported"
     }
 }

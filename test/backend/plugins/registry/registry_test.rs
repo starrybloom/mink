@@ -1,5 +1,4 @@
 use mink_plugins::plugin::PluginRegistry;
-use mink_plugins::plugins_ffi::mink_plugins_builtin_count;
 
 #[test]
 fn registers_unique_non_empty_plugins() {
@@ -14,8 +13,9 @@ fn registers_unique_non_empty_plugins() {
 }
 
 #[test]
-fn builtin_registry_exposes_ffi_count() {
+fn builtin_registry_is_populated() {
     let builtins = PluginRegistry::with_builtins();
     assert!(!builtins.is_empty());
-    assert_eq!(mink_plugins_builtin_count(), builtins.len() as u32);
+    assert!(builtins.contains("git"));
+    assert!(builtins.contains("lsp"));
 }

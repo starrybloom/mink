@@ -1,29 +1,39 @@
 # Mink
 
-Mink is a native macOS IDE: a SwiftUI desktop app calling a Rust backend directly
-through a C ABI.
+Mink is a native macOS IDE: a SwiftUI desktop app calling a Rust backend through
+UniFFI-generated C and Swift bindings.
 
 ```
 src/
   backend/              Rust workspace
-    lib.rs              mink-backend: single staticlib/cdylib aggregating all FFI exports
-    runtime/            mink-runtime: bootstrap, shared FFI string helpers
-    git/                mink-git: branch, commit, diff, stash
-    lsp/                mink-lsp: typescript, csharp, razor, markdown server specs
-    plugins/            mink-plugins: plugin registry
+    lib.rs              mink-backend: links the per-domain UniFFI components
+    build.rs            Cargo build script: regenerates UniFFI bindings on every build
+    runtime/            mink-runtime: UniFFI component (runtime_init) + info
+    git/                mink-git: UniFFI component (branch/commit/diff/stash)
+    lsp/                mink-lsp: UniFFI component (lsp_server_command) + language specs
+    plugins/            mink-plugins: UniFFI component (builtin_plugin_count) + registry
   desktop/              Swift package (SwiftPM)
     Package.swift
-    ffi/include/        mink_ffi.h + module.modulemap (C module CMinkFFI)
-    core/               MinkCore: Swift wrapper over the C ABI
+    ffi/c/{git,lsp,plugins,runtime}/include/
+                        GENERATED per-domain header + module.modulemap (mink_<domain>FFI)
+    ffi/c/{git,lsp,plugins,runtime}/ffi.c
+                        C stub translation units (for Xcode object output)
+    ffi/{git,lsp,plugins,runtime}.swift
+                        GENERATED Swift bindings: targets MinkGit, MinkLsp,
+                        MinkPlugins, MinkRuntime (do not edit; each target uses
+                        explicit `sources` within the shared ffi/ directory)
     design-system/      MinkDesignSystem
     shared/             MinkShared
     features/           MinkFeatures (feature modules, e.g. git/)
     shell/              MinkShell (root view)
     app/                Mink executable (@main SwiftUI app + coordinator/DI)
-    Tests/MinkCoreTests -> ../../../test/desktop/core/ffi  (symlink into /test)
+    Tests/MinkBackendTests -> ../../../test/desktop/ffi/backend  (symlink into /test)
+scripts/
+  build-bindings.sh     Release build wrapper used by `just bindings` and Xcode
+
 test/                   All tests, grouped by platform/domain/feature
   backend/git/branch/   Rust integration tests
-  desktop/core/ffi/     Swift tests (Swift Testing)
+  desktop/ffi/backend/  Swift tests (Swift Testing)
 ```
 
 ## Building and running
@@ -31,55 +41,98 @@ test/                   All tests, grouped by platform/domain/feature
 Requires Rust (edition 2024), Swift 6.1+ (macOS 14+), and [just](https://github.com/casey/just).
 
 ```sh
-just backend      # cargo build --release --workspace --lib -> target/release/libmink_backend.a
-just desktop      # builds Rust backend, then swift build
-just run          # builds Rust backend, then swift run Mink
+just bindings     # build Rust workspace (build.rs regenerates UniFFI bindings)
+just backend      # same as `just bindings` (alias)
+just desktop      # builds Rust backend + bindings, then swift build
+just run          # builds Rust backend + bindings, then swift run Mink
 just test         # cargo test --workspace + swift test
 ```
+
+`cargo build` itself regenerates the UniFFI C headers and Swift bindings via the
+`src/backend/build.rs` (wired via `build = "src/backend/build.rs"` in
+`Cargo.toml`), so `cargo build --release --workspace` (or plain `cargo build`)
+is enough to refresh them.
+
+**Xcode:** open `src/desktop/Package.swift`. The shared scheme
+`src/desktop/.swiftpm/xcode/xcshareddata/xcschemes/Mink.xcscheme` has a Build
+Pre-action that runs `scripts/build-bindings.sh` (which runs
+`cargo build --release --workspace`, triggering `build.rs`) before Swift
+compiles, so building/running/testing from Xcode keeps generated bindings in
+sync automatically.
 
 You can also run the pieces directly:
 
 ```sh
 cargo test --workspace
-cargo build --release --workspace --lib
+cargo build --release --workspace
 cd src/desktop && swift build && swift test
 ```
 
-## How Rust talks to Swift
+## How Rust talks to Swift (UniFFI)
 
-1. Each backend domain is its own Cargo package under `src/backend/<domain>/`
-   with its own `*_ffi.rs` exporting `#[unsafe(no_mangle)] pub extern "C"`
-   functions.
-2. The root `mink-backend` crate re-exports every domain's FFI module and is
-   compiled as `staticlib`, `cdylib`, and `rlib`
-   (`target/release/libmink_backend.a` / `.dylib`).
-3. `src/desktop/ffi/include/mink_ffi.h` declares the same C signatures.
-   SwiftPM exposes it as the C module `CMinkFFI` via `module.modulemap`.
-4. `MinkCore` (`src/desktop/core/ffi.swift`) wraps the raw C functions:
-   converts strings, handles nulls, and always frees Rust-allocated strings with
-   `mink_string_free`.
+1. Each domain crate under `src/backend/<domain>/` is its own UniFFI component:
+   its entry file (`git.rs`, `lsp.rs`, `runtime/lib.rs`, `plugins/lib.rs`) calls
+   `uniffi::setup_scaffolding!()` and annotates exported functions with
+   `#[uniffi::export]`.
+2. The root `mink-backend` crate depends on all domains and calls
+   `uniffi_reexport_scaffolding!()` for each one so their symbols are included
+   in the final `staticlib`/`cdylib` (`target/release/libmink_backend.a` /
+   `.dylib`).
+3. `src/backend/build.rs` runs on every Cargo build, invokes `uniffi_bindgen` in
+   source mode (`src:<crate>`) for each domain, and writes the per-domain
+   generated files (copying only when content changed):
+   - `src/desktop/ffi/c/<domain>/include/mink_<domain>FFI.h`
+   - `src/desktop/ffi/c/<domain>/include/module.modulemap`
+   - `src/desktop/ffi/<domain>.swift`
+4. SwiftPM targets: one C module per domain (`mink_gitFFI`, `mink_lspFFI`,
+   `mink_pluginsFFI`, `mink_runtimeFFI`) and one generated Swift module per
+   domain (`MinkGit`, `MinkLsp`, `MinkPlugins`, `MinkRuntime`). Features import
+   only the domain modules they need (e.g. `GitService` imports `MinkGit`,
+   `MinkLsp`, `MinkPlugins`).
 5. `Package.swift` locates `target/release` relative to the package and passes
    `-L<repo>/target/release -lmink_backend` to the linker; nothing is installed
    into `/usr/local`.
 
-**Ownership rule:** any `char *` returned by `mink_*` is owned by the caller and
-must be released with `mink_string_free`. Functions returning `char *` return
-`NULL` on invalid input / unsupported values.
+**Adding/changing a Rust function exposed to Swift:** annotate it with
+`#[uniffi::export]` in the owning domain crate, build with Cargo (or `just
+bindings`), and call the generated Swift function from that domain's module
+(e.g. `import MinkGit; gitBranchIsValid(name:)`). Do not edit generated files
+(`ffi/c/**`, `ffi/*.swift`) by hand — `build.rs` regenerates them on every
+Cargo build.
 
 ## Rust package layout
 
 | Package        | Crate name     | Root file                       | Domains/features                     |
 | -------------- | -------------- | ------------------------------- | ------------------------------------ |
-| `mink-backend` | `mink-backend` | `src/backend/lib.rs`            | FFI aggregation (`staticlib`/`cdylib`) |
-| `runtime`      | `mink-runtime` | `src/backend/runtime/lib.rs`    | `info`, `ffi_util`, `runtime_ffi`    |
-| `git`          | `mink-git`     | `src/backend/git/git.rs`        | `branch`, `commit`, `diff`, `stash`  |
-| `lsp`          | `mink-lsp`     | `src/backend/lsp/lsp.rs`        | `typescript`, `csharp`, `razor`, `markdown` |
-| `plugins`      | `mink-plugins` | `src/backend/plugins/lib.rs`    | `plugin`, `plugins_ffi`              |
+| `mink-backend` | `mink-backend` | `src/backend/lib.rs`            | links domain UniFFI components       |
+| `runtime`      | `mink-runtime` | `src/backend/runtime/lib.rs`    | UniFFI (`runtime_init`), `info`      |
+| `git`          | `mink-git`     | `src/backend/git/git.rs`        | UniFFI (`git_branch_is_valid`, `git_commit_summary`), `branch`, `commit`, `diff`, `stash` |
+| `lsp`          | `mink-lsp`     | `src/backend/lsp/lsp.rs`        | UniFFI (`lsp_server_command`), `typescript`, `csharp`, `razor`, `markdown` |
+| `plugins`      | `mink-plugins` | `src/backend/plugins/lib.rs`    | UniFFI (`builtin_plugin_count`), `plugin` |
 
-Dependency direction: domains depend only on `mink-runtime` (for FFI helpers);
-the root `mink-backend` depends on the domains. Add a new domain by creating
-`src/backend/<domain>/Cargo.toml`, adding it to `[workspace].members` in the root
-`Cargo.toml`, and re-exporting its FFI module in `src/backend/lib.rs`.
+Domain crates have no dependency on each other, and discovery is
+convention-based. A crate at `src/backend/<domain>/` whose `Cargo.toml` has
+package name `mink-<domain>` and an `uniffi` dependency is picked up
+automatically:
+
+1. Write its entry file (`<domain>.rs` or `lib.rs`) with
+   `uniffi::setup_scaffolding!()` and `#[uniffi::export]` functions, and
+   feature modules as `src/backend/<domain>/<feature>/mod.rs`.
+2. The workspace glob `members = ["src/backend/*"]` includes the new crate.
+3. `build.rs` discovers it on the next Cargo build and generates
+   `src/desktop/ffi/c/<domain>/include/mink_<domain>FFI.h`,
+   `module.modulemap`, a stub `ffi.c`, and
+   `src/desktop/ffi/<domain>.swift`.
+4. `Package.swift` scans `src/desktop/ffi/` and automatically creates the C
+   target `mink_<domain>FFI` and the Swift module `Mink<Domain>` (PascalCase
+   domain name), adding both to the build graph.
+
+The only manual Cargo wiring left (Cargo has no wildcard path dependencies) is
+adding `mink-<domain> = { path = "src/backend/<domain>" }` to the root
+`[dependencies]` and `mink_<domain>::uniffi_reexport_scaffolding!();` to
+`src/backend/lib.rs` so its symbols are linked into `libmink_backend`. `build.rs`
+emits `cargo:warning=` messages if either is missing. After `cargo build`,
+reload the package in Xcode if it is already open so the new target appears.
 
 ## Tests
 
@@ -98,20 +151,20 @@ path = "../../../test/backend/git/branch/branch_test.rs"
 
 To add a Rust test, create `test/backend/<domain>/<feature>/<name>_test.rs` and
 register a matching `[[test]]` entry in `src/backend/<domain>/Cargo.toml`. Tests
-for the C ABI surface live in `test/backend/ffi/smoke/smoke_test.rs` and are
-registered in the root `Cargo.toml`.
+for the UniFFI API surface live in `test/backend/ffi/uniffi_api/api_test.rs`
+and are registered in the root `Cargo.toml`.
 
 ### Swift
 
 Swift tests live under `test/desktop/<layer>/<feature>/`, mirroring
-`src/desktop/<layer>/<feature>/` (e.g. `test/desktop/core/ffi/FFIBridgeTests.swift`).
+`src/desktop/<layer>/<feature>/` (e.g. `test/desktop/ffi/backend/FFIBridgeTests.swift`).
 SwiftPM requires test target paths to be inside the package root, so
 `src/desktop/Tests/<TargetName>` is a symlink to the matching folder under
 `/test`. To add a Swift test:
 
 1. Add the test file under `test/desktop/<layer>/<feature>/`.
-2. Either use the existing `MinkCoreTests` symlink, or add a new `.testTarget`
+2. Either use the existing `MinkBackendTests` symlink, or add a new `.testTarget`
    in `src/desktop/Package.swift` with `path: "Tests/<TargetName>"` and create
    the symlink `src/desktop/Tests/<TargetName> -> ../../../test/desktop/<layer>/<feature>`.
 
-See `docs/architecture.md` for the FFI contract and adding-feature checklist.
+See `docs/architecture.md` for the UniFFI contract and adding-feature checklist.

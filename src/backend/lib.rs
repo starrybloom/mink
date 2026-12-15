@@ -1,11 +1,11 @@
-//! `mink-backend` — the single C ABI surface consumed by the Swift desktop app.
+//! `mink-backend` — links the per-domain UniFFI components into one library
+//! consumed by the Swift desktop app.
 //!
-//! Every domain crate lives in its own package under `src/backend/<domain>`
-//! and owns its `*_ffi.rs` exports. This crate aggregates them into one
-//! `staticlib`/`cdylib` (`libmink_backend.a` / `libmink_backend.dylib`), whose
-//! declarations are mirrored in `src/desktop/ffi/include/mink_ffi.h`.
+//! Each domain crate under `src/backend/<domain>` declares its own UniFFI
+//! exports at its entry point. This crate forces their scaffolding symbols to
+//! be included in the final `staticlib` / `cdylib`.
 
-pub use mink_git::git_ffi::*;
-pub use mink_lsp::lsp_ffi::*;
-pub use mink_plugins::plugins_ffi::*;
-pub use mink_runtime::runtime_ffi::*;
+mink_git::uniffi_reexport_scaffolding!();
+mink_lsp::uniffi_reexport_scaffolding!();
+mink_plugins::uniffi_reexport_scaffolding!();
+mink_runtime::uniffi_reexport_scaffolding!();

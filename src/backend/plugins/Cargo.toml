@@ -7,6 +7,9 @@ publish = false
 [lib]
 path = "lib.rs"
 
+[dependencies]
+uniffi = "0.33.0"
+
 [[test]]
 name = "plugins_registry"
 path = "../../../test/backend/plugins/registry/registry_test.rs"

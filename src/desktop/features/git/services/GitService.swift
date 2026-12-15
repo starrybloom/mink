@@ -1,22 +1,28 @@
 import Foundation
-import MinkCore
+import MinkGit
+import MinkLsp
+import MinkPlugins
 
 public struct GitService: Sendable {
     public init() {}
 
     public func isBranchNameValid(_ name: String) -> Bool {
-        MinkFFI.gitBranchIsValid(name)
+        MinkGit.gitBranchIsValid(name: name)
     }
 
-    public func commitSummary(oid: String, subject: String) -> String? {
-        MinkFFI.gitCommitSummary(oid: oid, subject: subject)
+    public func commitSummary(oid: String, subject: String) -> String {
+        MinkGit.gitCommitSummary(oid: oid, subject: subject)
     }
 
     public func languageServerCommand(for language: String) -> String? {
-        MinkFFI.lspServerCommand(language: language)
+        MinkLsp.lspServerCommand(language: language)
     }
 
     public func builtinPluginCount() -> UInt32 {
-        MinkFFI.builtinPluginCount()
+        MinkPlugins.builtinPluginCount()
+    }
+
+    public func greeting() -> String {
+        MinkGit.greeting(name: "Islam")
     }
 }

@@ -1,24 +1,13 @@
 [workspace]
 resolver = "3"
-members = [
-    "src/backend/git",
-    "src/backend/lsp",
-    "src/backend/plugins",
-    "src/backend/runtime",
-]
-default-members = [
-    ".",
-    "src/backend/git",
-    "src/backend/lsp",
-    "src/backend/plugins",
-    "src/backend/runtime",
-]
+members = ["src/backend/*"]
 
 [package]
 name = "mink-backend"
 version = "0.1.0"
 edition = "2024"
 publish = false
+build = "src/backend/build.rs"
 
 [lib]
 name = "mink_backend"
@@ -26,11 +15,14 @@ path = "src/backend/lib.rs"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[test]]
-name = "ffi_smoke"
-path = "test/backend/ffi/smoke/smoke_test.rs"
+name = "uniffi_api"
+path = "test/backend/ffi/uniffi_api/api_test.rs"
 
 [dependencies]
 mink-git = { path = "src/backend/git" }
 mink-lsp = { path = "src/backend/lsp" }
 mink-plugins = { path = "src/backend/plugins" }
 mink-runtime = { path = "src/backend/runtime" }
+
+[build-dependencies]
+uniffi = { version = "0.33.0", features = ["bindgen"] }

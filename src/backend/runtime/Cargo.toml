@@ -7,6 +7,9 @@ publish = false
 [lib]
 path = "lib.rs"
 
+[dependencies]
+uniffi = "0.33.0"
+
 [[test]]
 name = "runtime_info"
 path = "../../../test/backend/runtime/info/info_test.rs"

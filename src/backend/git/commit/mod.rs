@@ -9,3 +9,8 @@ pub fn summarize(oid: &str, subject: &str) -> String {
         (false, false) => format!("{short_oid} {subject}"),
     }
 }
+
+
+pub fn greeting(name: &str) -> String {
+    format!("hello, {0}", name)
+}

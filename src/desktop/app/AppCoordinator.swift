@@ -1,6 +1,6 @@
 import Combine
 import Foundation
-import MinkCore
+import MinkRuntime
 
 @MainActor
 final class AppCoordinator: ObservableObject {
@@ -13,6 +13,6 @@ final class AppCoordinator: ObservableObject {
     }
 
     func start() {
-        backendStatus = MinkFFI.runtimeInit() ?? "Backend unavailable"
+        backendStatus = MinkRuntime.runtimeInit()
     }
 }

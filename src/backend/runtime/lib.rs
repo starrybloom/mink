@@ -1,5 +1,11 @@
-//! Runtime domain: process bootstrap, version metadata, and shared FFI helpers.
+//! Runtime domain: process bootstrap and version metadata.
 
-pub mod ffi_util;
+uniffi::setup_scaffolding!();
+
 pub mod info;
-pub mod runtime_ffi;
+
+/// Returns runtime metadata as a JSON string.
+#[uniffi::export]
+pub fn runtime_init() -> String {
+    info::runtime_info()
+}

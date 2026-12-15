@@ -4,9 +4,12 @@ default: all
 # Build everything
 all: backend desktop
 
-# Build libmink_backend.a (staticlib) + libmink_backend.dylib (cdylib) into target/release
-backend:
-    cargo build --release --workspace --lib
+# Regenerate UniFFI C header, module map, and Swift bindings from Rust
+bindings:
+    ./scripts/build-bindings.sh
+
+# Build libmink_backend.a (staticlib) + libmink_backend.dylib (cdylib) and bindings
+backend: bindings
 
 # Build the Rust backend, then the Swift package
 desktop: backend

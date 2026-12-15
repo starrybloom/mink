@@ -1,0 +1,7 @@
+module mink_lspFFI {
+    header "mink_lspFFI.h"
+    export *
+    use "Darwin"
+    use "_Builtin_stdbool"
+    use "_Builtin_stdint"
+}

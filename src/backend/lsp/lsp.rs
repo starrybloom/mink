@@ -1,7 +1,8 @@
 //! LSP domain package: language server descriptors per supported language.
 
+uniffi::setup_scaffolding!();
+
 pub mod csharp;
-pub mod lsp_ffi;
 pub mod markdown;
 pub mod razor;
 pub mod typescript;
@@ -23,4 +24,10 @@ pub fn server_spec(language: &str) -> Option<ServerSpec> {
         "markdown" | "md" => Some(markdown::SPEC),
         _ => None,
     }
+}
+
+/// Returns the language server command for `language`, if supported.
+#[uniffi::export]
+pub fn lsp_server_command(language: String) -> Option<String> {
+    server_spec(&language).map(|spec| spec.command.to_string())
 }
