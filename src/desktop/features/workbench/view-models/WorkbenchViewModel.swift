@@ -1,0 +1,509 @@
+import CoreGraphics
+import Foundation
+import MinkDesignSystem
+import Observation
+
+/// Owns all Workbench shell state: explorer trees, documents/tabs, editor
+/// cursor and scroll positions, bottom panel, run state, and focus.
+@Observable
+@MainActor
+public final class WorkbenchViewModel {
+    // MARK: - Layout constants
+
+    public static let sidebarMinimumWidth: CGFloat = 200
+    public static let sidebarMaximumWidth: CGFloat = 420
+    /// Height available between the breadcrumb bar and the status strip.
+    public static let editorAndPanelHeight: CGFloat = 979
+    public static let minimumEditorHeight: CGFloat = 280
+    public static let minimumBottomPanelHeight: CGFloat = 120
+    public static let maximumBottomPanelHeight: CGFloat = 979 - 280
+    public static let defaultBottomPanelHeight: CGFloat = 201
+
+    // MARK: - Toolbar state
+
+    public var workspaceTitle: String = ""
+    public var branchName: String = ""
+    public var targetName: String = ""
+    public var destinationName: String = ""
+    public var runState: ToolbarRunState = .ready
+    public var buildConfiguration: BuildConfiguration = .debug
+
+    // MARK: - Navigation state
+
+    public var explorerMode: WorkspaceExplorerMode = .solutionView
+    public var isSidebarVisible: Bool = true
+    public var preferredSidebarWidth: CGFloat = MinkMetrics.navigatorWidth
+    public var selectedLeftRailTab: ToolRailTab = .explorer
+    public var hoveredRightRailTab: ToolRailTab?
+    public var fileFilter: String = ""
+    public var focusedRegion: WorkbenchRegionFocus = .editor
+
+    // MARK: - Workspace content
+
+    public private(set) var solutionTree: [WorkspaceTreeNode] = []
+    public private(set) var fileTree: [WorkspaceTreeNode] = []
+    public private(set) var documents: [String: WorkbenchDocument] = [:]
+    public private(set) var openDocumentIds: [String] = []
+    public var activeDocumentId: String?
+    private var selectedNodeIds: [WorkspaceExplorerMode: String] = [:]
+
+    // MARK: - Bottom panel
+
+    public var bottomPanelVisible: Bool = false
+    public var bottomPanelHeight: CGFloat = WorkbenchViewModel.defaultBottomPanelHeight
+    public var activeBottomPanelTab: BottomPanelTab = .debugConsole
+    public var consoleLogs: [ConsoleLogEntry] = []
+
+    // MARK: - Callbacks
+
+    public var onCloseWorkspace: (() -> Void)?
+
+    // MARK: - Init
+
+    public init() {}
+
+    // MARK: - Computed state
+
+    public var sidebarWidth: CGFloat { preferredSidebarWidth }
+
+    public var activeDocument: WorkbenchDocument? {
+        guard let activeDocumentId else { return nil }
+        return documents[activeDocumentId]
+    }
+
+    public var openDocuments: [WorkbenchDocument] {
+        openDocumentIds.compactMap { documents[$0] }
+    }
+
+    public var hasOpenDocuments: Bool { !openDocumentIds.isEmpty }
+
+    public var showsDocumentMetrics: Bool { activeDocument != nil }
+
+    /// Document-specific metrics for the global status strip. Empty when the
+    /// empty editor canvas is showing.
+    public var statusDocumentMetrics: [String] {
+        guard let document = activeDocument else { return [] }
+        return [
+            document.cursorLabel,
+            "Spaces: 4",
+            document.encoding,
+            document.lineEnding,
+            document.language,
+            document.sdkLabel,
+        ]
+    }
+
+    public var buildConfigurationTitle: String { buildConfiguration.title }
+
+    public var effectiveBottomPanelHeight: CGFloat {
+        bottomPanelVisible ? bottomPanelHeight : 0
+    }
+
+    public var editorHeight: CGFloat {
+        Self.editorAndPanelHeight - effectiveBottomPanelHeight
+    }
+
+    // MARK: - Workspace configuration
+
+    /// Loads the trees and documents for a workspace. Does not inject sample
+    /// content: callers pass their real parsed workspace.
+    public func configureWorkspace(
+        solutionTree: [WorkspaceTreeNode],
+        fileTree: [WorkspaceTreeNode],
+        documents: [String: WorkbenchDocument]
+    ) {
+        self.solutionTree = solutionTree.map { $0.normalizedDepth() }
+        self.fileTree = fileTree.map { $0.normalizedDepth() }
+        self.documents = documents
+    }
+
+    // MARK: - Sidebar
+
+    public func toggleSidebar() {
+        isSidebarVisible.toggle()
+    }
+
+    public func setSidebarWidth(_ width: CGFloat) {
+        preferredSidebarWidth = min(
+            Self.sidebarMaximumWidth,
+            max(Self.sidebarMinimumWidth, width)
+        )
+    }
+
+    // MARK: - Explorer
+
+    public func setExplorerMode(_ mode: WorkspaceExplorerMode) {
+        explorerMode = mode
+    }
+
+    public func tree(for mode: WorkspaceExplorerMode) -> [WorkspaceTreeNode] {
+        switch mode {
+        case .solutionView:
+            return solutionTree
+        case .fileView:
+            return fileTree
+        }
+    }
+
+    public func selectedNodeId(for mode: WorkspaceExplorerMode) -> String? {
+        selectedNodeIds[mode]
+    }
+
+    /// Returns the tree narrowed by the current filter without mutating the
+    /// underlying workspace tree.
+    public func filteredTree(for mode: WorkspaceExplorerMode) -> [WorkspaceTreeNode] {
+        let nodes = tree(for: mode)
+        let query = fileFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return nodes }
+        return Self.filterNodes(nodes, query: query)
+    }
+
+    /// Flattened rows in display order, respecting expansion and the filter.
+    public func visibleTreeNodes(for mode: WorkspaceExplorerMode) -> [WorkspaceTreeNode] {
+        let nodes = filteredTree(for: mode)
+        let filtering = !fileFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var result: [WorkspaceTreeNode] = []
+
+        func walk(_ current: [WorkspaceTreeNode]) {
+            for node in current {
+                result.append(node)
+                if filtering || node.isExpanded {
+                    walk(node.children)
+                }
+            }
+        }
+
+        walk(nodes)
+        return result
+    }
+
+    public func selectNode(_ nodeId: String, in mode: WorkspaceExplorerMode? = nil) {
+        let targetMode = mode ?? explorerMode
+        guard let node = Self.findNode(nodeId, in: tree(for: targetMode)) else { return }
+        selectedNodeIds[targetMode] = nodeId
+        if let documentId = node.documentId {
+            openDocument(documentId)
+        }
+    }
+
+    public func toggleNodeExpansion(_ nodeId: String, in mode: WorkspaceExplorerMode? = nil) {
+        let targetMode = mode ?? explorerMode
+        guard let node = Self.findNode(nodeId, in: tree(for: targetMode)) else { return }
+        let newExpanded = !node.isExpanded
+        let updated = Self.updateNode(in: tree(for: targetMode), id: nodeId) { current in
+            var copy = current
+            copy.isExpanded = newExpanded
+            return copy
+        }
+        setTree(updated, for: targetMode)
+    }
+
+    public func setNodeExpanded(
+        _ expanded: Bool,
+        nodeId: String,
+        in mode: WorkspaceExplorerMode? = nil
+    ) {
+        let targetMode = mode ?? explorerMode
+        let updated = Self.updateNode(in: tree(for: targetMode), id: nodeId) { current in
+            var copy = current
+            copy.isExpanded = expanded
+            return copy
+        }
+        setTree(updated, for: targetMode)
+    }
+
+    public func isNodeExpanded(
+        _ nodeId: String,
+        in mode: WorkspaceExplorerMode? = nil
+    ) -> Bool {
+        let targetMode = mode ?? explorerMode
+        return Self.findNode(nodeId, in: tree(for: targetMode))?.isExpanded ?? false
+    }
+
+    private func setTree(_ nodes: [WorkspaceTreeNode], for mode: WorkspaceExplorerMode) {
+        switch mode {
+        case .solutionView:
+            solutionTree = nodes
+        case .fileView:
+            fileTree = nodes
+        }
+    }
+
+    // MARK: - Documents and tabs
+
+    public func openDocument(_ documentId: String) {
+        if documents[documentId] == nil {
+            documents[documentId] = Self.makePlaceholderDocument(id: documentId)
+        }
+        if !openDocumentIds.contains(documentId) {
+            let wasEmpty = openDocumentIds.isEmpty
+            openDocumentIds.append(documentId)
+            if wasEmpty {
+                bottomPanelVisible = true
+            }
+        }
+        activeDocumentId = documentId
+    }
+
+    public func activateDocument(_ documentId: String) {
+        guard openDocumentIds.contains(documentId) else { return }
+        activeDocumentId = documentId
+    }
+
+    public func closeTab(_ documentId: String) {
+        guard let index = openDocumentIds.firstIndex(of: documentId) else { return }
+        openDocumentIds.remove(at: index)
+
+        if activeDocumentId == documentId {
+            if openDocumentIds.isEmpty {
+                activeDocumentId = nil
+            } else {
+                let nextIndex = min(index, openDocumentIds.count - 1)
+                activeDocumentId = openDocumentIds[nextIndex]
+            }
+        }
+
+        if openDocumentIds.isEmpty {
+            activeDocumentId = nil
+            bottomPanelVisible = false
+            selectedNodeIds.removeAll()
+        }
+    }
+
+    public func moveTab(fromIndex: Int, toIndex: Int) {
+        guard openDocumentIds.indices.contains(fromIndex) else { return }
+        let id = openDocumentIds.remove(at: fromIndex)
+        let destination = max(0, min(toIndex, openDocumentIds.count))
+        openDocumentIds.insert(id, at: destination)
+    }
+
+    public func togglePin(documentId: String) {
+        guard var document = documents[documentId] else { return }
+        document.isPinned.toggle()
+        documents[documentId] = document
+
+        let pinned = openDocumentIds.filter { documents[$0]?.isPinned == true }
+        let unpinned = openDocumentIds.filter { documents[$0]?.isPinned != true }
+        openDocumentIds = pinned + unpinned
+    }
+
+    public func updateCursor(
+        line: Int,
+        column: Int,
+        for documentId: String? = nil
+    ) {
+        guard let targetId = documentId ?? activeDocumentId,
+              var document = documents[targetId] else { return }
+        document.cursorLine = line
+        document.cursorColumn = column
+        documents[targetId] = document
+    }
+
+    public func updateScrollOffset(
+        _ offset: CGFloat,
+        for documentId: String? = nil
+    ) {
+        guard let targetId = documentId ?? activeDocumentId,
+              var document = documents[targetId] else { return }
+        document.scrollOffset = offset
+        documents[targetId] = document
+    }
+
+    public func updateDocument(_ document: WorkbenchDocument) {
+        guard documents[document.id] != nil else { return }
+        documents[document.id] = document
+    }
+
+    // MARK: - Bottom panel
+
+    public func selectBottomPanelTab(_ tab: BottomPanelTab) {
+        activeBottomPanelTab = tab
+    }
+
+    public func toggleBottomPanel() {
+        bottomPanelVisible.toggle()
+    }
+
+    public func setBottomPanelHeight(_ height: CGFloat) {
+        bottomPanelHeight = min(
+            Self.maximumBottomPanelHeight,
+            max(Self.minimumBottomPanelHeight, height)
+        )
+    }
+
+    public func clearConsoleLogs() {
+        consoleLogs.removeAll()
+    }
+
+    // MARK: - Toolbar run state
+
+    public func run() {
+        runState = .running
+    }
+
+    public func pause() {
+        guard runState == .running else { return }
+        runState = .paused
+    }
+
+    public func continueExecution() {
+        guard runState == .paused else { return }
+        runState = .running
+    }
+
+    public func stop() {
+        runState = .ready
+    }
+
+    public func toggleRunPause() {
+        switch runState {
+        case .ready:
+            run()
+        case .running:
+            pause()
+        case .paused:
+            continueExecution()
+        }
+    }
+
+    public func setBuildConfiguration(_ configuration: BuildConfiguration) {
+        buildConfiguration = configuration
+    }
+
+    public func toggleBuildConfiguration() {
+        buildConfiguration = buildConfiguration == .debug ? .release : .debug
+    }
+
+    // MARK: - Focus
+
+    public func focusRegion(_ region: WorkbenchRegionFocus) {
+        focusedRegion = region
+    }
+
+    public func focusNextRegion() {
+        let regions = visibleFocusRegions
+        guard !regions.isEmpty else { return }
+        guard let index = regions.firstIndex(of: focusedRegion) else {
+            focusedRegion = regions[0]
+            return
+        }
+        focusedRegion = regions[(index + 1) % regions.count]
+    }
+
+    public func focusPreviousRegion() {
+        let regions = visibleFocusRegions
+        guard !regions.isEmpty else { return }
+        guard let index = regions.firstIndex(of: focusedRegion) else {
+            focusedRegion = regions[0]
+            return
+        }
+        focusedRegion = regions[(index - 1 + regions.count) % regions.count]
+    }
+
+    public func returnFocusToEditor() {
+        focusedRegion = .editor
+    }
+
+    private var visibleFocusRegions: [WorkbenchRegionFocus] {
+        WorkbenchRegionFocus.allCases.filter { region in
+            switch region {
+            case .sidebar:
+                return isSidebarVisible
+            case .bottomPanel:
+                return bottomPanelVisible
+            case .toolbar, .editor:
+                return true
+            }
+        }
+    }
+
+    // MARK: - Workspace lifecycle
+
+    public func requestCloseWorkspace() {
+        onCloseWorkspace?()
+    }
+
+    // MARK: - Sample/test configuration support
+
+    func applyDocumentState(
+        documents: [String: WorkbenchDocument],
+        openDocumentIds: [String],
+        activeDocumentId: String?,
+        solutionSelection: String?,
+        fileSelection: String?
+    ) {
+        self.documents = documents
+        self.openDocumentIds = openDocumentIds
+        self.activeDocumentId = activeDocumentId
+        if let solutionSelection {
+            selectedNodeIds[.solutionView] = solutionSelection
+        } else {
+            selectedNodeIds.removeValue(forKey: .solutionView)
+        }
+        if let fileSelection {
+            selectedNodeIds[.fileView] = fileSelection
+        } else {
+            selectedNodeIds.removeValue(forKey: .fileView)
+        }
+    }
+
+    func clearDocumentState() {
+        documents = [:]
+        openDocumentIds = []
+        activeDocumentId = nil
+        selectedNodeIds.removeAll()
+        consoleLogs = []
+    }
+
+    // MARK: - Tree helpers
+
+    private static func findNode(
+        _ nodeId: String,
+        in nodes: [WorkspaceTreeNode]
+    ) -> WorkspaceTreeNode? {
+        for node in nodes {
+            if node.id == nodeId { return node }
+            if let match = findNode(nodeId, in: node.children) { return match }
+        }
+        return nil
+    }
+
+    private static func updateNode(
+        in nodes: [WorkspaceTreeNode],
+        id: String,
+        _ update: (WorkspaceTreeNode) -> WorkspaceTreeNode
+    ) -> [WorkspaceTreeNode] {
+        nodes.map { node in
+            if node.id == id {
+                return update(node)
+            }
+            var copy = node
+            copy.children = updateNode(in: node.children, id: id, update)
+            return copy
+        }
+    }
+
+    private static func filterNodes(
+        _ nodes: [WorkspaceTreeNode],
+        query: String
+    ) -> [WorkspaceTreeNode] {
+        nodes.compactMap { node in
+            if node.name.lowercased().contains(query) {
+                return node
+            }
+            let matchingChildren = filterNodes(node.children, query: query)
+            guard !matchingChildren.isEmpty else { return nil }
+            var copy = node
+            copy.children = matchingChildren
+            return copy
+        }
+    }
+
+    private static func makePlaceholderDocument(id: String) -> WorkbenchDocument {
+        WorkbenchDocument(
+            id: id,
+            fileName: id,
+            iconKind: .fileText
+        )
+    }
+}
