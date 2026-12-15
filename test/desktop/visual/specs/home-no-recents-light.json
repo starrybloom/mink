@@ -144,6 +144,8 @@
       "height": 18
     },
     "fill": "#FFFFFF",
+    "icon": "plus",
+    "library": "lucide",
     "depth": 3,
     "parentId": "n2MGWf"
   },
@@ -211,6 +213,8 @@
       "height": 18
     },
     "fill": "#2466A3",
+    "icon": "folder-open",
+    "library": "lucide",
     "depth": 3,
     "parentId": "NdQLk"
   },
@@ -278,6 +282,8 @@
       "height": 18
     },
     "fill": "#2466A3",
+    "icon": "folder",
+    "library": "lucide",
     "depth": 3,
     "parentId": "d3Z3f"
   },
@@ -345,6 +351,8 @@
       "height": 18
     },
     "fill": "#2466A3",
+    "icon": "git-branch",
+    "library": "lucide",
     "depth": 3,
     "parentId": "qCKF9"
   },
@@ -377,6 +385,8 @@
       "height": 17
     },
     "fill": "#566475",
+    "icon": "settings",
+    "library": "lucide",
     "depth": 2,
     "parentId": "eTGA3"
   },
@@ -455,6 +465,8 @@
       "height": 54
     },
     "fill": "#7594B6",
+    "icon": "folder-open",
+    "library": "lucide",
     "depth": 2,
     "parentId": "R77fG"
   },
@@ -484,6 +496,8 @@
       "height": 22
     },
     "fill": "#185FA9",
+    "icon": "history",
+    "library": "lucide",
     "depth": 2,
     "parentId": "R77fG"
   },

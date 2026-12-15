@@ -144,6 +144,8 @@
       "height": 18
     },
     "fill": "#FFFFFF",
+    "icon": "plus",
+    "library": "lucide",
     "depth": 3,
     "parentId": "cr9sb"
   },
@@ -211,6 +213,8 @@
       "height": 18
     },
     "fill": "#89BEFA",
+    "icon": "folder-open",
+    "library": "lucide",
     "depth": 3,
     "parentId": "ymUz2"
   },
@@ -278,6 +282,8 @@
       "height": 18
     },
     "fill": "#89BEFA",
+    "icon": "folder",
+    "library": "lucide",
     "depth": 3,
     "parentId": "zJqmI"
   },
@@ -345,6 +351,8 @@
       "height": 18
     },
     "fill": "#89BEFA",
+    "icon": "git-branch",
+    "library": "lucide",
     "depth": 3,
     "parentId": "a812fU"
   },
@@ -377,6 +385,8 @@
       "height": 17
     },
     "fill": "#ABB4C2",
+    "icon": "settings",
+    "library": "lucide",
     "depth": 2,
     "parentId": "U0jSbZ"
   },
@@ -455,6 +465,8 @@
       "height": 19
     },
     "fill": "#ABB4C2",
+    "icon": "ellipsis",
+    "library": "lucide",
     "depth": 2,
     "parentId": "GRZoI"
   },
@@ -484,6 +496,8 @@
       "height": 15
     },
     "fill": "#ABB4C2",
+    "icon": "search",
+    "library": "lucide",
     "depth": 2,
     "parentId": "GRZoI"
   },
@@ -585,6 +599,8 @@
       "height": 19
     },
     "fill": "#C2AEF8",
+    "icon": "layers",
+    "library": "lucide",
     "depth": 3,
     "parentId": "p2RlS"
   },
@@ -654,6 +670,8 @@
       "height": 14
     },
     "fill": "#89BEFA",
+    "icon": "pin",
+    "library": "lucide",
     "depth": 3,
     "parentId": "p2RlS"
   },
@@ -683,6 +701,8 @@
       "height": 19
     },
     "fill": "#C2AEF8",
+    "icon": "layers",
+    "library": "lucide",
     "depth": 3,
     "parentId": "Yh6dT"
   },
@@ -752,6 +772,8 @@
       "height": 14
     },
     "fill": "#89BEFA",
+    "icon": "pin",
+    "library": "lucide",
     "depth": 3,
     "parentId": "Yh6dT"
   },
@@ -781,6 +803,8 @@
       "height": 19
     },
     "fill": "#89BEFA",
+    "icon": "box",
+    "library": "lucide",
     "depth": 3,
     "parentId": "joNPT"
   },
@@ -865,6 +889,8 @@
       "height": 19
     },
     "fill": "#C2AEF8",
+    "icon": "layers",
+    "library": "lucide",
     "depth": 3,
     "parentId": "C1ZCw"
   },
@@ -949,6 +975,8 @@
       "height": 19
     },
     "fill": "#89BEFA",
+    "icon": "box",
+    "library": "lucide",
     "depth": 3,
     "parentId": "dl52T"
   },
@@ -1033,6 +1061,8 @@
       "height": 19
     },
     "fill": "#C2AEF8",
+    "icon": "layers",
+    "library": "lucide",
     "depth": 3,
     "parentId": "VNeuw"
   },
@@ -1116,6 +1146,8 @@
       "height": 14
     },
     "fill": "#ABB4C2",
+    "icon": "corner-down-left",
+    "library": "lucide",
     "depth": 2,
     "parentId": "GRZoI"
   },
@@ -1148,6 +1180,8 @@
       "height": 16
     },
     "fill": "#ABB4C2",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 2,
     "parentId": "GRZoI"
   },
@@ -1196,6 +1230,8 @@
       "height": 15
     },
     "fill": "#ABB4C2",
+    "icon": "list-filter",
+    "library": "lucide",
     "depth": 2,
     "parentId": "GRZoI"
   },
@@ -1228,6 +1264,8 @@
       "height": 14
     },
     "fill": "#ABB4C2",
+    "icon": "chevrons-up-down",
+    "library": "lucide",
     "depth": 2,
     "parentId": "GRZoI"
   }

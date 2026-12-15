@@ -24,6 +24,8 @@
       "height": 18
     },
     "fill": "#262C34",
+    "icon": "chevron-left",
+    "library": "lucide",
     "depth": 1,
     "parentId": "TG9Wm"
   },
@@ -38,6 +40,8 @@
       "height": 18
     },
     "fill": "#86909B",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 1,
     "parentId": "TG9Wm"
   },
@@ -70,6 +74,8 @@
       "height": 12
     },
     "fill": "#546171",
+    "icon": "git-branch",
+    "library": "lucide",
     "depth": 1,
     "parentId": "TG9Wm"
   },
@@ -102,6 +108,8 @@
       "height": 12
     },
     "fill": "#546171",
+    "icon": "chevron-down",
+    "library": "lucide",
     "depth": 1,
     "parentId": "TG9Wm"
   },
@@ -131,6 +139,8 @@
       "height": 16
     },
     "fill": "#2866A0",
+    "icon": "box",
+    "library": "lucide",
     "depth": 1,
     "parentId": "TG9Wm"
   },
@@ -163,6 +173,8 @@
       "height": 12
     },
     "fill": "#546171",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 1,
     "parentId": "TG9Wm"
   },
@@ -177,6 +189,8 @@
       "height": 16
     },
     "fill": "#546171",
+    "icon": "laptop",
+    "library": "lucide",
     "depth": 1,
     "parentId": "TG9Wm"
   },
@@ -209,6 +223,8 @@
       "height": 14
     },
     "fill": "#546171",
+    "icon": "chevrons-up-down",
+    "library": "lucide",
     "depth": 1,
     "parentId": "TG9Wm"
   },
@@ -223,6 +239,8 @@
       "height": 18
     },
     "fill": "#262C34",
+    "icon": "search",
+    "library": "lucide",
     "depth": 1,
     "parentId": "TG9Wm"
   },
@@ -352,6 +370,8 @@
       "height": 14
     },
     "fill": "#905200",
+    "icon": "pause",
+    "library": "lucide",
     "depth": 2,
     "parentId": "m0Mx7"
   },
@@ -480,6 +500,8 @@
       "height": 21
     },
     "fill": "#92520B",
+    "icon": "local_fire_department",
+    "library": "Material Symbols Rounded",
     "depth": 2,
     "parentId": "m0Mx7"
   },
@@ -530,6 +552,8 @@
       "height": 18
     },
     "fill": "#262C34",
+    "icon": "hammer",
+    "library": "lucide",
     "depth": 2,
     "parentId": "m0Mx7"
   }

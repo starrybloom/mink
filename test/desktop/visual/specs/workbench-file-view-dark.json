@@ -95,6 +95,8 @@
       "height": 15
     },
     "fill": "#A6AFBC",
+    "icon": "plus",
+    "library": "lucide",
     "depth": 2,
     "parentId": "DOmWM"
   },
@@ -109,6 +111,8 @@
       "height": 15
     },
     "fill": "#A6AFBC",
+    "icon": "fold-vertical",
+    "library": "lucide",
     "depth": 2,
     "parentId": "DOmWM"
   },
@@ -138,6 +142,8 @@
       "height": 15
     },
     "fill": "#A6AFBC",
+    "icon": "list-filter",
+    "library": "lucide",
     "depth": 2,
     "parentId": "DOmWM"
   },
@@ -170,6 +176,8 @@
       "height": 15
     },
     "fill": "#A6AFBC",
+    "icon": "circle-ellipsis",
+    "library": "lucide",
     "depth": 2,
     "parentId": "DOmWM"
   },
@@ -264,6 +272,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-down",
+    "library": "lucide",
     "depth": 3,
     "parentId": "Gs9jP"
   },
@@ -278,6 +288,8 @@
       "height": 16
     },
     "fill": "#8ABFF4",
+    "icon": "folder-open",
+    "library": "lucide",
     "depth": 3,
     "parentId": "Gs9jP"
   },
@@ -324,6 +336,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-down",
+    "library": "lucide",
     "depth": 3,
     "parentId": "f0SBX"
   },
@@ -338,6 +352,8 @@
       "height": 16
     },
     "fill": "#D3DFED",
+    "icon": "github",
+    "library": "lucide",
     "depth": 3,
     "parentId": "f0SBX"
   },
@@ -384,6 +400,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-down",
+    "library": "lucide",
     "depth": 3,
     "parentId": "YNELN"
   },
@@ -398,6 +416,8 @@
       "height": 16
     },
     "fill": "#C3AEF6",
+    "icon": "workflow",
+    "library": "lucide",
     "depth": 3,
     "parentId": "YNELN"
   },
@@ -444,6 +464,8 @@
       "height": 16
     },
     "fill": "#EE987B",
+    "icon": "file-code",
+    "library": "lucide",
     "depth": 3,
     "parentId": "h9yRz"
   },
@@ -490,6 +512,8 @@
       "height": 16
     },
     "fill": "#EE987B",
+    "icon": "file-code",
+    "library": "lucide",
     "depth": 3,
     "parentId": "JIRdd"
   },
@@ -536,6 +560,8 @@
       "height": 16
     },
     "fill": "#EE987B",
+    "icon": "file-code",
+    "library": "lucide",
     "depth": 3,
     "parentId": "m4oiSJ"
   },
@@ -582,6 +608,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 3,
     "parentId": "g6Ej6"
   },
@@ -596,6 +624,8 @@
       "height": 16
     },
     "fill": "#E7BF7F",
+    "icon": "folder",
+    "library": "lucide",
     "depth": 3,
     "parentId": "g6Ej6"
   },
@@ -642,6 +672,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-down",
+    "library": "lucide",
     "depth": 3,
     "parentId": "z094Eg"
   },
@@ -656,6 +688,8 @@
       "height": 16
     },
     "fill": "#8BBFF5",
+    "icon": "folder-code",
+    "library": "lucide",
     "depth": 3,
     "parentId": "z094Eg"
   },
@@ -702,6 +736,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-down",
+    "library": "lucide",
     "depth": 3,
     "parentId": "hec56"
   },
@@ -716,6 +752,8 @@
       "height": 16
     },
     "fill": "#8ABFF4",
+    "icon": "folder-open",
+    "library": "lucide",
     "depth": 3,
     "parentId": "hec56"
   },
@@ -762,6 +800,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 3,
     "parentId": "dJWmW"
   },
@@ -776,6 +816,8 @@
       "height": 16
     },
     "fill": "#8ABFF4",
+    "icon": "folder",
+    "library": "lucide",
     "depth": 3,
     "parentId": "dJWmW"
   },
@@ -822,6 +864,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 3,
     "parentId": "VB2dU"
   },
@@ -836,6 +880,8 @@
       "height": 16
     },
     "fill": "#8ABFF4",
+    "icon": "folder",
+    "library": "lucide",
     "depth": 3,
     "parentId": "VB2dU"
   },
@@ -882,6 +928,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 3,
     "parentId": "D0Ju7Q"
   },
@@ -896,6 +944,8 @@
       "height": 16
     },
     "fill": "#8BBFF5",
+    "icon": "folder-cog",
+    "library": "lucide",
     "depth": 3,
     "parentId": "D0Ju7Q"
   },
@@ -942,6 +992,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-down",
+    "library": "lucide",
     "depth": 3,
     "parentId": "Gy9Vs"
   },
@@ -956,6 +1008,8 @@
       "height": 16
     },
     "fill": "#8ABFF4",
+    "icon": "folder-open",
+    "library": "lucide",
     "depth": 3,
     "parentId": "Gy9Vs"
   },
@@ -1171,6 +1225,8 @@
       "height": 16
     },
     "fill": "#E7BF7F",
+    "icon": "braces",
+    "library": "lucide",
     "depth": 3,
     "parentId": "Z8CwFa"
   },
@@ -1217,6 +1273,8 @@
       "height": 16
     },
     "fill": "#C3AEF6",
+    "icon": "box",
+    "library": "lucide",
     "depth": 3,
     "parentId": "bk75J"
   },
@@ -1331,6 +1389,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 3,
     "parentId": "pkYjv"
   },
@@ -1345,6 +1405,8 @@
       "height": 16
     },
     "fill": "#8ABFF4",
+    "icon": "folder",
+    "library": "lucide",
     "depth": 3,
     "parentId": "pkYjv"
   },
@@ -1391,6 +1453,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 3,
     "parentId": "MtgqA"
   },
@@ -1405,6 +1469,8 @@
       "height": 16
     },
     "fill": "#8ABFF4",
+    "icon": "folder",
+    "library": "lucide",
     "depth": 3,
     "parentId": "MtgqA"
   },
@@ -1451,6 +1517,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 3,
     "parentId": "Kq0fK"
   },
@@ -1465,6 +1533,8 @@
       "height": 16
     },
     "fill": "#86CEAE",
+    "icon": "flask-conical",
+    "library": "lucide",
     "depth": 3,
     "parentId": "Kq0fK"
   },
@@ -1511,6 +1581,8 @@
       "height": 16
     },
     "fill": "#D3DFED",
+    "icon": "sliders-horizontal",
+    "library": "lucide",
     "depth": 3,
     "parentId": "yIAlY"
   },
@@ -1557,6 +1629,8 @@
       "height": 16
     },
     "fill": "#EE987B",
+    "icon": "git-branch",
+    "library": "lucide",
     "depth": 3,
     "parentId": "l1p4nP"
   },
@@ -1603,6 +1677,8 @@
       "height": 16
     },
     "fill": "#EE987B",
+    "icon": "git-branch",
+    "library": "lucide",
     "depth": 3,
     "parentId": "w5XjJm"
   },
@@ -1649,6 +1725,8 @@
       "height": 16
     },
     "fill": "#C3AEF6",
+    "icon": "file-cog",
+    "library": "lucide",
     "depth": 3,
     "parentId": "ZYc4p"
   },
@@ -1695,6 +1773,8 @@
       "height": 16
     },
     "fill": "#C3AEF6",
+    "icon": "file-cog",
+    "library": "lucide",
     "depth": 3,
     "parentId": "hUaug"
   },
@@ -1741,6 +1821,8 @@
       "height": 16
     },
     "fill": "#E7BF7F",
+    "icon": "braces",
+    "library": "lucide",
     "depth": 3,
     "parentId": "FlqhB"
   },
@@ -1787,6 +1869,8 @@
       "height": 16
     },
     "fill": "#C3AEF6",
+    "icon": "layers",
+    "library": "lucide",
     "depth": 3,
     "parentId": "Ygblu"
   },
@@ -1833,6 +1917,8 @@
       "height": 16
     },
     "fill": "#E7BF7F",
+    "icon": "scale",
+    "library": "lucide",
     "depth": 3,
     "parentId": "nqGWW"
   },
@@ -1879,6 +1965,8 @@
       "height": 16
     },
     "fill": "#8BBFF5",
+    "icon": "book-open",
+    "library": "lucide",
     "depth": 3,
     "parentId": "boVJn"
   },
@@ -1939,6 +2027,8 @@
       "height": 18
     },
     "fill": "#DFE3EA",
+    "icon": "chevron-left",
+    "library": "lucide",
     "depth": 2,
     "parentId": "z9C0gT"
   },
@@ -1953,6 +2043,8 @@
       "height": 18
     },
     "fill": "#818792",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 2,
     "parentId": "z9C0gT"
   },
@@ -1985,6 +2077,8 @@
       "height": 12
     },
     "fill": "#A6AFBC",
+    "icon": "git-branch",
+    "library": "lucide",
     "depth": 2,
     "parentId": "z9C0gT"
   },
@@ -2017,6 +2111,8 @@
       "height": 12
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-down",
+    "library": "lucide",
     "depth": 2,
     "parentId": "z9C0gT"
   },
@@ -2046,6 +2142,8 @@
       "height": 16
     },
     "fill": "#8ABFF4",
+    "icon": "box",
+    "library": "lucide",
     "depth": 2,
     "parentId": "z9C0gT"
   },
@@ -2078,6 +2176,8 @@
       "height": 12
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 2,
     "parentId": "z9C0gT"
   },
@@ -2092,6 +2192,8 @@
       "height": 16
     },
     "fill": "#A6AFBC",
+    "icon": "laptop",
+    "library": "lucide",
     "depth": 2,
     "parentId": "z9C0gT"
   },
@@ -2124,6 +2226,8 @@
       "height": 14
     },
     "fill": "#A6AFBC",
+    "icon": "chevrons-up-down",
+    "library": "lucide",
     "depth": 2,
     "parentId": "z9C0gT"
   },
@@ -2138,6 +2242,8 @@
       "height": 18
     },
     "fill": "#DFE3EA",
+    "icon": "search",
+    "library": "lucide",
     "depth": 2,
     "parentId": "z9C0gT"
   },
@@ -2267,6 +2373,8 @@
       "height": 14
     },
     "fill": "#FFCA78",
+    "icon": "pause",
+    "library": "lucide",
     "depth": 3,
     "parentId": "xIFWq"
   },
@@ -2395,6 +2503,8 @@
       "height": 21
     },
     "fill": "#EDAB78",
+    "icon": "local_fire_department",
+    "library": "Material Symbols Rounded",
     "depth": 3,
     "parentId": "xIFWq"
   },
@@ -2445,6 +2555,8 @@
       "height": 18
     },
     "fill": "#DFE3EA",
+    "icon": "hammer",
+    "library": "lucide",
     "depth": 3,
     "parentId": "xIFWq"
   },
@@ -2701,6 +2813,8 @@
       "height": 13
     },
     "fill": "#A6AFBC",
+    "icon": "x",
+    "library": "lucide",
     "depth": 2,
     "parentId": "kip9C"
   },
@@ -2715,6 +2829,8 @@
       "height": 16
     },
     "fill": "#A6AFBC",
+    "icon": "plus",
+    "library": "lucide",
     "depth": 2,
     "parentId": "kip9C"
   },
@@ -2729,6 +2845,8 @@
       "height": 16
     },
     "fill": "#A6AFBC",
+    "icon": "columns-2",
+    "library": "lucide",
     "depth": 2,
     "parentId": "kip9C"
   },
@@ -2757,6 +2875,8 @@
       "height": 14
     },
     "fill": "#8ABFF4",
+    "icon": "box",
+    "library": "lucide",
     "depth": 2,
     "parentId": "yDnq6"
   },
@@ -2789,6 +2909,8 @@
       "height": 11
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 2,
     "parentId": "yDnq6"
   },
@@ -2803,6 +2925,8 @@
       "height": 14
     },
     "fill": "#8ABFF4",
+    "icon": "folder",
+    "library": "lucide",
     "depth": 2,
     "parentId": "yDnq6"
   },
@@ -2835,6 +2959,8 @@
       "height": 11
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 2,
     "parentId": "yDnq6"
   },
@@ -2849,6 +2975,8 @@
       "height": 14
     },
     "fill": "#8ABFF4",
+    "icon": "file-code",
+    "library": "lucide",
     "depth": 2,
     "parentId": "yDnq6"
   },
@@ -2881,6 +3009,8 @@
       "height": 11
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 2,
     "parentId": "yDnq6"
   },
@@ -2895,6 +3025,8 @@
       "height": 14
     },
     "fill": "#92D9BC",
+    "icon": "circle-dot",
+    "library": "lucide",
     "depth": 2,
     "parentId": "yDnq6"
   },
@@ -2927,6 +3059,8 @@
       "height": 11
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 2,
     "parentId": "yDnq6"
   },
@@ -2941,6 +3075,8 @@
       "height": 14
     },
     "fill": "#EDC38D",
+    "icon": "braces",
+    "library": "lucide",
     "depth": 2,
     "parentId": "yDnq6"
   },
@@ -3102,6 +3238,8 @@
       "height": 12
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-down",
+    "library": "lucide",
     "depth": 2,
     "parentId": "Q9Kb3c"
   },
@@ -3350,6 +3488,8 @@
       "height": 12
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-down",
+    "library": "lucide",
     "depth": 2,
     "parentId": "Q9Kb3c"
   },
@@ -4480,6 +4620,8 @@
       "height": 12
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-down",
+    "library": "lucide",
     "depth": 2,
     "parentId": "Q9Kb3c"
   },
@@ -5916,6 +6058,8 @@
       "height": 14
     },
     "fill": "#78C99B",
+    "icon": "circle-check",
+    "library": "lucide",
     "depth": 2,
     "parentId": "Q9Kb3c"
   },
@@ -6002,6 +6146,8 @@
       "height": 14
     },
     "fill": "#FFCA78",
+    "icon": "pause",
+    "library": "lucide",
     "depth": 2,
     "parentId": "Q9Kb3c"
   },
@@ -6767,6 +6913,8 @@
       "height": 15
     },
     "fill": "#A6AFBC",
+    "icon": "list-filter",
+    "library": "lucide",
     "depth": 2,
     "parentId": "l2j1Iu"
   },
@@ -6781,6 +6929,8 @@
       "height": 15
     },
     "fill": "#A6AFBC",
+    "icon": "trash-2",
+    "library": "lucide",
     "depth": 2,
     "parentId": "l2j1Iu"
   },
@@ -6795,6 +6945,8 @@
       "height": 15
     },
     "fill": "#A6AFBC",
+    "icon": "chevron-up",
+    "library": "lucide",
     "depth": 2,
     "parentId": "l2j1Iu"
   },
@@ -6809,6 +6961,8 @@
       "height": 15
     },
     "fill": "#A6AFBC",
+    "icon": "x",
+    "library": "lucide",
     "depth": 2,
     "parentId": "l2j1Iu"
   },
@@ -7093,6 +7247,8 @@
       "height": 15
     },
     "fill": "#8ABFF4",
+    "icon": "chevron-right",
+    "library": "lucide",
     "depth": 2,
     "parentId": "l2j1Iu"
   },
@@ -7153,6 +7309,8 @@
       "height": 14
     },
     "fill": "#92D9BC",
+    "icon": "circle-check",
+    "library": "lucide",
     "depth": 2,
     "parentId": "oGpXU"
   },
@@ -7185,6 +7343,8 @@
       "height": 15
     },
     "fill": "#A6AFBC",
+    "icon": "circle-x",
+    "library": "lucide",
     "depth": 2,
     "parentId": "oGpXU"
   },
@@ -7217,6 +7377,8 @@
       "height": 15
     },
     "fill": "#A6AFBC",
+    "icon": "triangle-alert",
+    "library": "lucide",
     "depth": 2,
     "parentId": "oGpXU"
   },
@@ -7337,6 +7499,8 @@
       "height": 20
     },
     "fill": "#AEB7C3",
+    "icon": "settings",
+    "library": "Material Symbols Rounded",
     "depth": 2,
     "parentId": "tbaye"
   },
@@ -7386,6 +7550,8 @@
       "height": 16
     },
     "fill": "#8FC7FF",
+    "icon": "files",
+    "library": "lucide",
     "rotation": 90,
     "depth": 3,
     "parentId": "t4kf83"
@@ -7434,6 +7600,8 @@
       "height": 14
     },
     "fill": "#B7ACDE",
+    "icon": "git-branch",
+    "library": "lucide",
     "rotation": 90,
     "depth": 3,
     "parentId": "toGEF"
@@ -7482,6 +7650,8 @@
       "height": 17
     },
     "fill": "#8CCDB6",
+    "icon": "bug_report",
+    "library": "Material Symbols Rounded",
     "rotation": 90,
     "depth": 3,
     "parentId": "Z89jU"
@@ -7558,6 +7728,8 @@
       "height": 15
     },
     "fill": "#B7ACDE",
+    "icon": "git-pull-request",
+    "library": "lucide",
     "rotation": 90,
     "depth": 3,
     "parentId": "IC7Kf"
@@ -7606,6 +7778,8 @@
       "height": 15
     },
     "fill": "#85BDEA",
+    "icon": "package",
+    "library": "lucide",
     "rotation": 90,
     "depth": 3,
     "parentId": "D6rIDb"
@@ -7668,6 +7842,8 @@
       "height": 20
     },
     "fill": "#AEB7C3",
+    "icon": "dock_to_right",
+    "library": "Material Symbols Rounded",
     "depth": 2,
     "parentId": "Zzfol"
   },
@@ -7712,6 +7888,8 @@
       "height": 17
     },
     "fill": "#DCE6F0",
+    "icon": "tune",
+    "library": "Material Symbols Rounded",
     "rotation": -90,
     "depth": 3,
     "parentId": "NCykr"
@@ -7760,6 +7938,8 @@
       "height": 17
     },
     "fill": "#B5C9E0",
+    "icon": "format_list_bulleted",
+    "library": "Material Symbols Rounded",
     "rotation": -90,
     "depth": 3,
     "parentId": "dusKh"
@@ -7808,6 +7988,8 @@
       "height": 17
     },
     "fill": "#8CCDB6",
+    "icon": "science",
+    "library": "Material Symbols Rounded",
     "rotation": -90,
     "depth": 3,
     "parentId": "oWu93"
@@ -7856,6 +8038,8 @@
       "height": 17
     },
     "fill": "#B7ACDE",
+    "icon": "extension",
+    "library": "Material Symbols Rounded",
     "rotation": -90,
     "depth": 3,
     "parentId": "ctG4M"
@@ -7904,6 +8088,8 @@
       "height": 17
     },
     "fill": "#B7ACDE",
+    "icon": "bookmark",
+    "library": "Material Symbols Rounded",
     "rotation": -90,
     "depth": 3,
     "parentId": "F72vo"
@@ -7994,6 +8180,8 @@
       "height": 15
     },
     "fill": "#B5C9E0",
+    "icon": "network",
+    "library": "lucide",
     "rotation": -90,
     "depth": 3,
     "parentId": "V1nC2t"
