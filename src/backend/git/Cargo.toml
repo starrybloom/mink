@@ -12,16 +12,16 @@ mink-runtime = { path = "../runtime" }
 
 [[test]]
 name = "git_branch"
-path = "../../../test/git/branch/branch_test.rs"
+path = "../../../test/backend/git/branch/branch_test.rs"
 
 [[test]]
 name = "git_commit"
-path = "../../../test/git/commit/commit_test.rs"
+path = "../../../test/backend/git/commit/commit_test.rs"
 
 [[test]]
 name = "git_diff"
-path = "../../../test/git/diff/diff_test.rs"
+path = "../../../test/backend/git/diff/diff_test.rs"
 
 [[test]]
 name = "git_stash"
-path = "../../../test/git/stash/stash_test.rs"
+path = "../../../test/backend/git/stash/stash_test.rs"

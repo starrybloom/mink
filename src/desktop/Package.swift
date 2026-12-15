@@ -3,7 +3,7 @@
 import Foundation
 import PackageDescription
 
-// The Rust staticlib is built by `make backend` into <repo>/target/release.
+// The Rust staticlib is built by `just backend` into <repo>/target/release.
 // Link it from SwiftPM without installing anything into /usr/local.
 let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let repositoryRoot = packageDirectory.deletingLastPathComponent().deletingLastPathComponent()

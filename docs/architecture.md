@@ -13,8 +13,11 @@
 - **Single Swift wrapper:** `MinkCore` (`src/desktop/core/ffi.swift`) is the
   only Swift code that imports `CMinkFFI`. Features depend on `MinkCore`, never
   on the raw C module.
-- **Tests live in `/test`:** Rust tests are grouped `test/<domain>/<feature>/`
-  and referenced from the domain crate's `Cargo.toml` with `[[test]]`.
+- **Tests live in `/test`:** Rust tests are grouped
+  `test/backend/<domain>/<feature>/` and referenced from the domain crate's
+  `Cargo.toml` with `[[test]]`. Swift tests mirror `src/desktop` under
+  `test/desktop/<layer>/<feature>/` and are exposed to SwiftPM through symlinks
+  in `src/desktop/Tests/`.
 
 ## FFI contract
 
@@ -50,8 +53,8 @@ swift build (in src/desktop)
 ```
 
 `Package.swift` computes `<repo>/target/release` from `#filePath`, so no
-`/usr/local` install or pkg-config step is needed. Run `make backend` (or
-`make desktop`) before a bare `swift build`/`swift test`.
+`/usr/local` install or pkg-config step is needed. Run `just backend` (or
+`just desktop`) before a bare `swift build`/`swift test`.
 
 ## Adding a backend domain
 
@@ -64,7 +67,8 @@ swift build (in src/desktop)
    `src/backend/lib.rs`.
 5. Declare the new functions in `src/desktop/ffi/include/mink_ffi.h`.
 6. Wrap them in `src/desktop/core/ffi.swift` (`MinkFFI`).
-7. Add tests under `test/<domain>/<feature>/` and register `[[test]]` entries.
+7. Add tests under `test/backend/<domain>/<feature>/` and register `[[test]]`
+   entries.
 
 ## Adding a Swift feature
 
@@ -72,3 +76,7 @@ swift build (in src/desktop)
 2. Call `MinkFFI` from a service in `MinkFeatures` (which depends on `MinkCore`).
 3. Add the view to `MinkShell/RootView.swift` (or add a new target to
    `Package.swift` if it should be independently testable).
+4. Add Swift tests under `test/desktop/<layer>/<feature>/`. SwiftPM requires
+   target paths inside the package root, so create a test target in
+   `Package.swift` with `path: "Tests/<TargetName>"` and symlink that directory
+   to `../../../test/desktop/<layer>/<feature>` in git.

@@ -20,19 +20,21 @@ src/
     features/           MinkFeatures (feature modules, e.g. git/)
     shell/              MinkShell (root view)
     app/                Mink executable (@main SwiftUI app + coordinator/DI)
-    Tests/              Swift tests (Swift Testing)
-test/                   Rust integration tests, grouped by <domain>/<feature>/
+    Tests/MinkCoreTests -> ../../../test/desktop/core/ffi  (symlink into /test)
+test/                   All tests, grouped by platform/domain/feature
+  backend/git/branch/   Rust integration tests
+  desktop/core/ffi/     Swift tests (Swift Testing)
 ```
 
 ## Building and running
 
-Requires Rust (edition 2024) and Swift 6.1+ (macOS 14+).
+Requires Rust (edition 2024), Swift 6.1+ (macOS 14+), and [just](https://github.com/casey/just).
 
 ```sh
-make backend      # cargo build --release --workspace --lib -> target/release/libmink_backend.a
-make desktop      # builds Rust backend, then swift build
-make run          # builds Rust backend, then swift run Mink
-make test         # cargo test --workspace + swift test
+just backend      # cargo build --release --workspace --lib -> target/release/libmink_backend.a
+just desktop      # builds Rust backend, then swift build
+just run          # builds Rust backend, then swift run Mink
+just test         # cargo test --workspace + swift test
 ```
 
 You can also run the pieces directly:
@@ -79,20 +81,37 @@ the root `mink-backend` depends on the domains. Add a new domain by creating
 `src/backend/<domain>/Cargo.toml`, adding it to `[workspace].members` in the root
 `Cargo.toml`, and re-exporting its FFI module in `src/backend/lib.rs`.
 
-## Rust tests
+## Tests
 
-All Rust tests live under `test/<domain>/<feature>/` and are wired into the
+All tests live under the root `test/` directory, grouped by domain and feature.
+
+### Rust
+
+Rust tests live under `test/backend/<domain>/<feature>/` and are wired into the
 owning crate's `Cargo.toml` via `[[test]]`:
 
 ```toml
 [[test]]
 name = "git_branch"
-path = "../../../test/git/branch/branch_test.rs"
+path = "../../../test/backend/git/branch/branch_test.rs"
 ```
 
-To add a test, create `test/<domain>/<feature>/<name>_test.rs` and register a
-matching `[[test]]` entry in `src/backend/<domain>/Cargo.toml`. Tests for the C
-ABI surface live in `test/ffi/smoke/smoke_test.rs` and are registered in the root
-`Cargo.toml`.
+To add a Rust test, create `test/backend/<domain>/<feature>/<name>_test.rs` and
+register a matching `[[test]]` entry in `src/backend/<domain>/Cargo.toml`. Tests
+for the C ABI surface live in `test/backend/ffi/smoke/smoke_test.rs` and are
+registered in the root `Cargo.toml`.
+
+### Swift
+
+Swift tests live under `test/desktop/<layer>/<feature>/`, mirroring
+`src/desktop/<layer>/<feature>/` (e.g. `test/desktop/core/ffi/FFIBridgeTests.swift`).
+SwiftPM requires test target paths to be inside the package root, so
+`src/desktop/Tests/<TargetName>` is a symlink to the matching folder under
+`/test`. To add a Swift test:
+
+1. Add the test file under `test/desktop/<layer>/<feature>/`.
+2. Either use the existing `MinkCoreTests` symlink, or add a new `.testTarget`
+   in `src/desktop/Package.swift` with `path: "Tests/<TargetName>"` and create
+   the symlink `src/desktop/Tests/<TargetName> -> ../../../test/desktop/<layer>/<feature>`.
 
 See `docs/architecture.md` for the FFI contract and adding-feature checklist.

@@ -27,7 +27,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[test]]
 name = "ffi_smoke"
-path = "test/ffi/smoke/smoke_test.rs"
+path = "test/backend/ffi/smoke/smoke_test.rs"
 
 [dependencies]
 mink-git = { path = "src/backend/git" }

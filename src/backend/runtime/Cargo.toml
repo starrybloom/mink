@@ -9,4 +9,4 @@ path = "lib.rs"
 
 [[test]]
 name = "runtime_info"
-path = "../../../test/runtime/info/info_test.rs"
+path = "../../../test/backend/runtime/info/info_test.rs"

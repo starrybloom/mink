@@ -12,4 +12,4 @@ mink-runtime = { path = "../runtime" }
 
 [[test]]
 name = "lsp_server"
-path = "../../../test/lsp/server/server_test.rs"
+path = "../../../test/backend/lsp/server/server_test.rs"
