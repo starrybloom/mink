@@ -230,6 +230,7 @@ struct VisualSnapshotHarness {
             throw VisualSnapshotError.cgImageCreationFailed
         }
         window.orderOut(nil)
+        window.close()
         return image
     }
 

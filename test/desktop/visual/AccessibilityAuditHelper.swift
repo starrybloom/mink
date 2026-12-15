@@ -100,15 +100,24 @@ final class AccessibilityAuditHelper {
             appearance: appearance,
             isActiveWindow: isActiveWindow
         )
-        return helper.snapshotElements()
+        let elements = helper.snapshotElements()
+        helper.window.orderOut(nil)
+        helper.window.close()
+        return elements
     }
 
     // MARK: - Application event pump
 
+    private static var didFinishLaunching = false
+
     /// SwiftUI lazily builds its accessibility nodes through the AppKit event
-    /// loop. Pumping events without running `NSApp.run()` keeps this headless.
+    /// loop. Pumping events once materializes nodes, and draining `.defaultMode`
+    /// afterward clears the pending stop so Swift Testing keeps running.
     private static func pumpApplicationEvents(hostingView: NSView) {
-        NSApp.finishLaunching()
+        if !didFinishLaunching {
+            didFinishLaunching = true
+            NSApp.finishLaunching()
+        }
         for _ in 0..<10 {
             let until = Date(timeIntervalSinceNow: 0.005)
             while let event = NSApp.nextEvent(
@@ -121,6 +130,7 @@ final class AccessibilityAuditHelper {
             }
             hostingView.layoutSubtreeIfNeeded()
         }
+        _ = CFRunLoopRunInMode(.defaultMode, 0.001, false)
     }
 
     // MARK: - Traversal
