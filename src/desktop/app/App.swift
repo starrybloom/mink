@@ -9,12 +9,18 @@ struct MinkApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(
-                backendStatus: coordinator.backendStatus,
-                eventMessage: coordinator.latestEventMessage
-            )
-            .task { coordinator.start() }
+            RootView(shellState: coordinator.shellState)
+                .task {
+                    appDelegate.onRequestHomeWindow = { [weak coordinator] in
+                        coordinator?.prepareHomeForReopen()
+                    }
+                    coordinator.start()
+                }
         }
-        .defaultSize(width: 960, height: 640)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 866, height: 540)
+        .commands {
+            MinkCommands()
+        }
     }
 }
