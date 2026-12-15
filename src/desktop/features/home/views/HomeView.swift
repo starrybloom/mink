@@ -5,17 +5,25 @@ import SwiftUI
 /// inside an 866x540 rounded window.
 @MainActor
 public struct HomeView: View {
-    @State private var viewModel: HomeViewModel
+    @Bindable private var viewModel: HomeViewModel
+    private let showsWindowChrome: Bool
 
-    public init(viewModel: HomeViewModel = HomeViewModel()) {
-        _viewModel = State(initialValue: viewModel)
+    public init(
+        viewModel: HomeViewModel = HomeViewModel(),
+        showsWindowChrome: Bool = true
+    ) {
+        self.viewModel = viewModel
+        self.showsWindowChrome = showsWindowChrome
     }
 
     public var body: some View {
-        ZStack(alignment: .topLeading) {
+        let content = ZStack(alignment: .topLeading) {
             HStack(spacing: 0) {
-                HomeLaunchSidebarView(viewModel: viewModel)
-                    .frame(width: MinkMetrics.homeSidebarWidth, height: MinkMetrics.homeWindowSize.height)
+                HomeLaunchSidebarView(
+                    viewModel: viewModel,
+                    showsTrafficLights: showsWindowChrome
+                )
+                .frame(width: MinkMetrics.homeSidebarWidth, height: MinkMetrics.homeWindowSize.height)
 
                 ZStack(alignment: .topLeading) {
                     Rectangle()
@@ -32,20 +40,26 @@ public struct HomeView: View {
             width: MinkMetrics.homeWindowSize.width,
             height: MinkMetrics.homeWindowSize.height
         )
-        .clipShape(RoundedRectangle(cornerRadius: MinkMetrics.homeCornerRadius))
-        .background(
-            HomeSoftShadow(
-                shapeSize: MinkMetrics.homeWindowSize,
-                cornerRadius: MinkMetrics.homeCornerRadius,
-                color: HomeColors.windowShadow.color,
-                blurRadius: 18,
-                offsetY: 16,
-                padding: 60
-            )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: MinkMetrics.homeCornerRadius)
-                .strokeBorder(MinkPalette.homeWindowBorder.color, lineWidth: 1)
-        )
+
+        if showsWindowChrome {
+            content
+                .clipShape(RoundedRectangle(cornerRadius: MinkMetrics.homeCornerRadius))
+                .background(
+                    HomeSoftShadow(
+                        shapeSize: MinkMetrics.homeWindowSize,
+                        cornerRadius: MinkMetrics.homeCornerRadius,
+                        color: HomeColors.windowShadow.color,
+                        blurRadius: 18,
+                        offsetY: 16,
+                        padding: 60
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: MinkMetrics.homeCornerRadius)
+                        .strokeBorder(MinkPalette.homeWindowBorder.color, lineWidth: 1)
+                )
+        } else {
+            content
+        }
     }
 }

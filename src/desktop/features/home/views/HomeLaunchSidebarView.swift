@@ -6,10 +6,15 @@ import SwiftUI
 @MainActor
 public struct HomeLaunchSidebarView: View {
     private let viewModel: HomeViewModel
+    private let showsTrafficLights: Bool
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(viewModel: HomeViewModel) {
+    public init(
+        viewModel: HomeViewModel,
+        showsTrafficLights: Bool = true
+    ) {
         self.viewModel = viewModel
+        self.showsTrafficLights = showsTrafficLights
     }
 
     public var body: some View {
@@ -18,7 +23,9 @@ public struct HomeLaunchSidebarView: View {
                 .fill(MinkPalette.homeSidebarBackground.color)
                 .frame(width: 354, height: 540)
 
-            trafficLights
+            if showsTrafficLights {
+                trafficLights
+            }
             welcomeMark
 
             launchButton(.newProject, y: 241)
