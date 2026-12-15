@@ -1,0 +1,2664 @@
+[
+  {
+    "id": "N8ZUz",
+    "type": "frame",
+    "name": "Mink \u2014 No File Open (Light)",
+    "bounds": {
+      "x": 1239,
+      "y": 2076,
+      "width": 1440,
+      "height": 1124
+    },
+    "fill": "#F9FAFB",
+    "stroke": "#A7AFBA",
+    "cornerRadius": 13,
+    "clip": true,
+    "depth": 0,
+    "parentId": null
+  },
+  {
+    "id": "B8L1V2",
+    "type": "frame",
+    "name": "Solution navigator",
+    "bounds": {
+      "x": 40,
+      "y": 0,
+      "width": 264,
+      "height": 1124
+    },
+    "fill": {
+      "type": "gradient",
+      "gradientType": "linear",
+      "enabled": true,
+      "rotation": 155,
+      "size": {
+        "height": 1
+      },
+      "colors": [
+        {
+          "color": "#E8EEF5F5",
+          "position": 0
+        },
+        {
+          "color": "#DFE6EEF5",
+          "position": 1
+        }
+      ]
+    },
+    "effect": {
+      "type": "background_blur",
+      "radius": 22
+    },
+    "depth": 1,
+    "parentId": "N8ZUz"
+  },
+  {
+    "id": "mpUdx",
+    "type": "rectangle",
+    "name": "Continuous title bar",
+    "bounds": {
+      "x": 0,
+      "y": 0,
+      "width": 264,
+      "height": 52
+    },
+    "fill": "#F9FAFB",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "R2buTd",
+    "type": "text",
+    "name": "Solution",
+    "bounds": {
+      "x": 16,
+      "y": 100,
+      "width": 100,
+      "height": 15
+    },
+    "fill": "#546171",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "600",
+    "content": "Solution Explorer",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "PrwLr",
+    "type": "icon",
+    "name": "plus",
+    "bounds": {
+      "x": 207,
+      "y": 100,
+      "width": 15,
+      "height": 15
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "x1f35",
+    "type": "icon",
+    "name": "fold-vertical",
+    "bounds": {
+      "x": 234,
+      "y": 100,
+      "width": 15,
+      "height": 15
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "q9I31O",
+    "type": "icon",
+    "name": "chevron-down",
+    "bounds": {
+      "x": 15,
+      "y": 131,
+      "width": 13,
+      "height": 13
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "hBNvI",
+    "type": "icon",
+    "name": "layers",
+    "bounds": {
+      "x": 31,
+      "y": 129,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#7751A5",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "NBblc",
+    "type": "text",
+    "name": "Harbor",
+    "bounds": {
+      "x": 54,
+      "y": 129,
+      "width": 44,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "600",
+    "content": "Harbor",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "MNfkd",
+    "type": "icon",
+    "name": "chevron-down",
+    "bounds": {
+      "x": 30,
+      "y": 157,
+      "width": 13,
+      "height": 13
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "fAtAs",
+    "type": "icon",
+    "name": "box",
+    "bounds": {
+      "x": 46,
+      "y": 155,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "qpzrf",
+    "type": "text",
+    "name": "Harbor.Api",
+    "bounds": {
+      "x": 69,
+      "y": 155,
+      "width": 69,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "600",
+    "content": "Harbor.Api",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "jOGlR",
+    "type": "icon",
+    "name": "chevron-right",
+    "bounds": {
+      "x": 45,
+      "y": 183,
+      "width": 13,
+      "height": 13
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "lvPuX",
+    "type": "icon",
+    "name": "blocks",
+    "bounds": {
+      "x": 61,
+      "y": 181,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "V1cIQ",
+    "type": "text",
+    "name": "Dependencies",
+    "bounds": {
+      "x": 84,
+      "y": 181,
+      "width": 89,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "Dependencies",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "Cmpn8",
+    "type": "icon",
+    "name": "chevron-right",
+    "bounds": {
+      "x": 45,
+      "y": 209,
+      "width": 13,
+      "height": 13
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "MnIRo",
+    "type": "icon",
+    "name": "folder",
+    "bounds": {
+      "x": 61,
+      "y": 207,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "n1qAe0",
+    "type": "text",
+    "name": "Properties",
+    "bounds": {
+      "x": 84,
+      "y": 207,
+      "width": 64,
+      "height": 16
+    },
+    "fill": "#455264",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "Properties",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "Sij1y",
+    "type": "icon",
+    "name": "chevron-down",
+    "bounds": {
+      "x": 45,
+      "y": 235,
+      "width": 13,
+      "height": 13
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "JOOvi",
+    "type": "icon",
+    "name": "folder",
+    "bounds": {
+      "x": 61,
+      "y": 233,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "Y0IlTq",
+    "type": "text",
+    "name": "Controllers",
+    "bounds": {
+      "x": 84,
+      "y": 233,
+      "width": 68,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "Controllers",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "iGnAM",
+    "type": "text",
+    "name": "C#",
+    "bounds": {
+      "x": 76,
+      "y": 260,
+      "width": 17,
+      "height": 15
+    },
+    "fill": "#146F59",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "700",
+    "content": "C#",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "l836P",
+    "type": "text",
+    "name": "OrdersController.cs",
+    "bounds": {
+      "x": 99,
+      "y": 259,
+      "width": 120,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "OrdersController.cs",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "Xp4g6",
+    "type": "text",
+    "name": "C#",
+    "bounds": {
+      "x": 76,
+      "y": 286,
+      "width": 17,
+      "height": 15
+    },
+    "fill": "#146F59",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "700",
+    "content": "C#",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "Yotsy",
+    "type": "text",
+    "name": "UsersController.cs",
+    "bounds": {
+      "x": 99,
+      "y": 285,
+      "width": 114,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "UsersController.cs",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "IVVMX",
+    "type": "icon",
+    "name": "chevron-down",
+    "bounds": {
+      "x": 45,
+      "y": 313,
+      "width": 13,
+      "height": 13
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "qFZ3P",
+    "type": "icon",
+    "name": "folder",
+    "bounds": {
+      "x": 61,
+      "y": 311,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "F4RWU",
+    "type": "text",
+    "name": "Models",
+    "bounds": {
+      "x": 84,
+      "y": 311,
+      "width": 46,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "Models",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "RR1xO",
+    "type": "text",
+    "name": "C#",
+    "bounds": {
+      "x": 76,
+      "y": 338,
+      "width": 17,
+      "height": 15
+    },
+    "fill": "#146F59",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "700",
+    "content": "C#",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "XqMOB",
+    "type": "text",
+    "name": "Order.cs",
+    "bounds": {
+      "x": 99,
+      "y": 337,
+      "width": 53,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "Order.cs",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "oSDkT",
+    "type": "text",
+    "name": "C#",
+    "bounds": {
+      "x": 76,
+      "y": 364,
+      "width": 17,
+      "height": 15
+    },
+    "fill": "#146F59",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "700",
+    "content": "C#",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "bZiT5",
+    "type": "text",
+    "name": "OrderItem.cs",
+    "bounds": {
+      "x": 99,
+      "y": 363,
+      "width": 81,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "OrderItem.cs",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "NvbKd",
+    "type": "text",
+    "name": "C#",
+    "bounds": {
+      "x": 76,
+      "y": 390,
+      "width": 17,
+      "height": 15
+    },
+    "fill": "#146F59",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "700",
+    "content": "C#",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "cZc5j",
+    "type": "text",
+    "name": "User.cs",
+    "bounds": {
+      "x": 99,
+      "y": 389,
+      "width": 47,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "User.cs",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "Mccx7",
+    "type": "icon",
+    "name": "chevron-down",
+    "bounds": {
+      "x": 45,
+      "y": 417,
+      "width": 13,
+      "height": 13
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "w7vxWT",
+    "type": "icon",
+    "name": "folder",
+    "bounds": {
+      "x": 61,
+      "y": 415,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "YLs69",
+    "type": "text",
+    "name": "Services",
+    "bounds": {
+      "x": 84,
+      "y": 415,
+      "width": 54,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "Services",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "YCx2L",
+    "type": "text",
+    "name": "C#",
+    "bounds": {
+      "x": 76,
+      "y": 442,
+      "width": 17,
+      "height": 15
+    },
+    "fill": "#146F59",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "700",
+    "content": "C#",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "BZAPQ",
+    "type": "text",
+    "name": "IOrderService.cs",
+    "bounds": {
+      "x": 99,
+      "y": 441,
+      "width": 104,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "IOrderService.cs",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "Ni7iN",
+    "type": "rectangle",
+    "name": "Selected document",
+    "bounds": {
+      "x": 9,
+      "y": 462,
+      "width": 246,
+      "height": 26
+    },
+    "fill": "#C5DFD7",
+    "cornerRadius": 6,
+    "enabled": false,
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "bq3Kz",
+    "type": "text",
+    "name": "C#",
+    "bounds": {
+      "x": 76,
+      "y": 468,
+      "width": 17,
+      "height": 15
+    },
+    "fill": "#146F59",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "700",
+    "content": "C#",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "gJUdD",
+    "type": "text",
+    "name": "OrderService.cs",
+    "bounds": {
+      "x": 99,
+      "y": 467,
+      "width": 100,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "OrderService.cs",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "pHPJa",
+    "type": "text",
+    "name": "M",
+    "bounds": {
+      "x": 235,
+      "y": 468,
+      "width": 11,
+      "height": 13
+    },
+    "fill": "#92520B",
+    "fontFamily": "Inter",
+    "fontSize": 11,
+    "fontWeight": "600",
+    "content": "M",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "sDtEf",
+    "type": "text",
+    "name": "C#",
+    "bounds": {
+      "x": 76,
+      "y": 494,
+      "width": 17,
+      "height": 15
+    },
+    "fill": "#146F59",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "700",
+    "content": "C#",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "rEs5a",
+    "type": "text",
+    "name": "UserService.cs",
+    "bounds": {
+      "x": 99,
+      "y": 493,
+      "width": 94,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "UserService.cs",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "I5s8HG",
+    "type": "icon",
+    "name": "braces",
+    "bounds": {
+      "x": 61,
+      "y": 519,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#92520B",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "esL6J",
+    "type": "text",
+    "name": "appsettings.json",
+    "bounds": {
+      "x": 84,
+      "y": 519,
+      "width": 102,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "appsettings.json",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "c5nVw",
+    "type": "text",
+    "name": "C#",
+    "bounds": {
+      "x": 61,
+      "y": 546,
+      "width": 17,
+      "height": 15
+    },
+    "fill": "#146F59",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "700",
+    "content": "C#",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "PCm8J",
+    "type": "text",
+    "name": "Program.cs",
+    "bounds": {
+      "x": 84,
+      "y": 545,
+      "width": 71,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "Program.cs",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "xb4ed",
+    "type": "text",
+    "name": "M",
+    "bounds": {
+      "x": 235,
+      "y": 546,
+      "width": 11,
+      "height": 13
+    },
+    "fill": "#92520B",
+    "fontFamily": "Inter",
+    "fontSize": 11,
+    "fontWeight": "600",
+    "content": "M",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "Rpn06",
+    "type": "icon",
+    "name": "chevron-right",
+    "bounds": {
+      "x": 30,
+      "y": 573,
+      "width": 13,
+      "height": 13
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "PKxKe",
+    "type": "icon",
+    "name": "box",
+    "bounds": {
+      "x": 46,
+      "y": 571,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "Y3iEOh",
+    "type": "text",
+    "name": "Harbor.Core",
+    "bounds": {
+      "x": 69,
+      "y": 571,
+      "width": 75,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "Harbor.Core",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "i69nca",
+    "type": "icon",
+    "name": "chevron-right",
+    "bounds": {
+      "x": 30,
+      "y": 599,
+      "width": 13,
+      "height": 13
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "RvoMZ",
+    "type": "icon",
+    "name": "box",
+    "bounds": {
+      "x": 46,
+      "y": 597,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "PkC7Z",
+    "type": "text",
+    "name": "Harbor.Data",
+    "bounds": {
+      "x": 69,
+      "y": 597,
+      "width": 74,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "Harbor.Data",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "ggO3f",
+    "type": "icon",
+    "name": "chevron-right",
+    "bounds": {
+      "x": 30,
+      "y": 625,
+      "width": 13,
+      "height": 13
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "xVWCP",
+    "type": "icon",
+    "name": "box",
+    "bounds": {
+      "x": 46,
+      "y": 623,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "I9byzu",
+    "type": "text",
+    "name": "Harbor.Tests",
+    "bounds": {
+      "x": 69,
+      "y": 623,
+      "width": 79,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "Harbor.Tests",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "lLssf",
+    "type": "icon",
+    "name": "git-branch",
+    "bounds": {
+      "x": 46,
+      "y": 649,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "griDa",
+    "type": "text",
+    "name": ".gitignore",
+    "bounds": {
+      "x": 69,
+      "y": 649,
+      "width": 58,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": ".gitignore",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "iA4hx",
+    "type": "icon",
+    "name": "file-text",
+    "bounds": {
+      "x": 46,
+      "y": 675,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "hMVOw",
+    "type": "text",
+    "name": "README.md",
+    "bounds": {
+      "x": 69,
+      "y": 675,
+      "width": 78,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "README.md",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "dlKL4",
+    "type": "rectangle",
+    "name": "Filter field",
+    "bounds": {
+      "x": 12,
+      "y": 1085,
+      "width": 240,
+      "height": 27
+    },
+    "fill": "#FFFFFFB0",
+    "cornerRadius": 6,
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "SUWhz",
+    "type": "icon",
+    "name": "list-filter",
+    "bounds": {
+      "x": 20,
+      "y": 1091,
+      "width": 15,
+      "height": 15
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "UrO1P",
+    "type": "text",
+    "name": "Filter files",
+    "bounds": {
+      "x": 43,
+      "y": 1090,
+      "width": 56,
+      "height": 15
+    },
+    "fill": "#546171",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "400",
+    "content": "Filter files",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "c8QDt",
+    "type": "icon",
+    "name": "circle-ellipsis",
+    "bounds": {
+      "x": 229,
+      "y": 1091,
+      "width": 15,
+      "height": 15
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "HJ7Ch",
+    "type": "rectangle",
+    "name": "Segmented control",
+    "bounds": {
+      "x": 12,
+      "y": 59,
+      "width": 240,
+      "height": 25
+    },
+    "fill": "#17294214",
+    "cornerRadius": 6,
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "CH1p9",
+    "type": "rectangle",
+    "name": "Selected segment",
+    "bounds": {
+      "x": 14,
+      "y": 61,
+      "width": 118,
+      "height": 21
+    },
+    "fill": "#FFFFFF",
+    "cornerRadius": 5,
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "Af6nJ",
+    "type": "text",
+    "name": "Solution View",
+    "bounds": {
+      "x": 32,
+      "y": 64,
+      "width": 79,
+      "height": 15
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Solution View",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "gAMZc",
+    "type": "text",
+    "name": "File View",
+    "bounds": {
+      "x": 166,
+      "y": 64,
+      "width": 52,
+      "height": 15
+    },
+    "fill": "#546171",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "File View",
+    "depth": 2,
+    "parentId": "B8L1V2"
+  },
+  {
+    "id": "bOc4R",
+    "type": "rectangle",
+    "name": "Sidebar divider",
+    "bounds": {
+      "x": 303,
+      "y": 52,
+      "width": 1,
+      "height": 1072
+    },
+    "fill": "#C8CFD7",
+    "depth": 1,
+    "parentId": "N8ZUz"
+  },
+  {
+    "id": "Mh1ti",
+    "type": "frame",
+    "name": "Editor status",
+    "bounds": {
+      "x": 304,
+      "y": 1098,
+      "width": 1096,
+      "height": 26
+    },
+    "fill": "#E9EDF2",
+    "depth": 1,
+    "parentId": "N8ZUz"
+  },
+  {
+    "id": "Z5utVH",
+    "type": "icon",
+    "name": "circle-check",
+    "bounds": {
+      "x": 14,
+      "y": 6,
+      "width": 14,
+      "height": 14
+    },
+    "fill": "#146F59",
+    "depth": 2,
+    "parentId": "Mh1ti"
+  },
+  {
+    "id": "f9GpG1",
+    "type": "text",
+    "name": "Build succeeded",
+    "bounds": {
+      "x": 35,
+      "y": 5,
+      "width": 95,
+      "height": 15
+    },
+    "fill": "#546171",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "normal",
+    "content": "Build succeeded",
+    "depth": 2,
+    "parentId": "Mh1ti"
+  },
+  {
+    "id": "DlyVc",
+    "type": "icon",
+    "name": "circle-x",
+    "bounds": {
+      "x": 153,
+      "y": 6,
+      "width": 15,
+      "height": 15
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "Mh1ti"
+  },
+  {
+    "id": "bClSZ",
+    "type": "text",
+    "name": "0",
+    "bounds": {
+      "x": 173,
+      "y": 5,
+      "width": 8,
+      "height": 15
+    },
+    "fill": "#546171",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "normal",
+    "content": "0",
+    "depth": 2,
+    "parentId": "Mh1ti"
+  },
+  {
+    "id": "axxLA",
+    "type": "icon",
+    "name": "triangle-alert",
+    "bounds": {
+      "x": 196,
+      "y": 6,
+      "width": 15,
+      "height": 15
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "Mh1ti"
+  },
+  {
+    "id": "LrRTd",
+    "type": "text",
+    "name": "0",
+    "bounds": {
+      "x": 217,
+      "y": 5,
+      "width": 8,
+      "height": 15
+    },
+    "fill": "#546171",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "normal",
+    "content": "0",
+    "depth": 2,
+    "parentId": "Mh1ti"
+  },
+  {
+    "id": "MCxdY",
+    "type": "text",
+    "name": "Ln 15, Col 9        Spaces: 4        UTF-8        LF        C#        .NET 9.0",
+    "bounds": {
+      "x": 1026,
+      "y": 5,
+      "width": 49,
+      "height": 15
+    },
+    "fill": "#546171",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "normal",
+    "content": ".NET 9.0",
+    "depth": 2,
+    "parentId": "Mh1ti"
+  },
+  {
+    "id": "v4yAh",
+    "type": "ellipse",
+    "name": "Indicator",
+    "bounds": {
+      "x": 19,
+      "y": 20,
+      "width": 12,
+      "height": 12
+    },
+    "fill": "#FF6059",
+    "depth": 1,
+    "parentId": "N8ZUz"
+  },
+  {
+    "id": "WXiRB",
+    "type": "ellipse",
+    "name": "Indicator",
+    "bounds": {
+      "x": 39,
+      "y": 20,
+      "width": 12,
+      "height": 12
+    },
+    "fill": "#FFBE30",
+    "depth": 1,
+    "parentId": "N8ZUz"
+  },
+  {
+    "id": "RewUl",
+    "type": "ellipse",
+    "name": "Indicator",
+    "bounds": {
+      "x": 59,
+      "y": 20,
+      "width": 12,
+      "height": 12
+    },
+    "fill": "#29C941",
+    "depth": 1,
+    "parentId": "N8ZUz"
+  },
+  {
+    "id": "M8dVj",
+    "type": "frame",
+    "name": "Navigator tabs",
+    "bounds": {
+      "x": 0,
+      "y": 52,
+      "width": 40,
+      "height": 1072
+    },
+    "fill": "#F2F4F7",
+    "depth": 1,
+    "parentId": "N8ZUz"
+  },
+  {
+    "id": "wF07W",
+    "type": "rectangle",
+    "name": "Separator",
+    "bounds": {
+      "x": 39,
+      "y": 0,
+      "width": 1,
+      "height": 1072
+    },
+    "fill": "#C8CFD7",
+    "depth": 2,
+    "parentId": "M8dVj"
+  },
+  {
+    "id": "aA7Tq",
+    "type": "icon",
+    "name": "settings",
+    "bounds": {
+      "x": 10,
+      "y": 1037,
+      "width": 20,
+      "height": 20
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "M8dVj"
+  },
+  {
+    "id": "w8t3c6",
+    "type": "path",
+    "name": "Open tab \u2022 continuous explorer surface",
+    "bounds": {
+      "x": 4,
+      "y": 0,
+      "width": 36,
+      "height": 107
+    },
+    "fill": "#E8EEF5",
+    "geometry": "M36 0q0 6-6 6h-20q-10 0-10 10v75q0 10 10 10h20q6 0 6 6z",
+    "viewBox": [
+      0,
+      0,
+      36,
+      107
+    ],
+    "depth": 2,
+    "parentId": "M8dVj"
+  },
+  {
+    "id": "dEjsB",
+    "type": "frame",
+    "name": "Explorer tab \u2014 Open",
+    "bounds": {
+      "x": 0,
+      "y": 6,
+      "width": 40,
+      "height": 95
+    },
+    "fill": "#00000000",
+    "depth": 2,
+    "parentId": "M8dVj"
+  },
+  {
+    "id": "fOFAK",
+    "type": "icon",
+    "name": "Explorer symbol",
+    "bounds": {
+      "x": 14,
+      "y": 67,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#1466AE",
+    "rotation": 90,
+    "depth": 3,
+    "parentId": "dEjsB"
+  },
+  {
+    "id": "dc1AF",
+    "type": "text",
+    "name": "Explorer",
+    "bounds": {
+      "x": 15,
+      "y": 11,
+      "width": 15,
+      "height": 49
+    },
+    "fill": "#183455",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "600",
+    "content": "Explorer",
+    "rotation": 90,
+    "depth": 3,
+    "parentId": "dEjsB"
+  },
+  {
+    "id": "c9WWO",
+    "type": "frame",
+    "name": "Git tab",
+    "bounds": {
+      "x": 0,
+      "y": 112,
+      "width": 40,
+      "height": 64
+    },
+    "fill": "#00000000",
+    "depth": 2,
+    "parentId": "M8dVj"
+  },
+  {
+    "id": "LF9aI",
+    "type": "icon",
+    "name": "Git symbol",
+    "bounds": {
+      "x": 13,
+      "y": 37,
+      "width": 14,
+      "height": 14
+    },
+    "fill": "#695895",
+    "rotation": 90,
+    "depth": 3,
+    "parentId": "c9WWO"
+  },
+  {
+    "id": "YPUiU",
+    "type": "text",
+    "name": "Git",
+    "bounds": {
+      "x": 13,
+      "y": 13,
+      "width": 15,
+      "height": 17
+    },
+    "fill": "#435164",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Git",
+    "rotation": 90,
+    "depth": 3,
+    "parentId": "c9WWO"
+  },
+  {
+    "id": "IwWXz",
+    "type": "frame",
+    "name": "Debug tab",
+    "bounds": {
+      "x": 0,
+      "y": 924,
+      "width": 40,
+      "height": 86
+    },
+    "fill": "#00000000",
+    "depth": 2,
+    "parentId": "M8dVj"
+  },
+  {
+    "id": "kXtpQ",
+    "type": "icon",
+    "name": "Debug symbol",
+    "bounds": {
+      "x": 11.5,
+      "y": 57,
+      "width": 17,
+      "height": 17
+    },
+    "fill": "#247358",
+    "rotation": 90,
+    "depth": 3,
+    "parentId": "IwWXz"
+  },
+  {
+    "id": "gVrsH",
+    "type": "text",
+    "name": "Debug",
+    "bounds": {
+      "x": 13,
+      "y": 12,
+      "width": 15,
+      "height": 38
+    },
+    "fill": "#435164",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Debug",
+    "rotation": 90,
+    "depth": 3,
+    "parentId": "IwWXz"
+  },
+  {
+    "id": "ZEQJN",
+    "type": "rectangle",
+    "name": "Tool group divider",
+    "bounds": {
+      "x": 10,
+      "y": 914,
+      "width": 20,
+      "height": 1
+    },
+    "fill": "#C8CFD7",
+    "depth": 2,
+    "parentId": "M8dVj"
+  },
+  {
+    "id": "Wft3q",
+    "type": "rectangle",
+    "name": "Utility divider",
+    "bounds": {
+      "x": 10,
+      "y": 1022,
+      "width": 20,
+      "height": 1
+    },
+    "fill": "#C8CFD7",
+    "depth": 2,
+    "parentId": "M8dVj"
+  },
+  {
+    "id": "w7oVdJ",
+    "type": "frame",
+    "name": "Pull Requests tab",
+    "bounds": {
+      "x": 0,
+      "y": 176,
+      "width": 40,
+      "height": 125
+    },
+    "fill": "#00000000",
+    "depth": 2,
+    "parentId": "M8dVj"
+  },
+  {
+    "id": "Y9R34",
+    "type": "icon",
+    "name": "Pull Requests symbol",
+    "bounds": {
+      "x": 12.5,
+      "y": 97,
+      "width": 15,
+      "height": 15
+    },
+    "fill": "#695895",
+    "rotation": 90,
+    "depth": 3,
+    "parentId": "w7oVdJ"
+  },
+  {
+    "id": "Y7F7S",
+    "type": "text",
+    "name": "Pull Requests",
+    "bounds": {
+      "x": 13,
+      "y": 12,
+      "width": 15,
+      "height": 78
+    },
+    "fill": "#435164",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Pull Requests",
+    "rotation": 90,
+    "depth": 3,
+    "parentId": "w7oVdJ"
+  },
+  {
+    "id": "CG93f",
+    "type": "frame",
+    "name": "NuGet Manager tab",
+    "bounds": {
+      "x": 0,
+      "y": 301,
+      "width": 40,
+      "height": 137
+    },
+    "fill": "#00000000",
+    "depth": 2,
+    "parentId": "M8dVj"
+  },
+  {
+    "id": "GSfVr",
+    "type": "icon",
+    "name": "NuGet Manager symbol",
+    "bounds": {
+      "x": 12.5,
+      "y": 110,
+      "width": 15,
+      "height": 15
+    },
+    "fill": "#2269A2",
+    "rotation": 90,
+    "depth": 3,
+    "parentId": "CG93f"
+  },
+  {
+    "id": "W38pJ",
+    "type": "text",
+    "name": "NuGet Manager",
+    "bounds": {
+      "x": 13,
+      "y": 12,
+      "width": 15,
+      "height": 91
+    },
+    "fill": "#435164",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "NuGet Manager",
+    "rotation": 90,
+    "depth": 3,
+    "parentId": "CG93f"
+  },
+  {
+    "id": "BN7Lu",
+    "type": "frame",
+    "name": "Inspector tabs",
+    "bounds": {
+      "x": 1400,
+      "y": 52,
+      "width": 40,
+      "height": 1072
+    },
+    "fill": "#F2F4F7",
+    "depth": 1,
+    "parentId": "N8ZUz"
+  },
+  {
+    "id": "MNwah",
+    "type": "rectangle",
+    "name": "Separator",
+    "bounds": {
+      "x": 0,
+      "y": 0,
+      "width": 1,
+      "height": 1072
+    },
+    "fill": "#C8CFD7",
+    "depth": 2,
+    "parentId": "BN7Lu"
+  },
+  {
+    "id": "W8funr",
+    "type": "icon",
+    "name": "panel-right",
+    "bounds": {
+      "x": 10,
+      "y": 1037,
+      "width": 20,
+      "height": 20
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "BN7Lu"
+  },
+  {
+    "id": "RlTjv",
+    "type": "frame",
+    "name": "Properties tab \u2014 Hover",
+    "bounds": {
+      "x": 0,
+      "y": 6,
+      "width": 40,
+      "height": 107
+    },
+    "fill": "#00000000",
+    "depth": 2,
+    "parentId": "BN7Lu"
+  },
+  {
+    "id": "P3qHiy",
+    "type": "rectangle",
+    "name": "Hover highlight",
+    "bounds": {
+      "x": 4,
+      "y": 0,
+      "width": 32,
+      "height": 107
+    },
+    "fill": "#223C570D",
+    "stroke": "#13264008",
+    "cornerRadius": 7,
+    "enabled": false,
+    "depth": 3,
+    "parentId": "RlTjv"
+  },
+  {
+    "id": "MK0JC",
+    "type": "icon",
+    "name": "Properties symbol",
+    "bounds": {
+      "x": 11.5,
+      "y": 12,
+      "width": 17,
+      "height": 17
+    },
+    "fill": "#455264",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "RlTjv"
+  },
+  {
+    "id": "m1xDa",
+    "type": "text",
+    "name": "Properties",
+    "bounds": {
+      "x": 13,
+      "y": 36,
+      "width": 15,
+      "height": 60
+    },
+    "fill": "#455264",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Properties",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "RlTjv"
+  },
+  {
+    "id": "JWWjg",
+    "type": "frame",
+    "name": "Outline tab",
+    "bounds": {
+      "x": 0,
+      "y": 124,
+      "width": 40,
+      "height": 88
+    },
+    "fill": "#00000000",
+    "depth": 2,
+    "parentId": "BN7Lu"
+  },
+  {
+    "id": "G896H7",
+    "type": "icon",
+    "name": "Outline symbol",
+    "bounds": {
+      "x": 11.5,
+      "y": 12,
+      "width": 17,
+      "height": 17
+    },
+    "fill": "#425E7B",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "JWWjg"
+  },
+  {
+    "id": "b3nZJT",
+    "type": "text",
+    "name": "Outline",
+    "bounds": {
+      "x": 13,
+      "y": 36,
+      "width": 15,
+      "height": 41
+    },
+    "fill": "#435164",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Outline",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "JWWjg"
+  },
+  {
+    "id": "JQAx3",
+    "type": "frame",
+    "name": "Tests tab",
+    "bounds": {
+      "x": 0,
+      "y": 814,
+      "width": 40,
+      "height": 86
+    },
+    "fill": "#00000000",
+    "depth": 2,
+    "parentId": "BN7Lu"
+  },
+  {
+    "id": "xOyDu",
+    "type": "icon",
+    "name": "Tests symbol",
+    "bounds": {
+      "x": 11.5,
+      "y": 16,
+      "width": 17,
+      "height": 17
+    },
+    "fill": "#247358",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "JQAx3"
+  },
+  {
+    "id": "pT2HH",
+    "type": "text",
+    "name": "Tests",
+    "bounds": {
+      "x": 13,
+      "y": 40,
+      "width": 15,
+      "height": 31
+    },
+    "fill": "#435164",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Tests",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "JQAx3"
+  },
+  {
+    "id": "f7qZMZ",
+    "type": "frame",
+    "name": "Extensions tab",
+    "bounds": {
+      "x": 0,
+      "y": 900,
+      "width": 40,
+      "height": 110
+    },
+    "fill": "#00000000",
+    "depth": 2,
+    "parentId": "BN7Lu"
+  },
+  {
+    "id": "kXeeE",
+    "type": "icon",
+    "name": "Extensions symbol",
+    "bounds": {
+      "x": 11.5,
+      "y": 12,
+      "width": 17,
+      "height": 17
+    },
+    "fill": "#695895",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "f7qZMZ"
+  },
+  {
+    "id": "x8jKF",
+    "type": "text",
+    "name": "Extensions",
+    "bounds": {
+      "x": 13,
+      "y": 36,
+      "width": 15,
+      "height": 63
+    },
+    "fill": "#435164",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Extensions",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "f7qZMZ"
+  },
+  {
+    "id": "URVi4",
+    "type": "frame",
+    "name": "Bookmarks tab",
+    "bounds": {
+      "x": 0,
+      "y": 385,
+      "width": 40,
+      "height": 112
+    },
+    "fill": "#00000000",
+    "depth": 2,
+    "parentId": "BN7Lu"
+  },
+  {
+    "id": "BO9yz",
+    "type": "icon",
+    "name": "Bookmarks symbol",
+    "bounds": {
+      "x": 11.5,
+      "y": 12,
+      "width": 17,
+      "height": 17
+    },
+    "fill": "#695895",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "URVi4"
+  },
+  {
+    "id": "p5qPhC",
+    "type": "text",
+    "name": "Bookmarks",
+    "bounds": {
+      "x": 13,
+      "y": 36,
+      "width": 15,
+      "height": 65
+    },
+    "fill": "#435164",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Bookmarks",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "URVi4"
+  },
+  {
+    "id": "r7NnnA",
+    "type": "rectangle",
+    "name": "Tool group divider",
+    "bounds": {
+      "x": 10,
+      "y": 118,
+      "width": 20,
+      "height": 1
+    },
+    "fill": "#C8CFD7",
+    "depth": 2,
+    "parentId": "BN7Lu"
+  },
+  {
+    "id": "N8Yapp",
+    "type": "rectangle",
+    "name": "Tool group divider",
+    "bounds": {
+      "x": 10,
+      "y": 804,
+      "width": 20,
+      "height": 1
+    },
+    "fill": "#C8CFD7",
+    "depth": 2,
+    "parentId": "BN7Lu"
+  },
+  {
+    "id": "U4ixiZ",
+    "type": "rectangle",
+    "name": "Utility divider",
+    "bounds": {
+      "x": 10,
+      "y": 1022,
+      "width": 20,
+      "height": 1
+    },
+    "fill": "#C8CFD7",
+    "depth": 2,
+    "parentId": "BN7Lu"
+  },
+  {
+    "id": "bGcnW",
+    "type": "frame",
+    "name": "Syntax Tree Visualizer tab",
+    "bounds": {
+      "x": 0,
+      "y": 212,
+      "width": 40,
+      "height": 173
+    },
+    "fill": "#00000000",
+    "depth": 2,
+    "parentId": "BN7Lu"
+  },
+  {
+    "id": "cXYTL",
+    "type": "icon",
+    "name": "Syntax Tree Visualizer symbol",
+    "bounds": {
+      "x": 12.5,
+      "y": 12,
+      "width": 15,
+      "height": 15
+    },
+    "fill": "#425E7B",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "bGcnW"
+  },
+  {
+    "id": "DoA7e",
+    "type": "text",
+    "name": "Syntax Tree Visualizer",
+    "bounds": {
+      "x": 13,
+      "y": 34,
+      "width": 15,
+      "height": 128
+    },
+    "fill": "#435164",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Syntax Tree Visualizer",
+    "rotation": -90,
+    "depth": 3,
+    "parentId": "bGcnW"
+  },
+  {
+    "id": "mk7lt",
+    "type": "frame",
+    "name": "Unified toolbar \u2014 Ready",
+    "bounds": {
+      "x": 304,
+      "y": 0,
+      "width": 1136,
+      "height": 52
+    },
+    "fill": "#F9FAFB",
+    "depth": 1,
+    "parentId": "N8ZUz"
+  },
+  {
+    "id": "g39GT",
+    "type": "icon",
+    "name": "chevron-left",
+    "bounds": {
+      "x": 14,
+      "y": 17,
+      "width": 18,
+      "height": 18
+    },
+    "fill": "#262C34",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "Fso3x",
+    "type": "icon",
+    "name": "chevron-right",
+    "bounds": {
+      "x": 42,
+      "y": 17,
+      "width": 18,
+      "height": 18
+    },
+    "fill": "#86909B",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "bmNDv",
+    "type": "text",
+    "name": "Harbor",
+    "bounds": {
+      "x": 78,
+      "y": 9,
+      "width": 48,
+      "height": 17
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 14,
+    "fontWeight": "600",
+    "content": "Harbor",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "SdMws",
+    "type": "icon",
+    "name": "git-branch",
+    "bounds": {
+      "x": 78,
+      "y": 29,
+      "width": 12,
+      "height": 12
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "W46cUa",
+    "type": "text",
+    "name": "main",
+    "bounds": {
+      "x": 95,
+      "y": 26,
+      "width": 28,
+      "height": 15
+    },
+    "fill": "#546171",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "400",
+    "content": "main",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "abiaH",
+    "type": "icon",
+    "name": "chevron-down",
+    "bounds": {
+      "x": 129,
+      "y": 29,
+      "width": 12,
+      "height": 12
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "VzIYa",
+    "type": "rectangle",
+    "name": "Scheme and destination",
+    "bounds": {
+      "x": 164,
+      "y": 11,
+      "width": 576,
+      "height": 30
+    },
+    "fill": "#E9EDF2",
+    "cornerRadius": 7,
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "GDsvb",
+    "type": "icon",
+    "name": "box",
+    "bounds": {
+      "x": 176,
+      "y": 18,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#2866A0",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "uPxRh",
+    "type": "text",
+    "name": "Harbor.Api",
+    "bounds": {
+      "x": 199,
+      "y": 18,
+      "width": 67,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "500",
+    "content": "Harbor.Api",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "Y1cXW",
+    "type": "icon",
+    "name": "chevron-right",
+    "bounds": {
+      "x": 274,
+      "y": 20,
+      "width": 12,
+      "height": 12
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "maPGi",
+    "type": "icon",
+    "name": "laptop",
+    "bounds": {
+      "x": 295,
+      "y": 18,
+      "width": 16,
+      "height": 16
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "jIvXs",
+    "type": "text",
+    "name": "My Mac",
+    "bounds": {
+      "x": 318,
+      "y": 18,
+      "width": 50,
+      "height": 16
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "My Mac",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "k6Q15",
+    "type": "icon",
+    "name": "chevrons-up-down",
+    "bounds": {
+      "x": 375,
+      "y": 19,
+      "width": 14,
+      "height": 14
+    },
+    "fill": "#546171",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "M1xlG",
+    "type": "icon",
+    "name": "search",
+    "bounds": {
+      "x": 1096,
+      "y": 17,
+      "width": 18,
+      "height": 18
+    },
+    "fill": "#262C34",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "clZOF",
+    "type": "rectangle",
+    "name": "Segmented control",
+    "bounds": {
+      "x": 406,
+      "y": 14,
+      "width": 144,
+      "height": 25
+    },
+    "fill": "#17294214",
+    "cornerRadius": 6,
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "ARlzD",
+    "type": "rectangle",
+    "name": "Selected segment",
+    "bounds": {
+      "x": 408,
+      "y": 16,
+      "width": 70,
+      "height": 21
+    },
+    "fill": "#FFFFFF",
+    "cornerRadius": 5,
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "cgG4g",
+    "type": "text",
+    "name": "Debug",
+    "bounds": {
+      "x": 421,
+      "y": 19,
+      "width": 38,
+      "height": 15
+    },
+    "fill": "#262C34",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Debug",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "n5E4A",
+    "type": "text",
+    "name": "Release",
+    "bounds": {
+      "x": 491,
+      "y": 19,
+      "width": 46,
+      "height": 15
+    },
+    "fill": "#546171",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Release",
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "Y53rg",
+    "type": "frame",
+    "name": "Run and debug \u2014 Ready",
+    "bounds": {
+      "x": 572,
+      "y": 0,
+      "width": 302,
+      "height": 52
+    },
+    "depth": 2,
+    "parentId": "mk7lt"
+  },
+  {
+    "id": "SqTdO",
+    "type": "rectangle",
+    "name": "Stop",
+    "bounds": {
+      "x": 175,
+      "y": 20,
+      "width": 12,
+      "height": 12
+    },
+    "fill": "#C53D3E",
+    "cornerRadius": 2.5,
+    "enabled": false,
+    "depth": 3,
+    "parentId": "Y53rg"
+  },
+  {
+    "id": "A9P11K",
+    "type": "path",
+    "name": "Run",
+    "bounds": {
+      "x": 140,
+      "y": 18,
+      "width": 14,
+      "height": 16
+    },
+    "fill": "#146F59",
+    "geometry": "M1 0l13 8-13 8z",
+    "viewBox": [
+      0,
+      0,
+      14,
+      16
+    ],
+    "depth": 3,
+    "parentId": "Y53rg"
+  },
+  {
+    "id": "OPaMM",
+    "type": "icon",
+    "name": "pause",
+    "bounds": {
+      "x": 10,
+      "y": 19,
+      "width": 14,
+      "height": 14
+    },
+    "fill": "#146F59",
+    "depth": 3,
+    "parentId": "Y53rg"
+  },
+  {
+    "id": "SIbuN",
+    "type": "text",
+    "name": "Paused",
+    "bounds": {
+      "x": 30,
+      "y": 18,
+      "width": 36,
+      "height": 15
+    },
+    "fill": "#146F59",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "content": "Ready",
+    "depth": 3,
+    "parentId": "Y53rg"
+  },
+  {
+    "id": "nmqrp",
+    "type": "frame",
+    "name": "Step Over",
+    "bounds": {
+      "x": 204,
+      "y": 16,
+      "width": 20,
+      "height": 20
+    },
+    "enabled": false,
+    "depth": 3,
+    "parentId": "Y53rg"
+  },
+  {
+    "id": "kydWM",
+    "type": "path",
+    "name": "Step direction",
+    "bounds": {
+      "x": 0,
+      "y": 0,
+      "width": 20,
+      "height": 20
+    },
+    "stroke": "#3D5168",
+    "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
+    "viewBox": [
+      0,
+      0,
+      20,
+      20
+    ],
+    "depth": 4,
+    "parentId": "nmqrp"
+  },
+  {
+    "id": "Bx79j",
+    "type": "ellipse",
+    "name": "Execution point",
+    "bounds": {
+      "x": 8,
+      "y": 12,
+      "width": 4,
+      "height": 4
+    },
+    "fill": "#3D5168",
+    "depth": 4,
+    "parentId": "nmqrp"
+  },
+  {
+    "id": "vPD4J",
+    "type": "frame",
+    "name": "Step Into",
+    "bounds": {
+      "x": 238,
+      "y": 16,
+      "width": 20,
+      "height": 20
+    },
+    "enabled": false,
+    "depth": 3,
+    "parentId": "Y53rg"
+  },
+  {
+    "id": "WeGz5",
+    "type": "path",
+    "name": "Step direction",
+    "bounds": {
+      "x": 0,
+      "y": 0,
+      "width": 20,
+      "height": 20
+    },
+    "stroke": "#3D5168",
+    "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
+    "viewBox": [
+      0,
+      0,
+      20,
+      20
+    ],
+    "depth": 4,
+    "parentId": "vPD4J"
+  },
+  {
+    "id": "g1zqAX",
+    "type": "ellipse",
+    "name": "Execution point",
+    "bounds": {
+      "x": 8,
+      "y": 15,
+      "width": 4,
+      "height": 4
+    },
+    "fill": "#3D5168",
+    "depth": 4,
+    "parentId": "vPD4J"
+  },
+  {
+    "id": "w3dqiK",
+    "type": "icon",
+    "name": "Hot Reload",
+    "bounds": {
+      "x": 271.5,
+      "y": 15.5,
+      "width": 21,
+      "height": 21
+    },
+    "fill": "#92520B",
+    "enabled": false,
+    "depth": 3,
+    "parentId": "Y53rg"
+  },
+  {
+    "id": "u5dvg",
+    "type": "rectangle",
+    "name": "Run divider",
+    "bounds": {
+      "x": 90,
+      "y": 17,
+      "width": 1,
+      "height": 18
+    },
+    "fill": "#C8CFD7",
+    "depth": 3,
+    "parentId": "Y53rg"
+  },
+  {
+    "id": "P1xSc",
+    "type": "path",
+    "name": "Run \u2014 Pause",
+    "bounds": {
+      "x": 138,
+      "y": 17,
+      "width": 18,
+      "height": 18
+    },
+    "fill": "#2866A0",
+    "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
+    "viewBox": [
+      0,
+      0,
+      18,
+      18
+    ],
+    "enabled": false,
+    "depth": 3,
+    "parentId": "Y53rg"
+  },
+  {
+    "id": "uyEFq",
+    "type": "icon",
+    "name": "Build",
+    "bounds": {
+      "x": 104,
+      "y": 17,
+      "width": 18,
+      "height": 18
+    },
+    "fill": "#262C34",
+    "depth": 3,
+    "parentId": "Y53rg"
+  },
+  {
+    "id": "D6wGk",
+    "type": "frame",
+    "name": "Empty editor",
+    "bounds": {
+      "x": 304,
+      "y": 52,
+      "width": 1096,
+      "height": 1046
+    },
+    "fill": "#F9FAFB",
+    "depth": 1,
+    "parentId": "N8ZUz"
+  },
+  {
+    "id": "yokG1",
+    "type": "rectangle",
+    "name": "Toolbar separator",
+    "bounds": {
+      "x": 0,
+      "y": 0,
+      "width": 1096,
+      "height": 1
+    },
+    "fill": "#D8DDE4",
+    "depth": 2,
+    "parentId": "D6wGk"
+  },
+  {
+    "id": "MSaHW",
+    "type": "rectangle",
+    "name": "Mink Mark",
+    "bounds": {
+      "x": 356,
+      "y": 439.75,
+      "width": 384,
+      "height": 166.5
+    },
+    "fill": {
+      "type": "image",
+      "enabled": true,
+      "url": "assets/mink-silhouette.png",
+      "mode": "contain"
+    },
+    "opacity": 0.065,
+    "depth": 2,
+    "parentId": "D6wGk"
+  }
+]

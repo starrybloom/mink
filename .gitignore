@@ -15,3 +15,5 @@ DerivedData/
 .claude/
 Styles/.gen/
 .brilliant/trash/
+test/desktop/visual/artifacts/*
+!test/desktop/visual/artifacts/.gitkeep

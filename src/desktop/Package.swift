@@ -89,7 +89,8 @@ let appTargets: [Target] = [
     ),
     .target(
         name: "MinkDesignSystem",
-        path: "design-system"
+        path: "design-system",
+        resources: [.process("resources")]
     ),
     .target(
         name: "MinkFeatures",
@@ -109,8 +110,14 @@ let appTargets: [Target] = [
     ),
     .testTarget(
         name: "MinkBackendTests",
-        dependencies: domainDependencies + [.target(name: "MinkFeatures")],
+        dependencies: domainDependencies + [
+            .target(name: "MinkDesignSystem"),
+            .target(name: "MinkShared"),
+            .target(name: "MinkFeatures"),
+            .target(name: "MinkShell"),
+        ],
         path: "Tests/MinkBackendTests",
+        exclude: ["visual/references", "visual/artifacts", "visual/specs"],
         linkerSettings: rustLinkerSettings
     ),
 ]

@@ -1,0 +1,530 @@
+[
+  {
+    "id": "cvM8I",
+    "type": "frame",
+    "name": "Mink \u2014 No Recents (Dark)",
+    "bounds": {
+      "x": 619,
+      "y": -1860,
+      "width": 866,
+      "height": 540
+    },
+    "fill": "#21242A",
+    "stroke": "#50545B",
+    "cornerRadius": 12,
+    "effect": {
+      "type": "shadow",
+      "shadowType": "outer",
+      "color": "#00000028",
+      "offset": {
+        "x": 0,
+        "y": 16
+      },
+      "blur": 36
+    },
+    "clip": true,
+    "depth": 0,
+    "parentId": null
+  },
+  {
+    "id": "Q2m9Hc",
+    "type": "frame",
+    "name": "Launch actions",
+    "bounds": {
+      "x": 0,
+      "y": 0,
+      "width": 354,
+      "height": 540
+    },
+    "fill": "#292D35",
+    "depth": 1,
+    "parentId": "cvM8I"
+  },
+  {
+    "id": "TAm4O",
+    "type": "frame",
+    "name": "Mink welcome",
+    "bounds": {
+      "x": 0,
+      "y": 0,
+      "width": 354,
+      "height": 229
+    },
+    "fill": "#292D35",
+    "clip": true,
+    "depth": 2,
+    "parentId": "Q2m9Hc"
+  },
+  {
+    "id": "XUJB3",
+    "type": "ellipse",
+    "name": "Close",
+    "bounds": {
+      "x": 16,
+      "y": 16,
+      "width": 12,
+      "height": 12
+    },
+    "fill": "#FF6059",
+    "depth": 3,
+    "parentId": "TAm4O"
+  },
+  {
+    "id": "A15fc0",
+    "type": "ellipse",
+    "name": "Minimize",
+    "bounds": {
+      "x": 36,
+      "y": 16,
+      "width": 12,
+      "height": 12
+    },
+    "fill": "#FFBE30",
+    "depth": 3,
+    "parentId": "TAm4O"
+  },
+  {
+    "id": "t13IFR",
+    "type": "ellipse",
+    "name": "Zoom",
+    "bounds": {
+      "x": 56,
+      "y": 16,
+      "width": 12,
+      "height": 12
+    },
+    "fill": "#29C941",
+    "depth": 3,
+    "parentId": "TAm4O"
+  },
+  {
+    "id": "yKQq1",
+    "type": "rectangle",
+    "name": "Mink app mark",
+    "bounds": {
+      "x": 80,
+      "y": 91,
+      "width": 194,
+      "height": 84
+    },
+    "fill": {
+      "type": "image",
+      "enabled": true,
+      "url": "assets/mink-silhouette.png",
+      "mode": "contain"
+    },
+    "opacity": 0.42,
+    "depth": 3,
+    "parentId": "TAm4O"
+  },
+  {
+    "id": "K9s6pN",
+    "type": "frame",
+    "name": "New Project\u2026 action",
+    "bounds": {
+      "x": 22,
+      "y": 241,
+      "width": 310,
+      "height": 38
+    },
+    "fill": "#266BCB",
+    "stroke": "#FFFFFF18",
+    "cornerRadius": 7,
+    "depth": 2,
+    "parentId": "Q2m9Hc"
+  },
+  {
+    "id": "h1MGnq",
+    "type": "icon",
+    "name": "plus",
+    "bounds": {
+      "x": 12,
+      "y": 10,
+      "width": 18,
+      "height": 18
+    },
+    "fill": "#FFFFFF",
+    "depth": 3,
+    "parentId": "K9s6pN"
+  },
+  {
+    "id": "Y1je9",
+    "type": "text",
+    "name": "New Project\u2026",
+    "bounds": {
+      "x": 41,
+      "y": 11,
+      "width": 88,
+      "height": 16
+    },
+    "fill": "#FFFFFF",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "500",
+    "content": "New Project\u2026",
+    "depth": 3,
+    "parentId": "K9s6pN"
+  },
+  {
+    "id": "AMCQA",
+    "type": "text",
+    "name": "\u2318N",
+    "bounds": {
+      "x": 248,
+      "y": 11,
+      "width": 49,
+      "height": 15
+    },
+    "fill": "#DFEEFF",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "textAlign": "right",
+    "content": "\u2318N",
+    "depth": 3,
+    "parentId": "K9s6pN"
+  },
+  {
+    "id": "f029PB",
+    "type": "frame",
+    "name": "Open Project or Solution\u2026 action",
+    "bounds": {
+      "x": 22,
+      "y": 289,
+      "width": 310,
+      "height": 38
+    },
+    "fill": "#FFFFFF0B",
+    "stroke": "#FFFFFF13",
+    "cornerRadius": 7,
+    "depth": 2,
+    "parentId": "Q2m9Hc"
+  },
+  {
+    "id": "uv9UR",
+    "type": "icon",
+    "name": "folder-open",
+    "bounds": {
+      "x": 12,
+      "y": 10,
+      "width": 18,
+      "height": 18
+    },
+    "fill": "#89BEFA",
+    "depth": 3,
+    "parentId": "f029PB"
+  },
+  {
+    "id": "T2VVb",
+    "type": "text",
+    "name": "Open Project or Solution\u2026",
+    "bounds": {
+      "x": 41,
+      "y": 11,
+      "width": 164,
+      "height": 16
+    },
+    "fill": "#E7EAF0",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "500",
+    "content": "Open Project or Solution\u2026",
+    "depth": 3,
+    "parentId": "f029PB"
+  },
+  {
+    "id": "OCrii",
+    "type": "text",
+    "name": "\u2318O",
+    "bounds": {
+      "x": 248,
+      "y": 11,
+      "width": 49,
+      "height": 15
+    },
+    "fill": "#ABB4C2",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "textAlign": "right",
+    "content": "\u2318O",
+    "depth": 3,
+    "parentId": "f029PB"
+  },
+  {
+    "id": "Sxzcu",
+    "type": "frame",
+    "name": "Open Folder\u2026 action",
+    "bounds": {
+      "x": 22,
+      "y": 337,
+      "width": 310,
+      "height": 38
+    },
+    "fill": "#FFFFFF0B",
+    "stroke": "#FFFFFF13",
+    "cornerRadius": 7,
+    "depth": 2,
+    "parentId": "Q2m9Hc"
+  },
+  {
+    "id": "wH7ps",
+    "type": "icon",
+    "name": "folder",
+    "bounds": {
+      "x": 12,
+      "y": 10,
+      "width": 18,
+      "height": 18
+    },
+    "fill": "#89BEFA",
+    "depth": 3,
+    "parentId": "Sxzcu"
+  },
+  {
+    "id": "bc8G2",
+    "type": "text",
+    "name": "Open Folder\u2026",
+    "bounds": {
+      "x": 41,
+      "y": 11,
+      "width": 87,
+      "height": 16
+    },
+    "fill": "#E7EAF0",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "500",
+    "content": "Open Folder\u2026",
+    "depth": 3,
+    "parentId": "Sxzcu"
+  },
+  {
+    "id": "xnIBk",
+    "type": "text",
+    "name": "\u21e7\u2318O",
+    "bounds": {
+      "x": 248,
+      "y": 11,
+      "width": 49,
+      "height": 15
+    },
+    "fill": "#ABB4C2",
+    "fontFamily": "Inter",
+    "fontSize": 12,
+    "fontWeight": "500",
+    "textAlign": "right",
+    "content": "\u21e7\u2318O",
+    "depth": 3,
+    "parentId": "Sxzcu"
+  },
+  {
+    "id": "uzLLK",
+    "type": "frame",
+    "name": "Clone Repository\u2026 action",
+    "bounds": {
+      "x": 22,
+      "y": 385,
+      "width": 310,
+      "height": 38
+    },
+    "fill": "#FFFFFF0B",
+    "stroke": "#FFFFFF13",
+    "cornerRadius": 7,
+    "depth": 2,
+    "parentId": "Q2m9Hc"
+  },
+  {
+    "id": "j3yR1J",
+    "type": "icon",
+    "name": "git-branch",
+    "bounds": {
+      "x": 12,
+      "y": 10,
+      "width": 18,
+      "height": 18
+    },
+    "fill": "#89BEFA",
+    "depth": 3,
+    "parentId": "uzLLK"
+  },
+  {
+    "id": "kBxy1",
+    "type": "text",
+    "name": "Clone Repository\u2026",
+    "bounds": {
+      "x": 41,
+      "y": 11,
+      "width": 118,
+      "height": 16
+    },
+    "fill": "#E7EAF0",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "500",
+    "content": "Clone Repository\u2026",
+    "depth": 3,
+    "parentId": "uzLLK"
+  },
+  {
+    "id": "IZDWD",
+    "type": "icon",
+    "name": "settings",
+    "bounds": {
+      "x": 23,
+      "y": 495,
+      "width": 17,
+      "height": 17
+    },
+    "fill": "#ABB4C2",
+    "depth": 2,
+    "parentId": "Q2m9Hc"
+  },
+  {
+    "id": "jOv81",
+    "type": "text",
+    "name": "Settings\u2026",
+    "bounds": {
+      "x": 48,
+      "y": 495,
+      "width": 62,
+      "height": 16
+    },
+    "fill": "#ABB4C2",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "content": "Settings\u2026",
+    "depth": 2,
+    "parentId": "Q2m9Hc"
+  },
+  {
+    "id": "nAs8S",
+    "type": "frame",
+    "name": "Recent projects and solutions",
+    "bounds": {
+      "x": 354,
+      "y": 0,
+      "width": 512,
+      "height": 540
+    },
+    "fill": "#21242A",
+    "depth": 1,
+    "parentId": "cvM8I"
+  },
+  {
+    "id": "CMgxY",
+    "type": "rectangle",
+    "name": "Pane divider",
+    "bounds": {
+      "x": 0,
+      "y": 0,
+      "width": 1,
+      "height": 540
+    },
+    "fill": "#16191E",
+    "depth": 2,
+    "parentId": "nAs8S"
+  },
+  {
+    "id": "w0dAK",
+    "type": "text",
+    "name": "Recent",
+    "bounds": {
+      "x": 24,
+      "y": 21,
+      "width": 216,
+      "height": 24
+    },
+    "fill": "#E7EAF0",
+    "fontFamily": "Inter",
+    "fontSize": 20,
+    "fontWeight": "600",
+    "content": "Projects and Solutions",
+    "depth": 2,
+    "parentId": "nAs8S"
+  },
+  {
+    "id": "Wlfb2",
+    "type": "icon",
+    "name": "folder-open",
+    "bounds": {
+      "x": 229,
+      "y": 194,
+      "width": 54,
+      "height": 54
+    },
+    "fill": "#829BB8",
+    "depth": 2,
+    "parentId": "nAs8S"
+  },
+  {
+    "id": "Bzpuv",
+    "type": "rectangle",
+    "name": "History backing",
+    "bounds": {
+      "x": 259,
+      "y": 222,
+      "width": 30,
+      "height": 30
+    },
+    "fill": "#21242A",
+    "cornerRadius": 15,
+    "depth": 2,
+    "parentId": "nAs8S"
+  },
+  {
+    "id": "K5Okx",
+    "type": "icon",
+    "name": "history",
+    "bounds": {
+      "x": 263,
+      "y": 226,
+      "width": 22,
+      "height": 22
+    },
+    "fill": "#93C7FF",
+    "depth": 2,
+    "parentId": "nAs8S"
+  },
+  {
+    "id": "y1Wck",
+    "type": "text",
+    "name": "No recent projects",
+    "bounds": {
+      "x": 26,
+      "y": 268,
+      "width": 460,
+      "height": 26
+    },
+    "fill": "#EBEEF4",
+    "fontFamily": "Inter",
+    "fontSize": 18,
+    "fontWeight": "600",
+    "lineHeight": 1.45,
+    "textAlign": "center",
+    "content": "No recent projects",
+    "depth": 2,
+    "parentId": "nAs8S"
+  },
+  {
+    "id": "qXBAG",
+    "type": "text",
+    "name": "Create a project or open a solution to get started.\nYour recent work will appear here.",
+    "bounds": {
+      "x": 26,
+      "y": 303,
+      "width": 460,
+      "height": 38
+    },
+    "fill": "#B2BCCB",
+    "fontFamily": "Inter",
+    "fontSize": 13,
+    "fontWeight": "400",
+    "lineHeight": 1.45,
+    "textAlign": "center",
+    "content": "Create a project or open a solution to get started.\nYour recent work will appear here.",
+    "depth": 2,
+    "parentId": "nAs8S"
+  }
+]
