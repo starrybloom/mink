@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:mink-native}/src/desktop",
+            "name": "Debug Mink (src/desktop)",
+            "target": "Mink",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug Mink (src/desktop)"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:mink-native}/src/desktop",
+            "name": "Release Mink (src/desktop)",
+            "target": "Mink",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release Mink (src/desktop)"
+        }
+    ]
+}

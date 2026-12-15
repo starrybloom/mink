@@ -1,0 +1,12 @@
+[package]
+name = "mink-plugins"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[[test]]
+name = "plugins_registry"
+path = "../../../test/plugins/registry/registry_test.rs"

@@ -1,0 +1,4 @@
+module CMinkFFI {
+    umbrella header "mink_ffi.h"
+    export *
+}

@@ -1,0 +1,15 @@
+[package]
+name = "mink-lsp"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lsp.rs"
+
+[dependencies]
+mink-runtime = { path = "../runtime" }
+
+[[test]]
+name = "lsp_server"
+path = "../../../test/lsp/server/server_test.rs"

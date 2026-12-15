@@ -1,0 +1,12 @@
+[package]
+name = "mink-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[[test]]
+name = "runtime_info"
+path = "../../../test/runtime/info/info_test.rs"

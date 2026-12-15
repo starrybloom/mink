@@ -1,0 +1,12 @@
+.DS_Store
+.build/
+/Packages
+# Xcode / SwiftPM local state
+xcuserdata/
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+.swiftpm/configuration/registries.json
+.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+.netrc
+/target

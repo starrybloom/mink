@@ -1,0 +1,30 @@
+{
+    "ignoreWords": [
+        "staticlib"
+    ],
+    "words": [
+        "cdylib",
+        "rlib",
+        "mink",
+        "Mink",
+        "libmink",
+        "dylib",
+        "no_mangle",
+        "cbindgen",
+        "SwiftPM",
+        "swiftc",
+        "Sendable",
+        "MainActor",
+        "ObservableObject",
+        "XCTest",
+        "lsp",
+        "LSP",
+        "oid",
+        "OID",
+        "omnisharp",
+        "rzls",
+        "marksman",
+        "cmake",
+        "xcrun"
+    ]
+}
