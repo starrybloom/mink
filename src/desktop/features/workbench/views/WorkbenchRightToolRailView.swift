@@ -257,8 +257,8 @@ public struct WorkbenchRightToolRailView: View {
             .foregroundStyle(color)
             .lineLimit(1)
             .fixedSize()
-            .rotationEffect(.degrees(-90))
             .drawingGroup()
+            .rotationEffect(.degrees(90))
             .position(x: centerX, y: centerY)
     }
 

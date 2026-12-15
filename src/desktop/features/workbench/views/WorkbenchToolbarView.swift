@@ -352,12 +352,12 @@ public struct WorkbenchToolbarView: View {
             .offset(x: 175, y: 20)
 
         // Step Over
-        stepIcon(executionY: 12)
+        stepOverIcon
             .opacity(stepsOpacity)
             .offset(x: 204, y: 16)
 
         // Step Into
-        stepIcon(executionY: 15)
+        stepIntoIcon
             .opacity(stepsOpacity)
             .offset(x: 238, y: 16)
 
@@ -372,7 +372,7 @@ public struct WorkbenchToolbarView: View {
         )
     }
 
-    private func stepIcon(executionY: CGFloat) -> some View {
+    private var stepOverIcon: some View {
         ZStack(alignment: .topLeading) {
             MinkIcon(
                 .stepDirection,
@@ -385,7 +385,24 @@ public struct WorkbenchToolbarView: View {
             Circle()
                 .fill(WorkbenchColors.stepFill)
                 .frame(width: 4, height: 4)
-                .offset(x: 8, y: executionY)
+                .offset(x: 8, y: 12)
+        }
+        .frame(width: 20, height: 20, alignment: .topLeading)
+    }
+
+    private var stepIntoIcon: some View {
+        ZStack(alignment: .topLeading) {
+            MinkSVGPathParser.path(from: "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5")
+                .stroke(
+                    WorkbenchColors.stepFill,
+                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+                )
+                .frame(width: 20, height: 20)
+
+            Circle()
+                .fill(WorkbenchColors.stepFill)
+                .frame(width: 4, height: 4)
+                .offset(x: 8, y: 15)
         }
         .frame(width: 20, height: 20, alignment: .topLeading)
     }
