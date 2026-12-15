@@ -5,9 +5,10 @@ import MinkFeatures
 import SwiftUI
 import Testing
 
-@Suite("Home visual states")
-@MainActor
-struct HomeVisualTests {
+extension DesktopAppKitTestSuite {
+    @Suite("Home visual states")
+    @MainActor
+    struct HomeVisualTests {
     private let harness = VisualSnapshotHarness()
     private let size = CGSize(width: 866, height: 540)
     private let trafficLightMask = CGRect(x: 0, y: 0, width: 80, height: 44)
@@ -168,5 +169,6 @@ struct HomeVisualTests {
             referenceName: "home-no-recents-light",
             appearance: .aqua
         )
+    }
     }
 }

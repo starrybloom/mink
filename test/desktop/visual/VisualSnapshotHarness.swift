@@ -170,6 +170,7 @@ struct VisualSnapshotHarness {
         appearance: NSAppearance.Name,
         isActiveWindow: Bool = true
     ) throws -> CGImage {
+        AccessibilityAuditHelper.drainMainRunLoopStop()
         _ = NSApplication.shared
 
         let colorScheme: ColorScheme = appearance == .darkAqua ? .dark : .light
@@ -231,6 +232,7 @@ struct VisualSnapshotHarness {
         }
         window.orderOut(nil)
         window.close()
+        AccessibilityAuditHelper.drainMainRunLoopStop()
         return image
     }
 
@@ -506,6 +508,7 @@ struct VisualSnapshotHarness {
             sourceLocation: sourceLocation
         )
 
+        AccessibilityAuditHelper.drainMainRunLoopStop()
         return report
     }
 

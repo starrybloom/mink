@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import Foundation
 import SwiftUI
 
@@ -103,7 +104,17 @@ final class AccessibilityAuditHelper {
         let elements = helper.snapshotElements()
         helper.window.orderOut(nil)
         helper.window.close()
+        drainMainRunLoopStop()
         return elements
+    }
+
+    static func drainMainRunLoopStop() {
+        for _ in 0..<5 {
+            let result = CFRunLoopRunInMode(.defaultMode, 0.001, false)
+            if result == .timedOut {
+                break
+            }
+        }
     }
 
     // MARK: - Application event pump
@@ -130,7 +141,7 @@ final class AccessibilityAuditHelper {
             }
             hostingView.layoutSubtreeIfNeeded()
         }
-        _ = CFRunLoopRunInMode(.defaultMode, 0.001, false)
+        drainMainRunLoopStop()
     }
 
     // MARK: - Traversal

@@ -6,9 +6,10 @@ import MinkFeatures
 import SwiftUI
 import Testing
 
-@Suite("Workbench visual snapshots")
-@MainActor
-struct WorkbenchVisualTests {
+extension DesktopAppKitTestSuite {
+    @Suite("Workbench visual snapshots")
+    @MainActor
+    struct WorkbenchVisualTests {
     private let harness = VisualSnapshotHarness()
     private static let minSSIM = 0.94
     private static let maxMismatchPercent = 6.0
@@ -174,5 +175,6 @@ struct WorkbenchVisualTests {
                 report.mismatchPercent
             )
         )
+    }
     }
 }

@@ -7,9 +7,10 @@ import MinkShell
 import SwiftUI
 import Testing
 
-@Suite("Shell accessibility hierarchy")
-@MainActor
-struct AccessibilityHierarchyTests {
+extension DesktopAppKitTestSuite {
+    @Suite("Shell accessibility hierarchy")
+    @MainActor
+    struct AccessibilityHierarchyTests {
     /// Swift Testing drives tests from a main run-loop drain, and
     /// `AccessibilityAuditHelper` calls `NSApp.nextEvent`. Pump the stopped mode
     /// once so the process stays alive for the runner to report results.
@@ -122,5 +123,6 @@ struct AccessibilityHierarchyTests {
         #expect(collapsedIdentifiers.contains("workbench.toolbar.run"))
         #expect(collapsedIdentifiers.contains("workbench.toolbar.search"))
         clearPendingMainRunLoopStop()
+    }
     }
 }

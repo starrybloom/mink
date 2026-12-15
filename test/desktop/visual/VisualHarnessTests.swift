@@ -5,9 +5,10 @@ import ImageIO
 import SwiftUI
 import Testing
 
-@Suite("Visual snapshot harness")
-@MainActor
-struct VisualHarnessTests {
+extension DesktopAppKitTestSuite {
+    @Suite("Visual snapshot harness")
+    @MainActor
+    struct VisualHarnessTests {
     private let harness = VisualSnapshotHarness()
 
     // MARK: 1. Self comparison
@@ -246,6 +247,7 @@ struct VisualHarnessTests {
 
     private func luminance(_ color: (r: Int, g: Int, b: Int)) -> Double {
         0.299 * Double(color.r) + 0.587 * Double(color.g) + 0.114 * Double(color.b)
+    }
     }
 }
 
