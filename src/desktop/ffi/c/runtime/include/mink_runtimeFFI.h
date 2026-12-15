@@ -243,10 +243,67 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureRes
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_EVENT_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_EVENT_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceEventListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_EVENT_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_EVENT_LISTENER
+typedef struct UniffiVTableCallbackInterfaceEventListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceEventListenerMethod0 _Nonnull onEvent;
+} UniffiVTableCallbackInterfaceEventListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_CLONE_EVENTLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_CLONE_EVENTLISTENER
+uint64_t uniffi_mink_runtime_fn_clone_eventlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FREE_EVENTLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FREE_EVENTLISTENER
+void uniffi_mink_runtime_fn_free_eventlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_INIT_CALLBACK_VTABLE_EVENTLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_INIT_CALLBACK_VTABLE_EVENTLISTENER
+void uniffi_mink_runtime_fn_init_callback_vtable_eventlistener(const UniffiVTableCallbackInterfaceEventListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_EVENTLISTENER_ON_EVENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_EVENTLISTENER_ON_EVENT
+void uniffi_mink_runtime_fn_method_eventlistener_on_event(uint64_t ptr, RustBuffer event, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_DISPATCH_EVENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_DISPATCH_EVENT
+uint32_t uniffi_mink_runtime_fn_func_dispatch_event(RustBuffer event, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_RUNTIME_INIT
 #define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_RUNTIME_INIT
 RustBuffer uniffi_mink_runtime_fn_func_runtime_init(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_SCHEDULE_DEMO_EVENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_SCHEDULE_DEMO_EVENT
+void uniffi_mink_runtime_fn_func_schedule_demo_event(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_SUBSCRIBE_EVENTS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_SUBSCRIBE_EVENTS
+uint64_t uniffi_mink_runtime_fn_func_subscribe_events(uint64_t listener, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_UNSUBSCRIBE_EVENTS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_UNSUBSCRIBE_EVENTS
+int8_t uniffi_mink_runtime_fn_func_unsubscribe_events(uint64_t subscription_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_MINK_RUNTIME_RUSTBUFFER_ALLOC
@@ -509,9 +566,39 @@ void ffi_mink_runtime_rust_future_free_void(uint64_t handle
 void ffi_mink_runtime_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_DISPATCH_EVENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_DISPATCH_EVENT
+uint16_t uniffi_mink_runtime_checksum_func_dispatch_event(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_RUNTIME_INIT
 #define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_RUNTIME_INIT
 uint16_t uniffi_mink_runtime_checksum_func_runtime_init(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_SCHEDULE_DEMO_EVENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_SCHEDULE_DEMO_EVENT
+uint16_t uniffi_mink_runtime_checksum_func_schedule_demo_event(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_SUBSCRIBE_EVENTS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_SUBSCRIBE_EVENTS
+uint16_t uniffi_mink_runtime_checksum_func_subscribe_events(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_UNSUBSCRIBE_EVENTS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_UNSUBSCRIBE_EVENTS
+uint16_t uniffi_mink_runtime_checksum_func_unsubscribe_events(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_EVENTLISTENER_ON_EVENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_EVENTLISTENER_ON_EVENT
+uint16_t uniffi_mink_runtime_checksum_method_eventlistener_on_event(void
     
 );
 #endif

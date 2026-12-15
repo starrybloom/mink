@@ -44,6 +44,21 @@
 | `mink-git` | `src/backend/git/git.rs` | `git_commit_summary(oid: String, subject: String)` | `gitCommitSummary(oid:subject:) -> String` | `"<short-oid> <subject>"` |
 | `mink-lsp` | `src/backend/lsp/lsp.rs` | `lsp_server_command(language: String)` | `lspServerCommand(language: String) -> String?` | command or `nil` |
 | `mink-plugins` | `src/backend/plugins/lib.rs` | `builtin_plugin_count()` | `builtinPluginCount() -> UInt32` | count |
+| `dispatch_event(event: Event)` | `dispatchEvent(event:) -> UInt32` | listeners notified |
+| `schedule_demo_event()` | `scheduleDemoEvent()` | schedules a `CustomEvent` dispatch after 10s |
+| `subscribe_events(listener: Arc<dyn EventListener>)` | `subscribeEvents(listener:) -> UInt64` | subscription id |
+| `unsubscribe_events(subscription_id: u64)` | `unsubscribeEvents(subscriptionId:) -> Bool` | removed |
+| `EventListener::on_event(event: Event)` (foreign trait) | `EventListener.onEvent(event:)` | Swift implementation |
+
+`Event` is a typed UniFFI enum with payload records (`WorkspaceOpened`,
+`GitBranchChanged`, `GitCommitCreated`, `LspServerStateChanged`,
+`LspDiagnosticsUpdated`, `PluginEvent`, `CustomEvent`). Rust-side listeners use
+`mink_runtime::events::{subscribe, unsubscribe, dispatch}` / `EventBus` and
+`IntoEvent` to dispatch payloads directly; Swift-side consumers use
+`EventService` in `MinkFeatures` with generic `subscribe(SomePayload.self)` /
+`dispatch(payload)` helpers or the raw `BackendEvent` enum. Callbacks execute
+synchronously on the dispatching thread, so Swift handlers should hop to
+`@MainActor` for UI work.
 
 Rules:
 

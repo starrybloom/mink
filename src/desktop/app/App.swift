@@ -9,8 +9,11 @@ struct MinkApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(backendStatus: coordinator.backendStatus)
-                .task { coordinator.start() }
+            RootView(
+                backendStatus: coordinator.backendStatus,
+                eventMessage: coordinator.latestEventMessage
+            )
+            .task { coordinator.start() }
         }
         .defaultSize(width: 960, height: 640)
     }

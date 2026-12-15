@@ -27,13 +27,14 @@ src/
     features/           MinkFeatures (feature modules, e.g. git/)
     shell/              MinkShell (root view)
     app/                Mink executable (@main SwiftUI app + coordinator/DI)
-    Tests/MinkBackendTests -> ../../../test/desktop/ffi/backend  (symlink into /test)
+    Tests/MinkBackendTests -> ../../../test/desktop  (symlink into /test)
 scripts/
   build-bindings.sh     Release build wrapper used by `just bindings` and Xcode
 
 test/                   All tests, grouped by platform/domain/feature
   backend/git/branch/   Rust integration tests
-  desktop/ffi/backend/  Swift tests (Swift Testing)
+  desktop/ffi/backend/  Swift FFI tests (Swift Testing)
+  desktop/features/events/ Swift EventService tests
 ```
 
 ## Building and running
@@ -99,6 +100,48 @@ bindings`), and call the generated Swift function from that domain's module
 (e.g. `import MinkGit; gitBranchIsValid(name:)`). Do not edit generated files
 (`ffi/c/**`, `ffi/*.swift`) by hand — `build.rs` regenerates them on every
 Cargo build.
+
+## Event system (Rust ↔ Swift)
+
+A lightweight in-process pub/sub bus in `mink-runtime` lets either side dispatch
+and listen for **typed events**. `Event` is a UniFFI enum with a typed payload
+record per variant: `WorkspaceOpened`, `GitBranchChanged`, `GitCommitCreated`,
+`LspServerStateChanged`, `LspDiagnosticsUpdated`, `PluginEvent`, plus a
+`CustomEvent` escape hatch for dynamic events.
+
+- **Rust API** (`mink_runtime::events`): `Event`, payload records,
+  `IntoEvent` (dispatch a payload directly), `EventBus`, `subscribe`,
+  `unsubscribe`, `dispatch`, `listener_count`; the global bus backs the UniFFI
+  exports. Rust listeners match on the enum:
+  `if let Event::GitBranchChanged(payload) = event { ... }`.
+- **UniFFI exports** (generated into `MinkRuntime`): `dispatchEvent(event:)`,
+  `subscribeEvents(listener:)`, `unsubscribeEvents(subscriptionId:)`, the
+  `Event` enum, payload records, and the foreign `EventListener` protocol
+  (`onEvent(event:)`).
+- **Swift API** (`MinkFeatures`): `EventService` wraps the generated functions
+  with both raw and typed generics:
+  - `service.subscribe { event in ... }` — all events (`BackendEvent` enum)
+  - `service.subscribe(GitBranchChanged.self) { payload in ... }` — only that
+    payload type
+  - `service.dispatch(GitBranchChanged(repoPath:..., branch:...))` or
+    `service.dispatch(event)` for a raw `Event`
+  - `service.unsubscribe(subscription)`
+
+Payload types are re-exported by `MinkFeatures` (e.g. `GitBranchChanged`,
+`WorkspaceOpened`, `LspServerStateChanged`), so features can use them without
+importing `MinkRuntime`.
+
+Both directions are supported: Swift can dispatch and Rust listeners receive it,
+and Rust can dispatch while Swift listeners receive callbacks. Listener callbacks
+run synchronously on the dispatching thread — hop to `@MainActor` before updating
+SwiftUI state.
+
+**Demo:** on launch, `AppCoordinator` subscribes to `CustomEvent` and calls
+`MinkRuntime.scheduleDemoEvent()`. The Rust backend sleeps 10 seconds on a
+background thread, then dispatches
+`CustomEvent { name: "demo.timer", payload: "Hello from Rust after 10 seconds!" }`;
+the SwiftUI shell displays the message in the sidebar. (Uses `std::thread`, no
+Tokio required.)
 
 ## Rust package layout
 

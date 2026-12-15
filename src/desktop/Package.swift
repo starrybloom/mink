@@ -53,11 +53,12 @@ let domainCTargets: [Target] = domains.map { domain in
 }
 
 let domainSwiftTargets: [Target] = domains.map { domain in
-    Target.target(
+    let otherSwiftFiles = domains.filter { $0 != domain }.map { "\($0).swift" }
+    return Target.target(
         name: swiftModuleName(for: domain),
         dependencies: [.target(name: "mink_\(domain)FFI")],
         path: "ffi",
-        exclude: ["c"],
+        exclude: ["c"] + otherSwiftFiles,
         sources: ["\(domain).swift"],
         linkerSettings: rustLinkerSettings
     )
@@ -108,7 +109,7 @@ let appTargets: [Target] = [
     ),
     .testTarget(
         name: "MinkBackendTests",
-        dependencies: domainDependencies,
+        dependencies: domainDependencies + [.target(name: "MinkFeatures")],
         path: "Tests/MinkBackendTests",
         linkerSettings: rustLinkerSettings
     ),

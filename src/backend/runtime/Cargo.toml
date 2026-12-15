@@ -13,3 +13,7 @@ uniffi = "0.33.0"
 [[test]]
 name = "runtime_info"
 path = "../../../test/backend/runtime/info/info_test.rs"
+
+[[test]]
+name = "runtime_events"
+path = "../../../test/backend/runtime/events/events_test.rs"

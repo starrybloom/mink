@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import MinkGit
 import MinkLsp
@@ -38,5 +39,37 @@ struct FFIBridgeTests {
     @Test func builtinPluginCountReturnsTwo() {
         let count = builtinPluginCount()
         #expect(count == 2)
+    }
+
+    @Test func swiftListenerReceivesBackendEvents() {
+        final class RecordingListener: EventListener, @unchecked Sendable {
+            private let lock = NSLock()
+            private var storage: [Event] = []
+
+            func onEvent(event: Event) {
+                // Ignore events emitted by other tests sharing the global bus.
+                if case .pluginEvent = event {
+                    lock.withLock { storage.append(event) }
+                }
+            }
+
+            var events: [Event] {
+                lock.withLock { storage }
+            }
+        }
+
+        let listener = RecordingListener()
+        let subscriptionId = subscribeEvents(listener: listener)
+        defer { _ = unsubscribeEvents(subscriptionId: subscriptionId) }
+
+        let event = Event.pluginEvent(
+            PluginEvent(pluginId: "git", name: "Git", payload: "ready")
+        )
+        let notified = dispatchEvent(event: event)
+        #expect(notified >= 1)
+        #expect(listener.events == [event])
+
+        #expect(unsubscribeEvents(subscriptionId: subscriptionId))
+        #expect(!unsubscribeEvents(subscriptionId: subscriptionId))
     }
 }

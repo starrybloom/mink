@@ -3,7 +3,7 @@
 
 // swiftlint:disable all
 /**
- * Runtime domain: process bootstrap and version metadata.
+ * Runtime domain: process bootstrap, version metadata, and the event bus.
  */
 import Foundation
 
@@ -485,7 +485,69 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 
 
 // Public interface members begin here.
+// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+private let IDX_CALLBACK_FREE: Int32 = 0
+// Callback return codes
+private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
+private let UNIFFI_CALLBACK_ERROR: Int32 = 1
+private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
+    typealias FfiType = UInt32
+    typealias SwiftType = UInt32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
+    typealias FfiType = UInt64
+    typealias SwiftType = UInt64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterBool : FfiConverter {
+    typealias FfiType = Int8
+    typealias SwiftType = Bool
+
+    public static func lift(_ value: Int8) throws -> Bool {
+        return value != 0
+    }
+
+    public static func lower(_ value: Bool) -> Int8 {
+        return value ? 1 : 0
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Bool {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Bool, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -532,6 +594,854 @@ fileprivate struct FfiConverterString: FfiConverter {
         writeBytes(&buf, value.utf8)
     }
 }
+
+
+
+
+/**
+ * Listener implemented by the foreign side (Swift) to receive typed backend
+ * events.
+ *
+ * Callbacks may be invoked synchronously on the thread that dispatched the
+ * event; hop to the main actor before touching UI state.
+ */
+public protocol EventListener: AnyObject, Sendable {
+    
+    func onEvent(event: Event) 
+    
+}
+/**
+ * Listener implemented by the foreign side (Swift) to receive typed backend
+ * events.
+ *
+ * Callbacks may be invoked synchronously on the thread that dispatched the
+ * event; hop to the main actor before touching UI state.
+ */
+open class EventListenerImpl: EventListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_runtime_fn_clone_eventlistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_runtime_fn_free_eventlistener(handle, $0) }
+    }
+
+    
+
+    
+open func onEvent(event: Event)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_eventlistener_on_event(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeEvent_lower(event),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceEventListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceEventListener = UniffiVTableCallbackInterfaceEventListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeEventListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface EventListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeEventListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface EventListener: handle missing in uniffiClone")
+            }
+        },
+        onEvent: { (
+            uniffiHandle: UInt64,
+            event: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            nonisolated(unsafe) let event = event
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeEventListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onEvent(
+                     event: try FfiConverterTypeEvent_lift(event)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceEventListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceEventListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitEventListener() {
+    uniffi_mink_runtime_fn_init_callback_vtable_eventlistener(UniffiCallbackInterfaceEventListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEventListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<EventListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = EventListener
+
+    public static func lift(_ handle: UInt64) throws -> EventListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return EventListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: EventListener) -> UInt64 {
+         if let rustImpl = value as? EventListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EventListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: EventListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEventListener_lift(_ handle: UInt64) throws -> EventListener {
+    return try FfiConverterTypeEventListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeEventListener_lower(_ value: EventListener) -> UInt64 {
+    return FfiConverterTypeEventListener.lower(value)
+}
+
+
+
+
+/**
+ * Escape hatch for dynamic / custom events not yet modelled as a variant.
+ */
+public struct CustomEvent: Equatable, Hashable {
+    public var name: String
+    public var payload: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, payload: String) {
+        self.name = name
+        self.payload = payload
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CustomEvent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCustomEvent: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CustomEvent {
+        return
+            try CustomEvent(
+                name: FfiConverterString.read(from: &buf), 
+                payload: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CustomEvent, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.payload, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCustomEvent_lift(_ buf: RustBuffer) throws -> CustomEvent {
+    return try FfiConverterTypeCustomEvent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCustomEvent_lower(_ value: CustomEvent) -> RustBuffer {
+    return FfiConverterTypeCustomEvent.lower(value)
+}
+
+
+/**
+ * Payload for [`Event::GitBranchChanged`].
+ */
+public struct GitBranchChanged: Equatable, Hashable {
+    public var repoPath: String
+    public var branch: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(repoPath: String, branch: String) {
+        self.repoPath = repoPath
+        self.branch = branch
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitBranchChanged: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitBranchChanged: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitBranchChanged {
+        return
+            try GitBranchChanged(
+                repoPath: FfiConverterString.read(from: &buf), 
+                branch: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitBranchChanged, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.repoPath, into: &buf)
+        FfiConverterString.write(value.branch, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitBranchChanged_lift(_ buf: RustBuffer) throws -> GitBranchChanged {
+    return try FfiConverterTypeGitBranchChanged.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeGitBranchChanged_lower(_ value: GitBranchChanged) -> RustBuffer {
+    return FfiConverterTypeGitBranchChanged.lower(value)
+}
+
+
+/**
+ * Payload for [`Event::GitCommitCreated`].
+ */
+public struct GitCommitCreated: Equatable, Hashable {
+    public var repoPath: String
+    public var oid: String
+    public var summary: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(repoPath: String, oid: String, summary: String) {
+        self.repoPath = repoPath
+        self.oid = oid
+        self.summary = summary
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitCommitCreated: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitCommitCreated: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitCommitCreated {
+        return
+            try GitCommitCreated(
+                repoPath: FfiConverterString.read(from: &buf), 
+                oid: FfiConverterString.read(from: &buf), 
+                summary: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitCommitCreated, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.repoPath, into: &buf)
+        FfiConverterString.write(value.oid, into: &buf)
+        FfiConverterString.write(value.summary, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitCommitCreated_lift(_ buf: RustBuffer) throws -> GitCommitCreated {
+    return try FfiConverterTypeGitCommitCreated.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeGitCommitCreated_lower(_ value: GitCommitCreated) -> RustBuffer {
+    return FfiConverterTypeGitCommitCreated.lower(value)
+}
+
+
+/**
+ * Payload for [`Event::LspDiagnosticsUpdated`].
+ */
+public struct LspDiagnosticsUpdated: Equatable, Hashable {
+    public var language: String
+    public var uri: String
+    public var errorCount: UInt32
+    public var warningCount: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(language: String, uri: String, errorCount: UInt32, warningCount: UInt32) {
+        self.language = language
+        self.uri = uri
+        self.errorCount = errorCount
+        self.warningCount = warningCount
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LspDiagnosticsUpdated: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLspDiagnosticsUpdated: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LspDiagnosticsUpdated {
+        return
+            try LspDiagnosticsUpdated(
+                language: FfiConverterString.read(from: &buf), 
+                uri: FfiConverterString.read(from: &buf), 
+                errorCount: FfiConverterUInt32.read(from: &buf), 
+                warningCount: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LspDiagnosticsUpdated, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.language, into: &buf)
+        FfiConverterString.write(value.uri, into: &buf)
+        FfiConverterUInt32.write(value.errorCount, into: &buf)
+        FfiConverterUInt32.write(value.warningCount, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLspDiagnosticsUpdated_lift(_ buf: RustBuffer) throws -> LspDiagnosticsUpdated {
+    return try FfiConverterTypeLspDiagnosticsUpdated.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLspDiagnosticsUpdated_lower(_ value: LspDiagnosticsUpdated) -> RustBuffer {
+    return FfiConverterTypeLspDiagnosticsUpdated.lower(value)
+}
+
+
+/**
+ * Payload for [`Event::LspServerStateChanged`].
+ */
+public struct LspServerStateChanged: Equatable, Hashable {
+    public var language: String
+    public var state: LspServerState
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(language: String, state: LspServerState) {
+        self.language = language
+        self.state = state
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LspServerStateChanged: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLspServerStateChanged: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LspServerStateChanged {
+        return
+            try LspServerStateChanged(
+                language: FfiConverterString.read(from: &buf), 
+                state: FfiConverterTypeLspServerState.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LspServerStateChanged, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.language, into: &buf)
+        FfiConverterTypeLspServerState.write(value.state, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLspServerStateChanged_lift(_ buf: RustBuffer) throws -> LspServerStateChanged {
+    return try FfiConverterTypeLspServerStateChanged.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLspServerStateChanged_lower(_ value: LspServerStateChanged) -> RustBuffer {
+    return FfiConverterTypeLspServerStateChanged.lower(value)
+}
+
+
+/**
+ * Payload for [`Event::PluginEvent`].
+ */
+public struct PluginEvent: Equatable, Hashable {
+    public var pluginId: String
+    public var name: String
+    public var payload: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(pluginId: String, name: String, payload: String) {
+        self.pluginId = pluginId
+        self.name = name
+        self.payload = payload
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PluginEvent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePluginEvent: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PluginEvent {
+        return
+            try PluginEvent(
+                pluginId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                payload: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PluginEvent, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.pluginId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.payload, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePluginEvent_lift(_ buf: RustBuffer) throws -> PluginEvent {
+    return try FfiConverterTypePluginEvent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePluginEvent_lower(_ value: PluginEvent) -> RustBuffer {
+    return FfiConverterTypePluginEvent.lower(value)
+}
+
+
+/**
+ * Payload for [`Event::WorkspaceOpened`].
+ */
+public struct WorkspaceOpened: Equatable, Hashable {
+    public var path: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String) {
+        self.path = path
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorkspaceOpened: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorkspaceOpened: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorkspaceOpened {
+        return
+            try WorkspaceOpened(
+                path: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorkspaceOpened, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorkspaceOpened_lift(_ buf: RustBuffer) throws -> WorkspaceOpened {
+    return try FfiConverterTypeWorkspaceOpened.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorkspaceOpened_lower(_ value: WorkspaceOpened) -> RustBuffer {
+    return FfiConverterTypeWorkspaceOpened.lower(value)
+}
+
+
+/**
+ * Typed event envelope transported across the Rust/Swift boundary.
+ */
+
+public enum Event: Equatable, Hashable {
+    
+    case workspaceOpened(WorkspaceOpened
+    )
+    case gitBranchChanged(GitBranchChanged
+    )
+    case gitCommitCreated(GitCommitCreated
+    )
+    case lspServerStateChanged(LspServerStateChanged
+    )
+    case lspDiagnosticsUpdated(LspDiagnosticsUpdated
+    )
+    case pluginEvent(PluginEvent
+    )
+    case custom(CustomEvent
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Event: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
+    typealias SwiftType = Event
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Event {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .workspaceOpened(try FfiConverterTypeWorkspaceOpened.read(from: &buf)
+        )
+        
+        case 2: return .gitBranchChanged(try FfiConverterTypeGitBranchChanged.read(from: &buf)
+        )
+        
+        case 3: return .gitCommitCreated(try FfiConverterTypeGitCommitCreated.read(from: &buf)
+        )
+        
+        case 4: return .lspServerStateChanged(try FfiConverterTypeLspServerStateChanged.read(from: &buf)
+        )
+        
+        case 5: return .lspDiagnosticsUpdated(try FfiConverterTypeLspDiagnosticsUpdated.read(from: &buf)
+        )
+        
+        case 6: return .pluginEvent(try FfiConverterTypePluginEvent.read(from: &buf)
+        )
+        
+        case 7: return .custom(try FfiConverterTypeCustomEvent.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Event, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .workspaceOpened(v1):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeWorkspaceOpened.write(v1, into: &buf)
+            
+        
+        case let .gitBranchChanged(v1):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeGitBranchChanged.write(v1, into: &buf)
+            
+        
+        case let .gitCommitCreated(v1):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeGitCommitCreated.write(v1, into: &buf)
+            
+        
+        case let .lspServerStateChanged(v1):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypeLspServerStateChanged.write(v1, into: &buf)
+            
+        
+        case let .lspDiagnosticsUpdated(v1):
+            writeInt(&buf, Int32(5))
+            FfiConverterTypeLspDiagnosticsUpdated.write(v1, into: &buf)
+            
+        
+        case let .pluginEvent(v1):
+            writeInt(&buf, Int32(6))
+            FfiConverterTypePluginEvent.write(v1, into: &buf)
+            
+        
+        case let .custom(v1):
+            writeInt(&buf, Int32(7))
+            FfiConverterTypeCustomEvent.write(v1, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEvent_lift(_ buf: RustBuffer) throws -> Event {
+    return try FfiConverterTypeEvent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeEvent_lower(_ value: Event) -> RustBuffer {
+    return FfiConverterTypeEvent.lower(value)
+}
+
+
+
+/**
+ * Lifecycle state of a language server.
+ */
+
+public enum LspServerState: Equatable, Hashable {
+    
+    case stopped
+    case starting
+    case running
+    case failed(reason: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LspServerState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLspServerState: FfiConverterRustBuffer {
+    typealias SwiftType = LspServerState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LspServerState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .stopped
+        
+        case 2: return .starting
+        
+        case 3: return .running
+        
+        case 4: return .failed(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LspServerState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .stopped:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .starting:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .running:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .failed(reason):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLspServerState_lift(_ buf: RustBuffer) throws -> LspServerState {
+    return try FfiConverterTypeLspServerState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLspServerState_lower(_ value: LspServerState) -> RustBuffer {
+    return FfiConverterTypeLspServerState.lower(value)
+}
+
+/**
+ * Dispatches a typed event to every listener (Rust and Swift) and returns how
+ * many listeners were notified.
+ */
+public func dispatchEvent(event: Event) -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_func_dispatch_event(
+        FfiConverterTypeEvent_lower(event),uniffiCallStatus
+    )
+})
+}
 /**
  * Returns runtime metadata as a JSON string.
  */
@@ -539,6 +1449,39 @@ public func runtimeInit() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_func_runtime_init(uniffiCallStatus
+    )
+})
+}
+/**
+ * Schedules the example event that the backend dispatches 10 seconds after
+ * this call, on a background thread.
+ */
+public func scheduleDemoEvent()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_func_schedule_demo_event(uniffiCallStatus
+    )
+}
+}
+/**
+ * Subscribes a Swift listener to the backend event bus and returns a
+ * subscription id for [`unsubscribe_events`].
+ */
+public func subscribeEvents(listener: EventListener) -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_func_subscribe_events(
+        FfiConverterTypeEventListener_lower(listener),uniffiCallStatus
+    )
+})
+}
+/**
+ * Cancels a listener subscription; returns `true` if the subscription existed.
+ */
+public func unsubscribeEvents(subscriptionId: UInt64) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_func_unsubscribe_events(
+        FfiConverterUInt64.lower(subscriptionId),uniffiCallStatus
     )
 })
 }
@@ -559,6 +1502,7 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.contractVersionMismatch
     }
 
+    uniffiCallbackInitEventListener()
     return InitializationResult.ok
 }()
 
