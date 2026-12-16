@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import MinkDesignSystem
 import SwiftUI
 
 /// Configures the hosting `NSWindow` for Mink's hidden-titlebar chrome, tracks
@@ -11,6 +12,30 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
     private let title: String
     private let surface: DesktopSurface
     private let desiredWindowSize: CGSize
+
+    public static let homeMinimumWindowSize = CGSize(width: 866, height: 540)
+    public static let workbenchMinimumWindowSize = CGSize(width: 960, height: 640)
+
+    private static let homeBackgroundColor = MinkPalette.homeWindowBackground.dynamicNSColor
+    private static let workbenchBackgroundColor = MinkPalette.canvas.dynamicNSColor
+
+    public static func minimumWindowSize(for surface: DesktopSurface) -> CGSize {
+        switch surface {
+        case .home:
+            return homeMinimumWindowSize
+        case .workbench:
+            return workbenchMinimumWindowSize
+        }
+    }
+
+    public static func backgroundColor(for surface: DesktopSurface) -> NSColor {
+        switch surface {
+        case .home:
+            return homeBackgroundColor
+        case .workbench:
+            return workbenchBackgroundColor
+        }
+    }
 
     public init(shellState: DesktopShellState) {
         self.shellState = shellState
@@ -58,11 +83,10 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
         private weak var configuredWindow: NSWindow?
         private var keyObserver: WindowKeyObserver?
         private var lastSurface: DesktopSurface?
-        private var lastSize: CGSize?
 
         public init() {}
 
-        func sync(
+        public func sync(
             window: NSWindow?,
             shellState: DesktopShellState,
             title: String,
@@ -90,13 +114,13 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
 
             configuredWindow = window
             lastSurface = nil
-            lastSize = nil
 
             shellState.attachWindow(window)
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.styleMask.insert(.fullSizeContentView)
             window.isMovableByWindowBackground = true
+            window.isOpaque = true
 
             let observer = WindowKeyObserver()
             observer.shellState = shellState
@@ -125,6 +149,28 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
                 window.title = title
             }
 
+            if !window.isOpaque {
+                window.isOpaque = true
+            }
+
+            let targetBackgroundColor = WindowChromeConfigurator.backgroundColor(for: surface)
+            if window.backgroundColor !== targetBackgroundColor {
+                window.backgroundColor = targetBackgroundColor
+            }
+
+            // Update minSize before resizing so shrinking back to Home is never
+            // blocked by Workbench's larger minimum window size.
+            let targetMinSize = WindowChromeConfigurator.minimumWindowSize(for: surface)
+            if window.minSize != targetMinSize {
+                window.minSize = targetMinSize
+            }
+
+            let isInitialAttachment = lastSurface == nil
+            let surfaceChanged = lastSurface != nil && lastSurface != surface
+            let needsFrameUpdate = isInitialAttachment || surfaceChanged
+
+            guard needsFrameUpdate else { return }
+
             guard let screen = window.screen ?? NSScreen.main else { return }
             let visibleFrame = screen.visibleFrame
             let size = CGSize(
@@ -134,20 +180,12 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             guard size.width > 0, size.height > 0 else { return }
 
             let targetFrame = Self.centeredFrame(size: size, in: visibleFrame)
-            let surfaceChanged = lastSurface != nil && lastSurface != surface
-            let needsFrameUpdate = lastSurface != surface
-                || lastSize != size
-                || window.frame.size != size
-
-            if needsFrameUpdate {
-                let shouldAnimate = surfaceChanged
-                    && window.isVisible
-                    && window.frame.size != size
-                window.setFrame(targetFrame, display: true, animate: shouldAnimate)
-            }
+            let shouldAnimate = surfaceChanged
+                && window.isVisible
+                && window.frame.size != size
+            window.setFrame(targetFrame, display: true, animate: shouldAnimate)
 
             lastSurface = surface
-            lastSize = size
         }
 
         private static func centeredFrame(size: CGSize, in visibleFrame: NSRect) -> NSRect {

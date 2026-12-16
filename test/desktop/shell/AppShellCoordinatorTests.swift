@@ -236,6 +236,193 @@ struct AppShellCoordinatorTests {
         state.workbenchViewModel.selectNode(programNode.id)
         #expect(state.workbenchViewModel.activeDocumentId == documentID)
         #expect(state.workbenchViewModel.activeDocument?.fileName == "Program.cs")
+        let programDoc = try #require(state.workbenchViewModel.activeDocument)
+        #expect(!programDoc.codeLines.isEmpty)
+        #expect(programDoc.codeLines.map(\.text) == ["class Program {}"])
+        #expect(programDoc.breadcrumbs.map(\.title) == [root.lastPathComponent, "Program.cs"])
+    }
+
+    @Test("Opening a real folder loads nested directories, UTF-8 syntax-tokenized content, breadcrumbs, and git branch")
+    func openingFolderLoadsNestedDirectoriesAndSourceContents() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MinkShellNestedTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Fake git repo metadata at workspace root
+        let gitDir = root.appendingPathComponent(".git", isDirectory: true)
+        try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
+        try "ref: refs/heads/feature/disk-loader\n".write(
+            to: gitDir.appendingPathComponent("HEAD"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        // Ignored build/dependency directories
+        let binDir = root.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        try "ignored".write(to: binDir.appendingPathComponent("App.dll"), atomically: true, encoding: .utf8)
+
+        let docsDir = root.appendingPathComponent("Docs", isDirectory: true)
+        let nestedDir = docsDir.appendingPathComponent("Nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+
+        let programSource = """
+        // Entry point
+        public class Program
+        {
+            public static void Main()
+            {
+                var count = 42;
+                var name = "Mink";
+            }
+        }
+        """
+        try programSource.write(
+            to: root.appendingPathComponent("Program.cs"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "# Harbor Guide\nUse `dotnet run` to start.\n".write(
+            to: docsDir.appendingPathComponent("Guide.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "struct Deep {\n    let value = 7\n}\n".write(
+            to: nestedDir.appendingPathComponent("Deep.swift"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "{\"enabled\": true, \"retries\": 3}\n".write(
+            to: root.appendingPathComponent("settings.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let state = makeState(visibleFrame: largeVisibleFrame)
+        state.openWorkspace(at: root.path, kind: .folder)
+
+        #expect(state.surface == .workbench)
+        #expect(state.workbenchViewModel.branchName == "feature/disk-loader")
+
+        let rootNode = try #require(state.workbenchViewModel.solutionTree.first)
+        #expect(!rootNode.children.contains { $0.name == ".git" || $0.name == "bin" })
+
+        let docsNode = try #require(rootNode.children.first { $0.name == "Docs" })
+        #expect(docsNode.id == "file.Docs")
+        let guideNode = try #require(docsNode.children.first { $0.name == "Guide.md" })
+        #expect(guideNode.id == "file.Docs/Guide.md")
+        let nestedNode = try #require(docsNode.children.first { $0.name == "Nested" })
+        let deepNode = try #require(nestedNode.children.first { $0.name == "Deep.swift" })
+        #expect(deepNode.id == "file.Docs/Nested/Deep.swift")
+
+        // Verify Program.cs tokenized content and breadcrumbs
+        let programNode = try #require(rootNode.children.first { $0.name == "Program.cs" })
+        let programDocID = try #require(programNode.documentId)
+        let programDoc = try #require(state.workbenchViewModel.documents[programDocID])
+        #expect(programDoc.language == "C#")
+        #expect(programDoc.sdkLabel == ".NET 9.0")
+        #expect(programDoc.breadcrumbs.map(\.title) == [root.lastPathComponent, "Program.cs"])
+        #expect(programDoc.codeLines.count == 9)
+        #expect(programDoc.codeLines.first?.text == "// Entry point")
+        let allProgramTokens = programDoc.codeLines.flatMap(\.tokens)
+        #expect(allProgramTokens.contains { $0.kind == .comment && $0.text == "// Entry point" })
+        #expect(allProgramTokens.contains { $0.kind == .keyword && $0.text == "public" })
+        #expect(allProgramTokens.contains { $0.kind == .type && $0.text == "Program" })
+        #expect(allProgramTokens.contains { $0.kind == .number && $0.text == "42" })
+        #expect(allProgramTokens.contains { $0.kind == .string && $0.text == "\"Mink\"" })
+
+        // Verify nested Docs/Guide.md content and breadcrumbs
+        let guideDocID = try #require(guideNode.documentId)
+        let guideDoc = try #require(state.workbenchViewModel.documents[guideDocID])
+        #expect(guideDoc.language == "Markdown")
+        #expect(guideDoc.breadcrumbs.map(\.title) == [root.lastPathComponent, "Docs", "Guide.md"])
+        #expect(guideDoc.codeLines.count == 2)
+        #expect(guideDoc.codeLines[0].tokens.contains { $0.kind == .keyword && $0.text == "# Harbor Guide" })
+        #expect(guideDoc.codeLines[1].tokens.contains { $0.kind == .string && $0.text == "`dotnet run`" })
+
+        // Verify JSON and nested Swift documents
+        let deepDocID = try #require(deepNode.documentId)
+        let deepDoc = try #require(state.workbenchViewModel.documents[deepDocID])
+        #expect(deepDoc.language == "Swift")
+        #expect(deepDoc.breadcrumbs.map(\.title) == [root.lastPathComponent, "Docs", "Nested", "Deep.swift"])
+        #expect(deepDoc.codeLines.flatMap(\.tokens).contains { $0.kind == .keyword && $0.text == "struct" })
+
+        let jsonNode = try #require(rootNode.children.first { $0.name == "settings.json" })
+        let jsonDocID = try #require(jsonNode.documentId)
+        let jsonDoc = try #require(state.workbenchViewModel.documents[jsonDocID])
+        #expect(jsonDoc.language == "JSON")
+        let jsonTokens = jsonDoc.codeLines.flatMap(\.tokens)
+        #expect(jsonTokens.contains { $0.kind == .symbol && $0.text == "\"enabled\"" })
+        #expect(jsonTokens.contains { $0.kind == .keyword && $0.text == "true" })
+        #expect(jsonTokens.contains { $0.kind == .number && $0.text == "3" })
+
+        // Opening an existing .sln file on disk enumerates its parent directory.
+        let solutionURL = root.appendingPathComponent("RealApp.sln")
+        try "Microsoft Visual Studio Solution File\n".write(
+            to: solutionURL,
+            atomically: true,
+            encoding: .utf8
+        )
+        let solutionState = makeState(visibleFrame: largeVisibleFrame)
+        solutionState.openWorkspace(at: solutionURL.path, kind: .solution)
+        #expect(solutionState.surface == .workbench)
+        #expect(solutionState.workbenchViewModel.workspaceTitle == "RealApp")
+        #expect(solutionState.workbenchViewModel.branchName == "feature/disk-loader")
+        let slnRoot = try #require(solutionState.workbenchViewModel.solutionTree.first)
+        #expect(slnRoot.children.contains { $0.name == "Program.cs" })
+        #expect(slnRoot.children.contains { $0.name == "Docs" })
+    }
+
+    @Test("--demo-harbor opening Harbor.sln hydrates the designed Harbor Workbench while normal launches never leak Harbor fixtures")
+    func demoHarborOpensDesignedHarborWorkbenchWithoutLeaking() throws {
+        let demoState = makeState(visibleFrame: largeVisibleFrame)
+        demoState.launch(request: .demoHarbor)
+
+        let harborRecent = try #require(
+            demoState.homeViewModel.recents.first { $0.fullPath == "~/Developer/Harbor/Harbor.sln" }
+        )
+        demoState.homeViewModel.openWorkspace(id: harborRecent.id)
+
+        #expect(demoState.surface == .workbench)
+        #expect(demoState.workbenchViewModel.workspaceTitle == SampleHarborWorkspace.workspaceTitle)
+        #expect(demoState.workbenchViewModel.branchName == SampleHarborWorkspace.branchName)
+        #expect(demoState.workbenchViewModel.targetName == SampleHarborWorkspace.targetName)
+        #expect(demoState.workbenchViewModel.destinationName == SampleHarborWorkspace.destinationName)
+        #expect(demoState.workbenchViewModel.activeDocumentId == "OrderService.cs")
+        #expect(demoState.workbenchViewModel.activeDocument?.fileName == "OrderService.cs")
+        #expect(!(demoState.workbenchViewModel.activeDocument?.codeLines.isEmpty ?? true))
+        #expect(
+            demoState.workbenchViewModel.openDocumentIds
+                == ["Program.cs", "OrderService.cs", "Order.cs", "OrdersController.cs"]
+        )
+        #expect(
+            demoState.workbenchViewModel.selectedNodeId(for: .solutionView)
+                == SampleHarborWorkspace.orderServiceSolutionNodeID
+        )
+        #expect(
+            demoState.workbenchViewModel.selectedNodeId(for: .fileView)
+                == SampleHarborWorkspace.orderServiceFileNodeID
+        )
+        #expect(demoState.workbenchViewModel.consoleLogs == SampleHarborWorkspace.consoleLogs)
+        #expect(demoState.workbenchViewModel.bottomPanelVisible)
+        #expect(demoState.workbenchViewModel.runState == .paused)
+        #expect(demoState.workbenchViewModel.hoveredRightRailTab == nil)
+
+        // Normal cold launch stays completely free of Harbor fixtures, even if a
+        // recent entry happens to share the Harbor path.
+        let normalState = makeState(visibleFrame: largeVisibleFrame)
+        normalState.launch(request: .empty)
+        #expect(normalState.homeViewModel.recents.isEmpty)
+        #expect(normalState.workbenchViewModel.documents.isEmpty)
+        #expect(normalState.workbenchViewModel.consoleLogs.isEmpty)
+
+        normalState.openWorkspace(harborRecent)
+        #expect(normalState.surface == .workbench)
+        #expect(normalState.workbenchViewModel.openDocumentIds.isEmpty)
+        #expect(normalState.workbenchViewModel.documents.isEmpty)
+        #expect(normalState.workbenchViewModel.consoleLogs.isEmpty)
+        #expect(normalState.workbenchViewModel.branchName.isEmpty)
     }
 }
 

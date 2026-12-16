@@ -252,6 +252,11 @@ struct NativeIntegrationTests {
         #expect(!state.commandAvailability.canStop)
         #expect(state.commandAvailability.canRun)
 
+        #expect(state.workbenchViewModel.consoleLogs.isEmpty)
+        state.build()
+        #expect(state.workbenchViewModel.consoleLogs.count == 1)
+        #expect(state.workbenchViewModel.consoleLogs.first?.category == .build)
+
         // Workspace-only commands do not mutate Home.
         state.closeWorkspace()
         #expect(state.surface == .home)
@@ -259,6 +264,8 @@ struct NativeIntegrationTests {
         state.toggleBottomPanel()
         state.showSolutionView()
         state.showFileView()
+        state.build()
+        #expect(state.workbenchViewModel.consoleLogs.isEmpty)
         #expect(state.commandAvailability == ShellCommandAvailability.make(surface: .home, workbench: state.workbenchViewModel))
     }
 
@@ -343,5 +350,120 @@ struct NativeIntegrationTests {
         #expect(workbenchState.surface == .workbench)
         #expect(mock.requests.isEmpty)
         #expect(closeRequests == 0)
+    }
+
+    // MARK: - Window chrome configurator
+
+    @Test("WindowChromeConfigurator preserves user-resized/moved frames and updates minSize across surface transitions")
+    func windowChromeConfiguratorPreservesUserResizeAndTransitionsSurfaces() throws {
+        _ = NSApplication.shared
+        let screen = try #require(NSScreen.main ?? NSScreen.screens.first)
+        let visibleFrame = screen.visibleFrame
+
+        let state = DesktopShellState(
+            pickerService: MockWorkspacePickerService(),
+            visibleFrameProvider: { visibleFrame }
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: visibleFrame.minX + 20, y: visibleFrame.minY + 20, width: 866, height: 540),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let coordinator = WindowChromeConfigurator.Coordinator()
+
+        // Initial Home attachment configures chrome, minSize, and centered frame.
+        coordinator.sync(
+            window: window,
+            shellState: state,
+            title: state.activeWindowTitle,
+            surface: .home,
+            desiredSize: state.desiredWindowSize
+        )
+
+        #expect(window.titlebarAppearsTransparent)
+        #expect(window.titleVisibility == .hidden)
+        #expect(window.styleMask.contains(.fullSizeContentView))
+        #expect(window.isMovableByWindowBackground)
+        #expect(window.isOpaque)
+        #expect(window.minSize == CGSize(width: 866, height: 540))
+        #expect(window.backgroundColor === WindowChromeConfigurator.backgroundColor(for: .home))
+
+        // Simulate user resizing and moving the Home window; repeated syncs on
+        // the same surface must NEVER snap the window back to center/default size.
+        let userHomeFrame = NSRect(
+            x: visibleFrame.minX + 42,
+            y: visibleFrame.minY + 38,
+            width: min(940, visibleFrame.width),
+            height: min(600, visibleFrame.height)
+        )
+        window.setFrame(userHomeFrame, display: false)
+        let settledHomeFrame = window.frame
+
+        coordinator.sync(
+            window: window,
+            shellState: state,
+            title: "Mink",
+            surface: .home,
+            desiredSize: state.desiredWindowSize
+        )
+        #expect(window.frame == settledHomeFrame)
+
+        // Transitioning to Workbench updates minSize, background color, and resizes.
+        state.openWorkspace(at: "/tmp/ResizeTest.sln")
+        coordinator.sync(
+            window: window,
+            shellState: state,
+            title: state.activeWindowTitle,
+            surface: .workbench,
+            desiredSize: state.desiredWindowSize
+        )
+
+        #expect(window.title == "ResizeTest — Mink")
+        #expect(window.minSize == CGSize(width: 960, height: 640))
+        #expect(window.backgroundColor === WindowChromeConfigurator.backgroundColor(for: .workbench))
+        let expectedWorkbenchWidth = min(state.desiredWindowSize.width, visibleFrame.width)
+        let expectedWorkbenchHeight = min(state.desiredWindowSize.height, visibleFrame.height)
+        #expect(window.frame.size == CGSize(width: expectedWorkbenchWidth, height: expectedWorkbenchHeight))
+
+        // Simulate user resizing and moving the Workbench window; title updates
+        // and repeated syncs must keep the user's chosen frame intact.
+        let userWorkbenchFrame = NSRect(
+            x: visibleFrame.minX + 64,
+            y: visibleFrame.minY + 52,
+            width: min(1040, visibleFrame.width),
+            height: min(700, visibleFrame.height)
+        )
+        window.setFrame(userWorkbenchFrame, display: false)
+        let settledWorkbenchFrame = window.frame
+
+        coordinator.sync(
+            window: window,
+            shellState: state,
+            title: "Updated Title — Mink",
+            surface: .workbench,
+            desiredSize: state.desiredWindowSize
+        )
+        #expect(window.title == "Updated Title — Mink")
+        #expect(window.frame == settledWorkbenchFrame)
+
+        // Closing the workspace shrinks minSize back to Home BEFORE resizing so
+        // the window shrinks cleanly to 866×540 (clamped to visibleFrame).
+        state.closeWorkspace()
+        coordinator.sync(
+            window: window,
+            shellState: state,
+            title: state.activeWindowTitle,
+            surface: .home,
+            desiredSize: state.desiredWindowSize
+        )
+        #expect(window.minSize == CGSize(width: 866, height: 540))
+        #expect(window.backgroundColor === WindowChromeConfigurator.backgroundColor(for: .home))
+        let expectedHomeWidth = min(state.desiredWindowSize.width, visibleFrame.width)
+        let expectedHomeHeight = min(state.desiredWindowSize.height, visibleFrame.height)
+        #expect(window.frame.size == CGSize(width: expectedHomeWidth, height: expectedHomeHeight))
     }
 }

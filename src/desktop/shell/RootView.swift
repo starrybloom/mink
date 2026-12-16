@@ -1,3 +1,4 @@
+import MinkDesignSystem
 import MinkFeatures
 import SwiftUI
 
@@ -8,6 +9,15 @@ public struct RootView: View {
 
     public init(shellState: DesktopShellState) {
         self.shellState = shellState
+    }
+
+    private var surfaceBackgroundColor: Color {
+        switch shellState.surface {
+        case .home:
+            return MinkPalette.homeWindowBackground.color
+        case .workbench:
+            return MinkPalette.canvas.color
+        }
     }
 
     public var body: some View {
@@ -23,10 +33,14 @@ public struct RootView: View {
                     showsWindowChrome: false
                 )
             case .workbench:
-                WorkbenchView(viewModel: shellState.workbenchViewModel)
+                WorkbenchView(
+                    viewModel: shellState.workbenchViewModel,
+                    showsWindowChrome: false
+                )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surfaceBackgroundColor.ignoresSafeArea())
         .background(WindowChromeConfigurator(shellState: shellState))
         .focusedSceneValue(\.desktopShellState, shellState)
     }

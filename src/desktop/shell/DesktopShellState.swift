@@ -52,6 +52,7 @@ public final class DesktopShellState {
     @ObservationIgnored private let visibleFrameProvider: @MainActor () -> CGRect
     @ObservationIgnored private weak var attachedWindow: NSWindow?
     @ObservationIgnored private var lastLaunchRequest: LaunchRequest?
+    @ObservationIgnored private var isDemoHarborSession = false
 
     // MARK: - Init
 
@@ -124,12 +125,14 @@ public final class DesktopShellState {
 
         switch request {
         case .empty:
+            isDemoHarborSession = false
             if surface != .home {
                 surface = .home
             } else {
                 refreshDesiredWindowSize()
             }
         case .demoHarbor:
+            isDemoHarborSession = true
             homeViewModel.recents = RecentWorkspace.sampleHarborSet
             if surface != .home {
                 surface = .home
@@ -137,6 +140,7 @@ public final class DesktopShellState {
                 refreshDesiredWindowSize()
             }
         case let .workspace(path):
+            isDemoHarborSession = false
             openWorkspace(at: path, kind: nil)
         }
     }
@@ -144,7 +148,55 @@ public final class DesktopShellState {
     // MARK: - Workspace lifecycle
 
     public func openWorkspace(_ workspace: RecentWorkspace) {
+        let expandedPath = (workspace.fullPath as NSString).expandingTildeInPath
+        if isDemoHarborSession,
+           workspace.fullPath == "~/Developer/Harbor/Harbor.sln",
+           !FileManager.default.fileExists(atPath: expandedPath) {
+            openDemoHarborWorkspace()
+            return
+        }
         openWorkspace(at: workspace.fullPath, kind: workspace.kind)
+    }
+
+    private func openDemoHarborWorkspace() {
+        let demo = SampleHarborWorkspace.makeViewModel(for: .debug)
+
+        resetWorkbenchState()
+        workbenchViewModel.workspaceTitle = demo.workspaceTitle
+        workbenchViewModel.branchName = demo.branchName
+        workbenchViewModel.targetName = demo.targetName
+        workbenchViewModel.destinationName = demo.destinationName
+        workbenchViewModel.isSidebarVisible = demo.isSidebarVisible
+        workbenchViewModel.preferredSidebarWidth = demo.preferredSidebarWidth
+        workbenchViewModel.runState = demo.runState
+        workbenchViewModel.buildConfiguration = demo.buildConfiguration
+        workbenchViewModel.bottomPanelHeight = demo.bottomPanelHeight
+        workbenchViewModel.activeBottomPanelTab = demo.activeBottomPanelTab
+        workbenchViewModel.consoleLogs = demo.consoleLogs
+        workbenchViewModel.configureWorkspace(
+            solutionTree: demo.solutionTree,
+            fileTree: demo.fileTree,
+            documents: demo.documents
+        )
+
+        for documentID in demo.openDocumentIds {
+            workbenchViewModel.openDocument(documentID)
+        }
+        workbenchViewModel.selectNode(
+            SampleHarborWorkspace.orderServiceFileNodeID,
+            in: .fileView
+        )
+        workbenchViewModel.selectNode(
+            SampleHarborWorkspace.orderServiceSolutionNodeID,
+            in: .solutionView
+        )
+        workbenchViewModel.activeDocumentId = demo.activeDocumentId ?? "OrderService.cs"
+        workbenchViewModel.explorerMode = demo.explorerMode
+        workbenchViewModel.bottomPanelVisible = demo.bottomPanelVisible
+        workbenchViewModel.hoveredRightRailTab = nil
+
+        // Commit the surface only after the workspace is fully configured.
+        surface = .workbench
     }
 
     public func openWorkspace(at path: String, kind: RecentWorkspace.Kind? = nil) {
@@ -327,6 +379,7 @@ public final class DesktopShellState {
 
     public func build() {
         guard commandAvailability.canBuild else { return }
+        workbenchViewModel.triggerBuild()
     }
 
     public func run() {
@@ -359,12 +412,33 @@ public final class DesktopShellState {
     }
 
     private static let maximumDirectoryEntries = 200
+    private static let maximumDirectoryDepth = 3
+    private static let maximumDocumentByteCount = 256 * 1024
+    private static let skippedEntryNames: Set<String> = [
+        ".git",
+        ".build",
+        "bin",
+        "obj",
+        "node_modules",
+        ".DS_Store",
+    ]
+    private static let allowedDotfiles: Set<String> = [
+        ".gitignore",
+        ".editorconfig",
+    ]
 
     private static func loadWorkspace(
         at url: URL,
         kind: RecentWorkspace.Kind?
     ) -> LoadedWorkspace {
-        let isDirectory = WorkspacePickerValidator.isDirectory(url)
+        var isDirectoryFlag: ObjCBool = false
+        let existsOnDisk = FileManager.default.fileExists(
+            atPath: url.path,
+            isDirectory: &isDirectoryFlag
+        )
+        let isDirectory = (existsOnDisk && isDirectoryFlag.boolValue)
+            || (!existsOnDisk && url.hasDirectoryPath)
+
         let resolvedKind: RecentWorkspace.Kind
         if isDirectory {
             resolvedKind = .folder
@@ -377,7 +451,16 @@ public final class DesktopShellState {
         }
 
         let title = workspaceTitle(for: url, kind: resolvedKind)
-        let branch = gitBranch(for: url, isDirectory: isDirectory)
+        let enumerationRoot: URL?
+        if existsOnDisk {
+            enumerationRoot = isDirectoryFlag.boolValue
+                ? url
+                : url.deletingLastPathComponent()
+        } else {
+            enumerationRoot = nil
+        }
+
+        let branch = enumerationRoot.map { gitBranch(startingAt: $0) } ?? ""
         let rootIconKind: WorkspaceTreeIconKind
         let rootTint: WorkspaceTreeTint
         switch resolvedKind {
@@ -395,44 +478,16 @@ public final class DesktopShellState {
         var documents: [String: WorkbenchDocument] = [:]
         var children: [WorkspaceTreeNode] = []
 
-        if isDirectory {
-            let entries = directoryEntries(at: url)
-            for entry in entries {
-                let entryIsDirectory = WorkspacePickerValidator.isDirectory(entry)
-                let name = entry.lastPathComponent
-                let identifier = "file.\(name)"
-                if entryIsDirectory {
-                    children.append(
-                        WorkspaceTreeNode(
-                            id: identifier,
-                            name: name,
-                            iconKind: .folder,
-                            tint: .project,
-                            depth: 1
-                        )
-                    )
-                } else {
-                    let iconKind = fileIconKind(for: entry)
-                    let tint = fileTint(for: entry)
-                    let documentID = "file.\(name)"
-                    documents[documentID] = WorkbenchDocument(
-                        id: documentID,
-                        fileName: name,
-                        iconKind: iconKind,
-                        language: language(for: entry)
-                    )
-                    children.append(
-                        WorkspaceTreeNode(
-                            id: identifier,
-                            name: name,
-                            iconKind: iconKind,
-                            tint: tint,
-                            depth: 1,
-                            documentId: documentID
-                        )
-                    )
-                }
-            }
+        if let enumerationRoot {
+            var remainingEntries = maximumDirectoryEntries
+            children = enumerateDirectory(
+                at: enumerationRoot,
+                workspaceTitle: title,
+                folderPath: [],
+                depth: 1,
+                remainingEntries: &remainingEntries,
+                documents: &documents
+            )
         }
 
         let root = WorkspaceTreeNode(
@@ -458,6 +513,221 @@ public final class DesktopShellState {
         )
     }
 
+    private static func enumerateDirectory(
+        at directoryURL: URL,
+        workspaceTitle: String,
+        folderPath: [String],
+        depth: Int,
+        remainingEntries: inout Int,
+        documents: inout [String: WorkbenchDocument]
+    ) -> [WorkspaceTreeNode] {
+        guard depth <= maximumDirectoryDepth, remainingEntries > 0 else { return [] }
+
+        let entries = directoryEntries(at: directoryURL, limit: remainingEntries)
+        guard !entries.isEmpty else { return [] }
+        remainingEntries -= entries.count
+
+        var nodes: [WorkspaceTreeNode] = []
+        nodes.reserveCapacity(entries.count)
+
+        for entry in entries {
+            let name = entry.url.lastPathComponent
+            let relativeComponents = folderPath + [name]
+            let relativePath = relativeComponents.joined(separator: "/")
+            let identifier = "file.\(relativePath)"
+
+            if entry.isDirectory {
+                let nestedChildren: [WorkspaceTreeNode]
+                if !entry.isSymbolicLink && depth < maximumDirectoryDepth && remainingEntries > 0 {
+                    nestedChildren = enumerateDirectory(
+                        at: entry.url,
+                        workspaceTitle: workspaceTitle,
+                        folderPath: relativeComponents,
+                        depth: depth + 1,
+                        remainingEntries: &remainingEntries,
+                        documents: &documents
+                    )
+                } else {
+                    nestedChildren = []
+                }
+                nodes.append(
+                    WorkspaceTreeNode(
+                        id: identifier,
+                        name: name,
+                        iconKind: .folder,
+                        tint: .project,
+                        depth: depth,
+                        children: nestedChildren
+                    )
+                )
+            } else {
+                let iconKind = fileIconKind(for: entry.url)
+                let tint = fileTint(for: entry.url)
+                let documentID = identifier
+                documents[documentID] = loadDocument(
+                    at: entry.url,
+                    id: documentID,
+                    workspaceTitle: workspaceTitle,
+                    folderPath: folderPath,
+                    iconKind: iconKind
+                )
+                nodes.append(
+                    WorkspaceTreeNode(
+                        id: identifier,
+                        name: name,
+                        iconKind: iconKind,
+                        tint: tint,
+                        depth: depth,
+                        documentId: documentID
+                    )
+                )
+            }
+        }
+
+        return nodes
+    }
+
+    private struct DirectoryEntry {
+        let url: URL
+        let isDirectory: Bool
+        let isSymbolicLink: Bool
+    }
+
+    private static func directoryEntries(at url: URL, limit: Int) -> [DirectoryEntry] {
+        guard limit > 0 else { return [] }
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let rawEntries = try? FileManager.default.contentsOfDirectory(
+            at: url,
+            includingPropertiesForKeys: keys,
+            options: []
+        ) else {
+            return []
+        }
+
+        let filtered: [DirectoryEntry] = rawEntries.compactMap { entryURL in
+            let name = entryURL.lastPathComponent
+            if skippedEntryNames.contains(name) {
+                return nil
+            }
+            if name.hasPrefix("."), !allowedDotfiles.contains(name) {
+                return nil
+            }
+            let values = try? entryURL.resourceValues(forKeys: Set(keys))
+            let isDirectory = values?.isDirectory ?? WorkspacePickerValidator.isDirectory(entryURL)
+            let isSymbolicLink = values?.isSymbolicLink ?? false
+            return DirectoryEntry(
+                url: entryURL,
+                isDirectory: isDirectory,
+                isSymbolicLink: isSymbolicLink
+            )
+        }
+
+        let sorted = filtered.sorted { lhs, rhs in
+            if lhs.isDirectory != rhs.isDirectory {
+                return lhs.isDirectory && !rhs.isDirectory
+            }
+            let comparison = lhs.url.lastPathComponent.localizedCaseInsensitiveCompare(
+                rhs.url.lastPathComponent
+            )
+            if comparison == .orderedSame {
+                return lhs.url.lastPathComponent < rhs.url.lastPathComponent
+            }
+            return comparison == .orderedAscending
+        }
+        return Array(sorted.prefix(limit))
+    }
+
+    private static func loadDocument(
+        at url: URL,
+        id: String,
+        workspaceTitle: String,
+        folderPath: [String],
+        iconKind: WorkspaceTreeIconKind
+    ) -> WorkbenchDocument {
+        let fileName = url.lastPathComponent
+        let breadcrumbs = makeBreadcrumbs(
+            documentID: id,
+            workspaceTitle: workspaceTitle,
+            folderPath: folderPath,
+            fileName: fileName,
+            fileURL: url
+        )
+
+        var codeLines: [CodeLine] = []
+        var lineEnding = "LF"
+
+        let resourceValues = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        let isRegularFile = resourceValues?.isRegularFile ?? false
+        let fileSize = resourceValues?.fileSize ?? (maximumDocumentByteCount + 1)
+
+        if isRegularFile,
+           fileSize <= maximumDocumentByteCount,
+           let data = try? Data(contentsOf: url),
+           data.count <= maximumDocumentByteCount,
+           !data.contains(0),
+           let text = String(data: data, encoding: .utf8) {
+            if text.contains("\r\n") {
+                lineEnding = "CRLF"
+            }
+            codeLines = SourceSyntaxTokenizer.tokenize(
+                text: text,
+                fileExtension: url.pathExtension
+            )
+        }
+
+        return WorkbenchDocument(
+            id: id,
+            fileName: fileName,
+            iconKind: iconKind,
+            breadcrumbs: breadcrumbs,
+            codeLines: codeLines,
+            lineEnding: lineEnding,
+            language: language(for: url),
+            sdkLabel: sdkLabel(for: url)
+        )
+    }
+
+    private static func makeBreadcrumbs(
+        documentID: String,
+        workspaceTitle: String,
+        folderPath: [String],
+        fileName: String,
+        fileURL: URL
+    ) -> [BreadcrumbSegment] {
+        var segments: [BreadcrumbSegment] = [
+            BreadcrumbSegment(
+                id: "\(documentID)-bc-root",
+                icon: .project,
+                title: workspaceTitle,
+                isCurrent: false
+            ),
+        ]
+
+        for (index, folder) in folderPath.enumerated() {
+            segments.append(
+                BreadcrumbSegment(
+                    id: "\(documentID)-bc-folder-\(index)",
+                    icon: .folder,
+                    title: folder,
+                    isCurrent: false
+                )
+            )
+        }
+
+        let fileIcon: BreadcrumbSegment.Icon = fileURL.pathExtension.lowercased() == "json"
+            ? .braces
+            : .fileCode
+        segments.append(
+            BreadcrumbSegment(
+                id: "\(documentID)-bc-file",
+                icon: fileIcon,
+                title: fileName,
+                isCurrent: true
+            )
+        )
+        return segments
+    }
+
     private static func workspaceTitle(
         for url: URL,
         kind: RecentWorkspace.Kind
@@ -474,44 +744,68 @@ public final class DesktopShellState {
         return fallback.isEmpty ? "Workspace" : fallback
     }
 
-    private static func directoryEntries(at url: URL) -> [URL] {
-        let keys: [URLResourceKey] = [.isDirectoryKey]
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-        let sorted = entries.sorted { lhs, rhs in
-            let comparison = lhs.lastPathComponent.localizedCaseInsensitiveCompare(
-                rhs.lastPathComponent
-            )
-            if comparison == .orderedSame {
-                return lhs.lastPathComponent < rhs.lastPathComponent
+    private static func gitBranch(startingAt directory: URL) -> String {
+        var current = directory.standardizedFileURL
+        while true {
+            if let headURL = gitHeadURL(in: current),
+               let data = try? Data(contentsOf: headURL),
+               let contents = String(data: data, encoding: .utf8) {
+                let trimmed = contents.trimmingCharacters(in: .whitespacesAndNewlines)
+                let prefix = "ref: refs/heads/"
+                if trimmed.hasPrefix(prefix) {
+                    return String(trimmed.dropFirst(prefix.count))
+                }
+                if trimmed.count >= 7 {
+                    return String(trimmed.prefix(7))
+                }
             }
-            return comparison == .orderedAscending
+
+            if current.path == "/" || current.path.isEmpty {
+                break
+            }
+            let parent = current.deletingLastPathComponent().standardizedFileURL
+            if parent.path == current.path {
+                break
+            }
+            current = parent
         }
-        return Array(sorted.prefix(maximumDirectoryEntries))
+        return ""
     }
 
-    private static func gitBranch(for url: URL, isDirectory: Bool) -> String {
-        let directory = isDirectory ? url : url.deletingLastPathComponent()
-        let headURL = directory.appendingPathComponent(".git/HEAD")
-        guard let data = try? Data(contentsOf: headURL),
-              let contents = String(data: data, encoding: .utf8)
+    private static func gitHeadURL(in directory: URL) -> URL? {
+        let dotGitURL = directory.appendingPathComponent(".git")
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dotGitURL.path, isDirectory: &isDirectory) else {
+            return nil
+        }
+        if isDirectory.boolValue {
+            return dotGitURL.appendingPathComponent("HEAD")
+        }
+        // Worktree / submodule `.git` file containing `gitdir: <path>`.
+        guard let data = try? Data(contentsOf: dotGitURL),
+              let content = String(data: data, encoding: .utf8)
         else {
-            return ""
+            return nil
         }
-        let trimmed = contents.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = "ref: refs/heads/"
-        if trimmed.hasPrefix(prefix) {
-            return String(trimmed.dropFirst(prefix.count))
-        }
-        return trimmed.count >= 7 ? String(trimmed.prefix(7)) : ""
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "gitdir:"
+        guard trimmed.hasPrefix(prefix) else { return nil }
+        let rawPath = trimmed.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawPath.isEmpty else { return nil }
+        let gitDirURL = rawPath.hasPrefix("/")
+            ? URL(fileURLWithPath: rawPath, isDirectory: true)
+            : directory.appendingPathComponent(rawPath, isDirectory: true).standardizedFileURL
+        return gitDirURL.appendingPathComponent("HEAD")
     }
 
     private static func fileIconKind(for url: URL) -> WorkspaceTreeIconKind {
+        let name = url.lastPathComponent.lowercased()
+        if name == ".gitignore" || name == ".gitattributes" {
+            return .gitBranch
+        }
+        if name == ".editorconfig" {
+            return .sliders
+        }
         switch url.pathExtension.lowercased() {
         case "sln":
             return .solution
@@ -519,9 +813,11 @@ public final class DesktopShellState {
             return .project
         case "cs":
             return .csharp
+        case "swift", "rs":
+            return .fileCode
         case "json":
             return .braces
-        case "md":
+        case "md", "markdown":
             return .fileText
         case "yml", "yaml":
             return .fileCode
@@ -533,14 +829,25 @@ public final class DesktopShellState {
     }
 
     private static func fileTint(for url: URL) -> WorkspaceTreeTint {
+        let name = url.lastPathComponent.lowercased()
+        if name == ".gitignore" || name == ".gitattributes" {
+            return .git
+        }
+        if name == ".editorconfig" {
+            return .config
+        }
         switch url.pathExtension.lowercased() {
         case "sln", "csproj":
             return .solutionAccent
         case "cs":
             return .csharp
+        case "swift":
+            return .project
+        case "rs":
+            return .git
         case "json":
             return .json
-        case "md":
+        case "md", "markdown":
             return .readme
         case "yml", "yaml":
             return .git
@@ -552,17 +859,47 @@ public final class DesktopShellState {
     }
 
     private static func language(for url: URL) -> String {
+        let name = url.lastPathComponent.lowercased()
+        if name == ".gitignore" || name == ".gitattributes" {
+            return "Git"
+        }
+        if name == ".editorconfig" {
+            return "EditorConfig"
+        }
         switch url.pathExtension.lowercased() {
         case "cs":
             return "C#"
+        case "swift":
+            return "Swift"
+        case "rs":
+            return "Rust"
         case "json":
             return "JSON"
-        case "md":
+        case "md", "markdown":
             return "Markdown"
         case "yml", "yaml":
             return "YAML"
+        case "sln":
+            return "Solution"
+        case "csproj":
+            return "MSBuild"
+        case "props", "targets", "config", "xml":
+            return "XML"
         default:
             return "Plain Text"
+        }
+    }
+
+    private static func sdkLabel(for url: URL) -> String {
+        switch url.pathExtension.lowercased() {
+        case "cs", "sln", "csproj", "props", "targets":
+            return ".NET 9.0"
+        case "swift":
+            return "Swift"
+        case "rs":
+            return "Rust"
+        default:
+            return ""
         }
     }
 }
