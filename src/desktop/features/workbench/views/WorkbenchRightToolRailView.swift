@@ -1,3 +1,4 @@
+import AppKit
 import MinkDesignSystem
 import SwiftUI
 
@@ -147,7 +148,8 @@ public struct WorkbenchRightToolRailView: View {
                 "Properties",
                 centerX: 20.5,
                 centerY: 72,
-                font: WorkbenchFonts.ui12Medium,
+                boxLength: 60,
+                font: WorkbenchNSFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.propertiesIdleText
             )
             WorkbenchRailIcon(
@@ -169,7 +171,8 @@ public struct WorkbenchRightToolRailView: View {
                 "Outline",
                 centerX: 20.5,
                 centerY: 180.5,
-                font: WorkbenchFonts.ui12Medium,
+                boxLength: 41,
+                font: WorkbenchNSFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
             WorkbenchRailIcon(
@@ -191,7 +194,8 @@ public struct WorkbenchRightToolRailView: View {
                 "Syntax Tree Visualizer",
                 centerX: 20.5,
                 centerY: 310,
-                font: WorkbenchFonts.ui12Medium,
+                boxLength: 128,
+                font: WorkbenchNSFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
             WorkbenchRailIcon(
@@ -213,7 +217,8 @@ public struct WorkbenchRightToolRailView: View {
                 "Bookmarks",
                 centerX: 20.5,
                 centerY: 453.5,
-                font: WorkbenchFonts.ui12Medium,
+                boxLength: 65,
+                font: WorkbenchNSFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
             WorkbenchRailIcon(
@@ -235,7 +240,8 @@ public struct WorkbenchRightToolRailView: View {
                 "Tests",
                 centerX: 20.5,
                 centerY: baseY + 55.5,
-                font: WorkbenchFonts.ui12Medium,
+                boxLength: 31,
+                font: WorkbenchNSFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
             WorkbenchRailIcon(
@@ -257,7 +263,8 @@ public struct WorkbenchRightToolRailView: View {
                 "Extensions",
                 centerX: 20.5,
                 centerY: baseY + 67.5,
-                font: WorkbenchFonts.ui12Medium,
+                boxLength: 63,
+                font: WorkbenchNSFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
             WorkbenchRailIcon(
@@ -283,25 +290,20 @@ public struct WorkbenchRightToolRailView: View {
         _ title: String,
         centerX: CGFloat,
         centerY: CGFloat,
-        font: Font,
+        boxLength: CGFloat,
+        font: NSFont,
         color: Color
     ) -> some View {
-        let canvasHeight: CGFloat = 170
-        let originY = floor(centerY - canvasHeight / 2)
-        let localCenterY = centerY - originY
-        return Canvas { context, _ in
-            let resolved = context.resolve(
-                Text(title)
-                    .font(font)
-                    .foregroundStyle(color)
-            )
-            context.translateBy(x: centerX, y: localCenterY)
-            context.rotate(by: .degrees(90))
-            context.draw(resolved, at: .zero, anchor: .center)
-        }
-        .frame(width: 40, height: canvasHeight)
-        .offset(x: 0, y: originY)
-        .allowsHitTesting(false)
+        WorkbenchVerticalLabel(
+            title: title,
+            centerX: centerX,
+            centerY: centerY,
+            boxLength: boxLength,
+            canvasHeight: 170,
+            rotationDegrees: 90,
+            font: font,
+            color: color
+        )
     }
 
     private func railButton(

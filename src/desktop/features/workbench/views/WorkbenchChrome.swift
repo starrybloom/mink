@@ -1,4 +1,6 @@
 import AppKit
+import CoreGraphics
+import CoreText
 import MinkDesignSystem
 import SwiftUI
 
@@ -80,21 +82,113 @@ struct WorkbenchLabel: View {
     let text: String
     let x: CGFloat
     let y: CGFloat
-    let font: Font
+    let font: NSFont
     let color: Color
     var width: CGFloat?
     var height: CGFloat?
     var alignment: Alignment = .leading
+    var truncationMode: Text.TruncationMode = .tail
+    var accessibilityHidden: Bool = false
 
     var body: some View {
-        Text(text)
-            .font(font)
-            .foregroundStyle(color)
-            .lineLimit(1)
-            .fixedSize(horizontal: width == nil, vertical: height == nil)
-            .drawingGroup()
-            .frame(width: width, height: height, alignment: alignment)
-            .offset(x: x, y: y)
+        MinkCrispText(
+            text,
+            font: font,
+            color: color,
+            horizontalAlignment: alignment.horizontal,
+            verticalAlignment: alignment.vertical,
+            lineLimit: 1,
+            truncationMode: truncationMode,
+            accessibilityHidden: accessibilityHidden
+        )
+        .fixedSize(horizontal: width == nil, vertical: height == nil)
+        .frame(width: width, height: height, alignment: alignment)
+        .offset(x: x, y: y)
+    }
+}
+
+/// Crisp rotated vertical rail label rendered via CoreText with font smoothing
+/// disabled to match Pencil's stroke weight.
+@MainActor
+struct WorkbenchVerticalLabel: View {
+    let title: String
+    let centerX: CGFloat
+    let centerY: CGFloat
+    let boxLength: CGFloat
+    let canvasHeight: CGFloat
+    let rotationDegrees: Double
+    let font: NSFont
+    let color: Color
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let originY = floor(centerY - canvasHeight / 2)
+        let localCenterY = centerY - originY
+        let resolvedColor = Self.resolveCGColor(color, colorScheme: colorScheme)
+        let currentTitle = title
+        let currentFont = font
+        let currentBoxLength = boxLength
+        let radians = rotationDegrees * .pi / 180
+
+        Canvas { context, _ in
+            guard !currentTitle.isEmpty else { return }
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: currentFont,
+                .foregroundColor: resolvedColor,
+            ]
+            let ctLine = CTLineCreateWithAttributedString(
+                NSAttributedString(string: currentTitle, attributes: attrs)
+            )
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            _ = CTLineGetTypographicBounds(ctLine, &ascent, &descent, &leading)
+
+            context.withCGContext { cgContext in
+                cgContext.saveGState()
+                cgContext.setAllowsAntialiasing(true)
+                cgContext.setShouldAntialias(true)
+                cgContext.setAllowsFontSmoothing(false)
+                cgContext.setShouldSmoothFonts(false)
+                cgContext.setAllowsFontSubpixelPositioning(true)
+                cgContext.setShouldSubpixelPositionFonts(true)
+
+                cgContext.translateBy(x: centerX, y: localCenterY)
+                cgContext.rotate(by: radians)
+                cgContext.scaleBy(x: 1, y: -1)
+                cgContext.textMatrix = .identity
+
+                let drawX = -currentBoxLength / 2
+                let baselineY = (descent - ascent) / 2
+                cgContext.textPosition = CGPoint(x: drawX, y: baselineY)
+                CTLineDraw(ctLine, cgContext)
+
+                cgContext.restoreGState()
+            }
+        }
+        .frame(width: 40, height: canvasHeight)
+        .offset(x: 0, y: originY)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private nonisolated static func resolveCGColor(
+        _ color: Color,
+        colorScheme: ColorScheme
+    ) -> CGColor {
+        let appearanceName: NSAppearance.Name = colorScheme == .dark ? .darkAqua : .aqua
+        var resolved = NSColor.labelColor.cgColor
+        if let appearance = NSAppearance(named: appearanceName) {
+            appearance.performAsCurrentDrawingAppearance {
+                let nsColor = NSColor(color)
+                resolved = (nsColor.usingColorSpace(.sRGB) ?? nsColor).cgColor
+            }
+        } else {
+            let nsColor = NSColor(color)
+            resolved = (nsColor.usingColorSpace(.sRGB) ?? nsColor).cgColor
+        }
+        return resolved
     }
 }
 
@@ -379,7 +473,7 @@ struct WorkbenchSegmentedControl: View {
     let selectedIndex: Int
     let width: CGFloat
     let identifiers: [String]
-    let font: Font
+    let font: NSFont
     let activeText: Color
     let inactiveText: Color
     let activeFill: Color
@@ -399,13 +493,17 @@ struct WorkbenchSegmentedControl: View {
                 Button {
                     onSelect(index)
                 } label: {
-                    Text(title)
-                        .font(font)
-                        .foregroundStyle(index == selectedIndex ? activeText : inactiveText)
-                        .lineLimit(1)
-                        .drawingGroup()
-                        .offset(x: labelOffset, y: 0)
-                        .frame(width: segmentWidth, height: 21)
+                    MinkCrispText(
+                        title,
+                        font: font,
+                        color: index == selectedIndex ? activeText : inactiveText,
+                        horizontalAlignment: .leading,
+                        verticalAlignment: .center,
+                        lineLimit: 1,
+                        accessibilityHidden: true
+                    )
+                    .offset(x: labelOffset, y: 0)
+                    .frame(width: segmentWidth, height: 21)
                         .background {
                             if index == selectedIndex {
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -455,4 +553,20 @@ enum WorkbenchFonts {
     static let mono13Regular = MinkTypography.font(size: 13, weight: .regular, family: .monospaced)
     static let mono13Semibold = MinkTypography.font(size: 13, weight: .semibold, family: .monospaced)
     static let mono15Regular = MinkTypography.font(size: 15, weight: .regular, family: .monospaced)
+}
+
+@MainActor
+enum WorkbenchNSFonts {
+    static let ui11Semibold = MinkTypography.nsFont(size: 11, weight: .semibold, family: .ui)
+    static let ui12Bold = MinkTypography.nsFont(size: 12, weight: .bold, family: .ui)
+    static let ui12Regular = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
+    static let ui12Medium = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
+    static let ui12Semibold = MinkTypography.nsFont(size: 12, weight: .semibold, family: .ui)
+    static let ui13Regular = MinkTypography.nsFont(size: 13, weight: .regular, family: .ui)
+    static let ui13Medium = MinkTypography.nsFont(size: 13, weight: .medium, family: .ui)
+    static let ui13Semibold = MinkTypography.nsFont(size: 13, weight: .semibold, family: .ui)
+    static let ui14Semibold = MinkTypography.nsFont(size: 14, weight: .semibold, family: .ui)
+    static let mono13Regular = MinkTypography.nsFont(size: 13, weight: .regular, family: .monospaced)
+    static let mono13Semibold = MinkTypography.nsFont(size: 13, weight: .semibold, family: .monospaced)
+    static let mono15Regular = MinkTypography.nsFont(size: 15, weight: .regular, family: .monospaced)
 }

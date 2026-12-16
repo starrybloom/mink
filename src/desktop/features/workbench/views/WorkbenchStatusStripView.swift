@@ -34,7 +34,7 @@ public struct WorkbenchStatusStripView: View {
                     text: "Build succeeded",
                     x: 35,
                     y: 5,
-                    font: WorkbenchFonts.ui12Regular,
+                    font: WorkbenchNSFonts.ui12Regular,
                     color: MinkPalette.sub.color
                 )
                 .accessibilityLabel("Build succeeded")
@@ -52,7 +52,7 @@ public struct WorkbenchStatusStripView: View {
                     text: "0",
                     x: 173,
                     y: 5,
-                    font: WorkbenchFonts.ui12Regular,
+                    font: WorkbenchNSFonts.ui12Regular,
                     color: MinkPalette.sub.color
                 )
                 .accessibilityLabel("0 errors")
@@ -70,7 +70,7 @@ public struct WorkbenchStatusStripView: View {
                     text: "0",
                     x: 217,
                     y: 5,
-                    font: WorkbenchFonts.ui12Regular,
+                    font: WorkbenchNSFonts.ui12Regular,
                     color: MinkPalette.sub.color
                 )
                 .accessibilityLabel("0 warnings")
@@ -88,12 +88,12 @@ public struct WorkbenchStatusStripView: View {
                         text: text,
                         x: metricsX,
                         y: 5,
-                        font: WorkbenchFonts.ui12Regular,
+                        font: WorkbenchNSFonts.ui12Regular,
                         color: MinkPalette.sub.color,
                         width: availableWidth < measuredWidth ? availableWidth : nil,
-                        alignment: .leading
+                        alignment: .leading,
+                        truncationMode: .head
                     )
-                    .truncationMode(.head)
                     .accessibilityLabel(metrics.joined(separator: ", "))
                     .accessibilityIdentifier("workbench.status.metrics")
                 } else {
@@ -107,7 +107,7 @@ public struct WorkbenchStatusStripView: View {
                         text: sdkLabel,
                         x: sdkX,
                         y: 5,
-                        font: WorkbenchFonts.ui12Regular,
+                        font: WorkbenchNSFonts.ui12Regular,
                         color: MinkPalette.sub.color,
                         width: availableWidth < measuredWidth ? availableWidth : nil,
                         alignment: .leading

@@ -203,7 +203,7 @@ public struct WorkbenchCodeEditorView: View {
             text: "Thread 1",
             x: x + 20,
             y: top + 2,
-            font: WorkbenchFonts.ui12Medium,
+            font: WorkbenchNSFonts.ui12Medium,
             color: WorkbenchColors.pausedThreadText
         )
         Rectangle()
@@ -218,7 +218,7 @@ public struct WorkbenchCodeEditorView: View {
             text: "Breakpoint 1",
             x: x + 115,
             y: top + 2,
-            font: WorkbenchFonts.ui12Medium,
+            font: WorkbenchNSFonts.ui12Medium,
             color: WorkbenchColors.breakpointLabel
         )
     }
@@ -419,7 +419,7 @@ public struct WorkbenchCodeEditorView: View {
                 text: lens.leadingText,
                 x: xBase,
                 y: y,
-                font: WorkbenchFonts.ui12Regular,
+                font: WorkbenchNSFonts.ui12Regular,
                 color: WorkbenchColors.codeLensRefs
             )
             WorkbenchIcon(
@@ -434,7 +434,7 @@ public struct WorkbenchCodeEditorView: View {
                 text: testsPassed,
                 x: xBase + 120,
                 y: y,
-                font: WorkbenchFonts.ui12Regular,
+                font: WorkbenchNSFonts.ui12Regular,
                 color: WorkbenchColors.codeLensPass
             )
             if let actions = lens.actionsText {
@@ -442,7 +442,7 @@ public struct WorkbenchCodeEditorView: View {
                     text: actions,
                     x: xBase + 229,
                     y: y,
-                    font: WorkbenchFonts.ui12Regular,
+                    font: WorkbenchNSFonts.ui12Regular,
                     color: WorkbenchColors.codeLensActions
                 )
             }
@@ -451,7 +451,7 @@ public struct WorkbenchCodeEditorView: View {
                 text: lens.leadingText,
                 x: xBase,
                 y: y,
-                font: WorkbenchFonts.ui12Regular,
+                font: WorkbenchNSFonts.ui12Regular,
                 color: WorkbenchColors.codeLensMuted
             )
         }

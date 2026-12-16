@@ -139,12 +139,12 @@ public struct WorkbenchToolbarView: View {
                     text: viewModel.workspaceTitle,
                     x: layout.titleX,
                     y: layout.showsBranch ? 9 : 17,
-                    font: WorkbenchFonts.ui14Semibold,
+                    font: WorkbenchNSFonts.ui14Semibold,
                     color: MinkPalette.ink.color,
                     width: titleMaxWidth,
-                    alignment: .leading
+                    alignment: .leading,
+                    truncationMode: .tail
                 )
-                .truncationMode(.tail)
             }
 
             if layout.showsBranch {
@@ -167,12 +167,13 @@ public struct WorkbenchToolbarView: View {
                     text: viewModel.branchName,
                     x: layout.titleX + 17,
                     y: 26,
-                    font: WorkbenchFonts.ui12Regular,
+                    font: WorkbenchNSFonts.ui12Regular,
                     color: MinkPalette.sub.color,
                     width: layout.branchTextMaxWidth,
-                    alignment: .leading
+                    alignment: .leading,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
                 )
-                .truncationMode(.tail)
                 WorkbenchIcon(
                     .chevronDown,
                     x: layout.branchChevronX,
@@ -207,12 +208,13 @@ public struct WorkbenchToolbarView: View {
                     text: viewModel.targetName,
                     x: layout.pillX + 35,
                     y: 18,
-                    font: WorkbenchFonts.ui13Medium,
+                    font: WorkbenchNSFonts.ui13Medium,
                     color: MinkPalette.ink.color,
                     width: 72,
-                    alignment: .leading
+                    alignment: .leading,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
                 )
-                .truncationMode(.tail)
                 WorkbenchIcon(
                     .chevronRight,
                     x: layout.pillX + 110,
@@ -233,12 +235,13 @@ public struct WorkbenchToolbarView: View {
                     text: viewModel.destinationName,
                     x: layout.pillX + 154,
                     y: 18,
-                    font: WorkbenchFonts.ui13Regular,
+                    font: WorkbenchNSFonts.ui13Regular,
                     color: MinkPalette.ink.color,
                     width: 56,
-                    alignment: .leading
+                    alignment: .leading,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
                 )
-                .truncationMode(.tail)
                 WorkbenchIcon(
                     .chevronsUpDown,
                     x: layout.pillX + 211,
@@ -258,7 +261,7 @@ public struct WorkbenchToolbarView: View {
                         "workbench.toolbar.config.debug",
                         "workbench.toolbar.config.release",
                     ],
-                    font: WorkbenchFonts.ui12Medium,
+                    font: WorkbenchNSFonts.ui12Medium,
                     activeText: WorkbenchColors.segmentActiveText,
                     inactiveText: WorkbenchColors.segmentInactiveText,
                     activeFill: WorkbenchColors.segmentActiveFill,
@@ -370,8 +373,9 @@ public struct WorkbenchToolbarView: View {
                 text: state.statusTitle,
                 x: 30,
                 y: 18,
-                font: WorkbenchFonts.ui12Medium,
-                color: statusColor
+                font: WorkbenchNSFonts.ui12Medium,
+                color: statusColor,
+                accessibilityHidden: true
             )
 
             Rectangle()

@@ -1,3 +1,4 @@
+import AppKit
 import MinkDesignSystem
 import SwiftUI
 
@@ -175,9 +176,10 @@ public struct WorkbenchLeftToolRailView: View {
         return Group {
             verticalLabel(
                 "Explorer",
-                centerX: 22.5,
+                centerX: 22.75,
                 centerY: 41.5,
-                font: WorkbenchFonts.ui12Semibold,
+                boxLength: 49,
+                font: WorkbenchNSFonts.ui12Semibold,
                 color: labelColor
             )
             WorkbenchRailIcon(
@@ -197,9 +199,10 @@ public struct WorkbenchLeftToolRailView: View {
         return Group {
             verticalLabel(
                 "Git",
-                centerX: 20.5,
+                centerX: 20.75,
                 centerY: 133.5,
-                font: WorkbenchFonts.ui12Medium,
+                boxLength: 17,
+                font: WorkbenchNSFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
             WorkbenchIcon(
@@ -219,9 +222,10 @@ public struct WorkbenchLeftToolRailView: View {
         return Group {
             verticalLabel(
                 "Pull Requests",
-                centerX: 20.5,
+                centerX: 20.75,
                 centerY: 227,
-                font: WorkbenchFonts.ui12Medium,
+                boxLength: 78,
+                font: WorkbenchNSFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
             WorkbenchRailIcon(
@@ -241,9 +245,10 @@ public struct WorkbenchLeftToolRailView: View {
         return Group {
             verticalLabel(
                 "NuGet Manager",
-                centerX: 20.5,
+                centerX: 20.75,
                 centerY: 358.5,
-                font: WorkbenchFonts.ui12Medium,
+                boxLength: 91,
+                font: WorkbenchNSFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
             WorkbenchRailIcon(
@@ -263,9 +268,10 @@ public struct WorkbenchLeftToolRailView: View {
         return Group {
             verticalLabel(
                 "Debug",
-                centerX: 20.5,
+                centerX: 20.75,
                 centerY: baseY + 31,
-                font: WorkbenchFonts.ui12Medium,
+                boxLength: 38,
+                font: WorkbenchNSFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
             WorkbenchRailIcon(
@@ -284,25 +290,20 @@ public struct WorkbenchLeftToolRailView: View {
         _ title: String,
         centerX: CGFloat,
         centerY: CGFloat,
-        font: Font,
+        boxLength: CGFloat,
+        font: NSFont,
         color: Color
     ) -> some View {
-        let canvasHeight: CGFloat = 150
-        let originY = floor(centerY - canvasHeight / 2)
-        let localCenterY = centerY - originY
-        return Canvas { context, _ in
-            let resolved = context.resolve(
-                Text(title)
-                    .font(font)
-                    .foregroundStyle(color)
-            )
-            context.translateBy(x: centerX, y: localCenterY)
-            context.rotate(by: .degrees(-90))
-            context.draw(resolved, at: .zero, anchor: .center)
-        }
-        .frame(width: 40, height: canvasHeight)
-        .offset(x: 0, y: originY)
-        .allowsHitTesting(false)
+        WorkbenchVerticalLabel(
+            title: title,
+            centerX: centerX,
+            centerY: centerY,
+            boxLength: boxLength,
+            canvasHeight: 150,
+            rotationDegrees: -90,
+            font: font,
+            color: color
+        )
     }
 
     private func railButton(

@@ -11,8 +11,12 @@ extension DesktopAppKitTestSuite {
     @MainActor
     struct WorkbenchVisualTests {
     private let harness = VisualSnapshotHarness()
-    private static let minSSIM = 0.975
-    private static let maxMismatchPercent = 2.5
+    private static let toolbarMinSSIM = 0.995
+    private static let toolbarMaxMismatchPercent = 1.5
+    private static let workbenchNoFileMinSSIM = 0.996
+    private static let workbenchNoFileMaxMismatchPercent = 0.6
+    private static let workbenchMinSSIM = 0.992
+    private static let workbenchMaxMismatchPercent = 2.0
     private static let toolbarSize = CGSize(width: 1136, height: 52)
     private static let workbenchMask = [CGRect(x: 0, y: 0, width: 80, height: 44)]
     private static let workbenchRegions: [String: CGRect] = [
@@ -305,6 +309,14 @@ extension DesktopAppKitTestSuite {
         let harborDoc = try #require(SampleHarborWorkspace.makeViewModel(for: .debug).activeDocument)
         let harborLayouts = WorkbenchBreadcrumbBarView.computeLayouts(for: harborDoc.breadcrumbs)
         #expect(harborLayouts.map(\.iconX) == [15, 131, 230, 380, 514])
+
+        // Breadcrumb icons match Pencil's Mink / Breadcrumbs spec (.method renders .braces, not .circleDot)
+        #expect(WorkbenchBreadcrumbBarView.iconName(for: .project) == .box)
+        #expect(WorkbenchBreadcrumbBarView.iconName(for: .folder) == .folder)
+        #expect(WorkbenchBreadcrumbBarView.iconName(for: .fileCode) == .fileCode)
+        #expect(WorkbenchBreadcrumbBarView.iconName(for: .symbol) == .circleDot)
+        #expect(WorkbenchBreadcrumbBarView.iconName(for: .method) == .braces)
+        #expect(WorkbenchBreadcrumbBarView.iconName(for: .braces) == .braces)
     }
 
     // MARK: - Helpers
@@ -322,8 +334,8 @@ extension DesktopAppKitTestSuite {
             referenceName: referenceName,
             size: Self.toolbarSize,
             appearance: appearance,
-            minSSIM: Self.minSSIM,
-            maxMismatchPercent: Self.maxMismatchPercent
+            minSSIM: Self.toolbarMinSSIM,
+            maxMismatchPercent: Self.toolbarMaxMismatchPercent
         )
         print(
             String(
@@ -345,6 +357,10 @@ extension DesktopAppKitTestSuite {
         let vm = SampleHarborWorkspace.makeViewModel(for: state)
         let view = WorkbenchView(viewModel: vm)
         let referenceName = "workbench-\(referenceState)-\(appearanceName)"
+        let minSSIM = state == .noFile ? Self.workbenchNoFileMinSSIM : Self.workbenchMinSSIM
+        let maxMismatchPercent = state == .noFile
+            ? Self.workbenchNoFileMaxMismatchPercent
+            : Self.workbenchMaxMismatchPercent
         let report = try harness.assertMatchesReference(
             view,
             referenceName: referenceName,
@@ -352,8 +368,8 @@ extension DesktopAppKitTestSuite {
             appearance: appearance,
             maskedPointRects: Self.workbenchMask,
             namedPointRegions: Self.workbenchRegions,
-            minSSIM: Self.minSSIM,
-            maxMismatchPercent: Self.maxMismatchPercent
+            minSSIM: minSSIM,
+            maxMismatchPercent: maxMismatchPercent
         )
         print(
             String(

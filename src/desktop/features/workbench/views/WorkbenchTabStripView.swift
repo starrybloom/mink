@@ -158,8 +158,9 @@ public struct WorkbenchTabStripView: View {
                 text: document.fileName,
                 x: 42,
                 y: 10,
-                font: layout.isActive ? WorkbenchFonts.ui13Medium : WorkbenchFonts.ui13Regular,
-                color: layout.isActive ? MinkPalette.ink.color : MinkPalette.sub.color
+                font: layout.isActive ? WorkbenchNSFonts.ui13Medium : WorkbenchNSFonts.ui13Regular,
+                color: layout.isActive ? MinkPalette.ink.color : MinkPalette.sub.color,
+                accessibilityHidden: true
             )
 
             if showsClose {
@@ -218,11 +219,12 @@ public struct WorkbenchTabStripView: View {
                 text: "C#",
                 x: 17,
                 y: 11,
-                font: WorkbenchFonts.ui12Bold,
+                font: WorkbenchNSFonts.ui12Bold,
                 color: MinkPalette.iconCSharp.color,
                 width: 17,
                 height: 15,
-                alignment: .center
+                alignment: .center,
+                accessibilityHidden: true
             )
         } else {
             WorkbenchIcon(

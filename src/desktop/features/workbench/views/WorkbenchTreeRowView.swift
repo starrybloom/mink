@@ -64,11 +64,12 @@ public struct WorkbenchTreeRowView: View {
                     text: "C#",
                     x: geometry.iconX,
                     y: geometry.csharpY,
-                    font: WorkbenchFonts.ui12Bold,
+                    font: WorkbenchNSFonts.ui12Bold,
                     color: WorkbenchIconCatalog.tintColor(.csharp),
                     width: 17,
                     height: 15,
-                    alignment: .center
+                    alignment: .center,
+                    accessibilityHidden: true
                 )
             } else {
                 WorkbenchIcon(
@@ -86,11 +87,11 @@ public struct WorkbenchTreeRowView: View {
                     text: badge,
                     x: geometry.badgeX,
                     y: geometry.badgeY,
-                    font: WorkbenchFonts.ui11Semibold,
+                    font: WorkbenchNSFonts.ui11Semibold,
                     color: WorkbenchIconCatalog.tintColor(.json),
                     width: 11,
-                    height: 13,
-                    alignment: .center
+                    alignment: .topLeading,
+                    accessibilityHidden: true
                 )
             }
 
@@ -98,12 +99,13 @@ public struct WorkbenchTreeRowView: View {
                 text: node.name,
                 x: geometry.textX,
                 y: 5,
-                font: node.isBold ? WorkbenchFonts.ui13Semibold : WorkbenchFonts.ui13Regular,
+                font: node.isBold ? WorkbenchNSFonts.ui13Semibold : WorkbenchNSFonts.ui13Regular,
                 color: isSelected ? WorkbenchColors.sidebarSelectedText : WorkbenchColors.sidebarText,
                 width: labelMaxWidth,
-                alignment: .leading
+                alignment: .leading,
+                truncationMode: .tail,
+                accessibilityHidden: true
             )
-            .truncationMode(.tail)
         }
         .frame(width: rowWidth, height: 26, alignment: .topLeading)
         .contentShape(Rectangle())

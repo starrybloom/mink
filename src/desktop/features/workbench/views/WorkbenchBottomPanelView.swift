@@ -239,8 +239,9 @@ public struct WorkbenchBottomPanelView: View {
             text: tab.title,
             x: x,
             y: 11,
-            font: WorkbenchFonts.ui12Regular,
-            color: active ? MinkPalette.ink.color : MinkPalette.sub.color
+            font: WorkbenchNSFonts.ui12Regular,
+            color: active ? MinkPalette.ink.color : MinkPalette.sub.color,
+            accessibilityHidden: true
         )
     }
 
@@ -304,12 +305,12 @@ public struct WorkbenchBottomPanelView: View {
         ScrollView(.vertical) {
             ZStack(alignment: .topLeading) {
                 ForEach(Array(viewModel.consoleLogs.enumerated()), id: \.element.id) { index, entry in
-                    let y = 7 + CGFloat(index) * 22
+                    let y = 6 + CGFloat(index) * 22
                     WorkbenchLabel(
                         text: entry.timestamp,
                         x: 19,
                         y: y,
-                        font: WorkbenchFonts.mono13Regular,
+                        font: WorkbenchNSFonts.mono13Regular,
                         color: WorkbenchColors.consoleTimestamp,
                         height: 17
                     )
@@ -317,7 +318,7 @@ public struct WorkbenchBottomPanelView: View {
                         text: entry.categoryLabel,
                         x: 108,
                         y: y,
-                        font: WorkbenchFonts.mono13Regular,
+                        font: WorkbenchNSFonts.mono13Regular,
                         color: categoryColor(entry.category),
                         height: 17
                     )
@@ -325,7 +326,7 @@ public struct WorkbenchBottomPanelView: View {
                         text: entry.message,
                         x: 170,
                         y: y,
-                        font: WorkbenchFonts.mono13Regular,
+                        font: WorkbenchNSFonts.mono13Regular,
                         color: entry.isEmphasized ? MinkPalette.iconCSharp.color : MinkPalette.ink.color,
                         height: 17
                     )
@@ -356,10 +357,11 @@ public struct WorkbenchBottomPanelView: View {
             WorkbenchLabel(
                 text: "Evaluate expression",
                 x: 43,
-                y: promptY,
-                font: WorkbenchFonts.mono13Regular,
+                y: promptY - 1,
+                font: WorkbenchNSFonts.mono13Regular,
                 color: MinkPalette.sub.color,
-                height: 17
+                height: 17,
+                accessibilityHidden: true
             )
             .allowsHitTesting(false)
         }
@@ -373,7 +375,7 @@ public struct WorkbenchBottomPanelView: View {
                 expression = ""
             }
             .frame(width: max(width - 60, 120), height: 17)
-            .offset(x: 43, y: promptY)
+            .offset(x: 43, y: promptY - 1)
             .accessibilityLabel("Evaluate expression")
             .accessibilityIdentifier("workbench.bottomPanel.evaluate")
     }
@@ -395,12 +397,18 @@ public struct WorkbenchBottomPanelView: View {
                 appliesBakedRotation: false,
                 tint: MinkPalette.sub.color
             )
-            Text(title)
-                .font(WorkbenchFonts.ui13Medium)
-                .foregroundStyle(MinkPalette.ink.color)
-            Text(subtitle)
-                .font(WorkbenchFonts.ui12Regular)
-                .foregroundStyle(MinkPalette.sub.color)
+            MinkCrispText(
+                title,
+                font: WorkbenchNSFonts.ui13Medium,
+                color: MinkPalette.ink.color,
+                horizontalAlignment: .center
+            )
+            MinkCrispText(
+                subtitle,
+                font: WorkbenchNSFonts.ui12Regular,
+                color: MinkPalette.sub.color,
+                horizontalAlignment: .center
+            )
         }
         .frame(width: width, height: bodyHeight)
         .offset(x: 0, y: 36)

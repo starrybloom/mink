@@ -58,7 +58,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                         "workbench.explorer.solutionView",
                         "workbench.explorer.fileView",
                     ],
-                    font: WorkbenchFonts.ui12Medium,
+                    font: WorkbenchNSFonts.ui12Medium,
                     activeText: WorkbenchColors.segmentActiveText,
                     inactiveText: WorkbenchColors.segmentInactiveText,
                     activeFill: WorkbenchColors.segmentActiveFill,
@@ -74,7 +74,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                     text: viewModel.explorerMode.headerTitle,
                     x: 16,
                     y: 100,
-                    font: WorkbenchFonts.ui12Semibold,
+                    font: WorkbenchNSFonts.ui12Semibold,
                     color: WorkbenchColors.sidebarHeaderText
                 )
 
@@ -176,8 +176,9 @@ public struct WorkbenchNavigatorSidebarView: View {
                         text: "Filter files",
                         x: 43,
                         y: filterY + 5,
-                        font: WorkbenchFonts.ui12Regular,
-                        color: WorkbenchColors.sidebarHeaderText
+                        font: WorkbenchNSFonts.ui12Regular,
+                        color: WorkbenchColors.sidebarHeaderText,
+                        accessibilityHidden: true
                     )
                     .allowsHitTesting(false)
                 }

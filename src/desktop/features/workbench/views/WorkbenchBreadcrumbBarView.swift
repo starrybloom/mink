@@ -98,15 +98,16 @@ public struct WorkbenchBreadcrumbBarView: View {
 
                                 Color.clear.frame(width: 7, height: 1)
 
-                                Text(segment.title)
-                                    .font(WorkbenchFonts.ui12Regular)
-                                    .foregroundStyle(
-                                        segment.isCurrent ? MinkPalette.ink.color : MinkPalette.sub.color
-                                    )
-                                    .lineLimit(1)
-                                    .fixedSize()
-                                    .drawingGroup()
-                                    .frame(width: layout.textWidth, alignment: .leading)
+                                MinkCrispText(
+                                    segment.title,
+                                    font: WorkbenchNSFonts.ui12Regular,
+                                    color: segment.isCurrent ? MinkPalette.ink.color : MinkPalette.sub.color,
+                                    horizontalAlignment: .leading,
+                                    verticalAlignment: .center,
+                                    lineLimit: 1
+                                )
+                                .fixedSize()
+                                .frame(width: layout.textWidth, alignment: .leading)
 
                                 if !isLast {
                                     Color.clear.frame(width: trailingGap, height: 1)
@@ -139,63 +140,39 @@ public struct WorkbenchBreadcrumbBarView: View {
         }
     }
 
+    /// Resolves the semantic catalog icon name rendered for a breadcrumb segment icon.
+    public static func iconName(for icon: BreadcrumbSegment.Icon) -> MinkIconName {
+        switch icon {
+        case .project:
+            return .box
+        case .folder:
+            return .folder
+        case .fileCode:
+            return .fileCode
+        case .symbol:
+            return .circleDot
+        case .method, .braces:
+            return .braces
+        }
+    }
+
     @ViewBuilder
     private func breadcrumbIcon(for segment: BreadcrumbSegment) -> some View {
-        switch segment.icon {
-        case .project:
-            WorkbenchIcon(
-                .box,
-                x: 0,
-                y: 0,
-                width: 14,
-                height: 14,
-                tint: MinkPalette.iconProject.color
-            )
-        case .folder:
-            WorkbenchIcon(
-                .folder,
-                x: 0,
-                y: 0,
-                width: 14,
-                height: 14,
-                tint: MinkPalette.iconProject.color
-            )
-        case .fileCode:
-            WorkbenchIcon(
-                .fileCode,
-                x: 0,
-                y: 0,
-                width: 14,
-                height: 14,
-                tint: MinkPalette.iconProject.color
-            )
+        let tint: Color = switch segment.icon {
+        case .project, .folder, .fileCode:
+            MinkPalette.iconProject.color
         case .symbol:
-            WorkbenchIcon(
-                .circleDot,
-                x: 0,
-                y: 0,
-                width: 14,
-                height: 14,
-                tint: MinkPalette.iconCSharp.color
-            )
-        case .method:
-            WorkbenchIcon(
-                .circleDot,
-                x: 0,
-                y: 0,
-                width: 14,
-                height: 14,
-                tint: MinkPalette.iconCSharp.color
-            )
-        case .braces:
-            WorkbenchIcon(
-                .braces,
-                x: 0,
-                y: 0,
-                width: 14,
-                height: 14,
-                tint: WorkbenchColors.tintJson
-            )
+            MinkPalette.iconCSharp.color
+        case .method, .braces:
+            WorkbenchColors.tintJson
         }
+        WorkbenchIcon(
+            Self.iconName(for: segment.icon),
+            x: 0,
+            y: 0,
+            width: 14,
+            height: 14,
+            tint: tint
+        )
     }
 }
