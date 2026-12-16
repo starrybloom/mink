@@ -176,3 +176,43 @@ public struct WorkbenchBreadcrumbBarView: View {
         )
     }
 }
+
+/// Plain-text symbol-path bar used by the Application Shell checkpoint
+/// (`M2ddTg`): 31pt rail surface with `Harbor.Api › Models › Order.cs › Order`.
+@MainActor
+public struct WorkbenchCheckpointBreadcrumbBarView: View {
+    public let document: WorkbenchDocument
+
+    public init(document: WorkbenchDocument) {
+        self.document = document
+    }
+
+    public var body: some View {
+        GeometryReader { proxy in
+            let path = text(for: document)
+
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(MinkPalette.rail.color)
+                    .frame(width: proxy.size.width, height: 31)
+
+                WorkbenchLabel(
+                    text: path,
+                    x: 17,
+                    y: 7,
+                    font: WorkbenchNSFonts.ui13Regular,
+                    color: MinkPalette.sub.color
+                )
+                .accessibilityLabel("Symbol path \(document.breadcrumbs.map(\.title).joined(separator: ", "))")
+                .accessibilityIdentifier("workbench.breadcrumb.path")
+            }
+            .frame(width: proxy.size.width, height: 31, alignment: .topLeading)
+            .clipped()
+        }
+    }
+
+    private func text(for document: WorkbenchDocument) -> String {
+        if document.breadcrumbs.isEmpty { return document.fileName }
+        return document.breadcrumbs.map(\.title).joined(separator: "    ›    ")
+    }
+}

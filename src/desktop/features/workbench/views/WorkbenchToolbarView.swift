@@ -13,6 +13,7 @@ public struct WorkbenchToolbarView: View {
     public let isWindowToolbar: Bool
     public let showsTrafficLights: Bool
     public let isWindowActive: Bool
+    public let isCheckpointChrome: Bool
     public let onToggleSidebar: (() -> Void)?
     public let onToggleInspector: (() -> Void)?
     public let onOverflowTapped: (() -> Void)?
@@ -28,6 +29,7 @@ public struct WorkbenchToolbarView: View {
         isWindowToolbar: Bool = false,
         showsTrafficLights: Bool = false,
         isWindowActive: Bool = true,
+        isCheckpointChrome: Bool = false,
         onToggleSidebar: (() -> Void)? = nil,
         onToggleInspector: (() -> Void)? = nil,
         onOverflowTapped: (() -> Void)? = nil,
@@ -41,6 +43,7 @@ public struct WorkbenchToolbarView: View {
         self.isWindowToolbar = isWindowToolbar
         self.showsTrafficLights = showsTrafficLights
         self.isWindowActive = isWindowActive
+        self.isCheckpointChrome = isCheckpointChrome
         self.onToggleSidebar = onToggleSidebar
         self.onToggleInspector = onToggleInspector
         self.onOverflowTapped = onOverflowTapped
@@ -74,7 +77,10 @@ public struct WorkbenchToolbarView: View {
 
     private func computeLayout(width: CGFloat) -> ToolbarLayout {
         if isWindowToolbar {
-            let baseX: CGFloat = 82
+            // Full Screen hides the traffic lights and slides Back/Forward and
+            // the workspace title to the leading edge (Exit Full Screen sits
+            // before them).
+            let baseX: CGFloat = isFullScreen ? 40 : 82
             let titleX: CGFloat = baseX + 78
             let hasBranch = !viewModel.branchName.isEmpty
             let hasTargetOrDestination = !viewModel.targetName.isEmpty || !viewModel.destinationName.isEmpty
@@ -90,7 +96,7 @@ public struct WorkbenchToolbarView: View {
             let clampedBranchWidth = min(measuredBranchWidth, branchMaxWidth)
             let branchChevronX = branchTextX + clampedBranchWidth + 6
             return ToolbarLayout(
-                exitFullScreenX: isFullScreen ? 18 : nil,
+                exitFullScreenX: isFullScreen ? 17 : nil,
                 sidebarToggleX: nil,
                 baseX: baseX,
                 titleX: titleX,
@@ -203,7 +209,10 @@ public struct WorkbenchToolbarView: View {
     @ViewBuilder
     private func toolbarContent(width: CGFloat) -> some View {
         let layout = computeLayout(width: width)
-        let titleMaxWidth = max(24, layout.pillX - layout.titleX - 10)
+        let availableTitleWidth = max(24, layout.pillX - layout.titleX - 10)
+        let titleMaxWidth = (isWindowToolbar && isCheckpointChrome)
+            ? min(availableTitleWidth, 82)
+            : availableTitleWidth
 
         ZStack(alignment: .topLeading) {
             Rectangle()
@@ -214,7 +223,17 @@ public struct WorkbenchToolbarView: View {
                 WorkbenchWindowTrafficLights(isWindowActive: isWindowActive)
             }
 
-            if let exitX = layout.exitFullScreenX {
+            if isWindowToolbar && isFullScreen {
+                hoverHighlight(id: "exitFullScreen", x: 13, y: 13, width: 26, height: 26)
+                WorkbenchIcon(
+                    .minimize2,
+                    x: 17,
+                    y: 17,
+                    width: 18,
+                    height: 18,
+                    tint: MinkPalette.ink.color
+                )
+            } else if let exitX = layout.exitFullScreenX {
                 hoverHighlight(id: "exitFullScreen", x: exitX - 4, y: 14, width: 26, height: 24)
                 WorkbenchIcon(
                     .minimize2,
@@ -270,6 +289,12 @@ public struct WorkbenchToolbarView: View {
                     alignment: .leading,
                     truncationMode: .tail
                 )
+                .accessibilityLabel(viewModel.workspaceTitle)
+                .accessibilityIdentifier("workbench.toolbar.title")
+                .onHover { hovering in
+                    guard isCheckpointChrome else { return }
+                    viewModel.isWorkspaceTitleTooltipVisible = hovering
+                }
             }
 
             if layout.showsBranch {
@@ -728,7 +753,19 @@ public struct WorkbenchToolbarView: View {
 
     @ViewBuilder
     private func toolbarHitTargets(layout: ToolbarLayout) -> some View {
-        if let exitX = layout.exitFullScreenX {
+        if isWindowToolbar && isFullScreen {
+            transparentButton(
+                id: "exitFullScreen",
+                x: 13,
+                y: 13,
+                width: 26,
+                height: 26,
+                label: "Exit Full Screen",
+                identifier: "workbench.toolbar.exitFullScreen"
+            ) {
+                onExitFullScreen?()
+            }
+        } else if let exitX = layout.exitFullScreenX {
             transparentButton(
                 id: "exitFullScreen",
                 x: exitX - 4,

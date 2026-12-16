@@ -18,6 +18,10 @@ public final class WorkbenchViewModel {
     public static let minimumBottomPanelHeight: CGFloat = 120
     public static let maximumBottomPanelHeight: CGFloat = 979 - 280
     public static let defaultBottomPanelHeight: CGFloat = 201
+    public static let checkpointBottomPanelHeight: CGFloat = 190
+    public static let minimumZoomPercent: Int = 50
+    public static let maximumZoomPercent: Int = 200
+    public static let zoomStepPercent: Int = 10
 
     // MARK: - Toolbar state
 
@@ -65,6 +69,22 @@ public final class WorkbenchViewModel {
     public var bottomPanelHeight: CGFloat = WorkbenchViewModel.defaultBottomPanelHeight
     public var activeBottomPanelTab: BottomPanelTab = .debugConsole
     public var consoleLogs: [ConsoleLogEntry] = []
+    public var outputLines: [String] = []
+
+    // MARK: - Zoom & status detail (Application shell checkpoint)
+
+    public var appZoomPercent: Int = 100
+    public var editorZoomPercent: Int = 100
+    public var isZoomPopoverOpen: Bool = false
+    public var isStatusDetailOpen: Bool = false
+    public var statusDetailText: String = "UTF-8 without byte order mark · Unix line endings (LF)"
+
+    // MARK: - Toolbar full-value & run availability
+
+    public var isWorkspaceTitleTooltipVisible: Bool = false
+    public var isRunAvailable: Bool = true
+    public var runUnavailableReason: String? = nil
+    public var isRunUnavailablePopoverOpen: Bool = false
 
     // MARK: - Callbacks
 
@@ -86,6 +106,20 @@ public final class WorkbenchViewModel {
     public var sidebarWidth: CGFloat { preferredSidebarWidth }
 
     public var inspectorWidth: CGFloat { propertiesModel.inspectorWidth }
+
+    /// Clamps the visible navigator width to the space currently available
+    /// without mutating the user's preferred width, so widening restores it.
+    public func effectiveSidebarWidth(forAvailableWidth availableWidth: CGFloat) -> CGFloat {
+        guard isSidebarVisible else { return 0 }
+        return max(0, min(preferredSidebarWidth, availableWidth))
+    }
+
+    /// Clamps the visible inspector width to the space currently available
+    /// without mutating the user's preferred inspector width.
+    public func effectiveInspectorWidth(forAvailableWidth availableWidth: CGFloat) -> CGFloat {
+        guard isInspectorVisible else { return 0 }
+        return max(0, min(propertiesModel.inspectorWidth, availableWidth))
+    }
 
     public var activeDocument: WorkbenchDocument? {
         guard let activeDocumentId else { return nil }
@@ -115,6 +149,33 @@ public final class WorkbenchViewModel {
     }
 
     public var buildConfigurationTitle: String { buildConfiguration.title }
+
+    /// Zoom percentage shown by the status strip: editor zoom for source files
+    /// and app zoom when no source document is active (DESIGN.md).
+    public var displayedZoomPercent: Int {
+        activeDocument != nil ? editorZoomPercent : appZoomPercent
+    }
+
+    public var zoomScopeIsTextEditor: Bool { activeDocument != nil }
+
+    /// Full document metrics line for the 24pt checkpoint status strip.
+    public var statusMetricsText: String {
+        statusDocumentMetrics.joined(separator: String(repeating: " ", count: 7))
+    }
+
+    /// Compact metrics line used by 720pt compact windows.
+    public var compactStatusMetricsText: String {
+        guard let document = activeDocument else { return "" }
+        return [document.cursorLabel, "Spaces: 4", document.language]
+            .joined(separator: String(repeating: " ", count: 7))
+    }
+
+    /// User-facing explanation for why Run is unavailable.
+    public var runUnavailableExplanation: String {
+        let trimmed = runUnavailableReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty { return trimmed }
+        return "Select an executable project to build and run this target."
+    }
 
     public var effectiveBottomPanelHeight: CGFloat {
         bottomPanelVisible ? bottomPanelHeight : 0
@@ -563,6 +624,92 @@ public final class WorkbenchViewModel {
         consoleLogs.removeAll()
     }
 
+    /// Opens the bottom panel on the Output (.build) tab, or collapses it when
+    /// Output is already the visible panel.
+    public func toggleOutputPanel() {
+        if bottomPanelVisible && activeBottomPanelTab == .build {
+            bottomPanelVisible = false
+        } else {
+            activeBottomPanelTab = .build
+            bottomPanelVisible = true
+        }
+    }
+
+    // MARK: - Zoom & status detail
+
+    private static func clampedZoom(_ percent: Int) -> Int {
+        min(maximumZoomPercent, max(minimumZoomPercent, percent))
+    }
+
+    public func stepAppZoom(delta: Int) {
+        appZoomPercent = Self.clampedZoom(appZoomPercent + delta)
+    }
+
+    public func resetAppZoom() {
+        appZoomPercent = 100
+    }
+
+    public func stepEditorZoom(delta: Int) {
+        editorZoomPercent = Self.clampedZoom(editorZoomPercent + delta)
+    }
+
+    public func resetEditorZoom() {
+        editorZoomPercent = 100
+    }
+
+    public func applyZoomStep(delta: Int, isTextEditorScope: Bool) {
+        if isTextEditorScope {
+            stepEditorZoom(delta: delta)
+        } else {
+            stepAppZoom(delta: delta)
+        }
+    }
+
+    public func resetZoom(isTextEditorScope: Bool) {
+        if isTextEditorScope {
+            resetEditorZoom()
+        } else {
+            resetAppZoom()
+        }
+    }
+
+    public func toggleZoomPopover() {
+        isZoomPopoverOpen.toggle()
+        if isZoomPopoverOpen {
+            isStatusDetailOpen = false
+        }
+    }
+
+    public func dismissZoomPopover() {
+        isZoomPopoverOpen = false
+    }
+
+    public func toggleStatusDetail() {
+        isStatusDetailOpen.toggle()
+        if isStatusDetailOpen {
+            isZoomPopoverOpen = false
+        }
+    }
+
+    public func setStatusDetailOpen(_ isOpen: Bool) {
+        isStatusDetailOpen = isOpen
+    }
+
+    // MARK: - Run availability
+
+    public func setRunAvailable(_ isAvailable: Bool, reason: String? = nil) {
+        isRunAvailable = isAvailable
+        runUnavailableReason = isAvailable ? nil : reason
+        if isAvailable {
+            isRunUnavailablePopoverOpen = false
+        }
+    }
+
+    public func toggleRunUnavailablePopover() {
+        guard !isRunAvailable else { return }
+        isRunUnavailablePopoverOpen.toggle()
+    }
+
     public func appendConsoleLog(
         category: ConsoleLogCategory,
         message: String,
@@ -588,6 +735,10 @@ public final class WorkbenchViewModel {
     }
 
     public func triggerBuild() {
+        guard isRunAvailable else {
+            isRunUnavailablePopoverOpen = true
+            return
+        }
         let target = targetName.isEmpty ? (workspaceTitle.isEmpty ? "Workspace" : workspaceTitle) : targetName
         appendConsoleLog(
             category: .build,
@@ -625,6 +776,10 @@ public final class WorkbenchViewModel {
     // MARK: - Toolbar run state
 
     public func run() {
+        guard isRunAvailable else {
+            isRunUnavailablePopoverOpen = true
+            return
+        }
         runState = .running
     }
 
@@ -643,6 +798,10 @@ public final class WorkbenchViewModel {
     }
 
     public func toggleRunPause() {
+        guard isRunAvailable else {
+            isRunUnavailablePopoverOpen = true
+            return
+        }
         switch runState {
         case .ready:
             run()
@@ -744,6 +903,10 @@ public final class WorkbenchViewModel {
         isDocumentChooserOpen = false
         documentChooserState.filterQuery = ""
         isOverflowMenuOpen = false
+        isZoomPopoverOpen = false
+        isStatusDetailOpen = false
+        isWorkspaceTitleTooltipVisible = false
+        isRunUnavailablePopoverOpen = false
         savedDocumentIds.removeAll()
         discardedRecoveryDocumentIds.removeAll()
         syncDocumentDerivedState()

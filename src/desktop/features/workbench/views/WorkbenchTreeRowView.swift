@@ -1,6 +1,14 @@
 import MinkDesignSystem
 import SwiftUI
 
+/// Visual treatment for tree rows. Legacy keeps the Domain 03/04 teal
+/// selection; checkpoint uses the Board 10–12 `mink-selection` pill with ink
+/// text and muted Properties folder label.
+public enum WorkbenchTreeRowStyle: Sendable, Equatable {
+    case legacy
+    case checkpoint
+}
+
 /// A single 26pt Solution Explorer or File Explorer row.
 @MainActor
 public struct WorkbenchTreeRowView: View {
@@ -9,6 +17,8 @@ public struct WorkbenchTreeRowView: View {
     public let isSelected: Bool
     public let isWindowActive: Bool
     public let rowWidth: CGFloat
+    public let style: WorkbenchTreeRowStyle
+    public let showsCSharpGlyph: Bool
     private let onSelect: () -> Void
     private let onToggleExpansion: () -> Void
     @State private var isHovered: Bool = false
@@ -19,6 +29,8 @@ public struct WorkbenchTreeRowView: View {
         isSelected: Bool,
         isWindowActive: Bool = true,
         rowWidth: CGFloat = 248,
+        style: WorkbenchTreeRowStyle = .legacy,
+        showsCSharpGlyph: Bool = true,
         onSelect: @escaping () -> Void,
         onToggleExpansion: @escaping () -> Void
     ) {
@@ -27,6 +39,8 @@ public struct WorkbenchTreeRowView: View {
         self.isSelected = isSelected
         self.isWindowActive = isWindowActive
         self.rowWidth = rowWidth
+        self.style = style
+        self.showsCSharpGlyph = showsCSharpGlyph
         self.onSelect = onSelect
         self.onToggleExpansion = onToggleExpansion
     }
@@ -41,7 +55,13 @@ public struct WorkbenchTreeRowView: View {
         ZStack(alignment: .topLeading) {
             if isSelected {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isWindowActive ? MinkPalette.sidebarSelectedDocument.color : WorkbenchColors.inactiveSelectionFill)
+                    .fill(
+                        isWindowActive
+                            ? (style == .checkpoint
+                                ? MinkPalette.selection.color
+                                : MinkPalette.sidebarSelectedDocument.color)
+                            : WorkbenchColors.inactiveSelectionFill
+                    )
                     .frame(width: geometry.selectionWidth, height: 26)
                     .offset(x: geometry.selectionX, y: 0)
             } else if isHovered {
@@ -62,7 +82,7 @@ public struct WorkbenchTreeRowView: View {
                 )
             }
 
-            if node.iconKind == .csharp {
+            if node.iconKind == .csharp && showsCSharpGlyph {
                 WorkbenchLabel(
                     text: "C#",
                     x: geometry.iconX,
@@ -74,7 +94,7 @@ public struct WorkbenchTreeRowView: View {
                     alignment: .center,
                     accessibilityHidden: true
                 )
-            } else {
+            } else if node.iconKind != .csharp {
                 WorkbenchIcon(
                     WorkbenchIconCatalog.iconName(for: node.iconKind),
                     x: geometry.iconX,
@@ -103,7 +123,7 @@ public struct WorkbenchTreeRowView: View {
                 x: geometry.textX,
                 y: 5,
                 font: node.isBold ? WorkbenchNSFonts.ui13Semibold : WorkbenchNSFonts.ui13Regular,
-                color: (isSelected && isWindowActive) ? WorkbenchColors.sidebarSelectedText : WorkbenchColors.sidebarText,
+                color: rowTextColor,
                 width: labelMaxWidth,
                 alignment: .leading,
                 truncationMode: .tail,
@@ -133,6 +153,16 @@ public struct WorkbenchTreeRowView: View {
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier("workbench.tree.node.\(node.id)")
+    }
+
+    private var rowTextColor: Color {
+        if isSelected && isWindowActive {
+            return style == .checkpoint ? MinkPalette.ink.color : WorkbenchColors.sidebarSelectedText
+        }
+        if style == .checkpoint && node.name == "Properties" {
+            return WorkbenchColors.propertiesIdleText
+        }
+        return WorkbenchColors.sidebarText
     }
 
     private var accessibilityText: String {

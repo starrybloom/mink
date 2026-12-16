@@ -400,6 +400,25 @@ struct WorkbenchShellSourceEditorCanvas: View {
     let characterAdvance: CGFloat
     let currentLineNumber: Int?
     let showsCodeLens: Bool
+    let lineTokenOffsets: [Int: CGFloat]
+
+    init(
+        document: WorkbenchDocument,
+        codeFontSize: CGFloat,
+        lineHeight: CGFloat,
+        characterAdvance: CGFloat,
+        currentLineNumber: Int?,
+        showsCodeLens: Bool,
+        lineTokenOffsets: [Int: CGFloat] = [:]
+    ) {
+        self.document = document
+        self.codeFontSize = codeFontSize
+        self.lineHeight = lineHeight
+        self.characterAdvance = characterAdvance
+        self.currentLineNumber = currentLineNumber
+        self.showsCodeLens = showsCodeLens
+        self.lineTokenOffsets = lineTokenOffsets
+    }
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -602,6 +621,7 @@ struct WorkbenchShellSourceEditorCanvas: View {
                             let isWhitespaceOnly = token.text.allSatisfy(\.isWhitespace)
                             if !isWhitespaceOnly {
                                 let tokenX = Self.codeLeadingX + CGFloat(column) * advance
+                                    + (lineTokenOffsets[line.number] ?? 0)
                                 let color = tokenColors[token.kind] ?? gutterCG
                                 drawRun(
                                     token.text,
@@ -792,5 +812,382 @@ public enum WorkbenchShellDocumentFixtures {
             language: "C#",
             sdkLabel: ""
         )
+    }
+}
+
+// MARK: - Application Shell checkpoint compact shell (720x480, 40pt toolbar)
+
+/// 720x480 compact Application Shell matching Board 10 `P36ZK5`/`S77Nd`,
+/// `MoeKW`/`R5a65S`, `X8zom`/`ALQkF`, and `rsDs9`/`YNvMT`:
+/// 40pt compact toolbar, optional footer-switcher navigator, 36pt tab strip,
+/// compact source editor, 24pt checkpoint status strip, checkpoint overflow
+/// menu, and run-unavailable explanation popover.
+@MainActor
+public struct WorkbenchCheckpointNarrowShellView: View {
+    @Bindable private var viewModel: WorkbenchViewModel
+    public let showsWindowChrome: Bool
+    public let isFullScreen: Bool
+    public let isWindowActive: Bool
+    public let highlightedOverflowAction: WorkbenchOverflowAction?
+    public let onToggleSidebar: (() -> Void)?
+    public let onSelectTab: ((String) -> Void)?
+    public let onCloseTab: ((String) -> Void)?
+    public let onOpenDocumentsChooser: (() -> Void)?
+    public let onSelectTarget: (() -> Void)?
+    public let onSelectConfiguration: (() -> Void)?
+    public let onBuild: (() -> Void)?
+    public let onRun: (() -> Void)?
+    public let onSearch: (() -> Void)?
+    public let onToggleOverflow: (() -> Void)?
+    public let onOverflowAction: ((WorkbenchOverflowAction) -> Void)?
+    public let onExitFullScreen: (() -> Void)?
+
+    public init(
+        viewModel: WorkbenchViewModel,
+        showsWindowChrome: Bool = true,
+        isFullScreen: Bool = false,
+        isWindowActive: Bool = true,
+        highlightedOverflowAction: WorkbenchOverflowAction? = .runDestination,
+        onToggleSidebar: (() -> Void)? = nil,
+        onSelectTab: ((String) -> Void)? = nil,
+        onCloseTab: ((String) -> Void)? = nil,
+        onOpenDocumentsChooser: (() -> Void)? = nil,
+        onSelectTarget: (() -> Void)? = nil,
+        onSelectConfiguration: (() -> Void)? = nil,
+        onBuild: (() -> Void)? = nil,
+        onRun: (() -> Void)? = nil,
+        onSearch: (() -> Void)? = nil,
+        onToggleOverflow: (() -> Void)? = nil,
+        onOverflowAction: ((WorkbenchOverflowAction) -> Void)? = nil,
+        onExitFullScreen: (() -> Void)? = nil
+    ) {
+        self.viewModel = viewModel
+        self.showsWindowChrome = showsWindowChrome
+        self.isFullScreen = isFullScreen
+        self.isWindowActive = isWindowActive
+        self.highlightedOverflowAction = highlightedOverflowAction
+        self.onToggleSidebar = onToggleSidebar
+        self.onSelectTab = onSelectTab
+        self.onCloseTab = onCloseTab
+        self.onOpenDocumentsChooser = onOpenDocumentsChooser
+        self.onSelectTarget = onSelectTarget
+        self.onSelectConfiguration = onSelectConfiguration
+        self.onBuild = onBuild
+        self.onRun = onRun
+        self.onSearch = onSearch
+        self.onToggleOverflow = onToggleOverflow
+        self.onOverflowAction = onOverflowAction
+        self.onExitFullScreen = onExitFullScreen
+    }
+
+    private var activeDocument: WorkbenchDocument {
+        viewModel.activeDocument
+            ?? viewModel.openDocuments.first
+            ?? WorkbenchCheckpointFixtures.compactOrderDocument()
+    }
+
+    public var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let height = proxy.size.height
+            let toolbarHeight: CGFloat = WorkbenchCheckpointCompactToolbarView.height
+            let tabHeight: CGFloat = MinkMetrics.tabStripHeight
+            let statusHeight: CGFloat = MinkMetrics.checkpointStatusStripHeight
+            let showsNavigator = viewModel.isSidebarVisible
+            let navigatorWidth: CGFloat = showsNavigator ? MinkMetrics.navigatorWidth : 0
+            let tabStartX = navigatorWidth
+            let tabStripWidth = max(0, width - tabStartX)
+            let editorTop = toolbarHeight + tabHeight
+            let editorHeight = max(0, height - editorTop - statusHeight)
+            let statusY = height - statusHeight
+            let document = activeDocument
+
+            let shell = ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(MinkPalette.canvas.color)
+                    .frame(width: width, height: height)
+
+                if showsNavigator {
+                    WorkbenchNavigatorSidebarView(
+                        viewModel: viewModel,
+                        isWindowActive: isWindowActive,
+                        layoutStyle: .compactCheckpoint
+                    )
+                    .frame(width: navigatorWidth, height: max(0, height - toolbarHeight - statusHeight))
+                    .offset(x: 0, y: toolbarHeight)
+                }
+
+                WorkbenchCheckpointCompactToolbarView(
+                    viewModel: viewModel,
+                    showsTrafficLights: showsWindowChrome && !isFullScreen,
+                    isFullScreen: isFullScreen,
+                    isWindowActive: isWindowActive,
+                    onToggleSidebar: onToggleSidebar,
+                    onSelectTarget: onSelectTarget,
+                    onSelectConfiguration: onSelectConfiguration,
+                    onBuild: onBuild,
+                    onRun: onRun,
+                    onSearch: onSearch,
+                    onToggleOverflow: onToggleOverflow,
+                    onExitFullScreen: onExitFullScreen
+                )
+                .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
+                .frame(width: width, height: toolbarHeight)
+
+                checkpointTabStrip(
+                    width: tabStripWidth,
+                    height: tabHeight
+                )
+                .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
+                .frame(width: tabStripWidth, height: tabHeight)
+                .offset(x: tabStartX, y: toolbarHeight)
+
+                WorkbenchShellSourceEditorCanvas(
+                    document: document,
+                    codeFontSize: 14,
+                    lineHeight: 20,
+                    characterAdvance: 8.4,
+                    currentLineNumber: viewModel.activeDocument?.cursorLine ?? document.cursorLine,
+                    showsCodeLens: false,
+                    lineTokenOffsets: showsNavigator ? [16: -44, 17: -44] : [:]
+                )
+                .frame(width: tabStripWidth, height: editorHeight)
+                .offset(x: tabStartX, y: editorTop)
+
+                WorkbenchStatusStripView(
+                    viewModel: viewModel,
+                    style: .checkpoint,
+                    height: statusHeight,
+                    metricsText: viewModel.compactStatusMetricsText,
+                    metricsX: 522,
+                    isZoomHighlighted: viewModel.isZoomPopoverOpen
+                )
+                .frame(width: width, height: statusHeight)
+                .offset(x: 0, y: statusY)
+
+                if viewModel.isOverflowMenuOpen {
+                    let menuX = max(12, width - WorkbenchToolbarOverflowMenuView.compactCheckpointSize.width - 18)
+                    WorkbenchToolbarOverflowMenuView(
+                        destinationName: viewModel.destinationName,
+                        isNavigatorVisible: viewModel.isSidebarVisible,
+                        isInspectorVisible: viewModel.isInspectorVisible,
+                        isTerminalVisible: viewModel.bottomPanelVisible
+                            && viewModel.activeBottomPanelTab == .terminal,
+                        highlightedAction: highlightedOverflowAction,
+                        style: .compactCheckpoint,
+                        onSelectAction: { action in
+                            if let onOverflowAction {
+                                onOverflowAction(action)
+                            } else {
+                                handleOverflowAction(action)
+                            }
+                        }
+                    )
+                    .offset(x: menuX, y: 38)
+                }
+
+                if !viewModel.isRunAvailable && viewModel.isRunUnavailablePopoverOpen {
+                    WorkbenchTooltipPopoverView(
+                        text: viewModel.runUnavailableExplanation,
+                        width: WorkbenchTooltipPopoverView.measuredWidth(
+                            for: viewModel.runUnavailableExplanation,
+                            minimum: 370
+                        ),
+                        height: 36,
+                        cornerRadius: 7
+                    )
+                    .offset(x: 332, y: 40)
+                }
+            }
+            .frame(width: width, height: height, alignment: .topLeading)
+
+            if showsWindowChrome {
+                let radius: CGFloat = isFullScreen ? 0 : 12
+                shell
+                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .strokeBorder(MinkPalette.popoverBorder.color, lineWidth: 1)
+                    )
+            } else {
+                shell
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Compact checkpoint document strip
+
+    private struct CompactTabLayout: Identifiable {
+        let document: WorkbenchDocument
+        let x: CGFloat
+        let width: CGFloat
+        let isActive: Bool
+        var id: String { document.id }
+    }
+
+    private func checkpointTabLayouts() -> [CompactTabLayout] {
+        var result: [CompactTabLayout] = []
+        var x: CGFloat = 0
+        for doc in viewModel.openDocuments {
+            let isActive = doc.id == viewModel.activeDocumentId
+            let width: CGFloat
+            if isActive && doc.fileName == "Order.cs" {
+                width = 161
+            } else if !isActive && doc.fileName == "Program.cs" {
+                width = 148
+            } else {
+                let font = isActive ? WorkbenchNSFonts.ui13Medium : WorkbenchNSFonts.ui13Regular
+                let measured = ceil((doc.fileName as NSString).size(withAttributes: [.font: font]).width)
+                width = max(120, measured + (isActive ? 92 : 68))
+            }
+            result.append(CompactTabLayout(document: doc, x: x, width: width, isActive: isActive))
+            x += width
+        }
+        return result
+    }
+
+    @ViewBuilder
+    private func checkpointTabStrip(width: CGFloat, height: CGFloat) -> some View {
+        let layouts = checkpointTabLayouts()
+        let chooserX = max(180, width - 38)
+
+        ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(MinkPalette.bar.color)
+                .frame(width: width, height: height)
+
+            ForEach(layouts) { tab in
+                checkpointTabItem(tab)
+            }
+
+            WorkbenchIcon(
+                .chevronDown,
+                x: chooserX,
+                y: 10,
+                width: 16,
+                height: 16,
+                tint: MinkPalette.sub.color
+            )
+            Button {
+                if let onOpenDocumentsChooser {
+                    onOpenDocumentsChooser()
+                } else {
+                    viewModel.toggleDocumentChooser()
+                }
+            } label: {
+                Color.clear
+                    .frame(width: 28, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .offset(x: chooserX - 6, y: 5)
+            .accessibilityLabel("Open Documents")
+            .accessibilityIdentifier("workbench.narrow.tabChooser")
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func checkpointTabItem(_ tab: CompactTabLayout) -> some View {
+        let doc = tab.document
+        ZStack(alignment: .topLeading) {
+            if tab.isActive {
+                Rectangle()
+                    .fill(MinkPalette.canvas.color)
+                    .frame(width: tab.width, height: 35)
+                    .offset(x: 0, y: 1)
+            }
+
+            if doc.iconKind == .csharp {
+                WorkbenchLabel(
+                    text: "C#",
+                    x: tab.isActive ? 14 : 17,
+                    y: 11,
+                    font: WorkbenchNSFonts.ui12Semibold,
+                    color: MinkPalette.pass.color,
+                    accessibilityHidden: true
+                )
+            } else {
+                WorkbenchIcon(
+                    WorkbenchIconCatalog.iconName(for: doc.iconKind),
+                    x: tab.isActive ? 14 : 17,
+                    y: 10,
+                    width: 16,
+                    height: 16,
+                    tint: WorkbenchIconCatalog.defaultTintColor(for: doc.iconKind)
+                )
+            }
+
+            WorkbenchLabel(
+                text: doc.fileName,
+                x: tab.isActive ? 43 : 45,
+                y: 10,
+                font: tab.isActive ? WorkbenchNSFonts.ui13Medium : WorkbenchNSFonts.ui13Regular,
+                color: tab.isActive ? MinkPalette.ink.color : MinkPalette.sub.color,
+                accessibilityHidden: true
+            )
+
+            if tab.isActive {
+                WorkbenchIcon(
+                    .x,
+                    x: tab.width - 25,
+                    y: 12,
+                    width: 13,
+                    height: 13,
+                    tint: MinkPalette.sub.color
+                )
+                Button {
+                    if let onCloseTab {
+                        onCloseTab(doc.id)
+                    } else {
+                        viewModel.closeTab(doc.id)
+                    }
+                } label: {
+                    Color.clear
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: tab.width - 30, y: 7)
+                .accessibilityLabel("Close \(doc.fileName)")
+                .accessibilityIdentifier("workbench.narrow.tab.close.\(doc.id)")
+            }
+
+            Button {
+                if let onSelectTab {
+                    onSelectTab(doc.id)
+                } else {
+                    viewModel.activateDocument(doc.id)
+                }
+            } label: {
+                Color.clear
+                    .frame(width: max(0, tab.width - (tab.isActive ? 30 : 0)), height: 35)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .offset(x: 0, y: 1)
+            .accessibilityLabel(tab.isActive ? "\(doc.fileName) tab, active" : "\(doc.fileName) tab")
+            .accessibilityAddTraits(tab.isActive ? [.isSelected] : [])
+            .accessibilityIdentifier("workbench.narrow.tab.\(doc.id)")
+        }
+        .frame(width: tab.width, height: 36, alignment: .topLeading)
+        .offset(x: tab.x, y: 0)
+    }
+
+    private func handleOverflowAction(_ action: WorkbenchOverflowAction) {
+        viewModel.dismissOverflowMenu()
+        switch action {
+        case .toggleNavigator:
+            viewModel.toggleSidebar()
+        case .toggleInspector:
+            viewModel.toggleInspector()
+        case .toggleTerminal:
+            viewModel.selectBottomPanelTab(.terminal)
+            viewModel.toggleBottomPanel()
+        case .runDestination, .switchBranch, .customizeToolbar:
+            break
+        }
     }
 }

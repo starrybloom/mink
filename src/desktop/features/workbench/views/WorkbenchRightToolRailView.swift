@@ -10,15 +10,18 @@ public struct WorkbenchRightToolRailView: View {
     @Bindable private var viewModel: WorkbenchViewModel
     public let isWindowActive: Bool
     public let selectedTab: ToolRailTab?
+    public let isFullScreen: Bool
 
     public init(
         viewModel: WorkbenchViewModel,
         isWindowActive: Bool = true,
-        selectedTab: ToolRailTab? = nil
+        selectedTab: ToolRailTab? = nil,
+        isFullScreen: Bool = false
     ) {
         self.viewModel = viewModel
         self.isWindowActive = isWindowActive
         self.selectedTab = selectedTab
+        self.isFullScreen = isFullScreen
     }
 
     private struct TabSpec {
@@ -41,6 +44,7 @@ public struct WorkbenchRightToolRailView: View {
     public var body: some View {
         GeometryReader { proxy in
             let height = proxy.size.height
+            // Lower tools stay bottom-anchored for the 28pt full-screen gain.
             let testsY = max(512, height - 258)
             let extensionsY = testsY + 86
             let extensionsLength = min(110, max(60, (height - 50) - extensionsY))

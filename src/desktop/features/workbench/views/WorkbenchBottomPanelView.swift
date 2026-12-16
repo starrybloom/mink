@@ -9,6 +9,14 @@ public enum BottomPanelPresentationMode: Sendable, Equatable {
     case collapsedStrip
 }
 
+/// Presentation style for the expanded bottom panel. Legacy keeps the Domain
+/// 03/13 Debug Console/Build/Issues/Terminal chrome; `checkpointOutput` matches
+/// the Board 10 `Shell / Output` panel (`vsawX` / `BVCqS`).
+public enum WorkbenchBottomPanelStyle: Sendable, Equatable {
+    case standard
+    case checkpointOutput
+}
+
 /// Resizable bottom panel with Debug Console / Build / Issues / Terminal tabs,
 /// scrollable console log rows, expression prompt, and a 32pt collapsed command
 /// strip mode matching Domain 13 (`JRV0z` / `VRP4t`).
@@ -18,6 +26,7 @@ public struct WorkbenchBottomPanelView: View {
     public let availableHeight: CGFloat?
     public let presentationMode: BottomPanelPresentationMode
     public let issueCount: Int
+    public let style: WorkbenchBottomPanelStyle
     @State private var dragStartHeight: CGFloat?
     @State private var expression: String = ""
     @State private var hoveredAction: String?
@@ -29,21 +38,196 @@ public struct WorkbenchBottomPanelView: View {
         viewModel: WorkbenchViewModel,
         availableHeight: CGFloat? = nil,
         presentationMode: BottomPanelPresentationMode = .expanded,
-        issueCount: Int = 0
+        issueCount: Int = 0,
+        style: WorkbenchBottomPanelStyle = .standard
     ) {
         self.viewModel = viewModel
         self.availableHeight = availableHeight
         self.presentationMode = presentationMode
         self.issueCount = issueCount
+        self.style = style
     }
 
     public var body: some View {
         switch presentationMode {
         case .expanded:
-            expandedBody
+            if style == .checkpointOutput {
+                checkpointOutputBody
+            } else {
+                expandedBody
+            }
         case .collapsedStrip:
             collapsedStripBody
         }
+    }
+
+    // MARK: - Checkpoint Output panel (`vsawX` / `BVCqS`)
+
+    private var checkpointOutputBody: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let height = proxy.size.height
+            let activeTab = viewModel.activeBottomPanelTab
+            let isOutputActive = activeTab == .build
+
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(MinkPalette.bar.color)
+                    .frame(width: width, height: height)
+
+                Rectangle()
+                    .fill(MinkPalette.line.color)
+                    .frame(width: width, height: 1)
+                    .offset(x: 0, y: 0)
+
+                // Active tab label + inactive tabs (tab order: Output, Issues,
+                // Terminal, Debug Console)
+                WorkbenchLabel(
+                    text: "Output",
+                    x: 18,
+                    y: 12,
+                    font: WorkbenchNSFonts.ui13Semibold,
+                    color: isOutputActive ? MinkPalette.link.color : MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
+                WorkbenchLabel(
+                    text: "Issues            Terminal            Debug Console",
+                    x: 97,
+                    y: 12,
+                    font: WorkbenchNSFonts.ui13Medium,
+                    color: MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
+
+                // Active tab underline
+                Rectangle()
+                    .fill(MinkPalette.link.color)
+                    .frame(width: 49, height: 2)
+                    .offset(x: 16, y: 36)
+
+                WorkbenchIcon(
+                    .x,
+                    x: width - 34,
+                    y: 12,
+                    width: 16,
+                    height: 16,
+                    tint: MinkPalette.sub.color
+                )
+                overridePanelButton(
+                    id: "outputClose",
+                    x: width - 40,
+                    y: 6,
+                    width: 28,
+                    height: 28,
+                    label: "Close output",
+                    identifier: "workbench.bottomPanel.close"
+                ) {
+                    viewModel.bottomPanelVisible = false
+                }
+
+                // Build log surface
+                Rectangle()
+                    .fill(MinkPalette.console.color)
+                    .frame(width: width, height: max(0, height - 38))
+                    .offset(x: 0, y: 38)
+
+                if isOutputActive {
+                    ForEach(Array(viewModel.outputLines.enumerated()), id: \.offset) { index, line in
+                        WorkbenchLabel(
+                            text: line,
+                            x: 18,
+                            y: 51 + CGFloat(index) * 24,
+                            font: WorkbenchNSFonts.mono13Regular,
+                            color: checkpointOutputLineColor(line),
+                            accessibilityHidden: true
+                        )
+                    }
+                }
+
+                // Tab hit targets
+                overridePanelButton(
+                    id: "output",
+                    x: 10,
+                    y: 4,
+                    width: 72,
+                    height: 30,
+                    label: "Output",
+                    identifier: BottomPanelTab.build.accessibilityIdentifier
+                ) {
+                    viewModel.selectBottomPanelTab(.build)
+                }
+                overridePanelButton(
+                    id: "issues",
+                    x: 97,
+                    y: 4,
+                    width: 58,
+                    height: 30,
+                    label: "Issues",
+                    identifier: BottomPanelTab.issues.accessibilityIdentifier
+                ) {
+                    viewModel.selectBottomPanelTab(.issues)
+                }
+                overridePanelButton(
+                    id: "terminal",
+                    x: 176,
+                    y: 4,
+                    width: 68,
+                    height: 30,
+                    label: "Terminal",
+                    identifier: BottomPanelTab.terminal.accessibilityIdentifier
+                ) {
+                    viewModel.selectBottomPanelTab(.terminal)
+                }
+                overridePanelButton(
+                    id: "debugConsole",
+                    x: 272,
+                    y: 4,
+                    width: 112,
+                    height: 30,
+                    label: "Debug Console",
+                    identifier: BottomPanelTab.debugConsole.accessibilityIdentifier
+                ) {
+                    viewModel.selectBottomPanelTab(.debugConsole)
+                }
+            }
+            .frame(width: width, height: height, alignment: .topLeading)
+            .clipped()
+        }
+    }
+
+    private func checkpointOutputLineColor(_ line: String) -> Color {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("Build succeeded") { return MinkPalette.pass.color }
+        if trimmed.hasPrefix("Build failed") { return MinkPalette.fail.color }
+        return MinkPalette.code.color
+    }
+
+    private func overridePanelButton(
+        id: String,
+        x: CGFloat,
+        y: CGFloat,
+        width: CGFloat,
+        height: CGFloat,
+        label: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Color.clear
+                .frame(width: width, height: height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .offset(x: x, y: y)
+        .onHover { hovering in
+            if hovering {
+                hoveredAction = id
+            } else if hoveredAction == id {
+                hoveredAction = nil
+            }
+        }
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 
     private var collapsedStripBody: some View {

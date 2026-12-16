@@ -9,11 +9,17 @@ import SwiftUI
 public struct WorkbenchLeftToolRailView: View {
     @Bindable private var viewModel: WorkbenchViewModel
     public let isWindowActive: Bool
+    public let isFullScreen: Bool
     @State private var hoveredTab: ToolRailTab?
 
-    public init(viewModel: WorkbenchViewModel, isWindowActive: Bool = true) {
+    public init(
+        viewModel: WorkbenchViewModel,
+        isWindowActive: Bool = true,
+        isFullScreen: Bool = false
+    ) {
         self.viewModel = viewModel
         self.isWindowActive = isWindowActive
+        self.isFullScreen = isFullScreen
     }
 
     private struct TabSpec {
@@ -38,6 +44,9 @@ public struct WorkbenchLeftToolRailView: View {
     public var body: some View {
         GeometryReader { proxy in
             let height = proxy.size.height
+            // Lower tools are anchored to the rail's bottom edge, so a full
+            // screen surface that gains 28pt of content height moves them down
+            // by the same 28pt (DESIGN.md, "Window modes").
             let debugY = max(452, height - 148)
             let toolGroupDividerY = height - 158
             let utilityDividerY = height - 50

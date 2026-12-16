@@ -497,6 +497,192 @@ struct WorkbenchViewModelTests {
         #expect(!vm.isDocumentChooserOpen)
     }
 
+    // MARK: - Application Shell checkpoint (Boards 10–12)
+
+    @Test("Zoom controls step App and Text editor scopes independently, clamp 50...200%, and Reset only their own row (#772–775)")
+    func zoomIndependentSteppingAndReset() {
+        let vm = SampleHarborWorkspace.makeViewModel(for: .debug)
+        #expect(vm.appZoomPercent == 100)
+        #expect(vm.editorZoomPercent == 100)
+        #expect(vm.displayedZoomPercent == 100)
+        #expect(vm.zoomScopeIsTextEditor)
+
+        // Independent stepping
+        vm.stepAppZoom(delta: 10)
+        #expect(vm.appZoomPercent == 110)
+        #expect(vm.editorZoomPercent == 100)
+        // With a source document active the status strip displays editor zoom.
+        #expect(vm.displayedZoomPercent == 100)
+
+        vm.stepEditorZoom(delta: 25)
+        #expect(vm.appZoomPercent == 110)
+        #expect(vm.editorZoomPercent == 125)
+        #expect(vm.displayedZoomPercent == 125)
+
+        // Reset only restores its own row.
+        vm.resetEditorZoom()
+        #expect(vm.appZoomPercent == 110)
+        #expect(vm.editorZoomPercent == 100)
+        #expect(vm.displayedZoomPercent == 100)
+
+        vm.stepEditorZoom(delta: 10)
+        vm.resetAppZoom()
+        #expect(vm.appZoomPercent == 100)
+        #expect(vm.editorZoomPercent == 110)
+
+        // Clamping
+        vm.stepEditorZoom(delta: 10_000)
+        #expect(vm.editorZoomPercent == WorkbenchViewModel.maximumZoomPercent)
+        vm.stepEditorZoom(delta: -10_000)
+        #expect(vm.editorZoomPercent == WorkbenchViewModel.minimumZoomPercent)
+        vm.stepAppZoom(delta: -10_000)
+        #expect(vm.appZoomPercent == WorkbenchViewModel.minimumZoomPercent)
+        vm.stepAppZoom(delta: 10_000)
+        #expect(vm.appZoomPercent == WorkbenchViewModel.maximumZoomPercent)
+
+        // Generic scope helpers
+        vm.resetAppZoom()
+        vm.resetEditorZoom()
+        vm.applyZoomStep(delta: 10, isTextEditorScope: false)
+        vm.applyZoomStep(delta: -10, isTextEditorScope: true)
+        #expect(vm.appZoomPercent == 110)
+        #expect(vm.editorZoomPercent == 90)
+        vm.resetZoom(isTextEditorScope: false)
+        #expect(vm.appZoomPercent == 100)
+        #expect(vm.editorZoomPercent == 90)
+        vm.resetZoom(isTextEditorScope: true)
+        #expect(vm.editorZoomPercent == 100)
+
+        // No source document shows App zoom and the monitor scope icon.
+        let empty = SampleHarborWorkspace.makeViewModel(for: .noFile)
+        #expect(!empty.zoomScopeIsTextEditor)
+        empty.stepAppZoom(delta: 10)
+        empty.stepEditorZoom(delta: 20)
+        #expect(empty.displayedZoomPercent == 110)
+        #expect(empty.editorZoomPercent == 120)
+
+        // Popover and status detail are mutually exclusive overlays.
+        vm.toggleStatusDetail()
+        #expect(vm.isStatusDetailOpen)
+        vm.toggleZoomPopover()
+        #expect(vm.isZoomPopoverOpen)
+        #expect(!vm.isStatusDetailOpen)
+        vm.toggleStatusDetail()
+        #expect(vm.isStatusDetailOpen)
+        #expect(!vm.isZoomPopoverOpen)
+        vm.toggleStatusDetail()
+        #expect(!vm.isStatusDetailOpen)
+        #expect(vm.statusDetailText == "UTF-8 without byte order mark · Unix line endings (LF)")
+    }
+
+    @Test("Output panel toggles on the .build tab and collapses when Output is already showing (#774)")
+    func outputPanelToggle() {
+        let vm = SampleHarborWorkspace.makeViewModel(for: .noFile)
+        #expect(!vm.bottomPanelVisible)
+
+        vm.outputLines = WorkbenchCheckpointFixtures.outputLines
+        #expect(vm.outputLines.count == 5)
+        #expect(vm.outputLines[0] == "Building Harbor.Api (Debug, net9.0)")
+
+        vm.toggleOutputPanel()
+        #expect(vm.bottomPanelVisible)
+        #expect(vm.activeBottomPanelTab == .build)
+
+        // Selecting another tab and toggling Output switches back to Output
+        // without collapsing the panel.
+        vm.selectBottomPanelTab(.terminal)
+        #expect(vm.activeBottomPanelTab == .terminal)
+        vm.toggleOutputPanel()
+        #expect(vm.bottomPanelVisible)
+        #expect(vm.activeBottomPanelTab == .build)
+
+        // Toggling again while Output is visible collapses the panel.
+        vm.toggleOutputPanel()
+        #expect(!vm.bottomPanelVisible)
+        #expect(vm.activeBottomPanelTab == .build)
+    }
+
+    @Test("Run unavailable state explains why Run is disabled and preserves state while unavailable (#775)")
+    func runUnavailableState() {
+        let vm = WorkbenchCheckpointFixtures.makeCompactViewModel()
+        #expect(vm.isRunAvailable)
+        #expect(!vm.isRunUnavailablePopoverOpen)
+        #expect(vm.runUnavailableExplanation == "Select an executable project to build and run this target.")
+        #expect(vm.runState == .ready)
+
+        vm.setRunAvailable(false)
+        #expect(!vm.isRunAvailable)
+        #expect(vm.runUnavailableReason == nil)
+        #expect(vm.runUnavailableExplanation == "Select an executable project to build and run this target.")
+
+        // Attempting to run/build explains availability instead of transitioning.
+        let logCountBefore = vm.consoleLogs.count
+        vm.toggleRunPause()
+        #expect(vm.runState == .ready)
+        #expect(vm.isRunUnavailablePopoverOpen)
+        vm.triggerBuild()
+        #expect(vm.consoleLogs.count == logCountBefore)
+        #expect(vm.isRunUnavailablePopoverOpen)
+
+        vm.toggleRunUnavailablePopover()
+        #expect(!vm.isRunUnavailablePopoverOpen)
+
+        vm.setRunAvailable(false, reason: "No executable project in this solution.")
+        #expect(vm.runUnavailableReason == "No executable project in this solution.")
+        #expect(vm.runUnavailableExplanation == "No executable project in this solution.")
+        // Empty / whitespace reason falls back to the canonical explanation.
+        vm.runUnavailableReason = "   "
+        #expect(vm.runUnavailableExplanation == "Select an executable project to build and run this target.")
+
+        // Restoring a runnable target clears the explanation popover.
+        vm.isRunUnavailablePopoverOpen = true
+        vm.setRunAvailable(true)
+        #expect(vm.isRunAvailable)
+        #expect(vm.runUnavailableReason == nil)
+        #expect(!vm.isRunUnavailablePopoverOpen)
+
+        // Toolbar full-value tooltip state
+        #expect(!vm.isWorkspaceTitleTooltipVisible)
+        vm.isWorkspaceTitleTooltipVisible = true
+        #expect(vm.isWorkspaceTitleTooltipVisible)
+    }
+
+    @Test("Preferred navigator and inspector widths are preserved across shrinking and widening (#795)")
+    func preferredWidthsRestoreAfterResize() {
+        let vm = SampleHarborWorkspace.makeViewModel(for: .debug)
+        vm.setSidebarWidth(320)
+        #expect(vm.preferredSidebarWidth == 320)
+
+        // Wide window keeps the preferred width.
+        #expect(vm.effectiveSidebarWidth(forAvailableWidth: 1000) == 320)
+        // Narrow window clamps the rendered width without overwriting preference.
+        #expect(vm.effectiveSidebarWidth(forAvailableWidth: 180) == 180)
+        #expect(vm.preferredSidebarWidth == 320)
+        // Widening restores the preferred width.
+        #expect(vm.effectiveSidebarWidth(forAvailableWidth: 1000) == 320)
+        #expect(vm.preferredSidebarWidth == 320)
+
+        // Hiding the navigator reports zero; showing it restores the preference.
+        vm.toggleSidebar()
+        #expect(vm.effectiveSidebarWidth(forAvailableWidth: 1000) == 0)
+        vm.toggleSidebar()
+        #expect(vm.effectiveSidebarWidth(forAvailableWidth: 1000) == 320)
+
+        // Inspector width preservation across shrink/widen.
+        vm.isInspectorVisible = true
+        vm.setInspectorWidth(336)
+        #expect(vm.propertiesModel.inspectorWidth == 336)
+        #expect(vm.effectiveInspectorWidth(forAvailableWidth: 800) == 336)
+        #expect(vm.effectiveInspectorWidth(forAvailableWidth: 200) == 200)
+        #expect(vm.propertiesModel.inspectorWidth == 336)
+        #expect(vm.effectiveInspectorWidth(forAvailableWidth: 800) == 336)
+
+        vm.isInspectorVisible = false
+        #expect(vm.effectiveInspectorWidth(forAvailableWidth: 800) == 0)
+        vm.isInspectorVisible = true
+        #expect(vm.effectiveInspectorWidth(forAvailableWidth: 800) == 336)
+    }
+
     // MARK: - Helpers
 
     private static func allNames(in nodes: [WorkspaceTreeNode]) -> [String] {

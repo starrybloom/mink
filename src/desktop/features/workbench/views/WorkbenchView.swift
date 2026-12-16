@@ -15,6 +15,9 @@ public struct WorkbenchView: View {
     public let showsShellToggles: Bool
     public let showsCollapsedBottomStrip: Bool
     public let usesLiveResponsiveLayout: Bool
+    public let statusStripHeight: CGFloat
+    public let usesCheckpointChrome: Bool
+    public let chromeCornerRadius: CGFloat?
     public let transition: WorkbenchTransitionState?
     public let transitionActions: WorkbenchTransitionActions?
     public let onExitFullScreen: (() -> Void)?
@@ -34,6 +37,9 @@ public struct WorkbenchView: View {
         showsShellToggles: Bool = false,
         showsCollapsedBottomStrip: Bool = false,
         usesLiveResponsiveLayout: Bool = false,
+        statusStripHeight: CGFloat = MinkMetrics.statusStripHeight,
+        usesCheckpointChrome: Bool = false,
+        chromeCornerRadius: CGFloat? = nil,
         transition: WorkbenchTransitionState? = nil,
         transitionActions: WorkbenchTransitionActions? = nil,
         onExitFullScreen: (() -> Void)? = nil,
@@ -48,6 +54,9 @@ public struct WorkbenchView: View {
         self.showsShellToggles = showsShellToggles
         self.showsCollapsedBottomStrip = showsCollapsedBottomStrip
         self.usesLiveResponsiveLayout = usesLiveResponsiveLayout
+        self.statusStripHeight = statusStripHeight
+        self.usesCheckpointChrome = usesCheckpointChrome
+        self.chromeCornerRadius = chromeCornerRadius
         self.transition = transition
         self.transitionActions = transitionActions
         self.onExitFullScreen = onExitFullScreen
@@ -127,6 +136,37 @@ public struct WorkbenchView: View {
                 }
                 .frame(width: width, height: height)
             } else if usesLiveResponsiveLayout && width < Self.liveNarrowWidthThreshold {
+                if usesCheckpointChrome {
+                    ZStack {
+                        WorkbenchCheckpointNarrowShellView(
+                            viewModel: viewModel,
+                            showsWindowChrome: showsWindowChrome && !isFullScreen,
+                            isFullScreen: isFullScreen,
+                            isWindowActive: isWindowActive,
+                            onToggleSidebar: { viewModel.toggleSidebar() },
+                            onSelectTab: { viewModel.activateDocument($0) },
+                            onCloseTab: { viewModel.requestCloseTab($0) },
+                            onOpenDocumentsChooser: { viewModel.toggleDocumentChooser() },
+                            onSelectConfiguration: { viewModel.toggleBuildConfiguration() },
+                            onBuild: { viewModel.triggerBuild() },
+                            onRun: { viewModel.toggleRunPause() },
+                            onSearch: { viewModel.requestSearch() },
+                            onToggleOverflow: { viewModel.toggleOverflowMenu() },
+                            onOverflowAction: { action in
+                                handleOverflowAction(action)
+                            },
+                            onExitFullScreen: onExitFullScreen
+                        )
+
+                        if let activeTransition {
+                            WorkbenchTransitionDialogHost(
+                                transition: activeTransition,
+                                actions: resolvedTransitionActions
+                            )
+                        }
+                    }
+                    .frame(width: width, height: height)
+                } else {
                 ZStack {
                     WorkbenchNarrowShellView(
                         workspaceTitle: viewModel.workspaceTitle,
@@ -165,6 +205,7 @@ public struct WorkbenchView: View {
                     }
                 }
                 .frame(width: width, height: height)
+                }
             } else {
                 fullWorkbenchBody(width: width, height: height)
             }
@@ -174,19 +215,21 @@ public struct WorkbenchView: View {
 
     @ViewBuilder
     private func fullWorkbenchBody(width: CGFloat, height: CGFloat) -> some View {
-        let sidebarWidth = viewModel.isSidebarVisible ? viewModel.sidebarWidth : 0
+        let sidebarWidth = viewModel.effectiveSidebarWidth(
+            forAvailableWidth: max(0, width - 2 * MinkMetrics.toolRailWidth - 280)
+        )
         let centralX: CGFloat = MinkMetrics.toolRailWidth + sidebarWidth
         let rightRailX = width - MinkMetrics.toolRailWidth
         let centralWidth = max(0, rightRailX - centralX)
         let toolbarHeight = MinkMetrics.toolbarHeight
-        let statusHeight = MinkMetrics.statusStripHeight
+        let statusHeight = statusStripHeight
         let contentBottom = height - statusHeight
         let railHeight = max(0, contentBottom - toolbarHeight)
         let tabHeight: CGFloat = 36
         let breadcrumbHeight: CGFloat = 31
-        let inspectorWidth: CGFloat = viewModel.isInspectorVisible
-            ? min(viewModel.propertiesModel.inspectorWidth, max(0, centralWidth - 280))
-            : 0
+        let inspectorWidth = viewModel.effectiveInspectorWidth(
+            forAvailableWidth: max(0, centralWidth - 280)
+        )
         let editorColumnWidth = max(0, centralWidth - inspectorWidth)
         let inspectorX = centralX + editorColumnWidth
         let editorTop = toolbarHeight + tabHeight + breadcrumbHeight
@@ -212,20 +255,26 @@ public struct WorkbenchView: View {
             if viewModel.isSidebarVisible {
                 WorkbenchNavigatorSidebarView(
                     viewModel: viewModel,
-                    isWindowActive: isWindowActive
+                    isWindowActive: isWindowActive,
+                    layoutStyle: usesCheckpointChrome ? .checkpoint : .standard
                 )
                 .frame(width: sidebarWidth, height: contentBottom)
                 .offset(x: MinkMetrics.toolRailWidth, y: 0)
             }
 
-            WorkbenchLeftToolRailView(viewModel: viewModel, isWindowActive: isWindowActive)
+            WorkbenchLeftToolRailView(
+                viewModel: viewModel,
+                isWindowActive: isWindowActive,
+                isFullScreen: isFullScreen
+            )
                 .frame(width: MinkMetrics.toolRailWidth, height: railHeight)
                 .offset(x: 0, y: toolbarHeight)
 
             WorkbenchRightToolRailView(
                 viewModel: viewModel,
                 isWindowActive: isWindowActive,
-                selectedTab: viewModel.isInspectorVisible ? .properties : nil
+                selectedTab: viewModel.isInspectorVisible ? .properties : nil,
+                isFullScreen: isFullScreen
             )
                 .frame(width: MinkMetrics.toolRailWidth, height: railHeight)
                 .offset(x: rightRailX, y: toolbarHeight)
@@ -239,6 +288,7 @@ public struct WorkbenchView: View {
                 isWindowToolbar: true,
                 showsTrafficLights: showsWindowChrome && !isFullScreen,
                 isWindowActive: isWindowActive,
+                isCheckpointChrome: usesCheckpointChrome,
                 onToggleSidebar: { viewModel.toggleSidebar() },
                 onToggleInspector: { viewModel.toggleInspector() },
                 onOverflowTapped: { viewModel.toggleOverflowMenu() },
@@ -248,7 +298,7 @@ public struct WorkbenchView: View {
             .offset(x: 0, y: 0)
 
             if viewModel.hasOpenDocuments {
-                if showsShellToggles {
+                if showsShellToggles || usesCheckpointChrome {
                     WorkbenchTabStripView(
                         viewModel: viewModel,
                         presentationState: .enhanced(
@@ -275,13 +325,30 @@ public struct WorkbenchView: View {
                 }
 
                 if let document = viewModel.activeDocument {
-                    WorkbenchBreadcrumbBarView(document: document)
-                        .frame(width: editorColumnWidth, height: breadcrumbHeight)
-                        .offset(x: centralX, y: toolbarHeight + tabHeight)
+                    if usesCheckpointChrome {
+                        WorkbenchCheckpointBreadcrumbBarView(document: document)
+                            .frame(width: editorColumnWidth, height: breadcrumbHeight)
+                            .offset(x: centralX, y: toolbarHeight + tabHeight)
 
-                    WorkbenchCodeEditorView(document: document)
+                        WorkbenchShellSourceEditorCanvas(
+                            document: document,
+                            codeFontSize: 15,
+                            lineHeight: 22,
+                            characterAdvance: 9,
+                            currentLineNumber: document.cursorLine,
+                            showsCodeLens: true
+                        )
                         .frame(width: editorColumnWidth, height: editorHeight)
                         .offset(x: centralX, y: editorTop)
+                    } else {
+                        WorkbenchBreadcrumbBarView(document: document)
+                            .frame(width: editorColumnWidth, height: breadcrumbHeight)
+                            .offset(x: centralX, y: toolbarHeight + tabHeight)
+
+                        WorkbenchCodeEditorView(document: document)
+                            .frame(width: editorColumnWidth, height: editorHeight)
+                            .offset(x: centralX, y: editorTop)
+                    }
                 } else {
                     WorkbenchEmptyEditorView()
                         .frame(
@@ -294,7 +361,8 @@ public struct WorkbenchView: View {
                 if viewModel.bottomPanelVisible && effectivePanelHeight > 0 {
                     WorkbenchBottomPanelView(
                         viewModel: viewModel,
-                        availableHeight: availableEditorAndPanelHeight
+                        availableHeight: availableEditorAndPanelHeight,
+                        style: usesCheckpointChrome ? .checkpointOutput : .standard
                     )
                     .frame(width: editorColumnWidth, height: effectivePanelHeight)
                     .offset(x: centralX, y: editorTop + editorHeight)
@@ -326,9 +394,42 @@ public struct WorkbenchView: View {
                 )
             }
 
-            WorkbenchStatusStripView(viewModel: viewModel)
-                .frame(width: width, height: statusHeight)
-                .offset(x: 0, y: contentBottom)
+            WorkbenchStatusStripView(
+                viewModel: viewModel,
+                style: usesCheckpointChrome ? .checkpoint : .legacy,
+                height: statusHeight,
+                metricsText: usesCheckpointChrome ? viewModel.statusMetricsText : nil
+            )
+            .frame(width: width, height: statusHeight)
+            .offset(x: 0, y: contentBottom)
+
+            if usesCheckpointChrome && viewModel.isWorkspaceTitleTooltipVisible {
+                let titleOriginX: CGFloat = isFullScreen ? 118 : 160
+                WorkbenchTooltipPopoverView(
+                    text: viewModel.workspaceTitle,
+                    width: WorkbenchTooltipPopoverView.measuredWidth(
+                        for: viewModel.workspaceTitle,
+                        minimum: 362
+                    )
+                )
+                .offset(x: titleOriginX - 2, y: 48)
+            }
+
+            if usesCheckpointChrome && viewModel.isStatusDetailOpen {
+                WorkbenchTooltipPopoverView(
+                    text: viewModel.statusDetailText,
+                    width: WorkbenchTooltipPopoverView.measuredWidth(
+                        for: viewModel.statusDetailText,
+                        minimum: 398
+                    )
+                )
+                .offset(x: max(12, width - 420), y: contentBottom - 10 - 30)
+            }
+
+            if usesCheckpointChrome && viewModel.isZoomPopoverOpen {
+                WorkbenchZoomPopoverView(viewModel: viewModel, showsShadow: true)
+                    .offset(x: 183, y: contentBottom - 8 - MinkMetrics.zoomPopoverSize.height)
+            }
 
             if viewModel.isDocumentChooserOpen {
                 let chooserX = max(16, rightRailX - WorkbenchDocumentChooserView.width - 8)
@@ -370,7 +471,19 @@ public struct WorkbenchView: View {
         }
         .frame(width: width, height: height, alignment: .topLeading)
 
-        if showsWindowChrome && !isFullScreen {
+        if usesCheckpointChrome {
+            if showsWindowChrome {
+                let radius = chromeCornerRadius ?? (isFullScreen ? 12 : 12)
+                shell
+                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .strokeBorder(MinkPalette.popoverBorder.color, lineWidth: 1)
+                    )
+            } else {
+                shell
+            }
+        } else if showsWindowChrome && !isFullScreen {
             shell
                 .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                 .overlay(

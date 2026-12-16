@@ -68,6 +68,10 @@ enum WorkbenchColors {
     static let railIconOutline = adaptive("#425E7B", "#B5C9E0")
     static let railIconSettings = adaptive("#546171", "#AEB7C3")
 
+    // Application shell checkpoint accents (Boards 10–12)
+    static let checkpointSurfaceControl = adaptive("#E6E9F0", "#282A31")
+    static let checkpointWarning = adaptive("#964D04", "#F5BA4E")
+
     // Editor / console accents
     static let activeKeyword = adaptive("#0000C5", "#85C4F6")
     static let codeLensMuted = adaptive("#546171", "#A0AAB8")
@@ -97,7 +101,7 @@ struct WorkbenchLabel: View {
     var accessibilityHidden: Bool = false
 
     var body: some View {
-        MinkCrispText(
+        WorkbenchPencilCrispText(
             text,
             font: font,
             color: color,
@@ -110,6 +114,333 @@ struct WorkbenchLabel: View {
         .fixedSize(horizontal: width == nil, vertical: height == nil)
         .frame(width: width, height: height, alignment: alignment)
         .offset(x: x, y: y)
+    }
+}
+
+/// Pencil-compatible single/multi-line crisp text renderer used by
+/// `WorkbenchLabel`. Matches `MinkCrispText` geometry while drawing at the
+/// +0.125pt subpixel origin Pencil uses for its exported text runs.
+@MainActor
+struct WorkbenchPencilCrispText: View {
+    let text: String
+    let font: NSFont
+    let color: Color
+    let horizontalAlignment: HorizontalAlignment
+    let verticalAlignment: VerticalAlignment
+    let lineLimit: Int?
+    let truncationMode: Text.TruncationMode
+    let lineSpacing: CGFloat
+    let accessibilityHidden: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(
+        _ text: String,
+        font: NSFont,
+        color: Color,
+        horizontalAlignment: HorizontalAlignment = .leading,
+        verticalAlignment: VerticalAlignment = .center,
+        lineLimit: Int? = 1,
+        truncationMode: Text.TruncationMode = .tail,
+        lineSpacing: CGFloat = 0,
+        accessibilityHidden: Bool = false
+    ) {
+        self.text = text
+        self.font = font
+        self.color = color
+        self.horizontalAlignment = horizontalAlignment
+        self.verticalAlignment = verticalAlignment
+        self.lineLimit = lineLimit
+        self.truncationMode = truncationMode
+        self.lineSpacing = lineSpacing
+        self.accessibilityHidden = accessibilityHidden
+    }
+
+    var body: some View {
+        let resolvedColor = Self.resolveCGColor(color, colorScheme: colorScheme)
+        let currentText = text
+        let currentFont = font
+        let currentHorizontalAlignment = horizontalAlignment
+        let currentVerticalAlignment = verticalAlignment
+        let currentLineLimit = lineLimit
+        let currentTruncationMode = truncationMode
+        let currentLineSpacing = lineSpacing
+
+        WorkbenchPencilTextLayout(
+            text: currentText,
+            font: currentFont,
+            lineLimit: currentLineLimit,
+            truncationMode: currentTruncationMode,
+            lineSpacing: currentLineSpacing
+        ) {
+            Canvas { context, size in
+                guard size.width > 0, size.height > 0, !currentText.isEmpty else { return }
+                let layout = Self.buildLayout(
+                    text: currentText,
+                    font: currentFont,
+                    cgColor: resolvedColor,
+                    maxWidth: size.width,
+                    lineLimit: currentLineLimit,
+                    truncationMode: currentTruncationMode,
+                    lineSpacing: currentLineSpacing
+                )
+                guard !layout.lines.isEmpty else { return }
+                context.withCGContext { cgContext in
+                    cgContext.saveGState()
+                    cgContext.setAllowsAntialiasing(true)
+                    cgContext.setShouldAntialias(true)
+                    cgContext.setAllowsFontSmoothing(false)
+                    cgContext.setShouldSmoothFonts(false)
+                    cgContext.setAllowsFontSubpixelPositioning(true)
+                    cgContext.setShouldSubpixelPositionFonts(true)
+                    cgContext.translateBy(x: 0, y: size.height)
+                    cgContext.scaleBy(x: 1, y: -1)
+                    cgContext.textMatrix = .identity
+
+                    let blockTopY: CGFloat
+                    switch currentVerticalAlignment {
+                    case .top: blockTopY = 0
+                    case .bottom: blockTopY = size.height - layout.totalHeight
+                    default: blockTopY = (size.height - layout.totalHeight) / 2
+                    }
+                    var lineTopY = blockTopY
+                    for rendered in layout.lines {
+                        let drawX: CGFloat
+                        switch currentHorizontalAlignment {
+                        case .center: drawX = (size.width - rendered.width) / 2
+                        case .trailing: drawX = size.width - rendered.width
+                        default: drawX = 0
+                        }
+                        let verticalOffset: CGFloat = currentVerticalAlignment == .top
+                            ? 0
+                            : (rendered.lineHeight - (rendered.ascent + rendered.descent)) / 2
+                        let baselineY = size.height - (lineTopY + verticalOffset + rendered.ascent)
+                        cgContext.textPosition = CGPoint(x: drawX + 0.125, y: baselineY)
+                        CTLineDraw(rendered.ctLine, cgContext)
+                        lineTopY += rendered.lineHeight + currentLineSpacing
+                    }
+                    cgContext.restoreGState()
+                }
+            }
+        }
+        .modifier(WorkbenchPencilTextAccessibility(text: text, isHidden: accessibilityHidden))
+    }
+}
+
+private extension WorkbenchPencilCrispText {
+    struct RenderedLine {
+        let ctLine: CTLine
+        let width: CGFloat
+        let ascent: CGFloat
+        let descent: CGFloat
+        let lineHeight: CGFloat
+    }
+
+    struct MeasuredLayout {
+        let lines: [RenderedLine]
+        let size: CGSize
+        let totalHeight: CGFloat
+    }
+
+    static func resolveCGColor(_ color: Color, colorScheme: ColorScheme) -> CGColor {
+        let appearanceName: NSAppearance.Name = colorScheme == .dark ? .darkAqua : .aqua
+        var resolved = NSColor.labelColor.cgColor
+        if let appearance = NSAppearance(named: appearanceName) {
+            appearance.performAsCurrentDrawingAppearance {
+                let nsColor = NSColor(color)
+                resolved = (nsColor.usingColorSpace(.sRGB) ?? nsColor).cgColor
+            }
+        } else {
+            let nsColor = NSColor(color)
+            resolved = (nsColor.usingColorSpace(.sRGB) ?? nsColor).cgColor
+        }
+        return resolved
+    }
+
+    nonisolated static func buildLayout(
+        text: String,
+        font: NSFont,
+        cgColor: CGColor,
+        maxWidth: CGFloat?,
+        lineLimit: Int?,
+        truncationMode: Text.TruncationMode,
+        lineSpacing: CGFloat
+    ) -> MeasuredLayout {
+        let ctFont = font as CTFont
+        let baseAscent = CTFontGetAscent(ctFont)
+        let baseDescent = CTFontGetDescent(ctFont)
+        let baseLineHeight = max(1, ceil(baseAscent + baseDescent))
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: cgColor]
+        if text.isEmpty {
+            return MeasuredLayout(lines: [], size: CGSize(width: 0, height: baseLineHeight), totalHeight: baseLineHeight)
+        }
+        let effectiveLimit: Int? = lineLimit.map { max(1, $0) }
+        let finiteMaxWidth: CGFloat? = {
+            guard let maxWidth, maxWidth.isFinite else { return nil }
+            return max(0, maxWidth)
+        }()
+        let paragraphs = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let truncationType = ctTruncationType(for: truncationMode)
+
+        if effectiveLimit == 1 {
+            let firstParagraph = paragraphs.first ?? ""
+            let hasMoreParagraphs = paragraphs.count > 1
+            let rawString = hasMoreParagraphs ? firstParagraph + "…" : firstParagraph
+            let rawLine = CTLineCreateWithAttributedString(NSAttributedString(string: rawString, attributes: attributes))
+            let measuredRaw = measure(line: rawLine, baseAscent: baseAscent, baseDescent: baseDescent, stripTrailingWhitespace: false)
+            let finalLine: RenderedLine
+            if let availableWidth = finiteMaxWidth, measuredRaw.width > availableWidth + 0.01 {
+                if availableWidth <= 0 {
+                    return MeasuredLayout(lines: [], size: CGSize(width: 0, height: measuredRaw.lineHeight), totalHeight: measuredRaw.lineHeight)
+                }
+                let tokenLine = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
+                let sourceLine = hasMoreParagraphs
+                    ? CTLineCreateWithAttributedString(NSAttributedString(string: firstParagraph, attributes: attributes))
+                    : rawLine
+                if let truncated = CTLineCreateTruncatedLine(sourceLine, Double(availableWidth), truncationType, tokenLine) {
+                    finalLine = measure(line: truncated, baseAscent: baseAscent, baseDescent: baseDescent, stripTrailingWhitespace: false)
+                } else {
+                    finalLine = measure(line: tokenLine, baseAscent: baseAscent, baseDescent: baseDescent, stripTrailingWhitespace: false)
+                }
+                let width = min(availableWidth, ceil(finalLine.width))
+                return MeasuredLayout(lines: [finalLine], size: CGSize(width: width, height: finalLine.lineHeight), totalHeight: finalLine.lineHeight)
+            } else {
+                finalLine = measuredRaw
+                return MeasuredLayout(lines: [finalLine], size: CGSize(width: ceil(finalLine.width), height: finalLine.lineHeight), totalHeight: finalLine.lineHeight)
+            }
+        }
+
+        var renderedLines: [RenderedLine] = []
+        let tokenLine = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
+        outer: for (paragraphIndex, paragraph) in paragraphs.enumerated() {
+            let hasFollowingParagraphs = paragraphIndex < paragraphs.count - 1
+            if paragraph.isEmpty {
+                let emptyLine = CTLineCreateWithAttributedString(NSAttributedString(string: "", attributes: attributes))
+                renderedLines.append(RenderedLine(ctLine: emptyLine, width: 0, ascent: baseAscent, descent: baseDescent, lineHeight: baseLineHeight))
+                if let limit = effectiveLimit, renderedLines.count >= limit { break outer }
+                continue
+            }
+            let attributedParagraph = NSAttributedString(string: paragraph, attributes: attributes)
+            let utf16Length = attributedParagraph.length
+            guard let availableWidth = finiteMaxWidth else {
+                let ctLine = CTLineCreateWithAttributedString(attributedParagraph)
+                renderedLines.append(measure(line: ctLine, baseAscent: baseAscent, baseDescent: baseDescent, stripTrailingWhitespace: true))
+                if let limit = effectiveLimit, renderedLines.count >= limit { break outer }
+                continue
+            }
+            if availableWidth <= 0 {
+                return MeasuredLayout(lines: [], size: CGSize(width: 0, height: baseLineHeight), totalHeight: baseLineHeight)
+            }
+            let typesetter = CTTypesetterCreateWithAttributedString(attributedParagraph)
+            var startIndex: CFIndex = 0
+            while startIndex < utf16Length {
+                let isLastAllowedLine = effectiveLimit.map { renderedLines.count + 1 == $0 } ?? false
+                if isLastAllowedLine {
+                    let remainingRange = CFRange(location: startIndex, length: utf16Length - startIndex)
+                    let remainingLine = CTTypesetterCreateLine(typesetter, remainingRange)
+                    let remainingMeasured = measure(line: remainingLine, baseAscent: baseAscent, baseDescent: baseDescent, stripTrailingWhitespace: true)
+                    if remainingMeasured.width > availableWidth + 0.01 || hasFollowingParagraphs {
+                        let nsParagraph = paragraph as NSString
+                        let remainingText = nsParagraph.substring(with: NSRange(location: startIndex, length: utf16Length - startIndex))
+                        let truncatableString = hasFollowingParagraphs && remainingMeasured.width <= availableWidth ? remainingText + "…" : remainingText
+                        let sourceLine = CTLineCreateWithAttributedString(NSAttributedString(string: truncatableString, attributes: attributes))
+                        if let truncated = CTLineCreateTruncatedLine(sourceLine, Double(availableWidth), truncationType, tokenLine) {
+                            renderedLines.append(measure(line: truncated, baseAscent: baseAscent, baseDescent: baseDescent, stripTrailingWhitespace: false))
+                        } else {
+                            renderedLines.append(remainingMeasured)
+                        }
+                    } else {
+                        renderedLines.append(remainingMeasured)
+                    }
+                    break outer
+                }
+                let suggested = CTTypesetterSuggestLineBreak(typesetter, startIndex, Double(availableWidth))
+                let count = max(1, min(suggested, utf16Length - startIndex))
+                let line = CTTypesetterCreateLine(typesetter, CFRange(location: startIndex, length: count))
+                renderedLines.append(measure(line: line, baseAscent: baseAscent, baseDescent: baseDescent, stripTrailingWhitespace: true))
+                startIndex += count
+            }
+        }
+        let maxLineWidth = renderedLines.map(\.width).max() ?? 0
+        let totalLineHeights = renderedLines.reduce(CGFloat(0)) { $0 + $1.lineHeight }
+        let totalSpacing = renderedLines.count > 1 ? CGFloat(renderedLines.count - 1) * lineSpacing : 0
+        let totalHeight = max(baseLineHeight, totalLineHeights + totalSpacing)
+        let constrainedWidth: CGFloat
+        if let finiteMaxWidth {
+            constrainedWidth = min(finiteMaxWidth, ceil(maxLineWidth))
+        } else {
+            constrainedWidth = ceil(maxLineWidth)
+        }
+        return MeasuredLayout(lines: renderedLines, size: CGSize(width: constrainedWidth, height: totalHeight), totalHeight: totalHeight)
+    }
+
+    nonisolated static func measure(line: CTLine, baseAscent: CGFloat, baseDescent: CGFloat, stripTrailingWhitespace: Bool) -> RenderedLine {
+        var lineAscent: CGFloat = 0
+        var lineDescent: CGFloat = 0
+        var lineLeading: CGFloat = 0
+        let rawWidth = CGFloat(CTLineGetTypographicBounds(line, &lineAscent, &lineDescent, &lineLeading))
+        let trailingWhitespace = stripTrailingWhitespace ? CGFloat(CTLineGetTrailingWhitespaceWidth(line)) : 0
+        let width = max(0, rawWidth - trailingWhitespace)
+        let ascent = max(baseAscent, lineAscent)
+        let descent = max(baseDescent, lineDescent)
+        let lineHeight = max(1, ceil(ascent + descent))
+        return RenderedLine(ctLine: line, width: width, ascent: ascent, descent: descent, lineHeight: lineHeight)
+    }
+
+    nonisolated static func ctTruncationType(for mode: Text.TruncationMode) -> CTLineTruncationType {
+        switch mode {
+        case .head: return .start
+        case .middle: return .middle
+        case .tail: return .end
+        @unknown default: return .end
+        }
+    }
+}
+
+private struct WorkbenchPencilTextLayout: Layout {
+    let text: String
+    let font: NSFont
+    let lineLimit: Int?
+    let truncationMode: Text.TruncationMode
+    let lineSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth: CGFloat? = {
+            guard let width = proposal.width, width.isFinite else { return nil }
+            return max(0, width)
+        }()
+        return WorkbenchPencilCrispText.buildLayout(
+            text: text,
+            font: font,
+            cgColor: NSColor.black.cgColor,
+            maxWidth: maxWidth,
+            lineLimit: lineLimit,
+            truncationMode: truncationMode,
+            lineSpacing: lineSpacing
+        ).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let subviewProposal = ProposedViewSize(width: bounds.width, height: bounds.height)
+        for subview in subviews {
+            subview.place(at: bounds.origin, anchor: .topLeading, proposal: subviewProposal)
+        }
+    }
+}
+
+private struct WorkbenchPencilTextAccessibility: ViewModifier {
+    let text: String
+    let isHidden: Bool
+
+    func body(content: Content) -> some View {
+        if isHidden {
+            content.accessibilityHidden(true)
+        } else {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(text))
+                .accessibilityAddTraits(.isStaticText)
+        }
     }
 }
 
@@ -691,17 +1022,35 @@ struct WorkbenchDeterministicSidebarGradient: View {
     private static func image(width: CGFloat, height: CGFloat) -> CGImage? {
         let key = "\(width)x\(height)"
         if let cached = cache[key] { return cached }
-        guard width == 264, height == 1046 else { return nil }
+        guard width == 264, height == 1046 || height == 1034 || height == 416 else { return nil }
         let pixelWidth = Int(width) * 2
         let pixelHeight = Int(height) * 2
         var bytes = [UInt8](repeating: 0, count: pixelWidth * pixelHeight * 4)
         // Linear planes fitted from the reference dark navigator gradient
         // (pixel coordinates relative to the gradient body's top-left corner).
-        let planes: [(a: Double, bx: Double, by: Double)] = [
-            (47.30495, 0.007762388, -0.003813778),
-            (54.08235, 0.009897399, -0.004878916),
-            (64.77921, 0.012010389, -0.005917681),
-        ]
+        // 1046 is the legacy 1440x1124 window; 1034 is the 1440x1110
+        // Application Shell checkpoint; 416 is the 720x480 compact navigator.
+        let planes: [(a: Double, bx: Double, by: Double)]
+        switch height {
+        case 1034:
+            planes = [
+                (47.0100360882545, 0.009763617677286743, -0.004306811870822774),
+                (53.80248808938652, 0.012538540596094553, -0.005557612472577395),
+                (65.43305607490645, 0.012641315519396228, -0.006438221206530754),
+            ]
+        case 416:
+            planes = [
+                (50.180786194634436, 0.0038800705467372134, -0.010989536284251731),
+                (56.10945641731549, 0.008289241622574956, -0.014039445950015056),
+                (69.400376966033, 0.0052910052913338, -0.01634033423667563),
+            ]
+        default:
+            planes = [
+                (47.30495, 0.007762388, -0.003813778),
+                (54.08235, 0.009897399, -0.004878916),
+                (64.77921, 0.012010389, -0.005917681),
+            ]
+        }
         let dither: [[Double]] = [
             [-0.507, -0.269, -0.450, -0.118],
             [0.079, 0.278, 0.131, 0.332],

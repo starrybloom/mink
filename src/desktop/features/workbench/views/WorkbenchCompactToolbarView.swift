@@ -541,18 +541,28 @@ public struct WorkbenchCompactToolbarView: View {
     }
 }
 
+/// Visual variants for the 264pt toolbar overflow menu. Standard is the
+/// 264x246 Domain 12 menu with six rows; `compactCheckpoint` is the 264x210
+/// Board 10 Compact actions menu (`X8zom` / `ALQkF`) with five rows.
+public enum WorkbenchOverflowMenuStyle: Sendable, Equatable {
+    case standard
+    case compactCheckpoint
+}
+
 /// 264x246 toolbar overflow popover matching Board 06 (`sbLZH` / `S4ZHT`) and
 /// Domain 12 (`yojXH` / `QLIcp`), holding destination, branch switching, panel
 /// toggles, and toolbar customization commands.
 @MainActor
 public struct WorkbenchToolbarOverflowMenuView: View {
     public static let referenceSize = CGSize(width: 264, height: 246)
+    public static let compactCheckpointSize = CGSize(width: 264, height: 210)
 
     public let destinationName: String
     public let isNavigatorVisible: Bool
     public let isInspectorVisible: Bool
     public let isTerminalVisible: Bool
     public let highlightedAction: WorkbenchOverflowAction?
+    public let style: WorkbenchOverflowMenuStyle
     public let onSelectAction: ((WorkbenchOverflowAction) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
@@ -564,6 +574,7 @@ public struct WorkbenchToolbarOverflowMenuView: View {
         isInspectorVisible: Bool = false,
         isTerminalVisible: Bool = false,
         highlightedAction: WorkbenchOverflowAction? = .runDestination,
+        style: WorkbenchOverflowMenuStyle = .standard,
         onSelectAction: ((WorkbenchOverflowAction) -> Void)? = nil
     ) {
         self.destinationName = destinationName
@@ -571,16 +582,22 @@ public struct WorkbenchToolbarOverflowMenuView: View {
         self.isInspectorVisible = isInspectorVisible
         self.isTerminalVisible = isTerminalVisible
         self.highlightedAction = highlightedAction
+        self.style = style
         self.onSelectAction = onSelectAction
+    }
+
+    private var menuSize: CGSize {
+        style == .compactCheckpoint ? Self.compactCheckpointSize : Self.referenceSize
     }
 
     public var body: some View {
         let activeHighlight = hoveredAction ?? highlightedAction
+        let size = menuSize
 
         ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 10, style: .circular)
                 .fill(MinkPalette.controlFace.color)
-                .frame(width: Self.referenceSize.width, height: Self.referenceSize.height)
+                .frame(width: size.width, height: size.height)
 
             // Menu rows
             menuRow(
@@ -604,54 +621,79 @@ public struct WorkbenchToolbarOverflowMenuView: View {
                 .frame(width: 240, height: 1)
                 .offset(x: 12, y: 83)
 
-            menuRow(
-                action: .toggleNavigator,
-                rowY: 90,
-                contentY: 98,
-                isHighlighted: activeHighlight == .toggleNavigator
-            )
+            if style == .compactCheckpoint {
+                menuRow(
+                    action: .toggleInspector,
+                    rowY: 90,
+                    contentY: 98,
+                    isHighlighted: activeHighlight == .toggleInspector
+                )
+                menuRow(
+                    action: .toggleTerminal,
+                    rowY: 126,
+                    contentY: 134,
+                    isHighlighted: activeHighlight == .toggleTerminal
+                )
+                Rectangle()
+                    .fill(MinkPalette.line.color)
+                    .frame(width: 240, height: 1)
+                    .offset(x: 12, y: 164)
+                menuRow(
+                    action: .customizeToolbar,
+                    rowY: 171,
+                    contentY: 179,
+                    isHighlighted: activeHighlight == .customizeToolbar
+                )
+            } else {
+                menuRow(
+                    action: .toggleNavigator,
+                    rowY: 90,
+                    contentY: 98,
+                    isHighlighted: activeHighlight == .toggleNavigator
+                )
 
-            menuRow(
-                action: .toggleInspector,
-                rowY: 126,
-                contentY: 134,
-                isHighlighted: activeHighlight == .toggleInspector
-            )
+                menuRow(
+                    action: .toggleInspector,
+                    rowY: 126,
+                    contentY: 134,
+                    isHighlighted: activeHighlight == .toggleInspector
+                )
 
-            menuRow(
-                action: .toggleTerminal,
-                rowY: 162,
-                contentY: 170,
-                isHighlighted: activeHighlight == .toggleTerminal
-            )
+                menuRow(
+                    action: .toggleTerminal,
+                    rowY: 162,
+                    contentY: 170,
+                    isHighlighted: activeHighlight == .toggleTerminal
+                )
 
-            Rectangle()
-                .fill(MinkPalette.line.color)
-                .frame(width: 240, height: 1)
-                .offset(x: 12, y: 200)
+                Rectangle()
+                    .fill(MinkPalette.line.color)
+                    .frame(width: 240, height: 1)
+                    .offset(x: 12, y: 200)
 
-            menuRow(
-                action: .customizeToolbar,
-                rowY: 207,
-                contentY: 215,
-                isHighlighted: activeHighlight == .customizeToolbar
-            )
+                menuRow(
+                    action: .customizeToolbar,
+                    rowY: 207,
+                    contentY: 215,
+                    isHighlighted: activeHighlight == .customizeToolbar
+                )
+            }
 
             overflowLabelsCanvas()
 
             RoundedRectangle(cornerRadius: 10, style: .circular)
                 .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
-                .frame(width: Self.referenceSize.width, height: Self.referenceSize.height)
+                .frame(width: size.width, height: size.height)
                 .allowsHitTesting(false)
         }
         .frame(
-            width: Self.referenceSize.width,
-            height: Self.referenceSize.height,
+            width: size.width,
+            height: size.height,
             alignment: .topLeading
         )
         .background(
             WorkbenchPopoverSoftShadow(
-                shapeSize: Self.referenceSize,
+                shapeSize: size,
                 cornerRadius: 10,
                 color: Color.black.opacity(Double(0x38) / 255.0),
                 blurRadius: 22,
@@ -743,38 +785,69 @@ public struct WorkbenchToolbarOverflowMenuView: View {
         let titleFont = WorkbenchNSFonts.ui13Regular
         let metaFont = WorkbenchNSFonts.ui12Regular
 
-        let rows: [(title: String, y: CGFloat, trailing: String?)] = [
-            (
-                WorkbenchOverflowAction.runDestination.title(),
-                17,
-                destinationName
-            ),
-            (
-                WorkbenchOverflowAction.switchBranch.title(),
-                53,
-                nil
-            ),
-            (
-                WorkbenchOverflowAction.toggleNavigator.title(isNavigatorVisible: isNavigatorVisible),
-                98,
-                nil
-            ),
-            (
-                WorkbenchOverflowAction.toggleInspector.title(isInspectorVisible: isInspectorVisible),
-                134,
-                nil
-            ),
-            (
-                WorkbenchOverflowAction.toggleTerminal.title(isTerminalVisible: isTerminalVisible),
-                170,
-                nil
-            ),
-            (
-                WorkbenchOverflowAction.customizeToolbar.title(),
-                215,
-                nil
-            ),
-        ]
+        let rows: [(title: String, y: CGFloat, trailing: String?)]
+        if style == .compactCheckpoint {
+            rows = [
+                (
+                    WorkbenchOverflowAction.runDestination.title(),
+                    17,
+                    destinationName
+                ),
+                (
+                    WorkbenchOverflowAction.switchBranch.title(),
+                    53,
+                    nil
+                ),
+                (
+                    WorkbenchOverflowAction.toggleInspector.title(isInspectorVisible: isInspectorVisible),
+                    98,
+                    nil
+                ),
+                (
+                    WorkbenchOverflowAction.toggleTerminal.title(isTerminalVisible: isTerminalVisible),
+                    134,
+                    nil
+                ),
+                (
+                    WorkbenchOverflowAction.customizeToolbar.title(),
+                    179,
+                    nil
+                ),
+            ]
+        } else {
+            rows = [
+                (
+                    WorkbenchOverflowAction.runDestination.title(),
+                    17,
+                    destinationName
+                ),
+                (
+                    WorkbenchOverflowAction.switchBranch.title(),
+                    53,
+                    nil
+                ),
+                (
+                    WorkbenchOverflowAction.toggleNavigator.title(isNavigatorVisible: isNavigatorVisible),
+                    98,
+                    nil
+                ),
+                (
+                    WorkbenchOverflowAction.toggleInspector.title(isInspectorVisible: isInspectorVisible),
+                    134,
+                    nil
+                ),
+                (
+                    WorkbenchOverflowAction.toggleTerminal.title(isTerminalVisible: isTerminalVisible),
+                    170,
+                    nil
+                ),
+                (
+                    WorkbenchOverflowAction.customizeToolbar.title(),
+                    215,
+                    nil
+                ),
+            ]
+        }
 
         return Canvas { context, size in
             context.withCGContext { cgContext in
@@ -824,7 +897,7 @@ public struct WorkbenchToolbarOverflowMenuView: View {
                 cgContext.restoreGState()
             }
         }
-        .frame(width: Self.referenceSize.width, height: Self.referenceSize.height, alignment: .topLeading)
+        .frame(width: menuSize.width, height: menuSize.height, alignment: .topLeading)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -887,5 +960,452 @@ struct WorkbenchPopoverSoftShadow: View {
         )
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Application Shell checkpoint compact toolbar (40pt)
+
+/// 720x40 compact toolbar matching `Shell / Compact toolbar · Dark` (`OW0Qa`)
+/// and the Board 10 Compact navigator/editor/actions/run-unavailable frames.
+@MainActor
+public struct WorkbenchCheckpointCompactToolbarView: View {
+    @Bindable private var viewModel: WorkbenchViewModel
+    public let showsTrafficLights: Bool
+    public let isFullScreen: Bool
+    public let isWindowActive: Bool
+    public let onToggleSidebar: (() -> Void)?
+    public let onSelectTarget: (() -> Void)?
+    public let onSelectConfiguration: (() -> Void)?
+    public let onBuild: (() -> Void)?
+    public let onRun: (() -> Void)?
+    public let onSearch: (() -> Void)?
+    public let onToggleOverflow: (() -> Void)?
+    public let onExitFullScreen: (() -> Void)?
+    @State private var hoveredControl: String?
+
+    public static let height: CGFloat = 40
+
+    public init(
+        viewModel: WorkbenchViewModel,
+        showsTrafficLights: Bool = true,
+        isFullScreen: Bool = false,
+        isWindowActive: Bool = true,
+        onToggleSidebar: (() -> Void)? = nil,
+        onSelectTarget: (() -> Void)? = nil,
+        onSelectConfiguration: (() -> Void)? = nil,
+        onBuild: (() -> Void)? = nil,
+        onRun: (() -> Void)? = nil,
+        onSearch: (() -> Void)? = nil,
+        onToggleOverflow: (() -> Void)? = nil,
+        onExitFullScreen: (() -> Void)? = nil
+    ) {
+        self.viewModel = viewModel
+        self.showsTrafficLights = showsTrafficLights
+        self.isFullScreen = isFullScreen
+        self.isWindowActive = isWindowActive
+        self.onToggleSidebar = onToggleSidebar
+        self.onSelectTarget = onSelectTarget
+        self.onSelectConfiguration = onSelectConfiguration
+        self.onBuild = onBuild
+        self.onRun = onRun
+        self.onSearch = onSearch
+        self.onToggleOverflow = onToggleOverflow
+        self.onExitFullScreen = onExitFullScreen
+    }
+
+    private var statusIcon: MinkIconName {
+        switch viewModel.runState {
+        case .ready:
+            return .circleCheck
+        case .running:
+            return .activity
+        case .paused:
+            return .pause
+        }
+    }
+
+    private var statusColor: Color {
+        switch viewModel.runState {
+        case .ready:
+            return MinkPalette.pass.color
+        case .running:
+            return MinkPalette.running.color
+        case .paused:
+            return MinkPalette.paused.color
+        }
+    }
+
+    private var runActionLabel: String {
+        switch viewModel.runState {
+        case .ready:
+            return "Run"
+        case .running:
+            return "Pause"
+        case .paused:
+            return "Continue"
+        }
+    }
+
+    public var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let available = viewModel.isRunAvailable
+
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(MinkPalette.bar.color)
+                    .frame(width: width, height: Self.height)
+
+                if showsTrafficLights && !isFullScreen {
+                    compactTrafficLight(
+                        color: isWindowActive ? MinkPalette.windowControlClose.color : WorkbenchColors.inactiveTrafficLight,
+                        x: 19
+                    )
+                    compactTrafficLight(
+                        color: isWindowActive ? MinkPalette.windowControlMinimize.color : WorkbenchColors.inactiveTrafficLight,
+                        x: 39
+                    )
+                    compactTrafficLight(
+                        color: isWindowActive ? MinkPalette.windowControlZoom.color : WorkbenchColors.inactiveTrafficLight,
+                        x: 59
+                    )
+                }
+
+                if isFullScreen {
+                    hoverRect(id: "exitFullScreen", x: 13, y: 8, width: 26, height: 24)
+                    WorkbenchIcon(
+                        .minimize2,
+                        x: 17,
+                        y: 11,
+                        width: 18,
+                        height: 18,
+                        tint: MinkPalette.ink.color
+                    )
+                    hitButton(
+                        id: "exitFullScreen",
+                        x: 13,
+                        y: 8,
+                        width: 26,
+                        height: 24,
+                        label: "Exit Full Screen",
+                        identifier: "workbench.compactToolbar.exitFullScreen"
+                    ) {
+                        onExitFullScreen?()
+                    }
+                }
+
+                // Sidebar toggle
+                hoverRect(id: "toggleSidebar", x: 92, y: 8, width: 26, height: 24)
+                WorkbenchIcon(
+                    .panelLeft,
+                    x: 96,
+                    y: 11,
+                    width: 18,
+                    height: 18,
+                    tint: viewModel.isSidebarVisible ? MinkPalette.link.color : MinkPalette.ink.color
+                )
+                hitButton(
+                    id: "toggleSidebar",
+                    x: 92,
+                    y: 8,
+                    width: 26,
+                    height: 24,
+                    label: viewModel.isSidebarVisible ? "Hide Navigator" : "Show Navigator",
+                    identifier: "workbench.compactToolbar.toggleSidebar"
+                ) {
+                    if let onToggleSidebar {
+                        onToggleSidebar()
+                    } else {
+                        viewModel.toggleSidebar()
+                    }
+                }
+
+                // Workspace title
+                WorkbenchLabel(
+                    text: viewModel.workspaceTitle,
+                    x: 135,
+                    y: 12,
+                    font: WorkbenchNSFonts.ui13Semibold,
+                    color: MinkPalette.ink.color,
+                    width: 105,
+                    alignment: .leading,
+                    truncationMode: .tail
+                )
+                .accessibilityLabel(viewModel.workspaceTitle)
+                .accessibilityIdentifier("workbench.compactToolbar.title")
+
+                // Target and activity pill
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(WorkbenchColors.checkpointSurfaceControl)
+                    .frame(width: 320, height: 28)
+                    .offset(x: 256, y: 6)
+
+                WorkbenchIcon(
+                    .box,
+                    x: 268,
+                    y: 12,
+                    width: 16,
+                    height: 16,
+                    tint: MinkPalette.sub.color
+                )
+                WorkbenchLabel(
+                    text: viewModel.targetName,
+                    x: 292,
+                    y: 12,
+                    font: WorkbenchNSFonts.ui13Medium,
+                    color: MinkPalette.ink.color,
+                    width: 72,
+                    alignment: .leading,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
+                )
+                WorkbenchIcon(
+                    .chevronDown,
+                    x: 366,
+                    y: 14,
+                    width: 12,
+                    height: 12,
+                    tint: MinkPalette.sub.color
+                )
+
+                WorkbenchLabel(
+                    text: viewModel.buildConfiguration.title,
+                    x: 397,
+                    y: 12,
+                    font: WorkbenchNSFonts.ui13Medium,
+                    color: MinkPalette.sub.color,
+                    width: 42,
+                    alignment: .leading,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
+                )
+                WorkbenchIcon(
+                    .chevronDown,
+                    x: 444,
+                    y: 14,
+                    width: 12,
+                    height: 12,
+                    tint: MinkPalette.sub.color
+                )
+
+                if available {
+                    WorkbenchIcon(
+                        statusIcon,
+                        x: 472,
+                        y: 13,
+                        width: 14,
+                        height: 14,
+                        tint: statusColor
+                    )
+                } else {
+                    WorkbenchCircleAlertIcon(
+                        x: 472,
+                        y: 13,
+                        width: 14,
+                        height: 14,
+                        tint: WorkbenchColors.checkpointWarning
+                    )
+                }
+
+                workbenchToolbarIcon(
+                    .hammer,
+                    x: 511,
+                    y: 12,
+                    width: 16,
+                    height: 16,
+                    tint: available ? MinkPalette.sub.color : MinkPalette.checkpointDisabledText.color
+                )
+                workbenchToolbarIcon(
+                    .play,
+                    x: 547,
+                    y: 12,
+                    width: 16,
+                    height: 16,
+                    tint: available ? MinkPalette.pass.color : MinkPalette.checkpointDisabledText.color
+                )
+
+                // Search + overflow menu
+                WorkbenchIcon(
+                    .search,
+                    x: max(590, width - 78),
+                    y: 11,
+                    width: 18,
+                    height: 18,
+                    tint: MinkPalette.ink.color
+                )
+                WorkbenchIcon(
+                    .ellipsis,
+                    x: max(600, width - 41),
+                    y: 11,
+                    width: 18,
+                    height: 18,
+                    tint: MinkPalette.ink.color
+                )
+
+                Rectangle()
+                    .fill(MinkPalette.line.color)
+                    .frame(width: width, height: 1)
+                    .offset(x: 0, y: Self.height - 1)
+
+                // Hit targets
+                hitButton(
+                    id: "target",
+                    x: 256,
+                    y: 6,
+                    width: 128,
+                    height: 28,
+                    label: "Target \(viewModel.targetName)",
+                    identifier: "workbench.compactToolbar.target"
+                ) {
+                    onSelectTarget?()
+                }
+                hitButton(
+                    id: "config",
+                    x: 384,
+                    y: 6,
+                    width: 76,
+                    height: 28,
+                    label: "Build Configuration \(viewModel.buildConfiguration.title)",
+                    identifier: "workbench.compactToolbar.config"
+                ) {
+                    if let onSelectConfiguration {
+                        onSelectConfiguration()
+                    } else {
+                        viewModel.toggleBuildConfiguration()
+                    }
+                }
+                Button {} label: {
+                    Color.clear.frame(width: 76, height: 28)
+                }
+                .buttonStyle(.plain)
+                .offset(x: 466, y: 6)
+                .accessibilityLabel("Run status \(viewModel.runState.statusTitle)")
+                .accessibilityIdentifier("workbench.compactToolbar.status")
+
+                hitButton(
+                    id: "build",
+                    x: 503,
+                    y: 6,
+                    width: 32,
+                    height: 28,
+                    label: "Build",
+                    identifier: "workbench.compactToolbar.build",
+                    isEnabled: available
+                ) {
+                    if let onBuild {
+                        onBuild()
+                    } else {
+                        viewModel.triggerBuild()
+                    }
+                }
+                hitButton(
+                    id: "run",
+                    x: 539,
+                    y: 6,
+                    width: 28,
+                    height: 28,
+                    label: runActionLabel,
+                    identifier: "workbench.compactToolbar.run",
+                    isEnabled: available
+                ) {
+                    if let onRun {
+                        onRun()
+                    } else {
+                        viewModel.toggleRunPause()
+                    }
+                }
+                hitButton(
+                    id: "search",
+                    x: max(590, width - 82),
+                    y: 8,
+                    width: 26,
+                    height: 24,
+                    label: "Search",
+                    identifier: "workbench.compactToolbar.search"
+                ) {
+                    if let onSearch {
+                        onSearch()
+                    } else {
+                        viewModel.requestSearch()
+                    }
+                }
+                hitButton(
+                    id: "overflow",
+                    x: max(600, width - 45),
+                    y: 6,
+                    width: 34,
+                    height: 28,
+                    label: "More Toolbar Actions",
+                    identifier: "workbench.compactToolbar.overflow"
+                ) {
+                    if let onToggleOverflow {
+                        onToggleOverflow()
+                    } else {
+                        viewModel.toggleOverflowMenu()
+                    }
+                }
+            }
+            .frame(width: width, height: Self.height, alignment: .topLeading)
+            .clipped()
+        }
+        .frame(height: Self.height)
+    }
+
+    private func workbenchToolbarIcon(
+        _ name: MinkIconName,
+        x: CGFloat,
+        y: CGFloat,
+        width: CGFloat,
+        height: CGFloat,
+        tint: Color
+    ) -> some View {
+        WorkbenchIcon(name, x: x, y: y, width: width, height: height, tint: tint)
+    }
+
+    private func compactTrafficLight(color: Color, x: CGFloat) -> some View {
+        Circle()
+            .fill(color)
+            .frame(width: 12, height: 12)
+            .offset(x: x, y: 14)
+    }
+
+    @ViewBuilder
+    private func hoverRect(id: String, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) -> some View {
+        if hoveredControl == id {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(MinkPalette.hoverHighlightFill.color)
+                .frame(width: width, height: height)
+                .offset(x: x, y: y)
+        }
+    }
+
+    private func hitButton(
+        id: String,
+        x: CGFloat,
+        y: CGFloat,
+        width: CGFloat,
+        height: CGFloat,
+        label: String,
+        identifier: String,
+        isEnabled: Bool = true,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Color.clear
+                .frame(width: width, height: height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .offset(x: x, y: y)
+        .onHover { hovering in
+            if hovering {
+                hoveredControl = id
+            } else if hoveredControl == id {
+                hoveredControl = nil
+            }
+        }
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 }

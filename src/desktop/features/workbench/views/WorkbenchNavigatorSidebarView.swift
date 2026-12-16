@@ -2,19 +2,34 @@ import AppKit
 import MinkDesignSystem
 import SwiftUI
 
+/// Layout styles for the navigator sidebar: legacy Domain 03/04, full
+/// Application Shell checkpoint (`M2ddTg`), and 720x480 compact footer mode
+/// (`P36ZK5`) where the view selector moves to the footer.
+public enum WorkbenchNavigatorSidebarLayoutStyle: Sendable, Equatable {
+    case standard
+    case checkpoint
+    case compactCheckpoint
+}
+
 /// Resizable 264pt navigator sidebar with the Solution/File mode switcher,
 /// explorer tree, and bottom filter field.
 @MainActor
 public struct WorkbenchNavigatorSidebarView: View {
     @Bindable private var viewModel: WorkbenchViewModel
     public let isWindowActive: Bool
+    public let layoutStyle: WorkbenchNavigatorSidebarLayoutStyle
     @Environment(\.colorScheme) private var colorScheme
     @State private var dragStartWidth: CGFloat?
     @State private var hoveredHeaderAction: String?
 
-    public init(viewModel: WorkbenchViewModel, isWindowActive: Bool = true) {
+    public init(
+        viewModel: WorkbenchViewModel,
+        isWindowActive: Bool = true,
+        layoutStyle: WorkbenchNavigatorSidebarLayoutStyle = .standard
+    ) {
         self.viewModel = viewModel
         self.isWindowActive = isWindowActive
+        self.layoutStyle = layoutStyle
     }
 
     private var segmentActiveTextColor: Color {
@@ -35,21 +50,29 @@ public struct WorkbenchNavigatorSidebarView: View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let height = proxy.size.height
-            let filterY = height - 39
-            let treeTop: CGFloat = 124
-            let treeHeight = max(0, filterY - 8 - treeTop)
+            let isCompact = layoutStyle == .compactCheckpoint
+            let headerY: CGFloat = isCompact ? 6 : 100
+            let segmentY: CGFloat = isCompact ? max(0, height - 46) : 59
+            let filterY: CGFloat = layoutStyle == .checkpoint ? height - 51 : height - 39
+            let treeTop: CGFloat = isCompact ? 30 : 124
+            let treeHeight = isCompact
+                ? max(0, segmentY - treeTop)
+                : max(0, filterY - 8 - treeTop)
             let rowWidth = max(width - 16, 0)
             let plusX = max(width - 57, 130)
             let foldX = max(width - 30, 157)
+            let rowStyle: WorkbenchTreeRowStyle = layoutStyle == .standard ? .legacy : .checkpoint
 
             ZStack(alignment: .topLeading) {
                 // Dark navigator keeps the 155° gradient over the area below the
                 // unified toolbar; light uses the solid sidebar surface.
                 if colorScheme == .dark {
-                    let bodyHeight = max(height - 52, 0)
-                    if width == 264, bodyHeight == 1046 {
+                    let bodyHeight = isCompact ? height : max(height - 52, 0)
+                    let bodyOffsetY: CGFloat = isCompact ? 0 : 52
+                    if width == 264,
+                       (bodyHeight == 1046 || bodyHeight == 1034 || bodyHeight == 416) {
                         WorkbenchDeterministicSidebarGradient(width: width, height: bodyHeight)
-                            .offset(x: 0, y: 52)
+                            .offset(x: 0, y: bodyOffsetY)
                     } else {
                         let bodyGradient = Self.navigatorGradientPoints(width: width, height: bodyHeight)
                         Rectangle()
@@ -64,7 +87,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                                 )
                             )
                             .frame(width: width, height: bodyHeight)
-                            .offset(x: 0, y: 52)
+                            .offset(x: 0, y: bodyOffsetY)
                     }
                 } else {
                     Rectangle()
@@ -94,13 +117,13 @@ public struct WorkbenchNavigatorSidebarView: View {
                     viewModel.setExplorerMode(index == 0 ? .solutionView : .fileView)
                 }
                 .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveNavigatorControlOpacity)
-                .offset(x: 12, y: 59)
+                .offset(x: 12, y: segmentY)
 
                 // Explorer header
                 WorkbenchLabel(
                     text: viewModel.explorerMode.headerTitle,
                     x: 16,
-                    y: 100,
+                    y: headerY,
                     font: WorkbenchNSFonts.ui12Semibold,
                     color: WorkbenchColors.sidebarHeaderText
                 )
@@ -109,19 +132,19 @@ public struct WorkbenchNavigatorSidebarView: View {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
                         .frame(width: 22, height: 22)
-                        .offset(x: plusX - 4, y: 96)
+                        .offset(x: plusX - 4, y: headerY - 4)
                 }
                 if hoveredHeaderAction == "collapse" {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
                         .frame(width: 22, height: 22)
-                        .offset(x: foldX - 4, y: 96)
+                        .offset(x: foldX - 4, y: headerY - 4)
                 }
 
                 WorkbenchIcon(
                     .plus,
                     x: plusX,
-                    y: 100,
+                    y: headerY,
                     width: 15,
                     height: 15,
                     tint: WorkbenchColors.sidebarHeaderText
@@ -129,7 +152,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                 WorkbenchIcon(
                     .foldVertical,
                     x: foldX,
-                    y: 100,
+                    y: headerY,
                     width: 15,
                     height: 15,
                     tint: WorkbenchColors.sidebarHeaderText
@@ -138,7 +161,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                     Color.clear.frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
-                .offset(x: plusX - 4, y: 96)
+                .offset(x: plusX - 4, y: headerY - 4)
                 .onHover { hovering in
                     hoveredHeaderAction = hovering ? "new" : (hoveredHeaderAction == "new" ? nil : hoveredHeaderAction)
                 }
@@ -151,7 +174,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                     Color.clear.frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
-                .offset(x: foldX - 4, y: 96)
+                .offset(x: foldX - 4, y: headerY - 4)
                 .onHover { hovering in
                     hoveredHeaderAction = hovering ? "collapse" : (hoveredHeaderAction == "collapse" ? nil : hoveredHeaderAction)
                 }
@@ -172,6 +195,8 @@ public struct WorkbenchNavigatorSidebarView: View {
                                 isSelected: selectedID == node.id,
                                 isWindowActive: isWindowActive,
                                 rowWidth: rowWidth,
+                                style: rowStyle,
+                                showsCSharpGlyph: !(isCompact && node.name == "IOrderService.cs"),
                                 onSelect: { viewModel.selectNode(node.id) },
                                 onToggleExpansion: { viewModel.toggleNodeExpansion(node.id) }
                             )
@@ -180,81 +205,83 @@ public struct WorkbenchNavigatorSidebarView: View {
                     .padding(.leading, 8)
                     .frame(width: width, alignment: .topLeading)
                 }
-                .scrollIndicators(treeContentHeight > treeHeight ? .automatic : .never)
+                .scrollIndicators(isCompact ? .never : (treeContentHeight > treeHeight ? .automatic : .never))
                 .frame(width: width, height: treeHeight, alignment: .topLeading)
                 .offset(x: 0, y: treeTop)
 
-                // Filter field
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(MinkPalette.filterFieldBackground.color)
-                    .frame(width: max(width - 24, 0), height: 27)
-                    .offset(x: 12, y: filterY)
+                if !isCompact {
+                    // Filter field
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MinkPalette.filterFieldBackground.color)
+                        .frame(width: max(width - 24, 0), height: 27)
+                        .offset(x: 12, y: filterY)
 
-                WorkbenchIcon(
-                    .listFilter,
-                    x: 20,
-                    y: filterY + 6,
-                    width: 15,
-                    height: 15,
-                    tint: WorkbenchColors.sidebarHeaderText
-                )
-
-                if viewModel.fileFilter.isEmpty {
-                    WorkbenchLabel(
-                        text: "Filter files",
-                        x: 43,
-                        y: filterY + 5,
-                        font: WorkbenchNSFonts.ui12Regular,
-                        color: WorkbenchColors.sidebarHeaderText,
-                        accessibilityHidden: true
+                    WorkbenchIcon(
+                        .listFilter,
+                        x: 20,
+                        y: filterY + 6,
+                        width: 15,
+                        height: 15,
+                        tint: WorkbenchColors.sidebarHeaderText
                     )
-                    .allowsHitTesting(false)
-                }
 
-                let textFieldRightInset: CGFloat = viewModel.fileFilter.isEmpty ? 40 : 58
-                TextField(
-                    "",
-                    text: Binding(
-                        get: { viewModel.fileFilter },
-                        set: { viewModel.fileFilter = $0 }
-                    )
-                )
-                .textFieldStyle(.plain)
-                .font(WorkbenchFonts.ui12Regular)
-                .foregroundStyle(MinkPalette.ink.color)
-                .frame(width: max(width - 43 - textFieldRightInset, 20), height: 17)
-                .offset(x: 43, y: filterY + 5)
-                .accessibilityLabel("Filter files")
-                .accessibilityIdentifier("workbench.sidebar.filter")
-
-                if !viewModel.fileFilter.isEmpty {
-                    Button {
-                        viewModel.fileFilter = ""
-                    } label: {
-                        MinkIcon(
-                            .x,
-                            size: 11,
-                            accessibilityLabel: nil,
-                            appliesBakedRotation: false,
-                            tint: WorkbenchColors.sidebarHeaderText
+                    if viewModel.fileFilter.isEmpty {
+                        WorkbenchLabel(
+                            text: "Filter files",
+                            x: 43,
+                            y: filterY + 5,
+                            font: WorkbenchNSFonts.ui12Regular,
+                            color: WorkbenchColors.sidebarHeaderText,
+                            accessibilityHidden: true
                         )
-                        .frame(width: 17, height: 17)
-                        .contentShape(Rectangle())
+                        .allowsHitTesting(false)
                     }
-                    .buttonStyle(.plain)
-                    .offset(x: max(width - 54, 46), y: filterY + 5)
-                    .accessibilityLabel("Clear filter")
-                    .accessibilityIdentifier("workbench.sidebar.filter.clear")
-                }
 
-                WorkbenchIcon(
-                    .circleEllipsis,
-                    x: width - 35,
-                    y: filterY + 6,
-                    width: 15,
-                    height: 15,
-                    tint: WorkbenchColors.sidebarHeaderText
-                )
+                    let textFieldRightInset: CGFloat = viewModel.fileFilter.isEmpty ? 40 : 58
+                    TextField(
+                        "",
+                        text: Binding(
+                            get: { viewModel.fileFilter },
+                            set: { viewModel.fileFilter = $0 }
+                        )
+                    )
+                    .textFieldStyle(.plain)
+                    .font(WorkbenchFonts.ui12Regular)
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .frame(width: max(width - 43 - textFieldRightInset, 20), height: 17)
+                    .offset(x: 43, y: filterY + 5)
+                    .accessibilityLabel("Filter files")
+                    .accessibilityIdentifier("workbench.sidebar.filter")
+
+                    if !viewModel.fileFilter.isEmpty {
+                        Button {
+                            viewModel.fileFilter = ""
+                        } label: {
+                            MinkIcon(
+                                .x,
+                                size: 11,
+                                accessibilityLabel: nil,
+                                appliesBakedRotation: false,
+                                tint: WorkbenchColors.sidebarHeaderText
+                            )
+                            .frame(width: 17, height: 17)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: max(width - 54, 46), y: filterY + 5)
+                        .accessibilityLabel("Clear filter")
+                        .accessibilityIdentifier("workbench.sidebar.filter.clear")
+                    }
+
+                    WorkbenchIcon(
+                        .circleEllipsis,
+                        x: width - 35,
+                        y: filterY + 6,
+                        width: 15,
+                        height: 15,
+                        tint: WorkbenchColors.sidebarHeaderText
+                    )
+                }
 
                 // Trailing sidebar divider
                 Rectangle()
