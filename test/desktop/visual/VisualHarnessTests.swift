@@ -24,6 +24,7 @@ extension DesktopAppKitTestSuite {
         #expect(report.ssim >= 0.9999)
         #expect(report.ssim == 1.0)
         #expect(report.mismatchPercent == 0.0)
+        #expect(report.rawMismatchPercent == 0.0)
         #expect(report.meanAbsoluteError == 0.0)
         #expect(report.unmaskedPixelCount == referenceImage.width * referenceImage.height)
     }
@@ -73,16 +74,20 @@ extension DesktopAppKitTestSuite {
         )
 
         #expect(report.ssim < 0.99)
-        #expect(report.mismatchPercent > 0.0)
+        #expect(report.mismatchPercent > 0.3)
+        #expect(report.rawMismatchPercent > 0.3)
+        #expect(report.rawMismatchPercent >= report.mismatchPercent)
         #expect(report.meanAbsoluteError > 0.0)
 
         let changedMetric = try #require(report.regionMetrics["changed"])
-        #expect(changedMetric.mismatchPercent > 99.0)
+        #expect(changedMetric.mismatchPercent > 95.0)
+        #expect(changedMetric.rawMismatchPercent > 99.0)
         #expect(changedMetric.ssim < 0.98)
         #expect(changedMetric.meanAbsoluteError > 20.0)
 
         let unchangedMetric = try #require(report.regionMetrics["unchanged"])
         #expect(unchangedMetric.mismatchPercent == 0.0)
+        #expect(unchangedMetric.rawMismatchPercent == 0.0)
         #expect(unchangedMetric.meanAbsoluteError == 0.0)
         #expect(unchangedMetric.ssim == 1.0)
 
@@ -155,11 +160,13 @@ extension DesktopAppKitTestSuite {
 
         #expect(report.ssim == 1.0)
         #expect(report.mismatchPercent == 0.0)
+        #expect(report.rawMismatchPercent == 0.0)
         #expect(report.meanAbsoluteError == 0.0)
 
         let changedMetric = try #require(report.regionMetrics["changed"])
         #expect(changedMetric.ssim == 1.0)
         #expect(changedMetric.mismatchPercent == 0.0)
+        #expect(changedMetric.rawMismatchPercent == 0.0)
         #expect(changedMetric.meanAbsoluteError == 0.0)
 
         let totalPixels = referenceImage.width * referenceImage.height
@@ -234,7 +241,126 @@ extension DesktopAppKitTestSuite {
         #expect(settingsButton.label == "Settings" || settingsButton.title == "Settings")
     }
 
+    // MARK: 6. AA-aware shift regression guard & MSAA tolerance
+
+    @Test("Shifting a high-contrast text and chrome crop by 1px and 2px exceeds 0.3% AA-aware mismatch")
+    func pixelShiftRegressionExceedsThreshold() throws {
+        let referenceImage = try harness.loadReferenceImage(named: "toolbar-ready-light")
+        let referencePixels = try RGBAImage(image: referenceImage)
+
+        // Crop a 600x104 px slice covering text labels, icons, and toolbar pills.
+        let crop = cropImage(referencePixels, x: 120, y: 0, width: 600, height: referencePixels.height)
+        let shifted1px = shiftImageHorizontally(crop, by: 1)
+        let shifted2px = shiftImageHorizontally(crop, by: 2)
+
+        let cropCG = try crop.makeCGImage()
+        let report1px = try harness.compare(
+            actual: try shifted1px.makeCGImage(),
+            reference: cropCG,
+            referenceName: "toolbar-shift-1px"
+        )
+        let report2px = try harness.compare(
+            actual: try shifted2px.makeCGImage(),
+            reference: cropCG,
+            referenceName: "toolbar-shift-2px"
+        )
+
+        #expect(report1px.mismatchPercent > 0.3)
+        #expect(report2px.mismatchPercent > 0.3)
+        #expect(report2px.mismatchPercent > report1px.mismatchPercent)
+        #expect(report1px.rawMismatchPercent >= report1px.mismatchPercent)
+        #expect(report2px.rawMismatchPercent >= report2px.mismatchPercent)
+    }
+
+    @Test("Aligned 4x-MSAA quantized edge vs smooth 256-level AA edge stays within 0.3% AA-aware mismatch")
+    func alignedQuantizedMSAAEdgeStaysWithinAAThreshold() throws {
+        let width = 160
+        let height = 160
+
+        // Render parallel slanted high-contrast bars:
+        // - reference uses 4x MSAA quantized coverage (5 discrete levels: 0, 0.25, 0.5, 0.75, 1)
+        // - actual uses continuous 256-level AA coverage along the exact same aligned edges.
+        let reference = makeSlantedBarsImage(width: width, height: height, quantize4xMSAA: true)
+        let actual = makeSlantedBarsImage(width: width, height: height, quantize4xMSAA: false)
+
+        let report = try harness.compare(
+            actual: try actual.makeCGImage(),
+            reference: try reference.makeCGImage(),
+            referenceName: "aligned-msaa-vs-smooth-aa"
+        )
+
+        #expect(report.rawMismatchPercent > 0.3)
+        #expect(report.mismatchPercent <= 0.3)
+        #expect(report.mismatchPercent < report.rawMismatchPercent)
+    }
+
     // MARK: Helpers
+
+    private func cropImage(_ source: RGBAImage, x: Int, y: Int, width: Int, height: Int) -> RGBAImage {
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        for row in 0..<height {
+            let srcStart = ((y + row) * source.width + x) * 4
+            let dstStart = row * width * 4
+            pixels.replaceSubrange(
+                dstStart..<(dstStart + width * 4),
+                with: source.pixels[srcStart..<(srcStart + width * 4)]
+            )
+        }
+        return RGBAImage(width: width, height: height, pixels: pixels)
+    }
+
+    private func shiftImageHorizontally(_ source: RGBAImage, by dx: Int) -> RGBAImage {
+        var pixels = [UInt8](repeating: 0, count: source.width * source.height * 4)
+        for y in 0..<source.height {
+            for x in 0..<source.width {
+                let srcX = max(0, min(source.width - 1, x - dx))
+                let srcBase = (y * source.width + srcX) * 4
+                let dstBase = (y * source.width + x) * 4
+                pixels[dstBase] = source.pixels[srcBase]
+                pixels[dstBase + 1] = source.pixels[srcBase + 1]
+                pixels[dstBase + 2] = source.pixels[srcBase + 2]
+                pixels[dstBase + 3] = source.pixels[srcBase + 3]
+            }
+        }
+        return RGBAImage(width: source.width, height: source.height, pixels: pixels)
+    }
+
+    private func makeSlantedBarsImage(width: Int, height: Int, quantize4xMSAA: Bool) -> RGBAImage {
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        let bg: (Double, Double, Double) = (250.0, 251.0, 252.0)
+        let fg: (Double, Double, Double) = (32.0, 40.0, 50.0)
+        // Normal vector for a gentle 1:3 slanted edge.
+        let nx = 3.0 / sqrt(10.0)
+        let ny = -1.0 / sqrt(10.0)
+        let barCenters: [Double] = [30.0, 70.0, 110.0]
+        let halfWidth = 10.0
+
+        for y in 0..<height {
+            for x in 0..<width {
+                var coverage = 0.0
+                for center in barCenters {
+                    let signedDist = (Double(x) - center) * nx + Double(y) * ny
+                    let edgeDist = halfWidth - abs(signedDist)
+                    // 1-pixel transition band centered on the mathematical edge.
+                    let smoothAlpha = min(1.0, max(0.0, edgeDist + 0.5))
+                    let alpha: Double
+                    if quantize4xMSAA {
+                        // 4x MSAA produces 5 discrete coverage levels (0, 0.25, 0.5, 0.75, 1.0).
+                        alpha = (smoothAlpha * 4.0).rounded() / 4.0
+                    } else {
+                        alpha = smoothAlpha
+                    }
+                    coverage = max(coverage, alpha)
+                }
+                let base = (y * width + x) * 4
+                pixels[base] = UInt8((bg.0 * (1.0 - coverage) + fg.0 * coverage).rounded())
+                pixels[base + 1] = UInt8((bg.1 * (1.0 - coverage) + fg.1 * coverage).rounded())
+                pixels[base + 2] = UInt8((bg.2 * (1.0 - coverage) + fg.2 * coverage).rounded())
+                pixels[base + 3] = 255
+            }
+        }
+        return RGBAImage(width: width, height: height, pixels: pixels)
+    }
 
     private func rgb(at point: (x: Int, y: Int), in image: RGBAImage) -> (r: Int, g: Int, b: Int) {
         let base = (point.y * image.width + point.x) * 4

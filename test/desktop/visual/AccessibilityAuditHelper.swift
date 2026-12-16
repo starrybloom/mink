@@ -204,6 +204,7 @@ final class AccessibilityAuditHelper {
         let title = string(from: value(forKey: "accessibilityTitle", on: object))
         let identifier = string(from: value(forKey: "accessibilityIdentifier", on: object))
         let elementValue = string(from: value(forKey: "accessibilityValue", on: object))
+            ?? string(from: value(forKey: "accessibilityValueDescription", on: object))
         let isEnabled = bool(from: value(forKey: "accessibilityEnabled", on: object)) ?? true
         let frame = rect(from: value(forKey: "accessibilityFrame", on: object))
 

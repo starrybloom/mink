@@ -12,11 +12,14 @@ extension DesktopAppKitTestSuite {
     struct WorkbenchVisualTests {
     private let harness = VisualSnapshotHarness()
     private static let toolbarMinSSIM = 0.995
-    private static let toolbarMaxMismatchPercent = 1.5
+    private static let toolbarMaxMismatchPercent = 0.3
+    private static let toolbarMaxRawMismatchPercent = 1.5
     private static let workbenchNoFileMinSSIM = 0.996
-    private static let workbenchNoFileMaxMismatchPercent = 0.6
-    private static let workbenchMinSSIM = 0.992
-    private static let workbenchMaxMismatchPercent = 2.0
+    private static let workbenchNoFileMaxMismatchPercent = 0.3
+    private static let workbenchNoFileMaxRawMismatchPercent = 0.6
+    private static let workbenchMinSSIM = 0.994
+    private static let workbenchMaxMismatchPercent = 0.3
+    private static let workbenchMaxRawMismatchPercent = 2.0
     private static let toolbarSize = CGSize(width: 1136, height: 52)
     private static let workbenchMask = [CGRect(x: 0, y: 0, width: 80, height: 44)]
     private static let workbenchRegions: [String: CGRect] = [
@@ -335,15 +338,17 @@ extension DesktopAppKitTestSuite {
             size: Self.toolbarSize,
             appearance: appearance,
             minSSIM: Self.toolbarMinSSIM,
-            maxMismatchPercent: Self.toolbarMaxMismatchPercent
+            maxMismatchPercent: Self.toolbarMaxMismatchPercent,
+            maxRawMismatchPercent: Self.toolbarMaxRawMismatchPercent
         )
         print(
             String(
-                format: "[visual] %@ ssim=%.4f mae=%.4f mismatch=%.2f%%",
+                format: "[visual] %@ ssim=%.4f mae=%.4f mismatch=%.4f%% raw=%.4f%%",
                 referenceName,
                 report.ssim,
                 report.meanAbsoluteError,
-                report.mismatchPercent
+                report.mismatchPercent,
+                report.rawMismatchPercent
             )
         )
     }
@@ -361,6 +366,9 @@ extension DesktopAppKitTestSuite {
         let maxMismatchPercent = state == .noFile
             ? Self.workbenchNoFileMaxMismatchPercent
             : Self.workbenchMaxMismatchPercent
+        let maxRawMismatchPercent = state == .noFile
+            ? Self.workbenchNoFileMaxRawMismatchPercent
+            : Self.workbenchMaxRawMismatchPercent
         let report = try harness.assertMatchesReference(
             view,
             referenceName: referenceName,
@@ -369,15 +377,17 @@ extension DesktopAppKitTestSuite {
             maskedPointRects: Self.workbenchMask,
             namedPointRegions: Self.workbenchRegions,
             minSSIM: minSSIM,
-            maxMismatchPercent: maxMismatchPercent
+            maxMismatchPercent: maxMismatchPercent,
+            maxRawMismatchPercent: maxRawMismatchPercent
         )
         print(
             String(
-                format: "[visual] %@ ssim=%.4f mae=%.4f mismatch=%.2f%%",
+                format: "[visual] %@ ssim=%.4f mae=%.4f mismatch=%.4f%% raw=%.4f%%",
                 referenceName,
                 report.ssim,
                 report.meanAbsoluteError,
-                report.mismatchPercent
+                report.mismatchPercent,
+                report.rawMismatchPercent
             )
         )
     }

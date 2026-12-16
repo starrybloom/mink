@@ -54,4 +54,23 @@ public enum MinkMetrics {
     public static let badgeCornerRadius: CGFloat = 4
     public static let focusRingWidth: CGFloat = 2
     public static let focusRingOffset: CGFloat = 2
+
+    // MARK: - Feedback & Window-Owned Dialogs (Boards 05 & 08)
+
+    public static let feedbackCardSize = CGSize(width: 398, height: 216)
+    public static let feedbackCardCornerRadius: CGFloat = 8
+    public static let feedbackIconSize: CGFloat = 28
+    public static let feedbackButtonWidth: CGFloat = 136
+    public static let feedbackButtonHeight: CGFloat = 28
+    public static let feedbackProgressTrackWidth: CGFloat = 180
+    public static let feedbackProgressIndicatorWidth: CGFloat = 58
+
+    public static let dialogReferenceSize = CGSize(width: 388, height: 146)
+    public static let progressPanelReferenceSize = CGSize(width: 368, height: 96)
+    public static let dialogCornerRadius: CGFloat = 13
+    public static let dialogIconSize: CGFloat = 21
+    public static let dialogButtonHeight: CGFloat = 28
+    public static let dialogButtonCornerRadius: CGFloat = 6
+    public static let progressBarHeight: CGFloat = 4
+    public static let progressBarCornerRadius: CGFloat = 2
 }

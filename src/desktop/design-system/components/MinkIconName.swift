@@ -1,6 +1,6 @@
 import Foundation
 
-/// Identifies every icon in the Mink catalog: the 102 Lucide / Material
+/// Identifies every icon in the Mink catalog: the 107 Lucide / Material
 /// Symbols Rounded glyphs, the 7 custom toolbar/debugger paths, and the C#
 /// text glyph extracted from Pencil.
 public enum MinkIconName: String, CaseIterable, Sendable, Hashable {
@@ -12,6 +12,7 @@ public enum MinkIconName: String, CaseIterable, Sendable, Hashable {
     case arrowUp = "lucide:arrow-up"
     case arrowUpFromLine = "lucide:arrow-up-from-line"
     case arrowUpRight = "lucide:arrow-up-right"
+    case batteryFull = "lucide:battery-full"
     case bell = "lucide:bell"
     case blocks = "lucide:blocks"
     case bookOpen = "lucide:book-open"
@@ -69,11 +70,14 @@ public enum MinkIconName: String, CaseIterable, Sendable, Hashable {
     case listFilter = "lucide:list-filter"
     case loaderCircle = "lucide:loader-circle"
     case lockKeyhole = "lucide:lock-keyhole"
+    case minimize2 = "lucide:minimize-2"
     case minus = "lucide:minus"
     case network = "lucide:network"
     case package = "lucide:package"
     case packageCheck = "lucide:package-check"
     case palette = "lucide:palette"
+    case panelLeft = "lucide:panel-left"
+    case panelRight = "lucide:panel-right"
     case pause = "lucide:pause"
     case pin = "lucide:pin"
     case plus = "lucide:plus"
@@ -96,6 +100,7 @@ public enum MinkIconName: String, CaseIterable, Sendable, Hashable {
     case unfoldVertical = "lucide:unfold-vertical"
     case user = "lucide:user"
     case wandSparkles = "lucide:wand-sparkles"
+    case wifi = "lucide:wifi"
     case workflow = "lucide:workflow"
     case x = "lucide:x"
 

@@ -121,6 +121,20 @@ public enum MinkPalette {
     public static let accent = MinkColorToken(lightHex: "#266BCB", darkHex: "#85BEFF")
     public static let focusRing = MinkColorToken(lightHex: "#266BCB", darkHex: "#85BEFF")
 
+    // MARK: - Controls & Dialogs (Boards 05 & 08)
+
+    public static let controlBorder = MinkColorToken(lightHex: "#CBD2DC", darkHex: "#484F5B")
+    public static let controlFace = MinkColorToken(lightHex: "#FFFFFF", darkHex: "#353A43")
+    public static let controlHoverFill = MinkColorToken(lightHex: "#E4EBF3", darkHex: "#393F49")
+    public static let controlPressedFill = MinkColorToken(lightHex: "#C3D0DF", darkHex: "#171A20")
+    public static let controlInactiveFill = MinkColorToken(lightHex: "#E0E2E6", darkHex: "#363A40")
+    public static let controlFocusRing = MinkColorToken(lightHex: "#549DE9", darkHex: "#478ADB")
+
+    public static let dialogSurface = MinkColorToken(lightHex: "#F6F7F9", darkHex: "#30343B")
+    public static let dialogBorder = MinkColorToken(lightHex: "#CBD2DC", darkHex: "#484F5B")
+    public static let dialogButtonFill = MinkColorToken(lightHex: "#FFFFFF", darkHex: "#353A43")
+    public static let dialogPrimaryButtonFill = MinkColorToken(lightHex: "#1968CC", darkHex: "#296CC6")
+
     // MARK: - Syntax
 
     public static let keyword = MinkColorToken(lightHex: "#0000C5", darkHex: "#569CD6")
@@ -267,6 +281,16 @@ public enum MinkPalette {
         MinkNamedColorToken(name: "link", token: link),
         MinkNamedColorToken(name: "accent", token: accent),
         MinkNamedColorToken(name: "focusRing", token: focusRing),
+        MinkNamedColorToken(name: "controlBorder", token: controlBorder),
+        MinkNamedColorToken(name: "controlFace", token: controlFace),
+        MinkNamedColorToken(name: "controlHoverFill", token: controlHoverFill),
+        MinkNamedColorToken(name: "controlPressedFill", token: controlPressedFill),
+        MinkNamedColorToken(name: "controlInactiveFill", token: controlInactiveFill),
+        MinkNamedColorToken(name: "controlFocusRing", token: controlFocusRing),
+        MinkNamedColorToken(name: "dialogSurface", token: dialogSurface),
+        MinkNamedColorToken(name: "dialogBorder", token: dialogBorder),
+        MinkNamedColorToken(name: "dialogButtonFill", token: dialogButtonFill),
+        MinkNamedColorToken(name: "dialogPrimaryButtonFill", token: dialogPrimaryButtonFill),
         MinkNamedColorToken(name: "keyword", token: keyword),
         MinkNamedColorToken(name: "type", token: type),
         MinkNamedColorToken(name: "symbol", token: symbol),

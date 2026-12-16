@@ -79,19 +79,27 @@ extension DesktopAppKitTestSuite {
             maskedPointRects: [trafficLightMask],
             namedPointRegions: namedPointRegions,
             channelTolerance: 14,
-            minSSIM: 0.99,
-            maxMismatchPercent: 1.5,
+            minSSIM: 0.994,
+            maxMismatchPercent: 0.3,
+            maxRawMismatchPercent: 1.5,
             sourceLocation: sourceLocation
         )
         let regions = report.regionMetrics.keys.sorted().map { key in
             let metric = report.regionMetrics[key]!
-            return String(format: "%@(ssim=%.4f,mismatch=%.2f%%)", key, metric.ssim, metric.mismatchPercent)
+            return String(
+                format: "%@(ssim=%.4f,mismatch=%.4f%%,raw=%.2f%%)",
+                key,
+                metric.ssim,
+                metric.mismatchPercent,
+                metric.rawMismatchPercent
+            )
         }.joined(separator: " ")
         print(String(
-            format: "HOME_VISUAL %@ ssim=%.4f mismatch=%.4f%% mae=%.4f | %@",
+            format: "HOME_VISUAL %@ ssim=%.4f mismatch=%.4f%% raw=%.4f%% mae=%.4f | %@",
             referenceName,
             report.ssim,
             report.mismatchPercent,
+            report.rawMismatchPercent,
             report.meanAbsoluteError,
             regions
         ))
