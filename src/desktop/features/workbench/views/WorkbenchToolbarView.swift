@@ -7,11 +7,35 @@ import SwiftUI
 public struct WorkbenchToolbarView: View {
     @Bindable private var viewModel: WorkbenchViewModel
     public let leadingSafeInset: CGFloat
+    public let showsShellToggles: Bool
+    public let isFullScreen: Bool
+    public let isInspectorVisible: Bool
+    public let onToggleSidebar: (() -> Void)?
+    public let onToggleInspector: (() -> Void)?
+    public let onOverflowTapped: (() -> Void)?
+    public let onExitFullScreen: (() -> Void)?
     @State private var hoveredButton: String?
 
-    public init(viewModel: WorkbenchViewModel, leadingSafeInset: CGFloat = 0) {
+    public init(
+        viewModel: WorkbenchViewModel,
+        leadingSafeInset: CGFloat = 0,
+        showsShellToggles: Bool = false,
+        isFullScreen: Bool = false,
+        isInspectorVisible: Bool = false,
+        onToggleSidebar: (() -> Void)? = nil,
+        onToggleInspector: (() -> Void)? = nil,
+        onOverflowTapped: (() -> Void)? = nil,
+        onExitFullScreen: (() -> Void)? = nil
+    ) {
         self.viewModel = viewModel
         self.leadingSafeInset = leadingSafeInset
+        self.showsShellToggles = showsShellToggles
+        self.isFullScreen = isFullScreen
+        self.isInspectorVisible = isInspectorVisible
+        self.onToggleSidebar = onToggleSidebar
+        self.onToggleInspector = onToggleInspector
+        self.onOverflowTapped = onOverflowTapped
+        self.onExitFullScreen = onExitFullScreen
     }
 
     public var body: some View {
@@ -21,6 +45,8 @@ public struct WorkbenchToolbarView: View {
     }
 
     private struct ToolbarLayout {
+        let exitFullScreenX: CGFloat?
+        let sidebarToggleX: CGFloat?
         let baseX: CGFloat
         let titleX: CGFloat
         let showsBranch: Bool
@@ -33,12 +59,35 @@ public struct WorkbenchToolbarView: View {
         let segmentedX: CGFloat
         let runClusterX: CGFloat
         let searchX: CGFloat
+        let inspectorToggleX: CGFloat?
+        let overflowX: CGFloat?
     }
 
     private func computeLayout(width: CGFloat) -> ToolbarLayout {
-        let baseX = leadingSafeInset
+        let exitFullScreenX: CGFloat? = isFullScreen ? leadingSafeInset + 18 : nil
+        let sidebarToggleX: CGFloat? = showsShellToggles
+            ? (isFullScreen ? leadingSafeInset + 56 : leadingSafeInset + 14)
+            : nil
+
+        let leadingControlOffset: CGFloat
+        switch (isFullScreen, showsShellToggles) {
+        case (true, true):
+            leadingControlOffset = 78
+        case (true, false):
+            leadingControlOffset = 40
+        case (false, true):
+            leadingControlOffset = 38
+        case (false, false):
+            leadingControlOffset = 0
+        }
+
+        let baseX = leadingSafeInset + leadingControlOffset
         let titleX = baseX + 78
-        let searchX = max(baseX + 120, width - 40)
+        let overflowX: CGFloat? = showsShellToggles ? max(baseX + 196, width - 43) : nil
+        let inspectorToggleX: CGFloat? = showsShellToggles ? max(baseX + 158, width - 81) : nil
+        let searchX: CGFloat = showsShellToggles
+            ? max(baseX + 120, width - 119)
+            : max(baseX + 120, width - 40)
         let searchLeft = max(baseX + 100, searchX - 16)
         let hasBranch = !viewModel.branchName.isEmpty
         let hasTargetOrDestination = !viewModel.targetName.isEmpty || !viewModel.destinationName.isEmpty
@@ -88,6 +137,8 @@ public struct WorkbenchToolbarView: View {
         let branchChevronX = branchTextX + clampedBranchWidth + 6
 
         return ToolbarLayout(
+            exitFullScreenX: exitFullScreenX,
+            sidebarToggleX: sidebarToggleX,
             baseX: baseX,
             titleX: titleX,
             showsBranch: hasBranch,
@@ -99,7 +150,9 @@ public struct WorkbenchToolbarView: View {
             showsSegmented: showsSegmented,
             segmentedX: segmentedX,
             runClusterX: runClusterX,
-            searchX: searchX
+            searchX: searchX,
+            inspectorToggleX: inspectorToggleX,
+            overflowX: overflowX
         )
     }
 
@@ -112,6 +165,30 @@ public struct WorkbenchToolbarView: View {
             Rectangle()
                 .fill(MinkPalette.canvas.color)
                 .frame(width: width, height: 52)
+
+            if let exitX = layout.exitFullScreenX {
+                hoverHighlight(id: "exitFullScreen", x: exitX - 4, y: 14, width: 26, height: 24)
+                WorkbenchIcon(
+                    .minimize2,
+                    x: exitX,
+                    y: 17,
+                    width: 17,
+                    height: 17,
+                    tint: MinkPalette.sub.color
+                )
+            }
+
+            if let sidebarX = layout.sidebarToggleX {
+                hoverHighlight(id: "toggleSidebar", x: sidebarX - 4, y: 14, width: 26, height: 24)
+                WorkbenchIcon(
+                    .panelLeft,
+                    x: sidebarX,
+                    y: 17,
+                    width: 18,
+                    height: 18,
+                    tint: viewModel.isSidebarVisible ? MinkPalette.ink.color : MinkPalette.sub.color
+                )
+            }
 
             // Navigation chevrons
             hoverHighlight(id: "back", x: layout.baseX + 10, y: 14, width: 26, height: 24)
@@ -285,6 +362,30 @@ public struct WorkbenchToolbarView: View {
                 height: 18,
                 tint: MinkPalette.ink.color
             )
+
+            if let inspectorX = layout.inspectorToggleX {
+                hoverHighlight(id: "toggleInspector", x: inspectorX - 4, y: 14, width: 26, height: 24)
+                WorkbenchIcon(
+                    .panelRight,
+                    x: inspectorX,
+                    y: 17,
+                    width: 18,
+                    height: 18,
+                    tint: isInspectorVisible ? MinkPalette.ink.color : MinkPalette.sub.color
+                )
+            }
+
+            if let overflowX = layout.overflowX {
+                hoverHighlight(id: "overflow", x: overflowX - 4, y: 14, width: 26, height: 24)
+                WorkbenchIcon(
+                    .ellipsis,
+                    x: overflowX,
+                    y: 17,
+                    width: 18,
+                    height: 18,
+                    tint: MinkPalette.sub.color
+                )
+            }
 
             // Transparent hit targets with VoiceOver labels
             toolbarHitTargets(layout: layout)
@@ -579,6 +680,38 @@ public struct WorkbenchToolbarView: View {
 
     @ViewBuilder
     private func toolbarHitTargets(layout: ToolbarLayout) -> some View {
+        if let exitX = layout.exitFullScreenX {
+            transparentButton(
+                id: "exitFullScreen",
+                x: exitX - 4,
+                y: 14,
+                width: 26,
+                height: 24,
+                label: "Exit Full Screen",
+                identifier: "workbench.toolbar.exitFullScreen"
+            ) {
+                onExitFullScreen?()
+            }
+        }
+
+        if let sidebarX = layout.sidebarToggleX {
+            transparentButton(
+                id: "toggleSidebar",
+                x: sidebarX - 4,
+                y: 14,
+                width: 26,
+                height: 24,
+                label: viewModel.isSidebarVisible ? "Hide Navigator" : "Show Navigator",
+                identifier: "workbench.toolbar.toggleSidebar"
+            ) {
+                if let onToggleSidebar {
+                    onToggleSidebar()
+                } else {
+                    viewModel.toggleSidebar()
+                }
+            }
+        }
+
         transparentButton(
             id: "back",
             x: layout.baseX + 10,
@@ -643,6 +776,34 @@ public struct WorkbenchToolbarView: View {
             identifier: "workbench.toolbar.search"
         ) {
             viewModel.requestSearch()
+        }
+
+        if let inspectorX = layout.inspectorToggleX {
+            transparentButton(
+                id: "toggleInspector",
+                x: inspectorX - 4,
+                y: 14,
+                width: 26,
+                height: 24,
+                label: isInspectorVisible ? "Hide Inspector" : "Show Inspector",
+                identifier: "workbench.toolbar.toggleInspector"
+            ) {
+                onToggleInspector?()
+            }
+        }
+
+        if let overflowX = layout.overflowX {
+            transparentButton(
+                id: "overflow",
+                x: overflowX - 4,
+                y: 14,
+                width: 26,
+                height: 24,
+                label: "More Toolbar Actions",
+                identifier: "workbench.toolbar.overflow"
+            ) {
+                onOverflowTapped?()
+            }
         }
     }
 
