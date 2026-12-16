@@ -8,6 +8,8 @@ import Testing
 struct TypographyAndMetricsTests {
     private static let requiredStyles: [(MinkTypography.Style, MinkTypography.Family, CGFloat, MinkTypography.Weight)] = [
         (.homeTitle, .ui, 20, .semibold),
+        (.panelTitle, .ui, 16, .semibold),
+        (.groupHeading, .ui, 13, .semibold),
         (.rowTitle, .ui, 14, .medium),
         (.control, .ui, 13, .medium),
         (.body, .ui, 13, .regular),
@@ -227,6 +229,15 @@ struct TypographyAndMetricsTests {
         #expect(MinkMetrics.bottomPanelHeaderHeight == 36)
         #expect(MinkMetrics.statusStripHeight == 26)
         #expect(MinkMetrics.hairlineThickness == 1)
+        #expect(MinkMetrics.spacingXS == 4)
+        #expect(MinkMetrics.spacingSM == 8)
+        #expect(MinkMetrics.spacingMD == 12)
+        #expect(MinkMetrics.spacingLG == 16)
+        #expect(MinkMetrics.searchFieldCornerRadius == 6)
+        #expect(MinkMetrics.historyRowHeight == 36)
+        #expect(MinkMetrics.conflictTreeIndent == 15)
+        #expect(MinkMetrics.settingsRowHeight == 42)
+        #expect(MinkMetrics.settingsRowWithHelpHeight == 58)
 
         let homeLight = try SpecFixture.loadSpec("home-open-light.json")
         let homeRoot = try #require(SpecFixture.entry(

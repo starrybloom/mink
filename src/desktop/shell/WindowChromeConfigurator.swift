@@ -116,9 +116,15 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             lastSurface = nil
 
             shellState.attachWindow(window)
+            window.styleMask.insert(.fullSizeContentView)
+            if window.toolbar == nil {
+                let toolbar = NSToolbar(identifier: "MinkUnifiedToolbar")
+                window.toolbar = toolbar
+            }
+            window.toolbarStyle = .unified
+            window.titlebarSeparatorStyle = .none
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
-            window.styleMask.insert(.fullSizeContentView)
             window.isMovableByWindowBackground = true
             window.isOpaque = true
 
@@ -159,10 +165,19 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             }
 
             // Update minSize before resizing so shrinking back to Home is never
-            // blocked by Workbench's larger minimum window size.
+            // blocked by Workbench's larger minimum window size. AppKit adds
+            // the unified toolbar height delta to `minSize.height`, so
+            // compensate when needed to keep the effective frame minimum exact.
             let targetMinSize = WindowChromeConfigurator.minimumWindowSize(for: surface)
             if window.minSize != targetMinSize {
                 window.minSize = targetMinSize
+                let toolbarDelta = window.minSize.height - targetMinSize.height
+                if toolbarDelta > 0 {
+                    window.minSize = CGSize(
+                        width: targetMinSize.width,
+                        height: max(0, targetMinSize.height - toolbarDelta)
+                    )
+                }
             }
 
             let isInitialAttachment = lastSurface == nil

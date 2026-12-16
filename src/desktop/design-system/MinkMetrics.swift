@@ -40,6 +40,16 @@ public enum MinkMetrics {
 
     // MARK: - Shared
 
+    public static let spacingXS: CGFloat = 4
+    public static let spacingSM: CGFloat = 8
+    public static let spacingMD: CGFloat = 12
+    public static let spacingLG: CGFloat = 16
+    public static let searchFieldCornerRadius: CGFloat = 6
+    public static let historyRowHeight: CGFloat = 36
+    public static let conflictTreeIndent: CGFloat = 15
+    public static let settingsRowHeight: CGFloat = 42
+    public static let settingsRowWithHelpHeight: CGFloat = 58
+
     public static let controlCornerRadius: CGFloat = 7
     public static let badgeCornerRadius: CGFloat = 4
     public static let focusRingWidth: CGFloat = 2

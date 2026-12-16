@@ -40,6 +40,7 @@ public struct RootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
         .background(surfaceBackgroundColor.ignoresSafeArea())
         .background(WindowChromeConfigurator(shellState: shellState))
         .focusedSceneValue(\.desktopShellState, shellState)

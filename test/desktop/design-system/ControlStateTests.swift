@@ -157,9 +157,9 @@ struct ControlStateTests {
         let icons = try #require(raw["icons"] as? [String: [String: Any]])
         let customPaths = try #require(raw["customPaths"] as? [String: [String: Any]])
 
-        #expect(icons.count == 58)
+        #expect(icons.count == 102)
         #expect(customPaths.count == 7)
-        #expect(MinkIconName.allCatalogIcons.count == 58)
+        #expect(MinkIconName.allCatalogIcons.count == 102)
         #expect(MinkIconName.allCustomPathIcons.count == 7)
 
         for (key, value) in icons {
@@ -180,6 +180,12 @@ struct ControlStateTests {
             let box = parsed.cgPath.boundingBoxOfPath
             #expect(box.width > 0 || box.height > 0, "Empty geometry for \(key)")
             #expect(!parsed.cgPath.isEmpty, "Empty path for \(key)")
+
+            let rendered = try #require(
+                definition.path(in: CGRect(x: 0, y: 0, width: 18, height: 18)),
+                "Nil rendered path for \(key)"
+            )
+            #expect(!rendered.cgPath.isEmpty, "Empty rendered geometry for \(key)")
 
             if let rotation = (value["bakedPencilRotation"] as? NSNumber)?.intValue {
                 #expect(definition.bakedPencilRotation == rotation, "Rotation metadata for \(key)")

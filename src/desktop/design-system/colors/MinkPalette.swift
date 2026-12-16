@@ -63,6 +63,7 @@ public enum MinkPalette {
     public static let sidebarSelectedDocument = MinkColorToken(lightHex: "#C5DFD7", darkHex: "#496761")
     public static let selection = MinkColorToken(lightHex: "#D9E9FB", darkHex: "#344E6C")
     public static let hairline = MinkColorToken(lightHex: "#D8DFE6", darkHex: "#15181D")
+    public static let line = MinkColorToken(lightHex: "#D8DFE6", darkHex: "#393F49")
     public static let railDivider = MinkColorToken(lightHex: "#C8CFD7", darkHex: "#171A20")
     public static let toolGroupDivider = MinkColorToken(lightHex: "#C8CFD7", darkHex: "#41464F")
     public static let activeToolTabFill = MinkColorToken(lightHex: "#E8EEF5", darkHex: "#333B47")
@@ -225,6 +226,7 @@ public enum MinkPalette {
         MinkNamedColorToken(name: "sidebarSelectedDocument", token: sidebarSelectedDocument),
         MinkNamedColorToken(name: "selection", token: selection),
         MinkNamedColorToken(name: "hairline", token: hairline),
+        MinkNamedColorToken(name: "line", token: line),
         MinkNamedColorToken(name: "railDivider", token: railDivider),
         MinkNamedColorToken(name: "toolGroupDivider", token: toolGroupDivider),
         MinkNamedColorToken(name: "activeToolTabFill", token: activeToolTabFill),

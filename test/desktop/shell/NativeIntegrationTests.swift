@@ -1,7 +1,9 @@
 import AppKit
 import Foundation
+import MinkDesignSystem
 import MinkFeatures
 import MinkShell
+import SwiftUI
 import Testing
 
 @MainActor
@@ -384,6 +386,9 @@ struct NativeIntegrationTests {
             desiredSize: state.desiredWindowSize
         )
 
+        #expect(window.toolbar != nil)
+        #expect(window.toolbarStyle == .unified)
+        #expect(window.titlebarSeparatorStyle == .none)
         #expect(window.titlebarAppearsTransparent)
         #expect(window.titleVisibility == .hidden)
         #expect(window.styleMask.contains(.fullSizeContentView))
@@ -465,5 +470,102 @@ struct NativeIntegrationTests {
         let expectedHomeWidth = min(state.desiredWindowSize.width, visibleFrame.width)
         let expectedHomeHeight = min(state.desiredWindowSize.height, visibleFrame.height)
         #expect(window.frame.size == CGSize(width: expectedHomeWidth, height: expectedHomeHeight))
+    }
+
+    @Test("WindowChromeConfigurator sets unified toolbar and RootView extends full-bleed from minY 0 through full window height")
+    func unifiedToolbarAndFullBleedRootView() throws {
+        _ = NSApplication.shared
+        let screen = try #require(NSScreen.main ?? NSScreen.screens.first)
+        let visibleFrame = screen.visibleFrame
+        let targetSize = MinkMetrics.homeWindowSize
+
+        let state = DesktopShellState(
+            pickerService: MockWorkspacePickerService(),
+            visibleFrameProvider: { visibleFrame }
+        )
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: visibleFrame.origin, size: targetSize),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .aqua)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let hostingView = NSHostingView(
+            rootView: RootView(shellState: state)
+                .environment(\.colorScheme, .light)
+        )
+        hostingView.frame = NSRect(origin: .zero, size: targetSize)
+        window.contentView = hostingView
+        window.layoutIfNeeded()
+        hostingView.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        hostingView.displayIfNeeded()
+
+        #expect(window.toolbar != nil)
+        #expect(window.toolbar?.identifier == "MinkUnifiedToolbar")
+        #expect(window.toolbarStyle == .unified)
+        #expect(window.titlebarSeparatorStyle == .none)
+        #expect(window.styleMask.contains(.fullSizeContentView))
+        #expect(window.titlebarAppearsTransparent)
+        #expect(window.titleVisibility == .hidden)
+        #expect(window.minSize == targetSize)
+        #expect(window.contentLayoutRect.height < targetSize.height)
+        #expect(hostingView.safeAreaInsets.top > 0)
+        #expect(hostingView.bounds.size == targetSize)
+
+        // Render the hosted RootView and verify Home's left sidebar fills
+        // full-bleed from the very top (y = 6pt, inside the titlebar safe-area
+        // inset) down to the bottom (y = 534pt) of the 540pt window.
+        let bitmap = try #require(
+            hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds)
+        )
+        hostingView.cacheDisplay(in: hostingView.bounds, to: bitmap)
+
+        let scaleX = CGFloat(bitmap.pixelsWide) / hostingView.bounds.width
+        let scaleY = CGFloat(bitmap.pixelsHigh) / hostingView.bounds.height
+        let sidebarX = Int((100 * scaleX).rounded())
+        let rightPaneX = Int((500 * scaleX).rounded())
+        let topBandY = Int((6 * scaleY).rounded())
+        let bottomBandY = Int((534 * scaleY).rounded())
+
+        let expectedSidebar = try #require(
+            MinkPalette.homeSidebarBackground.nsColor(for: .aqua).usingColorSpace(.sRGB)
+        )
+        let expectedRightPane = try #require(
+            MinkPalette.homeWindowBackground.nsColor(for: .aqua).usingColorSpace(.sRGB)
+        )
+
+        let topSidebarPixel = try #require(
+            bitmap.colorAt(x: sidebarX, y: topBandY)?.usingColorSpace(.sRGB)
+        )
+        let bottomSidebarPixel = try #require(
+            bitmap.colorAt(x: sidebarX, y: bottomBandY)?.usingColorSpace(.sRGB)
+        )
+        let topRightPixel = try #require(
+            bitmap.colorAt(x: rightPaneX, y: topBandY)?.usingColorSpace(.sRGB)
+        )
+
+        func matches(_ lhs: NSColor, _ rhs: NSColor, tolerance: CGFloat = 0.03) -> Bool {
+            abs(lhs.redComponent - rhs.redComponent) <= tolerance
+                && abs(lhs.greenComponent - rhs.greenComponent) <= tolerance
+                && abs(lhs.blueComponent - rhs.blueComponent) <= tolerance
+        }
+
+        #expect(
+            matches(topSidebarPixel, expectedSidebar),
+            "Top safe-area band should render Home sidebar fill (minY == 0), got \(topSidebarPixel.hexString()) vs \(expectedSidebar.hexString())"
+        )
+        #expect(
+            matches(bottomSidebarPixel, expectedSidebar),
+            "Bottom edge should render Home sidebar fill (height == 540), got \(bottomSidebarPixel.hexString()) vs \(expectedSidebar.hexString())"
+        )
+        #expect(
+            matches(topRightPixel, expectedRightPane),
+            "Top safe-area band on right pane should render Home window fill, got \(topRightPixel.hexString()) vs \(expectedRightPane.hexString())"
+        )
     }
 }

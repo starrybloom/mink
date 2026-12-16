@@ -51,6 +51,7 @@ struct PaletteContrastTests {
         "segmentedActive": ("#FFFFFF", "#525963"),
         "sidebarSelectedDocument": ("#C5DFD7", "#496761"),
         "hairline": ("#D8DFE6", "#15181D"),
+        "line": ("#D8DFE6", "#393F49"),
         "railDivider": ("#C8CFD7", "#171A20"),
         "toolGroupDivider": ("#C8CFD7", "#41464F"),
         "activeToolTabFill": ("#E8EEF5", "#333B47"),

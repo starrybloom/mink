@@ -72,6 +72,8 @@ public enum MinkTypography {
     public enum Style: String, CaseIterable, Sendable, Hashable {
         case homeTitle
         case emptyTitle
+        case panelTitle
+        case groupHeading
         case rowTitle
         case control
         case body
@@ -124,6 +126,10 @@ public enum MinkTypography {
             return StyleSpec(family: .ui, size: 20, weight: .semibold)
         case .emptyTitle:
             return StyleSpec(family: .ui, size: 18, weight: .semibold)
+        case .panelTitle:
+            return StyleSpec(family: .ui, size: 16, weight: .semibold)
+        case .groupHeading:
+            return StyleSpec(family: .ui, size: 13, weight: .semibold)
         case .rowTitle:
             return StyleSpec(family: .ui, size: 14, weight: .medium)
         case .control:
