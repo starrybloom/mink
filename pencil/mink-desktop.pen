@@ -19802,7 +19802,7 @@
           "type": "frame",
           "id": "dZcUd",
           "x": -265,
-          "y": 586,
+          "y": 88,
           "name": "Mink — Debug Workspace",
           "width": 1440,
           "height": 1124,
@@ -25052,20 +25052,1305 @@
         {
           "type": "frame",
           "id": "q0xswy",
-          "x": -1485,
-          "y": 556,
+          "x": -265,
+          "y": 1312,
           "name": "Run toolbar states",
           "width": 1136,
-          "height": "fit_content(176)",
           "layout": "vertical",
           "gap": 10,
-          "clip": true
+          "clip": true,
+          "children": [
+            {
+              "type": "frame",
+              "id": "ZsRF1",
+              "name": "Toolbar — Ready",
+              "width": 1136,
+              "height": 52,
+              "fill": "#202329",
+              "layout": "none",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "UPb53",
+                  "x": 14,
+                  "y": 17,
+                  "name": "chevron-left",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "chevron-left",
+                  "fill": "#DFE3EA"
+                },
+                {
+                  "type": "icon",
+                  "id": "K0zmmA",
+                  "x": 42,
+                  "y": 17,
+                  "name": "chevron-right",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "chevron-right",
+                  "fill": "#818792"
+                },
+                {
+                  "type": "text",
+                  "id": "W5Zlr",
+                  "x": 78,
+                  "y": 9,
+                  "name": "Harbor",
+                  "fill": "#DFE3EA",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600",
+                  "content": "Harbor"
+                },
+                {
+                  "type": "icon",
+                  "id": "SzaiQ",
+                  "x": 78,
+                  "y": 29,
+                  "name": "git-branch",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "git-branch",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "text",
+                  "id": "qhDaY",
+                  "x": 95,
+                  "y": 26,
+                  "name": "main",
+                  "fill": "#A6AFBC",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "400",
+                  "content": "main"
+                },
+                {
+                  "type": "icon",
+                  "id": "s0mhm",
+                  "x": 129,
+                  "y": 29,
+                  "name": "chevron-down",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "chevron-down",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "SZqqr",
+                  "x": 164,
+                  "y": 11,
+                  "name": "Scheme and destination",
+                  "width": 576,
+                  "height": 30,
+                  "fill": "#30343B",
+                  "cornerRadius": 7
+                },
+                {
+                  "type": "icon",
+                  "id": "uRgy3",
+                  "x": 176,
+                  "y": 18,
+                  "name": "box",
+                  "width": 16,
+                  "height": 16,
+                  "library": "lucide",
+                  "icon": "box",
+                  "fill": "#8ABFF4"
+                },
+                {
+                  "type": "text",
+                  "id": "eH32f",
+                  "x": 199,
+                  "y": 18,
+                  "name": "Harbor.Api",
+                  "fill": "#DFE3EA",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "500",
+                  "content": "Harbor.Api"
+                },
+                {
+                  "type": "icon",
+                  "id": "aAGSG",
+                  "x": 274,
+                  "y": 20,
+                  "name": "chevron-right",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "chevron-right",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "icon",
+                  "id": "C6Biae",
+                  "x": 295,
+                  "y": 18,
+                  "name": "laptop",
+                  "width": 16,
+                  "height": 16,
+                  "library": "lucide",
+                  "icon": "laptop",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "text",
+                  "id": "xbVIW",
+                  "x": 318,
+                  "y": 18,
+                  "name": "My Mac",
+                  "fill": "#DFE3EA",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "400",
+                  "content": "My Mac"
+                },
+                {
+                  "type": "icon",
+                  "id": "J3cIZr",
+                  "x": 375,
+                  "y": 19,
+                  "name": "chevrons-up-down",
+                  "width": 14,
+                  "height": 14,
+                  "library": "lucide",
+                  "icon": "chevrons-up-down",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "icon",
+                  "id": "ETnik",
+                  "x": 1096,
+                  "y": 17,
+                  "name": "search",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "search",
+                  "fill": "#DFE3EA"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "fg3hk",
+                  "x": 406,
+                  "y": 14,
+                  "name": "Segmented control",
+                  "width": 144,
+                  "height": 25,
+                  "fill": "#171A2088",
+                  "cornerRadius": 6
+                },
+                {
+                  "type": "rectangle",
+                  "id": "b7eugP",
+                  "x": 408,
+                  "y": 16,
+                  "name": "Selected segment",
+                  "width": 70,
+                  "height": 21,
+                  "fill": "#525963",
+                  "cornerRadius": 5
+                },
+                {
+                  "type": "text",
+                  "id": "X1b36Y",
+                  "x": 421,
+                  "y": 19,
+                  "name": "Debug",
+                  "fill": "#E3E6EB",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Debug"
+                },
+                {
+                  "type": "text",
+                  "id": "PQzNp",
+                  "x": 491,
+                  "y": 19,
+                  "name": "Release",
+                  "fill": "#AEB7C3",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Release"
+                },
+                {
+                  "type": "frame",
+                  "id": "X4jUI",
+                  "x": 572,
+                  "y": 0,
+                  "name": "Run and debug — Ready",
+                  "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
+                  "width": 302,
+                  "height": 52,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "rectangle",
+                      "id": "s482s",
+                      "x": 175,
+                      "y": 20,
+                      "name": "Stop",
+                      "enabled": false,
+                      "width": 12,
+                      "height": 12,
+                      "fill": "#F18C86",
+                      "cornerRadius": 2.5
+                    },
+                    {
+                      "type": "path",
+                      "id": "rbPex",
+                      "x": 140,
+                      "y": 18,
+                      "name": "Run",
+                      "width": 14,
+                      "height": 16,
+                      "fill": "#92D9BC",
+                      "geometry": "M1 0l13 8-13 8z",
+                      "viewBox": [
+                        0,
+                        0,
+                        14,
+                        16
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "aAFL8",
+                      "x": 10,
+                      "y": 19,
+                      "name": "pause",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "circle-check",
+                      "fill": "#92D9BC"
+                    },
+                    {
+                      "type": "text",
+                      "id": "JRdD3",
+                      "x": 30,
+                      "y": 18,
+                      "name": "Paused",
+                      "fill": "#92D9BC",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "500",
+                      "content": "Ready"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "u39XLG",
+                      "x": 204,
+                      "y": 16,
+                      "name": "Step Over",
+                      "enabled": false,
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "aWHTJ",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#D5E4F6",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "PhGzp",
+                          "x": 8,
+                          "y": 12,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#D5E4F6"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "LdvbO",
+                      "x": 238,
+                      "y": 16,
+                      "name": "Step Into",
+                      "enabled": false,
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "t4ne6",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#D5E4F6",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "v6hCX",
+                          "x": 8,
+                          "y": 15,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#D5E4F6"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "mcY6W",
+                      "x": 271.5,
+                      "y": 15.5,
+                      "name": "Hot Reload",
+                      "enabled": false,
+                      "width": 21,
+                      "height": 21,
+                      "library": "Material Symbols Rounded",
+                      "icon": "local_fire_department",
+                      "weight": 600,
+                      "fill": "#EDAB78"
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "OCcTK",
+                      "x": 90,
+                      "y": 17,
+                      "name": "Run divider",
+                      "width": 1,
+                      "height": 18,
+                      "fill": "#555961"
+                    },
+                    {
+                      "type": "path",
+                      "id": "OpJWF",
+                      "x": 138,
+                      "y": 17,
+                      "name": "Run — Pause",
+                      "enabled": false,
+                      "width": 18,
+                      "height": 18,
+                      "fill": "#85BEFF",
+                      "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
+                      "viewBox": [
+                        0,
+                        0,
+                        18,
+                        18
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "cjdYj",
+                      "x": 104,
+                      "y": 17,
+                      "name": "Build",
+                      "width": 18,
+                      "height": 18,
+                      "library": "lucide",
+                      "icon": "hammer",
+                      "fill": "#DFE3EA"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "bRbml",
+              "name": "Toolbar — Running",
+              "width": 1136,
+              "height": 52,
+              "fill": "#202329",
+              "layout": "none",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "PSHkJ",
+                  "x": 14,
+                  "y": 17,
+                  "name": "chevron-left",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "chevron-left",
+                  "fill": "#DFE3EA"
+                },
+                {
+                  "type": "icon",
+                  "id": "H48XK",
+                  "x": 42,
+                  "y": 17,
+                  "name": "chevron-right",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "chevron-right",
+                  "fill": "#818792"
+                },
+                {
+                  "type": "text",
+                  "id": "wt8ZW",
+                  "x": 78,
+                  "y": 9,
+                  "name": "Harbor",
+                  "fill": "#DFE3EA",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600",
+                  "content": "Harbor"
+                },
+                {
+                  "type": "icon",
+                  "id": "DrfNn",
+                  "x": 78,
+                  "y": 29,
+                  "name": "git-branch",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "git-branch",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "text",
+                  "id": "vQLv9",
+                  "x": 95,
+                  "y": 26,
+                  "name": "main",
+                  "fill": "#A6AFBC",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "400",
+                  "content": "main"
+                },
+                {
+                  "type": "icon",
+                  "id": "YESrK",
+                  "x": 129,
+                  "y": 29,
+                  "name": "chevron-down",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "chevron-down",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "M1d4l",
+                  "x": 164,
+                  "y": 11,
+                  "name": "Scheme and destination",
+                  "width": 712,
+                  "height": 30,
+                  "fill": "#30343B",
+                  "cornerRadius": 7
+                },
+                {
+                  "type": "icon",
+                  "id": "YyXX5",
+                  "x": 176,
+                  "y": 18,
+                  "name": "box",
+                  "width": 16,
+                  "height": 16,
+                  "library": "lucide",
+                  "icon": "box",
+                  "fill": "#8ABFF4"
+                },
+                {
+                  "type": "text",
+                  "id": "DcE5v",
+                  "x": 199,
+                  "y": 18,
+                  "name": "Harbor.Api",
+                  "fill": "#DFE3EA",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "500",
+                  "content": "Harbor.Api"
+                },
+                {
+                  "type": "icon",
+                  "id": "l2IZYZ",
+                  "x": 274,
+                  "y": 20,
+                  "name": "chevron-right",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "chevron-right",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "icon",
+                  "id": "YzW2V",
+                  "x": 295,
+                  "y": 18,
+                  "name": "laptop",
+                  "width": 16,
+                  "height": 16,
+                  "library": "lucide",
+                  "icon": "laptop",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "text",
+                  "id": "c6C71J",
+                  "x": 318,
+                  "y": 18,
+                  "name": "My Mac",
+                  "fill": "#DFE3EA",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "400",
+                  "content": "My Mac"
+                },
+                {
+                  "type": "icon",
+                  "id": "NMmEn",
+                  "x": 375,
+                  "y": 19,
+                  "name": "chevrons-up-down",
+                  "width": 14,
+                  "height": 14,
+                  "library": "lucide",
+                  "icon": "chevrons-up-down",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "icon",
+                  "id": "vphgh",
+                  "x": 1096,
+                  "y": 17,
+                  "name": "search",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "search",
+                  "fill": "#DFE3EA"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "rpIXF",
+                  "x": 406,
+                  "y": 14,
+                  "name": "Segmented control",
+                  "width": 144,
+                  "height": 25,
+                  "fill": "#171A2088",
+                  "cornerRadius": 6
+                },
+                {
+                  "type": "rectangle",
+                  "id": "NVu0M",
+                  "x": 408,
+                  "y": 16,
+                  "name": "Selected segment",
+                  "width": 70,
+                  "height": 21,
+                  "fill": "#525963",
+                  "cornerRadius": 5
+                },
+                {
+                  "type": "text",
+                  "id": "FaySc",
+                  "x": 421,
+                  "y": 19,
+                  "name": "Debug",
+                  "fill": "#E3E6EB",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Debug"
+                },
+                {
+                  "type": "text",
+                  "id": "VHlmO",
+                  "x": 491,
+                  "y": 19,
+                  "name": "Release",
+                  "fill": "#AEB7C3",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Release"
+                },
+                {
+                  "type": "frame",
+                  "id": "iZ1lk",
+                  "x": 572,
+                  "y": 0,
+                  "name": "Run and debug — Running",
+                  "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
+                  "width": 302,
+                  "height": 52,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "rectangle",
+                      "id": "UH2H4",
+                      "x": 175,
+                      "y": 20,
+                      "name": "Stop",
+                      "width": 12,
+                      "height": 12,
+                      "fill": "#F18C86",
+                      "cornerRadius": 2.5
+                    },
+                    {
+                      "type": "path",
+                      "id": "R0F8z",
+                      "x": 138,
+                      "y": 17,
+                      "name": "Continue",
+                      "enabled": false,
+                      "width": 18,
+                      "height": 18,
+                      "fill": "#85BEFF",
+                      "geometry": "M1 2h2v14h-2z m5 0l11 7-11 7z",
+                      "viewBox": [
+                        0,
+                        0,
+                        18,
+                        18
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "m6dAk",
+                      "x": 10,
+                      "y": 19,
+                      "name": "pause",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "activity",
+                      "fill": "#85BEFF"
+                    },
+                    {
+                      "type": "text",
+                      "id": "EBfPH",
+                      "x": 30,
+                      "y": 18,
+                      "name": "Paused",
+                      "fill": "#85BEFF",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "500",
+                      "content": "Running"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "z1sllw",
+                      "x": 204,
+                      "y": 16,
+                      "name": "Step Over",
+                      "opacity": 0.35,
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "IYxNt",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#D5E4F6",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "RSGtP",
+                          "x": 8,
+                          "y": 12,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#D5E4F6"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Mzap0",
+                      "x": 238,
+                      "y": 16,
+                      "name": "Step Into",
+                      "opacity": 0.35,
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "kuDJp",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#D5E4F6",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "xG9qB",
+                          "x": 8,
+                          "y": 15,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#D5E4F6"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "PnKl5",
+                      "x": 271.5,
+                      "y": 15.5,
+                      "name": "Hot Reload",
+                      "width": 21,
+                      "height": 21,
+                      "library": "Material Symbols Rounded",
+                      "icon": "local_fire_department",
+                      "weight": 600,
+                      "fill": "#EDAB78"
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "DhZmT",
+                      "x": 90,
+                      "y": 17,
+                      "name": "Run divider",
+                      "width": 1,
+                      "height": 18,
+                      "fill": "#555961"
+                    },
+                    {
+                      "type": "path",
+                      "id": "RYjAD",
+                      "x": 138,
+                      "y": 17,
+                      "name": "Run — Pause",
+                      "width": 18,
+                      "height": 18,
+                      "fill": "#85BEFF",
+                      "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
+                      "viewBox": [
+                        0,
+                        0,
+                        18,
+                        18
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "B9dHRE",
+                      "x": 104,
+                      "y": 17,
+                      "name": "Build",
+                      "width": 18,
+                      "height": 18,
+                      "library": "lucide",
+                      "icon": "hammer",
+                      "fill": "#DFE3EA"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "v6i9K",
+              "name": "Toolbar — Paused",
+              "width": 1136,
+              "height": 52,
+              "fill": "#202329",
+              "layout": "none",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "cR2rt",
+                  "x": 14,
+                  "y": 17,
+                  "name": "chevron-left",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "chevron-left",
+                  "fill": "#DFE3EA"
+                },
+                {
+                  "type": "icon",
+                  "id": "r7VUz",
+                  "x": 42,
+                  "y": 17,
+                  "name": "chevron-right",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "chevron-right",
+                  "fill": "#818792"
+                },
+                {
+                  "type": "text",
+                  "id": "ue2OP",
+                  "x": 78,
+                  "y": 9,
+                  "name": "Harbor",
+                  "fill": "#DFE3EA",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600",
+                  "content": "Harbor"
+                },
+                {
+                  "type": "icon",
+                  "id": "Z8dO1s",
+                  "x": 78,
+                  "y": 29,
+                  "name": "git-branch",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "git-branch",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "text",
+                  "id": "RdtJ2",
+                  "x": 95,
+                  "y": 26,
+                  "name": "main",
+                  "fill": "#A6AFBC",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "400",
+                  "content": "main"
+                },
+                {
+                  "type": "icon",
+                  "id": "NfjPx",
+                  "x": 129,
+                  "y": 29,
+                  "name": "chevron-down",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "chevron-down",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "CBUy2",
+                  "x": 164,
+                  "y": 11,
+                  "name": "Scheme and destination",
+                  "width": 712,
+                  "height": 30,
+                  "fill": "#30343B",
+                  "cornerRadius": 7
+                },
+                {
+                  "type": "icon",
+                  "id": "jFxIU",
+                  "x": 176,
+                  "y": 18,
+                  "name": "box",
+                  "width": 16,
+                  "height": 16,
+                  "library": "lucide",
+                  "icon": "box",
+                  "fill": "#8ABFF4"
+                },
+                {
+                  "type": "text",
+                  "id": "i6U06r",
+                  "x": 199,
+                  "y": 18,
+                  "name": "Harbor.Api",
+                  "fill": "#DFE3EA",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "500",
+                  "content": "Harbor.Api"
+                },
+                {
+                  "type": "icon",
+                  "id": "vsjW5",
+                  "x": 274,
+                  "y": 20,
+                  "name": "chevron-right",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "chevron-right",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "icon",
+                  "id": "kgTzA",
+                  "x": 295,
+                  "y": 18,
+                  "name": "laptop",
+                  "width": 16,
+                  "height": 16,
+                  "library": "lucide",
+                  "icon": "laptop",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "text",
+                  "id": "M2tTZ",
+                  "x": 318,
+                  "y": 18,
+                  "name": "My Mac",
+                  "fill": "#DFE3EA",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "400",
+                  "content": "My Mac"
+                },
+                {
+                  "type": "icon",
+                  "id": "hPhFR",
+                  "x": 375,
+                  "y": 19,
+                  "name": "chevrons-up-down",
+                  "width": 14,
+                  "height": 14,
+                  "library": "lucide",
+                  "icon": "chevrons-up-down",
+                  "fill": "#A6AFBC"
+                },
+                {
+                  "type": "icon",
+                  "id": "SEHBw",
+                  "x": 1096,
+                  "y": 17,
+                  "name": "search",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "search",
+                  "fill": "#DFE3EA"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "x4HxIn",
+                  "x": 406,
+                  "y": 14,
+                  "name": "Segmented control",
+                  "width": 144,
+                  "height": 25,
+                  "fill": "#171A2088",
+                  "cornerRadius": 6
+                },
+                {
+                  "type": "rectangle",
+                  "id": "stCRf",
+                  "x": 408,
+                  "y": 16,
+                  "name": "Selected segment",
+                  "width": 70,
+                  "height": 21,
+                  "fill": "#525963",
+                  "cornerRadius": 5
+                },
+                {
+                  "type": "text",
+                  "id": "N5Jj0O",
+                  "x": 421,
+                  "y": 19,
+                  "name": "Debug",
+                  "fill": "#E3E6EB",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Debug"
+                },
+                {
+                  "type": "text",
+                  "id": "VjHGO",
+                  "x": 491,
+                  "y": 19,
+                  "name": "Release",
+                  "fill": "#AEB7C3",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Release"
+                },
+                {
+                  "type": "frame",
+                  "id": "F7gJUh",
+                  "x": 572,
+                  "y": 0,
+                  "name": "Run and debug — Paused",
+                  "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
+                  "width": 302,
+                  "height": 52,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "rectangle",
+                      "id": "vP5ny",
+                      "x": 175,
+                      "y": 20,
+                      "name": "Stop",
+                      "width": 12,
+                      "height": 12,
+                      "fill": "#F18C86",
+                      "cornerRadius": 2.5
+                    },
+                    {
+                      "type": "path",
+                      "id": "KuJy2",
+                      "x": 138,
+                      "y": 17,
+                      "name": "Continue",
+                      "width": 18,
+                      "height": 18,
+                      "fill": "#FFCA78",
+                      "geometry": "M1 2h2v14h-2z m5 0l11 7-11 7z",
+                      "viewBox": [
+                        0,
+                        0,
+                        18,
+                        18
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "eQJYQ",
+                      "x": 10,
+                      "y": 19,
+                      "name": "pause",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "pause",
+                      "fill": "#FFCA78"
+                    },
+                    {
+                      "type": "text",
+                      "id": "s4CzH",
+                      "x": 30,
+                      "y": 18,
+                      "name": "Paused",
+                      "fill": "#FFCA78",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "500",
+                      "content": "Paused"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ZteUJ",
+                      "x": 204,
+                      "y": 16,
+                      "name": "Step Over",
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "nO0Y0",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#D5E4F6",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "IDjnQ",
+                          "x": 8,
+                          "y": 12,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#D5E4F6"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "SftT2",
+                      "x": 238,
+                      "y": 16,
+                      "name": "Step Into",
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "mPP8V",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#D5E4F6",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "Iea2U",
+                          "x": 8,
+                          "y": 15,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#D5E4F6"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "X4GbnX",
+                      "x": 271.5,
+                      "y": 15.5,
+                      "name": "Hot Reload",
+                      "width": 21,
+                      "height": 21,
+                      "library": "Material Symbols Rounded",
+                      "icon": "local_fire_department",
+                      "weight": 600,
+                      "fill": "#EDAB78"
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "c05V0P",
+                      "x": 90,
+                      "y": 17,
+                      "name": "Run divider",
+                      "width": 1,
+                      "height": 18,
+                      "fill": "#555961"
+                    },
+                    {
+                      "type": "path",
+                      "id": "Hy7K6",
+                      "x": 138,
+                      "y": 17,
+                      "name": "Run — Pause",
+                      "enabled": false,
+                      "width": 18,
+                      "height": 18,
+                      "fill": "#85BEFF",
+                      "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
+                      "viewBox": [
+                        0,
+                        0,
+                        18,
+                        18
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "mDDUQ",
+                      "x": 104,
+                      "y": 17,
+                      "name": "Build",
+                      "width": 18,
+                      "height": 18,
+                      "library": "lucide",
+                      "icon": "hammer",
+                      "fill": "#DFE3EA"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
         },
         {
           "type": "frame",
           "id": "d9RsWz",
-          "x": 1239,
-          "y": 586,
+          "x": 1255,
+          "y": 88,
           "name": "Mink — Debug Workspace (Light)",
           "width": 1440,
           "height": 1124,
@@ -30315,2590 +31600,1295 @@
         {
           "type": "frame",
           "id": "f4xbf",
-          "x": 1239,
-          "y": 1712,
+          "x": 1255,
+          "y": 1312,
           "name": "Run toolbar states (Light)",
           "width": 1136,
-          "height": "fit_content(176)",
           "layout": "vertical",
           "gap": 10,
-          "clip": true
-        },
-        {
-          "type": "frame",
-          "id": "ZsRF1",
-          "x": -1458,
-          "y": 644,
-          "name": "Toolbar — Ready",
-          "width": 1136,
-          "height": 52,
-          "fill": "#202329",
-          "layout": "none",
+          "clip": true,
           "children": [
             {
-              "type": "icon",
-              "id": "UPb53",
-              "x": 14,
-              "y": 17,
-              "name": "chevron-left",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-left",
-              "fill": "#DFE3EA"
-            },
-            {
-              "type": "icon",
-              "id": "K0zmmA",
-              "x": 42,
-              "y": 17,
-              "name": "chevron-right",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#818792"
-            },
-            {
-              "type": "text",
-              "id": "W5Zlr",
-              "x": 78,
-              "y": 9,
-              "name": "Harbor",
-              "fill": "#DFE3EA",
-              "fontFamily": "Inter",
-              "fontSize": 14,
-              "fontWeight": "600",
-              "content": "Harbor"
-            },
-            {
-              "type": "icon",
-              "id": "SzaiQ",
-              "x": 78,
-              "y": 29,
-              "name": "git-branch",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "git-branch",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "text",
-              "id": "qhDaY",
-              "x": 95,
-              "y": 26,
-              "name": "main",
-              "fill": "#A6AFBC",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "400",
-              "content": "main"
-            },
-            {
-              "type": "icon",
-              "id": "s0mhm",
-              "x": 129,
-              "y": 29,
-              "name": "chevron-down",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-down",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "rectangle",
-              "id": "SZqqr",
-              "x": 164,
-              "y": 11,
-              "name": "Scheme and destination",
-              "width": 576,
-              "height": 30,
-              "fill": "#30343B",
-              "cornerRadius": 7
-            },
-            {
-              "type": "icon",
-              "id": "uRgy3",
-              "x": 176,
-              "y": 18,
-              "name": "box",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "box",
-              "fill": "#8ABFF4"
-            },
-            {
-              "type": "text",
-              "id": "eH32f",
-              "x": 199,
-              "y": 18,
-              "name": "Harbor.Api",
-              "fill": "#DFE3EA",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "500",
-              "content": "Harbor.Api"
-            },
-            {
-              "type": "icon",
-              "id": "aAGSG",
-              "x": 274,
-              "y": 20,
-              "name": "chevron-right",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "icon",
-              "id": "C6Biae",
-              "x": 295,
-              "y": 18,
-              "name": "laptop",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "laptop",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "text",
-              "id": "xbVIW",
-              "x": 318,
-              "y": 18,
-              "name": "My Mac",
-              "fill": "#DFE3EA",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "400",
-              "content": "My Mac"
-            },
-            {
-              "type": "icon",
-              "id": "J3cIZr",
-              "x": 375,
-              "y": 19,
-              "name": "chevrons-up-down",
-              "width": 14,
-              "height": 14,
-              "library": "lucide",
-              "icon": "chevrons-up-down",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "icon",
-              "id": "ETnik",
-              "x": 1096,
-              "y": 17,
-              "name": "search",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "search",
-              "fill": "#DFE3EA"
-            },
-            {
-              "type": "rectangle",
-              "id": "fg3hk",
-              "x": 406,
-              "y": 14,
-              "name": "Segmented control",
-              "width": 144,
-              "height": 25,
-              "fill": "#171A2088",
-              "cornerRadius": 6
-            },
-            {
-              "type": "rectangle",
-              "id": "b7eugP",
-              "x": 408,
-              "y": 16,
-              "name": "Selected segment",
-              "width": 70,
-              "height": 21,
-              "fill": "#525963",
-              "cornerRadius": 5
-            },
-            {
-              "type": "text",
-              "id": "X1b36Y",
-              "x": 421,
-              "y": 19,
-              "name": "Debug",
-              "fill": "#E3E6EB",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Debug"
-            },
-            {
-              "type": "text",
-              "id": "PQzNp",
-              "x": 491,
-              "y": 19,
-              "name": "Release",
-              "fill": "#AEB7C3",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Release"
-            },
-            {
               "type": "frame",
-              "id": "X4jUI",
-              "x": 572,
-              "y": 0,
-              "name": "Run and debug — Ready",
-              "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
-              "width": 302,
+              "id": "WmRCO",
+              "name": "Toolbar — Ready",
+              "width": 1136,
               "height": 52,
+              "fill": "#F9FAFB",
               "layout": "none",
               "children": [
                 {
-                  "type": "rectangle",
-                  "id": "s482s",
-                  "x": 175,
-                  "y": 20,
-                  "name": "Stop",
-                  "enabled": false,
-                  "width": 12,
-                  "height": 12,
-                  "fill": "#F18C86",
-                  "cornerRadius": 2.5
-                },
-                {
-                  "type": "path",
-                  "id": "rbPex",
-                  "x": 140,
-                  "y": 18,
-                  "name": "Run",
-                  "width": 14,
-                  "height": 16,
-                  "fill": "#92D9BC",
-                  "geometry": "M1 0l13 8-13 8z",
-                  "viewBox": [
-                    0,
-                    0,
-                    14,
-                    16
-                  ]
-                },
-                {
                   "type": "icon",
-                  "id": "aAFL8",
-                  "x": 10,
-                  "y": 19,
-                  "name": "pause",
-                  "width": 14,
-                  "height": 14,
-                  "library": "lucide",
-                  "icon": "circle-check",
-                  "fill": "#92D9BC"
-                },
-                {
-                  "type": "text",
-                  "id": "JRdD3",
-                  "x": 30,
-                  "y": 18,
-                  "name": "Paused",
-                  "fill": "#92D9BC",
-                  "fontFamily": "Inter",
-                  "fontSize": 12,
-                  "fontWeight": "500",
-                  "content": "Ready"
-                },
-                {
-                  "type": "frame",
-                  "id": "u39XLG",
-                  "x": 204,
-                  "y": 16,
-                  "name": "Step Over",
-                  "enabled": false,
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "aWHTJ",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#D5E4F6",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "PhGzp",
-                      "x": 8,
-                      "y": 12,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#D5E4F6"
-                    }
-                  ]
-                },
-                {
-                  "type": "frame",
-                  "id": "LdvbO",
-                  "x": 238,
-                  "y": 16,
-                  "name": "Step Into",
-                  "enabled": false,
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "t4ne6",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#D5E4F6",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "v6hCX",
-                      "x": 8,
-                      "y": 15,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#D5E4F6"
-                    }
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "mcY6W",
-                  "x": 271.5,
-                  "y": 15.5,
-                  "name": "Hot Reload",
-                  "enabled": false,
-                  "width": 21,
-                  "height": 21,
-                  "library": "Material Symbols Rounded",
-                  "icon": "local_fire_department",
-                  "weight": 600,
-                  "fill": "#EDAB78"
-                },
-                {
-                  "type": "rectangle",
-                  "id": "OCcTK",
-                  "x": 90,
+                  "id": "Kt2Zy",
+                  "x": 14,
                   "y": 17,
-                  "name": "Run divider",
-                  "width": 1,
-                  "height": 18,
-                  "fill": "#555961"
-                },
-                {
-                  "type": "path",
-                  "id": "OpJWF",
-                  "x": 138,
-                  "y": 17,
-                  "name": "Run — Pause",
-                  "enabled": false,
-                  "width": 18,
-                  "height": 18,
-                  "fill": "#85BEFF",
-                  "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
-                  "viewBox": [
-                    0,
-                    0,
-                    18,
-                    18
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "cjdYj",
-                  "x": 104,
-                  "y": 17,
-                  "name": "Build",
+                  "name": "chevron-left",
                   "width": 18,
                   "height": 18,
                   "library": "lucide",
-                  "icon": "hammer",
-                  "fill": "#DFE3EA"
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "type": "frame",
-          "id": "bRbml",
-          "x": -1458,
-          "y": 706,
-          "name": "Toolbar — Running",
-          "width": 1136,
-          "height": 52,
-          "fill": "#202329",
-          "layout": "none",
-          "children": [
-            {
-              "type": "icon",
-              "id": "PSHkJ",
-              "x": 14,
-              "y": 17,
-              "name": "chevron-left",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-left",
-              "fill": "#DFE3EA"
-            },
-            {
-              "type": "icon",
-              "id": "H48XK",
-              "x": 42,
-              "y": 17,
-              "name": "chevron-right",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#818792"
-            },
-            {
-              "type": "text",
-              "id": "wt8ZW",
-              "x": 78,
-              "y": 9,
-              "name": "Harbor",
-              "fill": "#DFE3EA",
-              "fontFamily": "Inter",
-              "fontSize": 14,
-              "fontWeight": "600",
-              "content": "Harbor"
-            },
-            {
-              "type": "icon",
-              "id": "DrfNn",
-              "x": 78,
-              "y": 29,
-              "name": "git-branch",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "git-branch",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "text",
-              "id": "vQLv9",
-              "x": 95,
-              "y": 26,
-              "name": "main",
-              "fill": "#A6AFBC",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "400",
-              "content": "main"
-            },
-            {
-              "type": "icon",
-              "id": "YESrK",
-              "x": 129,
-              "y": 29,
-              "name": "chevron-down",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-down",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "rectangle",
-              "id": "M1d4l",
-              "x": 164,
-              "y": 11,
-              "name": "Scheme and destination",
-              "width": 712,
-              "height": 30,
-              "fill": "#30343B",
-              "cornerRadius": 7
-            },
-            {
-              "type": "icon",
-              "id": "YyXX5",
-              "x": 176,
-              "y": 18,
-              "name": "box",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "box",
-              "fill": "#8ABFF4"
-            },
-            {
-              "type": "text",
-              "id": "DcE5v",
-              "x": 199,
-              "y": 18,
-              "name": "Harbor.Api",
-              "fill": "#DFE3EA",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "500",
-              "content": "Harbor.Api"
-            },
-            {
-              "type": "icon",
-              "id": "l2IZYZ",
-              "x": 274,
-              "y": 20,
-              "name": "chevron-right",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "icon",
-              "id": "YzW2V",
-              "x": 295,
-              "y": 18,
-              "name": "laptop",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "laptop",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "text",
-              "id": "c6C71J",
-              "x": 318,
-              "y": 18,
-              "name": "My Mac",
-              "fill": "#DFE3EA",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "400",
-              "content": "My Mac"
-            },
-            {
-              "type": "icon",
-              "id": "NMmEn",
-              "x": 375,
-              "y": 19,
-              "name": "chevrons-up-down",
-              "width": 14,
-              "height": 14,
-              "library": "lucide",
-              "icon": "chevrons-up-down",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "icon",
-              "id": "vphgh",
-              "x": 1096,
-              "y": 17,
-              "name": "search",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "search",
-              "fill": "#DFE3EA"
-            },
-            {
-              "type": "rectangle",
-              "id": "rpIXF",
-              "x": 406,
-              "y": 14,
-              "name": "Segmented control",
-              "width": 144,
-              "height": 25,
-              "fill": "#171A2088",
-              "cornerRadius": 6
-            },
-            {
-              "type": "rectangle",
-              "id": "NVu0M",
-              "x": 408,
-              "y": 16,
-              "name": "Selected segment",
-              "width": 70,
-              "height": 21,
-              "fill": "#525963",
-              "cornerRadius": 5
-            },
-            {
-              "type": "text",
-              "id": "FaySc",
-              "x": 421,
-              "y": 19,
-              "name": "Debug",
-              "fill": "#E3E6EB",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Debug"
-            },
-            {
-              "type": "text",
-              "id": "VHlmO",
-              "x": 491,
-              "y": 19,
-              "name": "Release",
-              "fill": "#AEB7C3",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Release"
-            },
-            {
-              "type": "frame",
-              "id": "iZ1lk",
-              "x": 572,
-              "y": 0,
-              "name": "Run and debug — Running",
-              "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
-              "width": 302,
-              "height": 52,
-              "layout": "none",
-              "children": [
-                {
-                  "type": "rectangle",
-                  "id": "UH2H4",
-                  "x": 175,
-                  "y": 20,
-                  "name": "Stop",
-                  "width": 12,
-                  "height": 12,
-                  "fill": "#F18C86",
-                  "cornerRadius": 2.5
-                },
-                {
-                  "type": "path",
-                  "id": "R0F8z",
-                  "x": 138,
-                  "y": 17,
-                  "name": "Continue",
-                  "enabled": false,
-                  "width": 18,
-                  "height": 18,
-                  "fill": "#85BEFF",
-                  "geometry": "M1 2h2v14h-2z m5 0l11 7-11 7z",
-                  "viewBox": [
-                    0,
-                    0,
-                    18,
-                    18
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "m6dAk",
-                  "x": 10,
-                  "y": 19,
-                  "name": "pause",
-                  "width": 14,
-                  "height": 14,
-                  "library": "lucide",
-                  "icon": "activity",
-                  "fill": "#85BEFF"
-                },
-                {
-                  "type": "text",
-                  "id": "EBfPH",
-                  "x": 30,
-                  "y": 18,
-                  "name": "Paused",
-                  "fill": "#85BEFF",
-                  "fontFamily": "Inter",
-                  "fontSize": 12,
-                  "fontWeight": "500",
-                  "content": "Running"
-                },
-                {
-                  "type": "frame",
-                  "id": "z1sllw",
-                  "x": 204,
-                  "y": 16,
-                  "name": "Step Over",
-                  "opacity": 0.35,
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "IYxNt",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#D5E4F6",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "RSGtP",
-                      "x": 8,
-                      "y": 12,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#D5E4F6"
-                    }
-                  ]
-                },
-                {
-                  "type": "frame",
-                  "id": "Mzap0",
-                  "x": 238,
-                  "y": 16,
-                  "name": "Step Into",
-                  "opacity": 0.35,
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "kuDJp",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#D5E4F6",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "xG9qB",
-                      "x": 8,
-                      "y": 15,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#D5E4F6"
-                    }
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "PnKl5",
-                  "x": 271.5,
-                  "y": 15.5,
-                  "name": "Hot Reload",
-                  "width": 21,
-                  "height": 21,
-                  "library": "Material Symbols Rounded",
-                  "icon": "local_fire_department",
-                  "weight": 600,
-                  "fill": "#EDAB78"
-                },
-                {
-                  "type": "rectangle",
-                  "id": "DhZmT",
-                  "x": 90,
-                  "y": 17,
-                  "name": "Run divider",
-                  "width": 1,
-                  "height": 18,
-                  "fill": "#555961"
-                },
-                {
-                  "type": "path",
-                  "id": "RYjAD",
-                  "x": 138,
-                  "y": 17,
-                  "name": "Run — Pause",
-                  "width": 18,
-                  "height": 18,
-                  "fill": "#85BEFF",
-                  "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
-                  "viewBox": [
-                    0,
-                    0,
-                    18,
-                    18
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "B9dHRE",
-                  "x": 104,
-                  "y": 17,
-                  "name": "Build",
-                  "width": 18,
-                  "height": 18,
-                  "library": "lucide",
-                  "icon": "hammer",
-                  "fill": "#DFE3EA"
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "type": "frame",
-          "id": "v6i9K",
-          "x": -1458,
-          "y": 768,
-          "name": "Toolbar — Paused",
-          "width": 1136,
-          "height": 52,
-          "fill": "#202329",
-          "layout": "none",
-          "children": [
-            {
-              "type": "icon",
-              "id": "cR2rt",
-              "x": 14,
-              "y": 17,
-              "name": "chevron-left",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-left",
-              "fill": "#DFE3EA"
-            },
-            {
-              "type": "icon",
-              "id": "r7VUz",
-              "x": 42,
-              "y": 17,
-              "name": "chevron-right",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#818792"
-            },
-            {
-              "type": "text",
-              "id": "ue2OP",
-              "x": 78,
-              "y": 9,
-              "name": "Harbor",
-              "fill": "#DFE3EA",
-              "fontFamily": "Inter",
-              "fontSize": 14,
-              "fontWeight": "600",
-              "content": "Harbor"
-            },
-            {
-              "type": "icon",
-              "id": "Z8dO1s",
-              "x": 78,
-              "y": 29,
-              "name": "git-branch",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "git-branch",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "text",
-              "id": "RdtJ2",
-              "x": 95,
-              "y": 26,
-              "name": "main",
-              "fill": "#A6AFBC",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "400",
-              "content": "main"
-            },
-            {
-              "type": "icon",
-              "id": "NfjPx",
-              "x": 129,
-              "y": 29,
-              "name": "chevron-down",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-down",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "rectangle",
-              "id": "CBUy2",
-              "x": 164,
-              "y": 11,
-              "name": "Scheme and destination",
-              "width": 712,
-              "height": 30,
-              "fill": "#30343B",
-              "cornerRadius": 7
-            },
-            {
-              "type": "icon",
-              "id": "jFxIU",
-              "x": 176,
-              "y": 18,
-              "name": "box",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "box",
-              "fill": "#8ABFF4"
-            },
-            {
-              "type": "text",
-              "id": "i6U06r",
-              "x": 199,
-              "y": 18,
-              "name": "Harbor.Api",
-              "fill": "#DFE3EA",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "500",
-              "content": "Harbor.Api"
-            },
-            {
-              "type": "icon",
-              "id": "vsjW5",
-              "x": 274,
-              "y": 20,
-              "name": "chevron-right",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "icon",
-              "id": "kgTzA",
-              "x": 295,
-              "y": 18,
-              "name": "laptop",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "laptop",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "text",
-              "id": "M2tTZ",
-              "x": 318,
-              "y": 18,
-              "name": "My Mac",
-              "fill": "#DFE3EA",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "400",
-              "content": "My Mac"
-            },
-            {
-              "type": "icon",
-              "id": "hPhFR",
-              "x": 375,
-              "y": 19,
-              "name": "chevrons-up-down",
-              "width": 14,
-              "height": 14,
-              "library": "lucide",
-              "icon": "chevrons-up-down",
-              "fill": "#A6AFBC"
-            },
-            {
-              "type": "icon",
-              "id": "SEHBw",
-              "x": 1096,
-              "y": 17,
-              "name": "search",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "search",
-              "fill": "#DFE3EA"
-            },
-            {
-              "type": "rectangle",
-              "id": "x4HxIn",
-              "x": 406,
-              "y": 14,
-              "name": "Segmented control",
-              "width": 144,
-              "height": 25,
-              "fill": "#171A2088",
-              "cornerRadius": 6
-            },
-            {
-              "type": "rectangle",
-              "id": "stCRf",
-              "x": 408,
-              "y": 16,
-              "name": "Selected segment",
-              "width": 70,
-              "height": 21,
-              "fill": "#525963",
-              "cornerRadius": 5
-            },
-            {
-              "type": "text",
-              "id": "N5Jj0O",
-              "x": 421,
-              "y": 19,
-              "name": "Debug",
-              "fill": "#E3E6EB",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Debug"
-            },
-            {
-              "type": "text",
-              "id": "VjHGO",
-              "x": 491,
-              "y": 19,
-              "name": "Release",
-              "fill": "#AEB7C3",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Release"
-            },
-            {
-              "type": "frame",
-              "id": "F7gJUh",
-              "x": 572,
-              "y": 0,
-              "name": "Run and debug — Paused",
-              "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
-              "width": 302,
-              "height": 52,
-              "layout": "none",
-              "children": [
-                {
-                  "type": "rectangle",
-                  "id": "vP5ny",
-                  "x": 175,
-                  "y": 20,
-                  "name": "Stop",
-                  "width": 12,
-                  "height": 12,
-                  "fill": "#F18C86",
-                  "cornerRadius": 2.5
-                },
-                {
-                  "type": "path",
-                  "id": "KuJy2",
-                  "x": 138,
-                  "y": 17,
-                  "name": "Continue",
-                  "width": 18,
-                  "height": 18,
-                  "fill": "#FFCA78",
-                  "geometry": "M1 2h2v14h-2z m5 0l11 7-11 7z",
-                  "viewBox": [
-                    0,
-                    0,
-                    18,
-                    18
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "eQJYQ",
-                  "x": 10,
-                  "y": 19,
-                  "name": "pause",
-                  "width": 14,
-                  "height": 14,
-                  "library": "lucide",
-                  "icon": "pause",
-                  "fill": "#FFCA78"
-                },
-                {
-                  "type": "text",
-                  "id": "s4CzH",
-                  "x": 30,
-                  "y": 18,
-                  "name": "Paused",
-                  "fill": "#FFCA78",
-                  "fontFamily": "Inter",
-                  "fontSize": 12,
-                  "fontWeight": "500",
-                  "content": "Paused"
-                },
-                {
-                  "type": "frame",
-                  "id": "ZteUJ",
-                  "x": 204,
-                  "y": 16,
-                  "name": "Step Over",
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "nO0Y0",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#D5E4F6",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "IDjnQ",
-                      "x": 8,
-                      "y": 12,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#D5E4F6"
-                    }
-                  ]
-                },
-                {
-                  "type": "frame",
-                  "id": "SftT2",
-                  "x": 238,
-                  "y": 16,
-                  "name": "Step Into",
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "mPP8V",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#D5E4F6",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "Iea2U",
-                      "x": 8,
-                      "y": 15,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#D5E4F6"
-                    }
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "X4GbnX",
-                  "x": 271.5,
-                  "y": 15.5,
-                  "name": "Hot Reload",
-                  "width": 21,
-                  "height": 21,
-                  "library": "Material Symbols Rounded",
-                  "icon": "local_fire_department",
-                  "weight": 600,
-                  "fill": "#EDAB78"
-                },
-                {
-                  "type": "rectangle",
-                  "id": "c05V0P",
-                  "x": 90,
-                  "y": 17,
-                  "name": "Run divider",
-                  "width": 1,
-                  "height": 18,
-                  "fill": "#555961"
-                },
-                {
-                  "type": "path",
-                  "id": "Hy7K6",
-                  "x": 138,
-                  "y": 17,
-                  "name": "Run — Pause",
-                  "enabled": false,
-                  "width": 18,
-                  "height": 18,
-                  "fill": "#85BEFF",
-                  "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
-                  "viewBox": [
-                    0,
-                    0,
-                    18,
-                    18
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "mDDUQ",
-                  "x": 104,
-                  "y": 17,
-                  "name": "Build",
-                  "width": 18,
-                  "height": 18,
-                  "library": "lucide",
-                  "icon": "hammer",
-                  "fill": "#DFE3EA"
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "type": "frame",
-          "id": "WmRCO",
-          "x": 1266,
-          "y": 1800,
-          "name": "Toolbar — Ready",
-          "width": 1136,
-          "height": 52,
-          "fill": "#F9FAFB",
-          "layout": "none",
-          "children": [
-            {
-              "type": "icon",
-              "id": "Kt2Zy",
-              "x": 14,
-              "y": 17,
-              "name": "chevron-left",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-left",
-              "fill": "#262C34"
-            },
-            {
-              "type": "icon",
-              "id": "xbmf7",
-              "x": 42,
-              "y": 17,
-              "name": "chevron-right",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#86909B"
-            },
-            {
-              "type": "text",
-              "id": "jjvXW",
-              "x": 78,
-              "y": 9,
-              "name": "Harbor",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 14,
-              "fontWeight": "600",
-              "content": "Harbor"
-            },
-            {
-              "type": "icon",
-              "id": "ojbrs",
-              "x": 78,
-              "y": 29,
-              "name": "git-branch",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "git-branch",
-              "fill": "#546171"
-            },
-            {
-              "type": "text",
-              "id": "F7B4M",
-              "x": 95,
-              "y": 26,
-              "name": "main",
-              "fill": "#546171",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "400",
-              "content": "main"
-            },
-            {
-              "type": "icon",
-              "id": "xvNxW",
-              "x": 129,
-              "y": 29,
-              "name": "chevron-down",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-down",
-              "fill": "#546171"
-            },
-            {
-              "type": "rectangle",
-              "id": "uyjZa",
-              "x": 164,
-              "y": 11,
-              "name": "Scheme and destination",
-              "width": 576,
-              "height": 30,
-              "fill": "#E9EDF2",
-              "cornerRadius": 7
-            },
-            {
-              "type": "icon",
-              "id": "W3BQcA",
-              "x": 176,
-              "y": 18,
-              "name": "box",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "box",
-              "fill": "#2866A0"
-            },
-            {
-              "type": "text",
-              "id": "lp9tz",
-              "x": 199,
-              "y": 18,
-              "name": "Harbor.Api",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "500",
-              "content": "Harbor.Api"
-            },
-            {
-              "type": "icon",
-              "id": "QkXDN",
-              "x": 274,
-              "y": 20,
-              "name": "chevron-right",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#546171"
-            },
-            {
-              "type": "icon",
-              "id": "vGWvq",
-              "x": 295,
-              "y": 18,
-              "name": "laptop",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "laptop",
-              "fill": "#546171"
-            },
-            {
-              "type": "text",
-              "id": "vV922",
-              "x": 318,
-              "y": 18,
-              "name": "My Mac",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "400",
-              "content": "My Mac"
-            },
-            {
-              "type": "icon",
-              "id": "FIskO",
-              "x": 375,
-              "y": 19,
-              "name": "chevrons-up-down",
-              "width": 14,
-              "height": 14,
-              "library": "lucide",
-              "icon": "chevrons-up-down",
-              "fill": "#546171"
-            },
-            {
-              "type": "icon",
-              "id": "Jw1qw",
-              "x": 1096,
-              "y": 17,
-              "name": "search",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "search",
-              "fill": "#262C34"
-            },
-            {
-              "type": "rectangle",
-              "id": "s1SNP",
-              "x": 406,
-              "y": 14,
-              "name": "Segmented control",
-              "width": 144,
-              "height": 25,
-              "fill": "#17294214",
-              "cornerRadius": 6
-            },
-            {
-              "type": "rectangle",
-              "id": "QiXEH",
-              "x": 408,
-              "y": 16,
-              "name": "Selected segment",
-              "width": 70,
-              "height": 21,
-              "fill": "#FFFFFF",
-              "cornerRadius": 5
-            },
-            {
-              "type": "text",
-              "id": "oiSzv",
-              "x": 421,
-              "y": 19,
-              "name": "Debug",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Debug"
-            },
-            {
-              "type": "text",
-              "id": "hKcEC",
-              "x": 491,
-              "y": 19,
-              "name": "Release",
-              "fill": "#546171",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Release"
-            },
-            {
-              "type": "frame",
-              "id": "gX0sE",
-              "x": 572,
-              "y": 0,
-              "name": "Run and debug — Ready",
-              "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
-              "width": 302,
-              "height": 52,
-              "layout": "none",
-              "children": [
-                {
-                  "type": "rectangle",
-                  "id": "N5wGWk",
-                  "x": 175,
-                  "y": 20,
-                  "name": "Stop",
-                  "enabled": false,
-                  "width": 12,
-                  "height": 12,
-                  "fill": "#C53D3E",
-                  "cornerRadius": 2.5
-                },
-                {
-                  "type": "path",
-                  "id": "pwUIH",
-                  "x": 140,
-                  "y": 18,
-                  "name": "Run",
-                  "width": 14,
-                  "height": 16,
-                  "fill": "#146F59",
-                  "geometry": "M1 0l13 8-13 8z",
-                  "viewBox": [
-                    0,
-                    0,
-                    14,
-                    16
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "XNh0V",
-                  "x": 10,
-                  "y": 19,
-                  "name": "pause",
-                  "width": 14,
-                  "height": 14,
-                  "library": "lucide",
-                  "icon": "circle-check",
-                  "fill": "#146F59"
-                },
-                {
-                  "type": "text",
-                  "id": "qlF1h",
-                  "x": 30,
-                  "y": 18,
-                  "name": "Paused",
-                  "fill": "#146F59",
-                  "fontFamily": "Inter",
-                  "fontSize": 12,
-                  "fontWeight": "500",
-                  "content": "Ready"
-                },
-                {
-                  "type": "frame",
-                  "id": "pr4qy",
-                  "x": 204,
-                  "y": 16,
-                  "name": "Step Over",
-                  "enabled": false,
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "WsGAr",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#3D5168",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "e4P0gS",
-                      "x": 8,
-                      "y": 12,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#3D5168"
-                    }
-                  ]
-                },
-                {
-                  "type": "frame",
-                  "id": "hNG0l",
-                  "x": 238,
-                  "y": 16,
-                  "name": "Step Into",
-                  "enabled": false,
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "z6brh",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#3D5168",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "tiv8l",
-                      "x": 8,
-                      "y": 15,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#3D5168"
-                    }
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "m8zWK",
-                  "x": 271.5,
-                  "y": 15.5,
-                  "name": "Hot Reload",
-                  "enabled": false,
-                  "width": 21,
-                  "height": 21,
-                  "library": "Material Symbols Rounded",
-                  "icon": "local_fire_department",
-                  "weight": 600,
-                  "fill": "#92520B"
-                },
-                {
-                  "type": "rectangle",
-                  "id": "RGkEH",
-                  "x": 90,
-                  "y": 17,
-                  "name": "Run divider",
-                  "width": 1,
-                  "height": 18,
-                  "fill": "#C8CFD7"
-                },
-                {
-                  "type": "path",
-                  "id": "fykJz",
-                  "x": 138,
-                  "y": 17,
-                  "name": "Run — Pause",
-                  "enabled": false,
-                  "width": 18,
-                  "height": 18,
-                  "fill": "#2866A0",
-                  "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
-                  "viewBox": [
-                    0,
-                    0,
-                    18,
-                    18
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "zYHCe",
-                  "x": 104,
-                  "y": 17,
-                  "name": "Build",
-                  "width": 18,
-                  "height": 18,
-                  "library": "lucide",
-                  "icon": "hammer",
+                  "icon": "chevron-left",
                   "fill": "#262C34"
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "type": "frame",
-          "id": "XUjyz",
-          "x": 1266,
-          "y": 1862,
-          "name": "Toolbar — Running",
-          "width": 1136,
-          "height": 52,
-          "fill": "#F9FAFB",
-          "layout": "none",
-          "children": [
-            {
-              "type": "icon",
-              "id": "FdDnD",
-              "x": 14,
-              "y": 17,
-              "name": "chevron-left",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-left",
-              "fill": "#262C34"
-            },
-            {
-              "type": "icon",
-              "id": "d1xvW",
-              "x": 42,
-              "y": 17,
-              "name": "chevron-right",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#86909B"
-            },
-            {
-              "type": "text",
-              "id": "fsuhn",
-              "x": 78,
-              "y": 9,
-              "name": "Harbor",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 14,
-              "fontWeight": "600",
-              "content": "Harbor"
-            },
-            {
-              "type": "icon",
-              "id": "mc1wp",
-              "x": 78,
-              "y": 29,
-              "name": "git-branch",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "git-branch",
-              "fill": "#546171"
-            },
-            {
-              "type": "text",
-              "id": "OheSQ",
-              "x": 95,
-              "y": 26,
-              "name": "main",
-              "fill": "#546171",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "400",
-              "content": "main"
-            },
-            {
-              "type": "icon",
-              "id": "Q5yYQ1",
-              "x": 129,
-              "y": 29,
-              "name": "chevron-down",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-down",
-              "fill": "#546171"
-            },
-            {
-              "type": "rectangle",
-              "id": "KIghW",
-              "x": 164,
-              "y": 11,
-              "name": "Scheme and destination",
-              "width": 712,
-              "height": 30,
-              "fill": "#E9EDF2",
-              "cornerRadius": 7
-            },
-            {
-              "type": "icon",
-              "id": "KOZ3H",
-              "x": 176,
-              "y": 18,
-              "name": "box",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "box",
-              "fill": "#2866A0"
-            },
-            {
-              "type": "text",
-              "id": "nc5Cj",
-              "x": 199,
-              "y": 18,
-              "name": "Harbor.Api",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "500",
-              "content": "Harbor.Api"
-            },
-            {
-              "type": "icon",
-              "id": "kqUu1",
-              "x": 274,
-              "y": 20,
-              "name": "chevron-right",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#546171"
-            },
-            {
-              "type": "icon",
-              "id": "dNzxz",
-              "x": 295,
-              "y": 18,
-              "name": "laptop",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "laptop",
-              "fill": "#546171"
-            },
-            {
-              "type": "text",
-              "id": "RMNaf",
-              "x": 318,
-              "y": 18,
-              "name": "My Mac",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "400",
-              "content": "My Mac"
-            },
-            {
-              "type": "icon",
-              "id": "ozj2a",
-              "x": 375,
-              "y": 19,
-              "name": "chevrons-up-down",
-              "width": 14,
-              "height": 14,
-              "library": "lucide",
-              "icon": "chevrons-up-down",
-              "fill": "#546171"
-            },
-            {
-              "type": "icon",
-              "id": "DuFpF",
-              "x": 1096,
-              "y": 17,
-              "name": "search",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "search",
-              "fill": "#262C34"
-            },
-            {
-              "type": "rectangle",
-              "id": "BqDIo",
-              "x": 406,
-              "y": 14,
-              "name": "Segmented control",
-              "width": 144,
-              "height": 25,
-              "fill": "#17294214",
-              "cornerRadius": 6
-            },
-            {
-              "type": "rectangle",
-              "id": "PCUf1",
-              "x": 408,
-              "y": 16,
-              "name": "Selected segment",
-              "width": 70,
-              "height": 21,
-              "fill": "#FFFFFF",
-              "cornerRadius": 5
-            },
-            {
-              "type": "text",
-              "id": "FUUs1",
-              "x": 421,
-              "y": 19,
-              "name": "Debug",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Debug"
-            },
-            {
-              "type": "text",
-              "id": "eAAdq",
-              "x": 491,
-              "y": 19,
-              "name": "Release",
-              "fill": "#546171",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Release"
-            },
-            {
-              "type": "frame",
-              "id": "s8Gn3",
-              "x": 572,
-              "y": 0,
-              "name": "Run and debug — Running",
-              "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
-              "width": 302,
-              "height": 52,
-              "layout": "none",
-              "children": [
-                {
-                  "type": "rectangle",
-                  "id": "l2jdFu",
-                  "x": 175,
-                  "y": 20,
-                  "name": "Stop",
-                  "width": 12,
-                  "height": 12,
-                  "fill": "#C53D3E",
-                  "cornerRadius": 2.5
-                },
-                {
-                  "type": "path",
-                  "id": "n9cl8",
-                  "x": 138,
-                  "y": 17,
-                  "name": "Continue",
-                  "enabled": false,
-                  "width": 18,
-                  "height": 18,
-                  "fill": "#2866A0",
-                  "geometry": "M1 2h2v14h-2z m5 0l11 7-11 7z",
-                  "viewBox": [
-                    0,
-                    0,
-                    18,
-                    18
-                  ]
                 },
                 {
                   "type": "icon",
-                  "id": "d0mkw",
-                  "x": 10,
-                  "y": 19,
-                  "name": "pause",
-                  "width": 14,
-                  "height": 14,
+                  "id": "xbmf7",
+                  "x": 42,
+                  "y": 17,
+                  "name": "chevron-right",
+                  "width": 18,
+                  "height": 18,
                   "library": "lucide",
-                  "icon": "activity",
+                  "icon": "chevron-right",
+                  "fill": "#86909B"
+                },
+                {
+                  "type": "text",
+                  "id": "jjvXW",
+                  "x": 78,
+                  "y": 9,
+                  "name": "Harbor",
+                  "fill": "#262C34",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600",
+                  "content": "Harbor"
+                },
+                {
+                  "type": "icon",
+                  "id": "ojbrs",
+                  "x": 78,
+                  "y": 29,
+                  "name": "git-branch",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "git-branch",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "text",
+                  "id": "F7B4M",
+                  "x": 95,
+                  "y": 26,
+                  "name": "main",
+                  "fill": "#546171",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "400",
+                  "content": "main"
+                },
+                {
+                  "type": "icon",
+                  "id": "xvNxW",
+                  "x": 129,
+                  "y": 29,
+                  "name": "chevron-down",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "chevron-down",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "uyjZa",
+                  "x": 164,
+                  "y": 11,
+                  "name": "Scheme and destination",
+                  "width": 576,
+                  "height": 30,
+                  "fill": "#E9EDF2",
+                  "cornerRadius": 7
+                },
+                {
+                  "type": "icon",
+                  "id": "W3BQcA",
+                  "x": 176,
+                  "y": 18,
+                  "name": "box",
+                  "width": 16,
+                  "height": 16,
+                  "library": "lucide",
+                  "icon": "box",
                   "fill": "#2866A0"
                 },
                 {
                   "type": "text",
-                  "id": "ZDtgN",
-                  "x": 30,
+                  "id": "lp9tz",
+                  "x": 199,
                   "y": 18,
-                  "name": "Paused",
-                  "fill": "#2866A0",
+                  "name": "Harbor.Api",
+                  "fill": "#262C34",
                   "fontFamily": "Inter",
-                  "fontSize": 12,
+                  "fontSize": 13,
                   "fontWeight": "500",
-                  "content": "Running"
-                },
-                {
-                  "type": "frame",
-                  "id": "u51P88",
-                  "x": 204,
-                  "y": 16,
-                  "name": "Step Over",
-                  "opacity": 0.35,
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "Ddzs4",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#3D5168",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "r5yooG",
-                      "x": 8,
-                      "y": 12,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#3D5168"
-                    }
-                  ]
-                },
-                {
-                  "type": "frame",
-                  "id": "uVPve",
-                  "x": 238,
-                  "y": 16,
-                  "name": "Step Into",
-                  "opacity": 0.35,
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "qtPRn",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#3D5168",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "UQ97f",
-                      "x": 8,
-                      "y": 15,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#3D5168"
-                    }
-                  ]
+                  "content": "Harbor.Api"
                 },
                 {
                   "type": "icon",
-                  "id": "afrJX",
-                  "x": 271.5,
-                  "y": 15.5,
-                  "name": "Hot Reload",
-                  "width": 21,
-                  "height": 21,
-                  "library": "Material Symbols Rounded",
-                  "icon": "local_fire_department",
-                  "weight": 600,
-                  "fill": "#92520B"
-                },
-                {
-                  "type": "rectangle",
-                  "id": "PlPHt",
-                  "x": 90,
-                  "y": 17,
-                  "name": "Run divider",
-                  "width": 1,
-                  "height": 18,
-                  "fill": "#C8CFD7"
-                },
-                {
-                  "type": "path",
-                  "id": "d3ubS",
-                  "x": 138,
-                  "y": 17,
-                  "name": "Run — Pause",
-                  "width": 18,
-                  "height": 18,
-                  "fill": "#2866A0",
-                  "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
-                  "viewBox": [
-                    0,
-                    0,
-                    18,
-                    18
-                  ]
-                },
-                {
-                  "type": "icon",
-                  "id": "l9yAZl",
-                  "x": 104,
-                  "y": 17,
-                  "name": "Build",
-                  "width": 18,
-                  "height": 18,
-                  "library": "lucide",
-                  "icon": "hammer",
-                  "fill": "#262C34"
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "type": "frame",
-          "id": "TG9Wm",
-          "x": 1266,
-          "y": 1924,
-          "name": "Toolbar — Paused",
-          "width": 1136,
-          "height": 52,
-          "fill": "#F9FAFB",
-          "layout": "none",
-          "children": [
-            {
-              "type": "icon",
-              "id": "c8i3Q",
-              "x": 14,
-              "y": 17,
-              "name": "chevron-left",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-left",
-              "fill": "#262C34"
-            },
-            {
-              "type": "icon",
-              "id": "ANNeS",
-              "x": 42,
-              "y": 17,
-              "name": "chevron-right",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#86909B"
-            },
-            {
-              "type": "text",
-              "id": "d9H88t",
-              "x": 78,
-              "y": 9,
-              "name": "Harbor",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 14,
-              "fontWeight": "600",
-              "content": "Harbor"
-            },
-            {
-              "type": "icon",
-              "id": "PGaLW",
-              "x": 78,
-              "y": 29,
-              "name": "git-branch",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "git-branch",
-              "fill": "#546171"
-            },
-            {
-              "type": "text",
-              "id": "yfNKM",
-              "x": 95,
-              "y": 26,
-              "name": "main",
-              "fill": "#546171",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "400",
-              "content": "main"
-            },
-            {
-              "type": "icon",
-              "id": "uXdNB",
-              "x": 129,
-              "y": 29,
-              "name": "chevron-down",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-down",
-              "fill": "#546171"
-            },
-            {
-              "type": "rectangle",
-              "id": "Y5OIc",
-              "x": 164,
-              "y": 11,
-              "name": "Scheme and destination",
-              "width": 712,
-              "height": 30,
-              "fill": "#E9EDF2",
-              "cornerRadius": 7
-            },
-            {
-              "type": "icon",
-              "id": "V1uBlq",
-              "x": 176,
-              "y": 18,
-              "name": "box",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "box",
-              "fill": "#2866A0"
-            },
-            {
-              "type": "text",
-              "id": "SX5cw",
-              "x": 199,
-              "y": 18,
-              "name": "Harbor.Api",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "500",
-              "content": "Harbor.Api"
-            },
-            {
-              "type": "icon",
-              "id": "bNy8J",
-              "x": 274,
-              "y": 20,
-              "name": "chevron-right",
-              "width": 12,
-              "height": 12,
-              "library": "lucide",
-              "icon": "chevron-right",
-              "fill": "#546171"
-            },
-            {
-              "type": "icon",
-              "id": "C5YTY8",
-              "x": 295,
-              "y": 18,
-              "name": "laptop",
-              "width": 16,
-              "height": 16,
-              "library": "lucide",
-              "icon": "laptop",
-              "fill": "#546171"
-            },
-            {
-              "type": "text",
-              "id": "CjV8P",
-              "x": 318,
-              "y": 18,
-              "name": "My Mac",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "400",
-              "content": "My Mac"
-            },
-            {
-              "type": "icon",
-              "id": "yG7Dd",
-              "x": 375,
-              "y": 19,
-              "name": "chevrons-up-down",
-              "width": 14,
-              "height": 14,
-              "library": "lucide",
-              "icon": "chevrons-up-down",
-              "fill": "#546171"
-            },
-            {
-              "type": "icon",
-              "id": "t7tkx",
-              "x": 1096,
-              "y": 17,
-              "name": "search",
-              "width": 18,
-              "height": 18,
-              "library": "lucide",
-              "icon": "search",
-              "fill": "#262C34"
-            },
-            {
-              "type": "rectangle",
-              "id": "P7acj",
-              "x": 406,
-              "y": 14,
-              "name": "Segmented control",
-              "width": 144,
-              "height": 25,
-              "fill": "#17294214",
-              "cornerRadius": 6
-            },
-            {
-              "type": "rectangle",
-              "id": "ZLnAO",
-              "x": 408,
-              "y": 16,
-              "name": "Selected segment",
-              "width": 70,
-              "height": 21,
-              "fill": "#FFFFFF",
-              "cornerRadius": 5
-            },
-            {
-              "type": "text",
-              "id": "e5dLB",
-              "x": 421,
-              "y": 19,
-              "name": "Debug",
-              "fill": "#262C34",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Debug"
-            },
-            {
-              "type": "text",
-              "id": "HjymD",
-              "x": 491,
-              "y": 19,
-              "name": "Release",
-              "fill": "#546171",
-              "fontFamily": "Inter",
-              "fontSize": 12,
-              "fontWeight": "500",
-              "content": "Release"
-            },
-            {
-              "type": "frame",
-              "id": "m0Mx7",
-              "x": 572,
-              "y": 0,
-              "name": "Run and debug — Paused",
-              "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
-              "width": 302,
-              "height": 52,
-              "layout": "none",
-              "children": [
-                {
-                  "type": "rectangle",
-                  "id": "y4iGi",
-                  "x": 175,
+                  "id": "QkXDN",
+                  "x": 274,
                   "y": 20,
-                  "name": "Stop",
+                  "name": "chevron-right",
                   "width": 12,
                   "height": 12,
-                  "fill": "#C53D3E",
-                  "cornerRadius": 2.5
-                },
-                {
-                  "type": "path",
-                  "id": "KceHY",
-                  "x": 138,
-                  "y": 17,
-                  "name": "Continue",
-                  "width": 18,
-                  "height": 18,
-                  "fill": "#905200",
-                  "geometry": "M1 2h2v14h-2z m5 0l11 7-11 7z",
-                  "viewBox": [
-                    0,
-                    0,
-                    18,
-                    18
-                  ]
+                  "library": "lucide",
+                  "icon": "chevron-right",
+                  "fill": "#546171"
                 },
                 {
                   "type": "icon",
-                  "id": "IZCso",
-                  "x": 10,
-                  "y": 19,
-                  "name": "pause",
-                  "width": 14,
-                  "height": 14,
+                  "id": "vGWvq",
+                  "x": 295,
+                  "y": 18,
+                  "name": "laptop",
+                  "width": 16,
+                  "height": 16,
                   "library": "lucide",
-                  "icon": "pause",
-                  "fill": "#905200"
+                  "icon": "laptop",
+                  "fill": "#546171"
                 },
                 {
                   "type": "text",
-                  "id": "oBNwc",
-                  "x": 30,
+                  "id": "vV922",
+                  "x": 318,
                   "y": 18,
-                  "name": "Paused",
-                  "fill": "#905200",
+                  "name": "My Mac",
+                  "fill": "#262C34",
                   "fontFamily": "Inter",
-                  "fontSize": 12,
-                  "fontWeight": "500",
-                  "content": "Paused"
-                },
-                {
-                  "type": "frame",
-                  "id": "IVAo8",
-                  "x": 204,
-                  "y": 16,
-                  "name": "Step Over",
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "BOKaj",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#3D5168",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "YR4Cw",
-                      "x": 8,
-                      "y": 12,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#3D5168"
-                    }
-                  ]
-                },
-                {
-                  "type": "frame",
-                  "id": "RHx2h",
-                  "x": 238,
-                  "y": 16,
-                  "name": "Step Into",
-                  "width": 20,
-                  "height": 20,
-                  "layout": "none",
-                  "children": [
-                    {
-                      "type": "path",
-                      "id": "UAnKC",
-                      "x": 0,
-                      "y": 0,
-                      "name": "Step direction",
-                      "width": 20,
-                      "height": 20,
-                      "stroke": "#3D5168",
-                      "strokeWidth": 1.75,
-                      "strokeLinecap": "round",
-                      "strokeLinejoin": "round",
-                      "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
-                      "viewBox": [
-                        0,
-                        0,
-                        20,
-                        20
-                      ]
-                    },
-                    {
-                      "type": "ellipse",
-                      "id": "w6M7W",
-                      "x": 8,
-                      "y": 15,
-                      "name": "Execution point",
-                      "width": 4,
-                      "height": 4,
-                      "fill": "#3D5168"
-                    }
-                  ]
+                  "fontSize": 13,
+                  "fontWeight": "400",
+                  "content": "My Mac"
                 },
                 {
                   "type": "icon",
-                  "id": "Zv1eC",
-                  "x": 271.5,
-                  "y": 15.5,
-                  "name": "Hot Reload",
-                  "width": 21,
-                  "height": 21,
-                  "library": "Material Symbols Rounded",
-                  "icon": "local_fire_department",
-                  "weight": 600,
-                  "fill": "#92520B"
-                },
-                {
-                  "type": "rectangle",
-                  "id": "eDYZr",
-                  "x": 90,
-                  "y": 17,
-                  "name": "Run divider",
-                  "width": 1,
-                  "height": 18,
-                  "fill": "#C8CFD7"
-                },
-                {
-                  "type": "path",
-                  "id": "irUZw",
-                  "x": 138,
-                  "y": 17,
-                  "name": "Run — Pause",
-                  "enabled": false,
-                  "width": 18,
-                  "height": 18,
-                  "fill": "#2866A0",
-                  "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
-                  "viewBox": [
-                    0,
-                    0,
-                    18,
-                    18
-                  ]
+                  "id": "FIskO",
+                  "x": 375,
+                  "y": 19,
+                  "name": "chevrons-up-down",
+                  "width": 14,
+                  "height": 14,
+                  "library": "lucide",
+                  "icon": "chevrons-up-down",
+                  "fill": "#546171"
                 },
                 {
                   "type": "icon",
-                  "id": "eMwhN",
-                  "x": 104,
+                  "id": "Jw1qw",
+                  "x": 1096,
                   "y": 17,
-                  "name": "Build",
+                  "name": "search",
                   "width": 18,
                   "height": 18,
                   "library": "lucide",
-                  "icon": "hammer",
+                  "icon": "search",
                   "fill": "#262C34"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "s1SNP",
+                  "x": 406,
+                  "y": 14,
+                  "name": "Segmented control",
+                  "width": 144,
+                  "height": 25,
+                  "fill": "#17294214",
+                  "cornerRadius": 6
+                },
+                {
+                  "type": "rectangle",
+                  "id": "QiXEH",
+                  "x": 408,
+                  "y": 16,
+                  "name": "Selected segment",
+                  "width": 70,
+                  "height": 21,
+                  "fill": "#FFFFFF",
+                  "cornerRadius": 5
+                },
+                {
+                  "type": "text",
+                  "id": "oiSzv",
+                  "x": 421,
+                  "y": 19,
+                  "name": "Debug",
+                  "fill": "#262C34",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Debug"
+                },
+                {
+                  "type": "text",
+                  "id": "hKcEC",
+                  "x": 491,
+                  "y": 19,
+                  "name": "Release",
+                  "fill": "#546171",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Release"
+                },
+                {
+                  "type": "frame",
+                  "id": "gX0sE",
+                  "x": 572,
+                  "y": 0,
+                  "name": "Run and debug — Ready",
+                  "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
+                  "width": 302,
+                  "height": 52,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "rectangle",
+                      "id": "N5wGWk",
+                      "x": 175,
+                      "y": 20,
+                      "name": "Stop",
+                      "enabled": false,
+                      "width": 12,
+                      "height": 12,
+                      "fill": "#C53D3E",
+                      "cornerRadius": 2.5
+                    },
+                    {
+                      "type": "path",
+                      "id": "pwUIH",
+                      "x": 140,
+                      "y": 18,
+                      "name": "Run",
+                      "width": 14,
+                      "height": 16,
+                      "fill": "#146F59",
+                      "geometry": "M1 0l13 8-13 8z",
+                      "viewBox": [
+                        0,
+                        0,
+                        14,
+                        16
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "XNh0V",
+                      "x": 10,
+                      "y": 19,
+                      "name": "pause",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "circle-check",
+                      "fill": "#146F59"
+                    },
+                    {
+                      "type": "text",
+                      "id": "qlF1h",
+                      "x": 30,
+                      "y": 18,
+                      "name": "Paused",
+                      "fill": "#146F59",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "500",
+                      "content": "Ready"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "pr4qy",
+                      "x": 204,
+                      "y": 16,
+                      "name": "Step Over",
+                      "enabled": false,
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "WsGAr",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#3D5168",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "e4P0gS",
+                          "x": 8,
+                          "y": 12,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#3D5168"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "hNG0l",
+                      "x": 238,
+                      "y": 16,
+                      "name": "Step Into",
+                      "enabled": false,
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "z6brh",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#3D5168",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "tiv8l",
+                          "x": 8,
+                          "y": 15,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#3D5168"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "m8zWK",
+                      "x": 271.5,
+                      "y": 15.5,
+                      "name": "Hot Reload",
+                      "enabled": false,
+                      "width": 21,
+                      "height": 21,
+                      "library": "Material Symbols Rounded",
+                      "icon": "local_fire_department",
+                      "weight": 600,
+                      "fill": "#92520B"
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "RGkEH",
+                      "x": 90,
+                      "y": 17,
+                      "name": "Run divider",
+                      "width": 1,
+                      "height": 18,
+                      "fill": "#C8CFD7"
+                    },
+                    {
+                      "type": "path",
+                      "id": "fykJz",
+                      "x": 138,
+                      "y": 17,
+                      "name": "Run — Pause",
+                      "enabled": false,
+                      "width": 18,
+                      "height": 18,
+                      "fill": "#2866A0",
+                      "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
+                      "viewBox": [
+                        0,
+                        0,
+                        18,
+                        18
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "zYHCe",
+                      "x": 104,
+                      "y": 17,
+                      "name": "Build",
+                      "width": 18,
+                      "height": 18,
+                      "library": "lucide",
+                      "icon": "hammer",
+                      "fill": "#262C34"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "XUjyz",
+              "name": "Toolbar — Running",
+              "width": 1136,
+              "height": 52,
+              "fill": "#F9FAFB",
+              "layout": "none",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "FdDnD",
+                  "x": 14,
+                  "y": 17,
+                  "name": "chevron-left",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "chevron-left",
+                  "fill": "#262C34"
+                },
+                {
+                  "type": "icon",
+                  "id": "d1xvW",
+                  "x": 42,
+                  "y": 17,
+                  "name": "chevron-right",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "chevron-right",
+                  "fill": "#86909B"
+                },
+                {
+                  "type": "text",
+                  "id": "fsuhn",
+                  "x": 78,
+                  "y": 9,
+                  "name": "Harbor",
+                  "fill": "#262C34",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600",
+                  "content": "Harbor"
+                },
+                {
+                  "type": "icon",
+                  "id": "mc1wp",
+                  "x": 78,
+                  "y": 29,
+                  "name": "git-branch",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "git-branch",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "text",
+                  "id": "OheSQ",
+                  "x": 95,
+                  "y": 26,
+                  "name": "main",
+                  "fill": "#546171",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "400",
+                  "content": "main"
+                },
+                {
+                  "type": "icon",
+                  "id": "Q5yYQ1",
+                  "x": 129,
+                  "y": 29,
+                  "name": "chevron-down",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "chevron-down",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "KIghW",
+                  "x": 164,
+                  "y": 11,
+                  "name": "Scheme and destination",
+                  "width": 712,
+                  "height": 30,
+                  "fill": "#E9EDF2",
+                  "cornerRadius": 7
+                },
+                {
+                  "type": "icon",
+                  "id": "KOZ3H",
+                  "x": 176,
+                  "y": 18,
+                  "name": "box",
+                  "width": 16,
+                  "height": 16,
+                  "library": "lucide",
+                  "icon": "box",
+                  "fill": "#2866A0"
+                },
+                {
+                  "type": "text",
+                  "id": "nc5Cj",
+                  "x": 199,
+                  "y": 18,
+                  "name": "Harbor.Api",
+                  "fill": "#262C34",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "500",
+                  "content": "Harbor.Api"
+                },
+                {
+                  "type": "icon",
+                  "id": "kqUu1",
+                  "x": 274,
+                  "y": 20,
+                  "name": "chevron-right",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "chevron-right",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "icon",
+                  "id": "dNzxz",
+                  "x": 295,
+                  "y": 18,
+                  "name": "laptop",
+                  "width": 16,
+                  "height": 16,
+                  "library": "lucide",
+                  "icon": "laptop",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "text",
+                  "id": "RMNaf",
+                  "x": 318,
+                  "y": 18,
+                  "name": "My Mac",
+                  "fill": "#262C34",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "400",
+                  "content": "My Mac"
+                },
+                {
+                  "type": "icon",
+                  "id": "ozj2a",
+                  "x": 375,
+                  "y": 19,
+                  "name": "chevrons-up-down",
+                  "width": 14,
+                  "height": 14,
+                  "library": "lucide",
+                  "icon": "chevrons-up-down",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "icon",
+                  "id": "DuFpF",
+                  "x": 1096,
+                  "y": 17,
+                  "name": "search",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "search",
+                  "fill": "#262C34"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "BqDIo",
+                  "x": 406,
+                  "y": 14,
+                  "name": "Segmented control",
+                  "width": 144,
+                  "height": 25,
+                  "fill": "#17294214",
+                  "cornerRadius": 6
+                },
+                {
+                  "type": "rectangle",
+                  "id": "PCUf1",
+                  "x": 408,
+                  "y": 16,
+                  "name": "Selected segment",
+                  "width": 70,
+                  "height": 21,
+                  "fill": "#FFFFFF",
+                  "cornerRadius": 5
+                },
+                {
+                  "type": "text",
+                  "id": "FUUs1",
+                  "x": 421,
+                  "y": 19,
+                  "name": "Debug",
+                  "fill": "#262C34",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Debug"
+                },
+                {
+                  "type": "text",
+                  "id": "eAAdq",
+                  "x": 491,
+                  "y": 19,
+                  "name": "Release",
+                  "fill": "#546171",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Release"
+                },
+                {
+                  "type": "frame",
+                  "id": "s8Gn3",
+                  "x": 572,
+                  "y": 0,
+                  "name": "Run and debug — Running",
+                  "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
+                  "width": 302,
+                  "height": 52,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "rectangle",
+                      "id": "l2jdFu",
+                      "x": 175,
+                      "y": 20,
+                      "name": "Stop",
+                      "width": 12,
+                      "height": 12,
+                      "fill": "#C53D3E",
+                      "cornerRadius": 2.5
+                    },
+                    {
+                      "type": "path",
+                      "id": "n9cl8",
+                      "x": 138,
+                      "y": 17,
+                      "name": "Continue",
+                      "enabled": false,
+                      "width": 18,
+                      "height": 18,
+                      "fill": "#2866A0",
+                      "geometry": "M1 2h2v14h-2z m5 0l11 7-11 7z",
+                      "viewBox": [
+                        0,
+                        0,
+                        18,
+                        18
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "d0mkw",
+                      "x": 10,
+                      "y": 19,
+                      "name": "pause",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "activity",
+                      "fill": "#2866A0"
+                    },
+                    {
+                      "type": "text",
+                      "id": "ZDtgN",
+                      "x": 30,
+                      "y": 18,
+                      "name": "Paused",
+                      "fill": "#2866A0",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "500",
+                      "content": "Running"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "u51P88",
+                      "x": 204,
+                      "y": 16,
+                      "name": "Step Over",
+                      "opacity": 0.35,
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "Ddzs4",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#3D5168",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "r5yooG",
+                          "x": 8,
+                          "y": 12,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#3D5168"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "uVPve",
+                      "x": 238,
+                      "y": 16,
+                      "name": "Step Into",
+                      "opacity": 0.35,
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "qtPRn",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#3D5168",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "UQ97f",
+                          "x": 8,
+                          "y": 15,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#3D5168"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "afrJX",
+                      "x": 271.5,
+                      "y": 15.5,
+                      "name": "Hot Reload",
+                      "width": 21,
+                      "height": 21,
+                      "library": "Material Symbols Rounded",
+                      "icon": "local_fire_department",
+                      "weight": 600,
+                      "fill": "#92520B"
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "PlPHt",
+                      "x": 90,
+                      "y": 17,
+                      "name": "Run divider",
+                      "width": 1,
+                      "height": 18,
+                      "fill": "#C8CFD7"
+                    },
+                    {
+                      "type": "path",
+                      "id": "d3ubS",
+                      "x": 138,
+                      "y": 17,
+                      "name": "Run — Pause",
+                      "width": 18,
+                      "height": 18,
+                      "fill": "#2866A0",
+                      "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
+                      "viewBox": [
+                        0,
+                        0,
+                        18,
+                        18
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "l9yAZl",
+                      "x": 104,
+                      "y": 17,
+                      "name": "Build",
+                      "width": 18,
+                      "height": 18,
+                      "library": "lucide",
+                      "icon": "hammer",
+                      "fill": "#262C34"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "TG9Wm",
+              "name": "Toolbar — Paused",
+              "width": 1136,
+              "height": 52,
+              "fill": "#F9FAFB",
+              "layout": "none",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "c8i3Q",
+                  "x": 14,
+                  "y": 17,
+                  "name": "chevron-left",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "chevron-left",
+                  "fill": "#262C34"
+                },
+                {
+                  "type": "icon",
+                  "id": "ANNeS",
+                  "x": 42,
+                  "y": 17,
+                  "name": "chevron-right",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "chevron-right",
+                  "fill": "#86909B"
+                },
+                {
+                  "type": "text",
+                  "id": "d9H88t",
+                  "x": 78,
+                  "y": 9,
+                  "name": "Harbor",
+                  "fill": "#262C34",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600",
+                  "content": "Harbor"
+                },
+                {
+                  "type": "icon",
+                  "id": "PGaLW",
+                  "x": 78,
+                  "y": 29,
+                  "name": "git-branch",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "git-branch",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "text",
+                  "id": "yfNKM",
+                  "x": 95,
+                  "y": 26,
+                  "name": "main",
+                  "fill": "#546171",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "400",
+                  "content": "main"
+                },
+                {
+                  "type": "icon",
+                  "id": "uXdNB",
+                  "x": 129,
+                  "y": 29,
+                  "name": "chevron-down",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "chevron-down",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "Y5OIc",
+                  "x": 164,
+                  "y": 11,
+                  "name": "Scheme and destination",
+                  "width": 712,
+                  "height": 30,
+                  "fill": "#E9EDF2",
+                  "cornerRadius": 7
+                },
+                {
+                  "type": "icon",
+                  "id": "V1uBlq",
+                  "x": 176,
+                  "y": 18,
+                  "name": "box",
+                  "width": 16,
+                  "height": 16,
+                  "library": "lucide",
+                  "icon": "box",
+                  "fill": "#2866A0"
+                },
+                {
+                  "type": "text",
+                  "id": "SX5cw",
+                  "x": 199,
+                  "y": 18,
+                  "name": "Harbor.Api",
+                  "fill": "#262C34",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "500",
+                  "content": "Harbor.Api"
+                },
+                {
+                  "type": "icon",
+                  "id": "bNy8J",
+                  "x": 274,
+                  "y": 20,
+                  "name": "chevron-right",
+                  "width": 12,
+                  "height": 12,
+                  "library": "lucide",
+                  "icon": "chevron-right",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "icon",
+                  "id": "C5YTY8",
+                  "x": 295,
+                  "y": 18,
+                  "name": "laptop",
+                  "width": 16,
+                  "height": 16,
+                  "library": "lucide",
+                  "icon": "laptop",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "text",
+                  "id": "CjV8P",
+                  "x": 318,
+                  "y": 18,
+                  "name": "My Mac",
+                  "fill": "#262C34",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "400",
+                  "content": "My Mac"
+                },
+                {
+                  "type": "icon",
+                  "id": "yG7Dd",
+                  "x": 375,
+                  "y": 19,
+                  "name": "chevrons-up-down",
+                  "width": 14,
+                  "height": 14,
+                  "library": "lucide",
+                  "icon": "chevrons-up-down",
+                  "fill": "#546171"
+                },
+                {
+                  "type": "icon",
+                  "id": "t7tkx",
+                  "x": 1096,
+                  "y": 17,
+                  "name": "search",
+                  "width": 18,
+                  "height": 18,
+                  "library": "lucide",
+                  "icon": "search",
+                  "fill": "#262C34"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "P7acj",
+                  "x": 406,
+                  "y": 14,
+                  "name": "Segmented control",
+                  "width": 144,
+                  "height": 25,
+                  "fill": "#17294214",
+                  "cornerRadius": 6
+                },
+                {
+                  "type": "rectangle",
+                  "id": "ZLnAO",
+                  "x": 408,
+                  "y": 16,
+                  "name": "Selected segment",
+                  "width": 70,
+                  "height": 21,
+                  "fill": "#FFFFFF",
+                  "cornerRadius": 5
+                },
+                {
+                  "type": "text",
+                  "id": "e5dLB",
+                  "x": 421,
+                  "y": 19,
+                  "name": "Debug",
+                  "fill": "#262C34",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Debug"
+                },
+                {
+                  "type": "text",
+                  "id": "HjymD",
+                  "x": 491,
+                  "y": 19,
+                  "name": "Release",
+                  "fill": "#546171",
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "500",
+                  "content": "Release"
+                },
+                {
+                  "type": "frame",
+                  "id": "m0Mx7",
+                  "x": 572,
+                  "y": 0,
+                  "name": "Run and debug — Paused",
+                  "context": "Run becomes Pause while running and Continue when paused. Step actions are available only when paused.",
+                  "width": 302,
+                  "height": 52,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "rectangle",
+                      "id": "y4iGi",
+                      "x": 175,
+                      "y": 20,
+                      "name": "Stop",
+                      "width": 12,
+                      "height": 12,
+                      "fill": "#C53D3E",
+                      "cornerRadius": 2.5
+                    },
+                    {
+                      "type": "path",
+                      "id": "KceHY",
+                      "x": 138,
+                      "y": 17,
+                      "name": "Continue",
+                      "width": 18,
+                      "height": 18,
+                      "fill": "#905200",
+                      "geometry": "M1 2h2v14h-2z m5 0l11 7-11 7z",
+                      "viewBox": [
+                        0,
+                        0,
+                        18,
+                        18
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "IZCso",
+                      "x": 10,
+                      "y": 19,
+                      "name": "pause",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "pause",
+                      "fill": "#905200"
+                    },
+                    {
+                      "type": "text",
+                      "id": "oBNwc",
+                      "x": 30,
+                      "y": 18,
+                      "name": "Paused",
+                      "fill": "#905200",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "500",
+                      "content": "Paused"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "IVAo8",
+                      "x": 204,
+                      "y": 16,
+                      "name": "Step Over",
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "BOKaj",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#3D5168",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M2 11c0-9 13-10 15-1m-5-2l5 3 2-5.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "YR4Cw",
+                          "x": 8,
+                          "y": 12,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#3D5168"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "RHx2h",
+                      "x": 238,
+                      "y": 16,
+                      "name": "Step Into",
+                      "width": 20,
+                      "height": 20,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "path",
+                          "id": "UAnKC",
+                          "x": 0,
+                          "y": 0,
+                          "name": "Step direction",
+                          "width": 20,
+                          "height": 20,
+                          "stroke": "#3D5168",
+                          "strokeWidth": 1.75,
+                          "strokeLinecap": "round",
+                          "strokeLinejoin": "round",
+                          "geometry": "M10 2v10m-4.5-4.5l4.5 4.5 4.5-4.5",
+                          "viewBox": [
+                            0,
+                            0,
+                            20,
+                            20
+                          ]
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "w6M7W",
+                          "x": 8,
+                          "y": 15,
+                          "name": "Execution point",
+                          "width": 4,
+                          "height": 4,
+                          "fill": "#3D5168"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "Zv1eC",
+                      "x": 271.5,
+                      "y": 15.5,
+                      "name": "Hot Reload",
+                      "width": 21,
+                      "height": 21,
+                      "library": "Material Symbols Rounded",
+                      "icon": "local_fire_department",
+                      "weight": 600,
+                      "fill": "#92520B"
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "eDYZr",
+                      "x": 90,
+                      "y": 17,
+                      "name": "Run divider",
+                      "width": 1,
+                      "height": 18,
+                      "fill": "#C8CFD7"
+                    },
+                    {
+                      "type": "path",
+                      "id": "irUZw",
+                      "x": 138,
+                      "y": 17,
+                      "name": "Run — Pause",
+                      "enabled": false,
+                      "width": 18,
+                      "height": 18,
+                      "fill": "#2866A0",
+                      "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
+                      "viewBox": [
+                        0,
+                        0,
+                        18,
+                        18
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "eMwhN",
+                      "x": 104,
+                      "y": 17,
+                      "name": "Build",
+                      "width": 18,
+                      "height": 18,
+                      "library": "lucide",
+                      "icon": "hammer",
+                      "fill": "#262C34"
+                    }
+                  ]
                 }
               ]
             }
@@ -32908,7 +32898,7 @@
           "type": "frame",
           "id": "zsp0W",
           "x": -265,
-          "y": 2076,
+          "y": -2776,
           "name": "Mink — No File Open (Dark)",
           "width": 1440,
           "height": 1124,
@@ -34984,8 +34974,8 @@
         {
           "type": "frame",
           "id": "N8ZUz",
-          "x": 1239,
-          "y": 2076,
+          "x": 1255,
+          "y": -2776,
           "name": "Mink — No File Open (Light)",
           "width": 1440,
           "height": 1124,
@@ -37062,7 +37052,7 @@
           "type": "frame",
           "id": "g9E2AC",
           "x": -265,
-          "y": 3300,
+          "y": -1552,
           "name": "Mink — File View (Dark)",
           "width": 1440,
           "height": 1124,
@@ -42957,8 +42947,8 @@
         {
           "type": "frame",
           "id": "MlKjn",
-          "x": 1239,
-          "y": 3300,
+          "x": 1255,
+          "y": -1552,
           "name": "Mink — File View (Light)",
           "width": 1440,
           "height": 1124,
@@ -48853,8 +48843,8 @@
         {
           "type": "frame",
           "id": "vtE0k",
-          "x": -265,
-          "y": 6,
+          "x": -3713,
+          "y": -2776,
           "name": "Mink — First Light",
           "width": 800,
           "height": 480,
@@ -48874,7 +48864,7 @@
               "fill": {
                 "type": "image",
                 "enabled": true,
-                "url": "generated.png",
+                "url": "assets/splash-art/generated.png",
                 "mode": "cover"
               }
             },
@@ -49009,8 +48999,8 @@
         {
           "type": "frame",
           "id": "H9q5V",
-          "x": 619,
-          "y": -24,
+          "x": -3713,
+          "y": -620,
           "name": "Mink — Open (Dark)",
           "theme": {
             "mode": "dark"
@@ -49986,8 +49976,8 @@
         {
           "type": "frame",
           "id": "iZ7n6",
-          "x": 1569,
-          "y": -24,
+          "x": -2767,
+          "y": -620,
           "name": "Mink — Open (Light)",
           "theme": {
             "mode": "light"
@@ -50963,8 +50953,8 @@
         {
           "type": "frame",
           "id": "FaHEs",
-          "x": 619,
-          "y": -1248,
+          "x": -3713,
+          "y": 20,
           "name": "Mink — Project Selector (Dark)",
           "theme": {
             "mode": "dark"
@@ -52026,8 +52016,8 @@
         {
           "type": "frame",
           "id": "bUKh2",
-          "x": 619,
-          "y": -636,
+          "x": -3713,
+          "y": 660,
           "name": "Mink — Missing Project (Dark)",
           "theme": {
             "mode": "dark"
@@ -53022,8 +53012,8 @@
         {
           "type": "frame",
           "id": "bSY9x",
-          "x": 1569,
-          "y": -1248,
+          "x": -2767,
+          "y": 20,
           "name": "Mink — Project Selector (Light)",
           "theme": {
             "mode": "light"
@@ -54085,8 +54075,8 @@
         {
           "type": "frame",
           "id": "TuP7j",
-          "x": 1569,
-          "y": -636,
+          "x": -2767,
+          "y": 660,
           "name": "Mink — Missing Project (Light)",
           "theme": {
             "mode": "light"
@@ -55081,8 +55071,8 @@
         {
           "type": "frame",
           "id": "cvM8I",
-          "x": 619,
-          "y": -1860,
+          "x": -3713,
+          "y": 1300,
           "name": "Mink — No Recents (Dark)",
           "theme": {
             "mode": "dark"
@@ -55520,8 +55510,8 @@
         {
           "type": "frame",
           "id": "y0Hfs",
-          "x": 1569,
-          "y": -1860,
+          "x": -2767,
+          "y": 1300,
           "name": "Mink — No Recents (Light)",
           "theme": {
             "mode": "light"
@@ -55959,8 +55949,8 @@
         {
           "type": "frame",
           "id": "J7IESv",
-          "x": -265,
-          "y": -606,
+          "x": -2833,
+          "y": -2776,
           "name": "Mink — Refraction",
           "width": 800,
           "height": 480,
@@ -55980,7 +55970,7 @@
               "fill": {
                 "type": "image",
                 "enabled": true,
-                "url": "generated-1.png",
+                "url": "assets/splash-art/generated-1.png",
                 "mode": "cover"
               }
             },
@@ -56115,8 +56105,8 @@
         {
           "type": "frame",
           "id": "oZ4Eu",
-          "x": -265,
-          "y": -1218,
+          "x": -1953,
+          "y": -2776,
           "name": "Mink — Night Shift",
           "width": 800,
           "height": 480,
@@ -56136,7 +56126,7 @@
               "fill": {
                 "type": "image",
                 "enabled": true,
-                "url": "generated-2.png",
+                "url": "assets/splash-art/generated-2.png",
                 "mode": "cover"
               }
             },
@@ -56243,8 +56233,8 @@
         {
           "type": "frame",
           "id": "I4CJd",
-          "x": -265,
-          "y": -2984,
+          "x": -3713,
+          "y": -2196,
           "name": "Mink — Overdrive",
           "width": 800,
           "height": 480,
@@ -56264,7 +56254,7 @@
               "fill": {
                 "type": "image",
                 "enabled": true,
-                "url": "generated-6.png",
+                "url": "assets/splash-art/generated-6.png",
                 "mode": "cover"
               }
             },
@@ -56351,8 +56341,8 @@
         {
           "type": "frame",
           "id": "UBZkk",
-          "x": 599,
-          "y": -2984,
+          "x": -2833,
+          "y": -2196,
           "name": "Mink — Event Horizon",
           "width": 800,
           "height": 480,
@@ -56372,7 +56362,7 @@
               "fill": {
                 "type": "image",
                 "enabled": true,
-                "url": "generated-5.png",
+                "url": "assets/splash-art/generated-5.png",
                 "mode": "cover"
               }
             },
@@ -56479,8 +56469,8 @@
         {
           "type": "frame",
           "id": "UjXC3",
-          "x": -265,
-          "y": -2440,
+          "x": -1953,
+          "y": -2196,
           "name": "Mink — Folded Worlds",
           "width": 800,
           "height": 480,
@@ -56500,7 +56490,7 @@
               "fill": {
                 "type": "image",
                 "enabled": true,
-                "url": "generated-4.png",
+                "url": "assets/splash-art/generated-4.png",
                 "mode": "cover"
               }
             },
@@ -56609,8 +56599,8 @@
         {
           "type": "frame",
           "id": "YFtj3",
-          "x": 599,
-          "y": -2440,
+          "x": -3713,
+          "y": -1616,
           "name": "Mink — Signal",
           "width": 800,
           "height": 480,
@@ -56630,7 +56620,7 @@
               "fill": {
                 "type": "image",
                 "enabled": true,
-                "url": "generated-3.png",
+                "url": "assets/splash-art/generated-3.png",
                 "mode": "cover"
               }
             },
@@ -56737,8 +56727,8 @@
         {
           "type": "frame",
           "id": "W5BvR",
-          "x": 2799,
-          "y": -2984,
+          "x": 3183,
+          "y": -2776,
           "name": "Mink Settings — Editor (Dark)",
           "width": 1080,
           "height": 808,
@@ -58315,8 +58305,8 @@
         {
           "type": "frame",
           "id": "o927X",
-          "x": 2799,
-          "y": -2128,
+          "x": 3183,
+          "y": -1868,
           "name": "Mink Settings — Search (Dark)",
           "width": 1080,
           "height": 808,
@@ -59838,8 +59828,8 @@
         {
           "type": "frame",
           "id": "CJFee",
-          "x": 3959,
-          "y": -2984,
+          "x": 4343,
+          "y": -2776,
           "name": "Mink Settings — Editor (Light)",
           "width": 1080,
           "height": 808,
@@ -61416,8 +61406,8 @@
         {
           "type": "frame",
           "id": "YeRAe",
-          "x": 3959,
-          "y": -2128,
+          "x": 4343,
+          "y": -1868,
           "name": "Mink Settings — Search (Light)",
           "width": 1080,
           "height": 808,
@@ -62939,8 +62929,8 @@
         {
           "type": "frame",
           "id": "khqBD",
-          "x": -265,
-          "y": 4524,
+          "x": 3183,
+          "y": -620,
           "name": "Mink — NuGet Manager (Dark)",
           "width": 1440,
           "height": 1124,
@@ -66484,8 +66474,8 @@
         {
           "type": "frame",
           "id": "bY68k",
-          "x": 1239,
-          "y": 4524,
+          "x": 4703,
+          "y": -620,
           "name": "Mink — NuGet Manager (Light)",
           "width": 1440,
           "height": 1124,
@@ -70029,8 +70019,8 @@
         {
           "type": "frame",
           "id": "N6hE4",
-          "x": -265,
-          "y": 5748,
+          "x": -3713,
+          "y": 2408,
           "name": "Mink — Git Changes (Dark)",
           "width": 1440,
           "height": 1124,
@@ -76483,8 +76473,8 @@
         {
           "type": "frame",
           "id": "WS8gL",
-          "x": 1239,
-          "y": 5748,
+          "x": -2193,
+          "y": 2408,
           "name": "Mink — Git Changes (Light)",
           "width": 1440,
           "height": 1124,
@@ -82938,7 +82928,7 @@
           "type": "frame",
           "id": "U1SKqq",
           "x": -265,
-          "y": 6972,
+          "y": 2408,
           "name": "Mink — Switch Branch (Dark)",
           "width": 1440,
           "height": 1124,
@@ -89858,7 +89848,7 @@
           "type": "frame",
           "id": "rpCGF",
           "x": -265,
-          "y": 8196,
+          "y": 3632,
           "name": "Mink — Stash Changes (Dark)",
           "width": 1440,
           "height": 1124,
@@ -96542,8 +96532,8 @@
         {
           "type": "frame",
           "id": "Ea57V",
-          "x": -265,
-          "y": 9420,
+          "x": 3183,
+          "y": 2408,
           "name": "Mink — Review Push (Dark)",
           "width": 1440,
           "height": 1124,
@@ -103318,8 +103308,8 @@
         {
           "type": "frame",
           "id": "pNhBK",
-          "x": 1239,
-          "y": 6972,
+          "x": 1255,
+          "y": 2408,
           "name": "Mink — Switch Branch (Light)",
           "width": 1440,
           "height": 1124,
@@ -110238,8 +110228,8 @@
         {
           "type": "frame",
           "id": "y9OzB",
-          "x": 1239,
-          "y": 8196,
+          "x": 1255,
+          "y": 3632,
           "name": "Mink — Stash Changes (Light)",
           "width": 1440,
           "height": 1124,
@@ -116923,8 +116913,8 @@
         {
           "type": "frame",
           "id": "VZNBB",
-          "x": 1239,
-          "y": 9420,
+          "x": 4703,
+          "y": 2408,
           "name": "Mink — Review Push (Light)",
           "width": 1440,
           "height": 1124,
@@ -123699,8 +123689,8 @@
         {
           "type": "frame",
           "id": "Ycd3C",
-          "x": -265,
-          "y": 10644,
+          "x": -3713,
+          "y": 5248,
           "name": "Mink — Resolve Conflict (Dark)",
           "width": 1704,
           "height": 1124,
@@ -133277,8 +133267,8 @@
         {
           "type": "frame",
           "id": "Fu9Dn",
-          "x": 1503,
-          "y": 10644,
+          "x": -1929,
+          "y": 5248,
           "name": "Mink — Resolve Conflict (Light)",
           "width": 1704,
           "height": 1124,
@@ -142855,8 +142845,8 @@
         {
           "type": "frame",
           "id": "rSTpg",
-          "x": -265,
-          "y": 11868,
+          "x": 3183,
+          "y": 3632,
           "name": "Mink — Pre-push Running (Dark)",
           "width": 1440,
           "height": 1124,
@@ -149672,8 +149662,8 @@
         {
           "type": "frame",
           "id": "Bi5T7",
-          "x": -265,
-          "y": 13092,
+          "x": 3183,
+          "y": 4856,
           "name": "Mink — Pre-push Failed (Dark)",
           "width": 1440,
           "height": 1124,
@@ -156524,8 +156514,8 @@
         {
           "type": "frame",
           "id": "gAmDL",
-          "x": 1239,
-          "y": 11868,
+          "x": 4703,
+          "y": 3632,
           "name": "Mink — Pre-push Running (Light)",
           "width": 1440,
           "height": 1124,
@@ -163341,8 +163331,8 @@
         {
           "type": "frame",
           "id": "sgzh3",
-          "x": 1239,
-          "y": 13092,
+          "x": 4703,
+          "y": 4856,
           "name": "Mink — Pre-push Failed (Light)",
           "width": 1440,
           "height": 1124,
@@ -170193,8 +170183,8 @@
         {
           "type": "frame",
           "id": "mRtSK",
-          "x": -265,
-          "y": 14316,
+          "x": -3713,
+          "y": 3632,
           "name": "Mink — Git History (Dark)",
           "width": 1440,
           "height": 1124,
@@ -175559,8 +175549,8 @@
         {
           "type": "frame",
           "id": "f6795",
-          "x": 1239,
-          "y": 14316,
+          "x": -2193,
+          "y": 3632,
           "name": "Mink — Git History (Light)",
           "width": 1440,
           "height": 1124,
@@ -180921,6 +180911,386 @@
               ]
             }
           ]
+        },
+        {
+          "type": "frame",
+          "id": "qWWCp",
+          "x": -3713,
+          "y": -2984,
+          "name": "01 · Launch concepts",
+          "width": 2560,
+          "height": 128,
+          "fill": "#252B34",
+          "layout": "none",
+          "clip": true,
+          "children": [
+            {
+              "type": "text",
+              "id": "PDcdd",
+              "x": 36,
+              "y": 41,
+              "name": "01",
+              "fill": "#8ABFF4",
+              "fontFamily": "Inter",
+              "fontSize": 38,
+              "fontWeight": "600",
+              "content": "01"
+            },
+            {
+              "type": "text",
+              "id": "eZ00a",
+              "x": 133,
+              "y": 35,
+              "name": "Launch concepts",
+              "fill": "#F9FAFB",
+              "fontFamily": "Inter",
+              "fontSize": 48,
+              "fontWeight": "600",
+              "content": "Launch concepts"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "Ouqzq",
+          "x": -3713,
+          "y": -828,
+          "name": "02 · Open & recent projects",
+          "width": 1812,
+          "height": 128,
+          "fill": "#252B34",
+          "layout": "none",
+          "clip": true,
+          "children": [
+            {
+              "type": "text",
+              "id": "N6mD0A",
+              "x": 36,
+              "y": 41,
+              "name": "02",
+              "fill": "#8ABFF4",
+              "fontFamily": "Inter",
+              "fontSize": 38,
+              "fontWeight": "600",
+              "content": "02"
+            },
+            {
+              "type": "text",
+              "id": "UhoWf",
+              "x": 133,
+              "y": 35,
+              "name": "Open & recent projects",
+              "fill": "#F9FAFB",
+              "fontFamily": "Inter",
+              "fontSize": 48,
+              "fontWeight": "600",
+              "content": "Open & recent projects"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "zhasg",
+          "x": -265,
+          "y": -2984,
+          "name": "03 · Workbench & editor",
+          "width": 2960,
+          "height": 128,
+          "fill": "#252B34",
+          "layout": "none",
+          "clip": true,
+          "children": [
+            {
+              "type": "text",
+              "id": "C6Ni9b",
+              "x": 36,
+              "y": 41,
+              "name": "03",
+              "fill": "#8ABFF4",
+              "fontFamily": "Inter",
+              "fontSize": 38,
+              "fontWeight": "600",
+              "content": "03"
+            },
+            {
+              "type": "text",
+              "id": "MRtHM",
+              "x": 133,
+              "y": 35,
+              "name": "Workbench & editor",
+              "fill": "#F9FAFB",
+              "fontFamily": "Inter",
+              "fontSize": 48,
+              "fontWeight": "600",
+              "content": "Workbench & editor"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "SxMR6",
+          "x": -265,
+          "y": -120,
+          "name": "04 · Run & debug",
+          "width": 2960,
+          "height": 128,
+          "fill": "#252B34",
+          "layout": "none",
+          "clip": true,
+          "children": [
+            {
+              "type": "text",
+              "id": "KNp5R",
+              "x": 36,
+              "y": 41,
+              "name": "04",
+              "fill": "#8ABFF4",
+              "fontFamily": "Inter",
+              "fontSize": 38,
+              "fontWeight": "600",
+              "content": "04"
+            },
+            {
+              "type": "text",
+              "id": "F7diFC",
+              "x": 133,
+              "y": 35,
+              "name": "Run & debug",
+              "fill": "#F9FAFB",
+              "fontFamily": "Inter",
+              "fontSize": 48,
+              "fontWeight": "600",
+              "content": "Run & debug"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "h88qQx",
+          "x": 3183,
+          "y": -2984,
+          "name": "05 · Settings",
+          "width": 2240,
+          "height": 128,
+          "fill": "#252B34",
+          "layout": "none",
+          "clip": true,
+          "children": [
+            {
+              "type": "text",
+              "id": "rplxY",
+              "x": 36,
+              "y": 41,
+              "name": "05",
+              "fill": "#8ABFF4",
+              "fontFamily": "Inter",
+              "fontSize": 38,
+              "fontWeight": "600",
+              "content": "05"
+            },
+            {
+              "type": "text",
+              "id": "GBkt5",
+              "x": 133,
+              "y": 35,
+              "name": "Settings",
+              "fill": "#F9FAFB",
+              "fontFamily": "Inter",
+              "fontSize": 48,
+              "fontWeight": "600",
+              "content": "Settings"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "FDEHT",
+          "x": 3183,
+          "y": -828,
+          "name": "06 · NuGet packages",
+          "width": 2960,
+          "height": 128,
+          "fill": "#252B34",
+          "layout": "none",
+          "clip": true,
+          "children": [
+            {
+              "type": "text",
+              "id": "FSICv",
+              "x": 36,
+              "y": 41,
+              "name": "06",
+              "fill": "#8ABFF4",
+              "fontFamily": "Inter",
+              "fontSize": 38,
+              "fontWeight": "600",
+              "content": "06"
+            },
+            {
+              "type": "text",
+              "id": "w1kAz",
+              "x": 133,
+              "y": 35,
+              "name": "NuGet packages",
+              "fill": "#F9FAFB",
+              "fontFamily": "Inter",
+              "fontSize": 48,
+              "fontWeight": "600",
+              "content": "NuGet packages"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "j1ypGd",
+          "x": -3713,
+          "y": 2200,
+          "name": "07 · Git · Changes & history",
+          "width": 2960,
+          "height": 128,
+          "fill": "#252B34",
+          "layout": "none",
+          "clip": true,
+          "children": [
+            {
+              "type": "text",
+              "id": "e69MbD",
+              "x": 36,
+              "y": 41,
+              "name": "07",
+              "fill": "#8ABFF4",
+              "fontFamily": "Inter",
+              "fontSize": 38,
+              "fontWeight": "600",
+              "content": "07"
+            },
+            {
+              "type": "text",
+              "id": "u8g8tR",
+              "x": 133,
+              "y": 35,
+              "name": "Git · Changes & history",
+              "fill": "#F9FAFB",
+              "fontFamily": "Inter",
+              "fontSize": 48,
+              "fontWeight": "600",
+              "content": "Git · Changes & history"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "FNBYL",
+          "x": -265,
+          "y": 2200,
+          "name": "08 · Git · Branches & stashes",
+          "width": 2960,
+          "height": 128,
+          "fill": "#252B34",
+          "layout": "none",
+          "clip": true,
+          "children": [
+            {
+              "type": "text",
+              "id": "Qhz0f",
+              "x": 36,
+              "y": 41,
+              "name": "08",
+              "fill": "#8ABFF4",
+              "fontFamily": "Inter",
+              "fontSize": 38,
+              "fontWeight": "600",
+              "content": "08"
+            },
+            {
+              "type": "text",
+              "id": "qAgeq",
+              "x": 133,
+              "y": 35,
+              "name": "Git · Branches & stashes",
+              "fill": "#F9FAFB",
+              "fontFamily": "Inter",
+              "fontSize": 48,
+              "fontWeight": "600",
+              "content": "Git · Branches & stashes"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "l39qEI",
+          "x": 3183,
+          "y": 2200,
+          "name": "09 · Git · Push & hooks",
+          "width": 2960,
+          "height": 128,
+          "fill": "#252B34",
+          "layout": "none",
+          "clip": true,
+          "children": [
+            {
+              "type": "text",
+              "id": "ZCIUf",
+              "x": 36,
+              "y": 41,
+              "name": "09",
+              "fill": "#8ABFF4",
+              "fontFamily": "Inter",
+              "fontSize": 38,
+              "fontWeight": "600",
+              "content": "09"
+            },
+            {
+              "type": "text",
+              "id": "a87x1",
+              "x": 133,
+              "y": 35,
+              "name": "Git · Push & hooks",
+              "fill": "#F9FAFB",
+              "fontFamily": "Inter",
+              "fontSize": 48,
+              "fontWeight": "600",
+              "content": "Git · Push & hooks"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "iN7ai",
+          "x": -3713,
+          "y": 5040,
+          "name": "10 · Git · Merge conflicts",
+          "width": 3488,
+          "height": 128,
+          "fill": "#252B34",
+          "layout": "none",
+          "clip": true,
+          "children": [
+            {
+              "type": "text",
+              "id": "KqBfx",
+              "x": 36,
+              "y": 41,
+              "name": "10",
+              "fill": "#8ABFF4",
+              "fontFamily": "Inter",
+              "fontSize": 38,
+              "fontWeight": "600",
+              "content": "10"
+            },
+            {
+              "type": "text",
+              "id": "Dadeq",
+              "x": 133,
+              "y": 35,
+              "name": "Git · Merge conflicts",
+              "fill": "#F9FAFB",
+              "fontFamily": "Inter",
+              "fontSize": 48,
+              "fontWeight": "600",
+              "content": "Git · Merge conflicts"
+            }
+          ]
         }
       ]
     }
@@ -182164,5 +182534,5 @@
       ]
     }
   },
-  "fileToken": "3f8b2d11-4861-499a-b8d8-d7b4aa18bdda"
+  "fileToken": "5941790a-c772-40c9-b9f7-3c952b49d310"
 }
