@@ -7,9 +7,11 @@ import SwiftUI
 @MainActor
 public struct WorkbenchView: View {
     @Bindable private var viewModel: WorkbenchViewModel
+    public let showsWindowChrome: Bool
 
-    public init(viewModel: WorkbenchViewModel) {
+    public init(viewModel: WorkbenchViewModel, showsWindowChrome: Bool = true) {
         self.viewModel = viewModel
+        self.showsWindowChrome = showsWindowChrome
     }
 
     public var body: some View {
@@ -28,10 +30,14 @@ public struct WorkbenchView: View {
             let tabHeight: CGFloat = 36
             let breadcrumbHeight: CGFloat = 31
             let editorTop = toolbarHeight + tabHeight + breadcrumbHeight
-            let effectivePanelHeight = viewModel.effectiveBottomPanelHeight
-            let editorHeight = max(0, contentBottom - editorTop - effectivePanelHeight)
+            let availableEditorAndPanelHeight = max(0, contentBottom - editorTop)
+            let effectivePanelHeight = viewModel.clampedBottomPanelHeight(
+                forAvailableHeight: availableEditorAndPanelHeight
+            )
+            let editorHeight = max(0, availableEditorAndPanelHeight - effectivePanelHeight)
+            let toolbarLeadingSafeInset: CGFloat = (!showsWindowChrome && !viewModel.isSidebarVisible) ? 40 : 0
 
-            ZStack(alignment: .topLeading) {
+            let shell = ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(MinkPalette.canvas.color)
                     .frame(width: width, height: height)
@@ -50,9 +56,12 @@ public struct WorkbenchView: View {
                     .frame(width: MinkMetrics.toolRailWidth, height: railHeight)
                     .offset(x: rightRailX, y: toolbarHeight)
 
-                WorkbenchToolbarView(viewModel: viewModel)
-                    .frame(width: toolbarWidth, height: toolbarHeight)
-                    .offset(x: centralX, y: 0)
+                WorkbenchToolbarView(
+                    viewModel: viewModel,
+                    leadingSafeInset: toolbarLeadingSafeInset
+                )
+                .frame(width: toolbarWidth, height: toolbarHeight)
+                .offset(x: centralX, y: 0)
 
                 if viewModel.hasOpenDocuments {
                     WorkbenchTabStripView(viewModel: viewModel)
@@ -71,15 +80,18 @@ public struct WorkbenchView: View {
                         WorkbenchEmptyEditorView()
                             .frame(
                                 width: centralWidth,
-                                height: max(0, contentBottom - toolbarHeight - tabHeight - breadcrumbHeight)
+                                height: availableEditorAndPanelHeight
                             )
-                            .offset(x: centralX, y: toolbarHeight + tabHeight + breadcrumbHeight)
+                            .offset(x: centralX, y: editorTop)
                     }
 
-                    if viewModel.bottomPanelVisible {
-                        WorkbenchBottomPanelView(viewModel: viewModel)
-                            .frame(width: centralWidth, height: viewModel.bottomPanelHeight)
-                            .offset(x: centralX, y: editorTop + editorHeight)
+                    if viewModel.bottomPanelVisible && effectivePanelHeight > 0 {
+                        WorkbenchBottomPanelView(
+                            viewModel: viewModel,
+                            availableHeight: availableEditorAndPanelHeight
+                        )
+                        .frame(width: centralWidth, height: effectivePanelHeight)
+                        .offset(x: centralX, y: editorTop + editorHeight)
                     }
                 } else {
                     WorkbenchEmptyEditorView()
@@ -92,11 +104,17 @@ public struct WorkbenchView: View {
                     .offset(x: centralX, y: contentBottom)
             }
             .frame(width: width, height: height, alignment: .topLeading)
-            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(WorkbenchColors.rootBorder, lineWidth: 1)
-            )
+
+            if showsWindowChrome {
+                shell
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(WorkbenchColors.rootBorder, lineWidth: 1)
+                    )
+            } else {
+                shell
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

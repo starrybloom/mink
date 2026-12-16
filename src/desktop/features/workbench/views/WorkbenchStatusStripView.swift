@@ -1,3 +1,4 @@
+import AppKit
 import MinkDesignSystem
 import SwiftUI
 
@@ -14,6 +15,8 @@ public struct WorkbenchStatusStripView: View {
     public var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
+            let metricsFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
+
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(MinkPalette.statusBar.color)
@@ -76,23 +79,38 @@ public struct WorkbenchStatusStripView: View {
                 if viewModel.showsDocumentMetrics {
                     let metrics = viewModel.statusDocumentMetrics
                     let text = metrics.joined(separator: String(repeating: " ", count: 8))
+                    let measuredWidth = ceil((text as NSString).size(withAttributes: [.font: metricsFont]).width)
+                    let trailingMargin = min(74, max(14, width - 240 - measuredWidth))
+                    let metricsX = max(240, floor(width - trailingMargin - measuredWidth))
+                    let availableWidth = max(0, width - metricsX - 12)
+
                     WorkbenchLabel(
                         text: text,
-                        x: 646,
+                        x: metricsX,
                         y: 5,
                         font: WorkbenchFonts.ui12Regular,
-                        color: MinkPalette.sub.color
+                        color: MinkPalette.sub.color,
+                        width: availableWidth < measuredWidth ? availableWidth : nil,
+                        alignment: .leading
                     )
+                    .truncationMode(.head)
                     .accessibilityLabel(metrics.joined(separator: ", "))
                     .accessibilityIdentifier("workbench.status.metrics")
                 } else {
                     let sdkLabel = viewModel.activeDocument?.sdkLabel ?? ".NET 9.0"
+                    let measuredWidth = ceil((sdkLabel as NSString).size(withAttributes: [.font: metricsFont]).width)
+                    let trailingMargin = min(21, max(12, width - 240 - measuredWidth))
+                    let sdkX = max(240, floor(width - trailingMargin - measuredWidth))
+                    let availableWidth = max(0, width - sdkX - 10)
+
                     WorkbenchLabel(
                         text: sdkLabel,
-                        x: 1026,
+                        x: sdkX,
                         y: 5,
                         font: WorkbenchFonts.ui12Regular,
-                        color: MinkPalette.sub.color
+                        color: MinkPalette.sub.color,
+                        width: availableWidth < measuredWidth ? availableWidth : nil,
+                        alignment: .leading
                     )
                     .accessibilityIdentifier("workbench.status.sdk")
                 }

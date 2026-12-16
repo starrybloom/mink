@@ -14,6 +14,9 @@ public struct WorkbenchRightToolRailView: View {
     public var body: some View {
         GeometryReader { proxy in
             let height = proxy.size.height
+            let testsBaseY = max(512, height - 258)
+            let extensionsBaseY = testsBaseY + 86
+            let extensionsHeight = min(110, max(60, (height - 50) - extensionsBaseY))
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(MinkPalette.rail.color)
@@ -24,16 +27,33 @@ public struct WorkbenchRightToolRailView: View {
                     .frame(width: 1, height: height)
                     .offset(x: 0, y: 0)
 
+                if let hoveredTab = viewModel.hoveredRightRailTab,
+                   let rect = hoverPillRect(
+                       for: hoveredTab,
+                       testsBaseY: testsBaseY,
+                       extensionsBaseY: extensionsBaseY,
+                       extensionsHeight: extensionsHeight
+                   ) {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(MinkPalette.hoverHighlightFill.color)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(MinkPalette.hoverHighlightBorder.color, lineWidth: 1)
+                        )
+                        .frame(width: rect.width, height: rect.height)
+                        .offset(x: rect.minX, y: rect.minY)
+                }
+
                 propertiesTab
                 outlineTab
                 syntaxTreeTab
                 bookmarksTab
-                testsTab
-                extensionsTab
+                testsTab(baseY: testsBaseY)
+                extensionsTab(baseY: extensionsBaseY)
 
                 // Dividers
                 divider(y: 118)
-                divider(y: 804)
+                divider(y: testsBaseY - 10)
                 divider(y: height - 50)
 
                 WorkbenchIcon(
@@ -71,14 +91,14 @@ public struct WorkbenchRightToolRailView: View {
                 )
                 railButton(
                     tab: .tests,
-                    y: 814,
+                    y: testsBaseY,
                     height: 86,
                     identifier: "workbench.rail.tests"
                 )
                 railButton(
                     tab: .extensions,
-                    y: 900,
-                    height: 110,
+                    y: extensionsBaseY,
+                    height: extensionsHeight,
                     identifier: "workbench.rail.extensions"
                 )
 
@@ -94,21 +114,35 @@ public struct WorkbenchRightToolRailView: View {
         }
     }
 
+    private func hoverPillRect(
+        for tab: ToolRailTab,
+        testsBaseY: CGFloat,
+        extensionsBaseY: CGFloat,
+        extensionsHeight: CGFloat
+    ) -> CGRect? {
+        switch tab {
+        case .properties:
+            return CGRect(x: 4, y: 6, width: 32, height: 107)
+        case .outline:
+            return CGRect(x: 4, y: 124, width: 32, height: 88)
+        case .syntaxTree:
+            return CGRect(x: 4, y: 212, width: 32, height: 173)
+        case .bookmarks:
+            return CGRect(x: 4, y: 385, width: 32, height: 112)
+        case .tests:
+            return CGRect(x: 4, y: testsBaseY, width: 32, height: 86)
+        case .extensions:
+            return CGRect(x: 4, y: extensionsBaseY, width: 32, height: extensionsHeight)
+        default:
+            return nil
+        }
+    }
+
     // MARK: - Tabs
 
     private var propertiesTab: some View {
         let hovered = viewModel.hoveredRightRailTab == .properties
         return Group {
-            if hovered {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(MinkPalette.hoverHighlightFill.color)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(MinkPalette.hoverHighlightBorder.color, lineWidth: 1)
-                    )
-                    .frame(width: 32, height: 107)
-                    .offset(x: 4, y: 6)
-            }
             verticalLabel(
                 "Properties",
                 centerX: 20.5,
@@ -116,14 +150,14 @@ public struct WorkbenchRightToolRailView: View {
                 font: WorkbenchFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.propertiesIdleText
             )
-            WorkbenchIcon(
+            WorkbenchRailIcon(
                 .tune,
                 x: 11.5,
                 y: 18,
                 width: 17,
                 height: 17,
                 tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.propertiesIdleText,
-                appliesBakedRotation: false
+                rotationDegrees: 90
             )
         }
     }
@@ -138,14 +172,14 @@ public struct WorkbenchRightToolRailView: View {
                 font: WorkbenchFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
-            WorkbenchIcon(
+            WorkbenchRailIcon(
                 .formatListBulleted,
                 x: 11.5,
                 y: 136,
                 width: 17,
                 height: 17,
                 tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconOutline,
-                appliesBakedRotation: false
+                rotationDegrees: 90
             )
         }
     }
@@ -160,14 +194,14 @@ public struct WorkbenchRightToolRailView: View {
                 font: WorkbenchFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
-            WorkbenchIcon(
+            WorkbenchRailIcon(
                 .network,
                 x: 12.5,
                 y: 224,
                 width: 15,
                 height: 15,
                 tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconOutline,
-                appliesBakedRotation: false
+                rotationDegrees: 90
             )
         }
     }
@@ -182,58 +216,58 @@ public struct WorkbenchRightToolRailView: View {
                 font: WorkbenchFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
-            WorkbenchIcon(
+            WorkbenchRailIcon(
                 .bookmark,
                 x: 11.5,
                 y: 397,
                 width: 17,
                 height: 17,
                 tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconPurple,
-                appliesBakedRotation: false
+                rotationDegrees: 90
             )
         }
     }
 
-    private var testsTab: some View {
+    private func testsTab(baseY: CGFloat) -> some View {
         let hovered = viewModel.hoveredRightRailTab == .tests
         return Group {
             verticalLabel(
                 "Tests",
                 centerX: 20.5,
-                centerY: 869.5,
+                centerY: baseY + 55.5,
                 font: WorkbenchFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
-            WorkbenchIcon(
+            WorkbenchRailIcon(
                 .science,
                 x: 11.5,
-                y: 830,
+                y: baseY + 16,
                 width: 17,
                 height: 17,
                 tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconGreen,
-                appliesBakedRotation: false
+                rotationDegrees: 90
             )
         }
     }
 
-    private var extensionsTab: some View {
+    private func extensionsTab(baseY: CGFloat) -> some View {
         let hovered = viewModel.hoveredRightRailTab == .extensions
         return Group {
             verticalLabel(
                 "Extensions",
                 centerX: 20.5,
-                centerY: 967.5,
+                centerY: baseY + 67.5,
                 font: WorkbenchFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
-            WorkbenchIcon(
+            WorkbenchRailIcon(
                 .extensionIcon,
                 x: 11.5,
-                y: 912,
+                y: baseY + 12,
                 width: 17,
                 height: 17,
                 tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconPurple,
-                appliesBakedRotation: false
+                rotationDegrees: 90
             )
         }
     }
@@ -252,14 +286,22 @@ public struct WorkbenchRightToolRailView: View {
         font: Font,
         color: Color
     ) -> some View {
-        Text(title)
-            .font(font)
-            .foregroundStyle(color)
-            .lineLimit(1)
-            .fixedSize()
-            .drawingGroup()
-            .rotationEffect(.degrees(90))
-            .position(x: centerX, y: centerY)
+        let canvasHeight: CGFloat = 170
+        let originY = floor(centerY - canvasHeight / 2)
+        let localCenterY = centerY - originY
+        return Canvas { context, _ in
+            let resolved = context.resolve(
+                Text(title)
+                    .font(font)
+                    .foregroundStyle(color)
+            )
+            context.translateBy(x: centerX, y: localCenterY)
+            context.rotate(by: .degrees(90))
+            context.draw(resolved, at: .zero, anchor: .center)
+        }
+        .frame(width: 40, height: canvasHeight)
+        .offset(x: 0, y: originY)
+        .allowsHitTesting(false)
     }
 
     private func railButton(

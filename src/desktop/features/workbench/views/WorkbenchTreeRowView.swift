@@ -7,29 +7,43 @@ public struct WorkbenchTreeRowView: View {
     public let node: WorkspaceTreeNode
     public let mode: WorkspaceExplorerMode
     public let isSelected: Bool
+    public let rowWidth: CGFloat
     private let onSelect: () -> Void
     private let onToggleExpansion: () -> Void
+    @State private var isHovered: Bool = false
 
     public init(
         node: WorkspaceTreeNode,
         mode: WorkspaceExplorerMode,
         isSelected: Bool,
+        rowWidth: CGFloat = 248,
         onSelect: @escaping () -> Void,
         onToggleExpansion: @escaping () -> Void
     ) {
         self.node = node
         self.mode = mode
         self.isSelected = isSelected
+        self.rowWidth = rowWidth
         self.onSelect = onSelect
         self.onToggleExpansion = onToggleExpansion
     }
 
     public var body: some View {
-        let geometry = RowGeometry(mode: mode, depth: node.depth)
+        let geometry = RowGeometry(mode: mode, depth: node.depth, rowWidth: rowWidth)
+        let labelMaxWidth = max(
+            0,
+            (node.badge != nil ? geometry.badgeX - 6 : rowWidth - 6) - geometry.textX
+        )
+
         ZStack(alignment: .topLeading) {
             if isSelected {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(MinkPalette.sidebarSelectedDocument.color)
+                    .frame(width: geometry.selectionWidth, height: 26)
+                    .offset(x: geometry.selectionX, y: 0)
+            } else if isHovered {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(MinkPalette.hoverHighlightFill.color)
                     .frame(width: geometry.selectionWidth, height: 26)
                     .offset(x: geometry.selectionX, y: 0)
             }
@@ -51,19 +65,19 @@ public struct WorkbenchTreeRowView: View {
                     x: geometry.iconX,
                     y: geometry.csharpY,
                     font: WorkbenchFonts.ui12Bold,
-                    color: tintColor(.csharp),
+                    color: WorkbenchIconCatalog.tintColor(.csharp),
                     width: 17,
                     height: 15,
                     alignment: .center
                 )
             } else {
                 WorkbenchIcon(
-                    iconName(for: node.iconKind),
+                    WorkbenchIconCatalog.iconName(for: node.iconKind),
                     x: geometry.iconX,
                     y: 5,
                     width: 16,
                     height: 16,
-                    tint: tintColor(node.tint)
+                    tint: WorkbenchIconCatalog.tintColor(node.tint)
                 )
             }
 
@@ -73,7 +87,7 @@ public struct WorkbenchTreeRowView: View {
                     x: geometry.badgeX,
                     y: geometry.badgeY,
                     font: WorkbenchFonts.ui11Semibold,
-                    color: tintColor(.json),
+                    color: WorkbenchIconCatalog.tintColor(.json),
                     width: 11,
                     height: 13,
                     alignment: .center
@@ -85,11 +99,17 @@ public struct WorkbenchTreeRowView: View {
                 x: geometry.textX,
                 y: 5,
                 font: node.isBold ? WorkbenchFonts.ui13Semibold : WorkbenchFonts.ui13Regular,
-                color: isSelected ? WorkbenchColors.sidebarSelectedText : WorkbenchColors.sidebarText
+                color: isSelected ? WorkbenchColors.sidebarSelectedText : WorkbenchColors.sidebarText,
+                width: labelMaxWidth,
+                alignment: .leading
             )
+            .truncationMode(.tail)
         }
-        .frame(width: 248, height: 26, alignment: .topLeading)
+        .frame(width: rowWidth, height: 26, alignment: .topLeading)
         .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovered = hovering
+        }
         .onTapGesture(perform: onSelect)
         .overlay(alignment: .topLeading) {
             if node.showsDisclosure {
@@ -117,75 +137,10 @@ public struct WorkbenchTreeRowView: View {
         return text
     }
 
-    private func iconName(for kind: WorkspaceTreeIconKind) -> MinkIconName {
-        switch kind {
-        case .solution:
-            return .layers
-        case .project:
-            return .box
-        case .dependencies:
-            return .blocks
-        case .folder:
-            return .folder
-        case .folderOpen:
-            return .folderOpen
-        case .folderCode:
-            return .folderCode
-        case .folderCog:
-            return .folderCog
-        case .fileCode:
-            return .fileCode
-        case .fileText:
-            return .fileText
-        case .fileCog:
-            return .fileCog
-        case .braces:
-            return .braces
-        case .gitBranch:
-            return .gitBranch
-        case .csharp:
-            return .csharp
-        case .github:
-            return .github
-        case .workflow:
-            return .workflow
-        case .flask:
-            return .flaskConical
-        case .sliders:
-            return .slidersHorizontal
-        case .scale:
-            return .scale
-        case .bookOpen:
-            return .bookOpen
-        }
-    }
-
-    private func tintColor(_ tint: WorkspaceTreeTint) -> Color {
-        switch tint {
-        case .solution:
-            return WorkbenchColors.tintSolution
-        case .solutionAccent:
-            return WorkbenchColors.tintSolutionAccent
-        case .project:
-            return WorkbenchColors.tintProject
-        case .csharp:
-            return WorkbenchColors.tintCSharp
-        case .json:
-            return WorkbenchColors.tintJson
-        case .git:
-            return WorkbenchColors.tintGit
-        case .config:
-            return WorkbenchColors.tintConfig
-        case .tests:
-            return WorkbenchColors.tintTests
-        case .readme:
-            return WorkbenchColors.tintReadme
-        }
-    }
-
     private struct RowGeometry {
         let mode: WorkspaceExplorerMode
         let depth: Int
+        let rowWidth: CGFloat
 
         var isFileView: Bool { mode == .fileView }
         var chevronX: CGFloat { isFileView ? 5 + 14 * CGFloat(depth) : 7 + 15 * CGFloat(depth) }
@@ -193,9 +148,12 @@ public struct WorkbenchTreeRowView: View {
         var iconX: CGFloat { isFileView ? 21 + 14 * CGFloat(depth) : 23 + 15 * CGFloat(depth) }
         var textX: CGFloat { isFileView ? 43 + 14 * CGFloat(depth) : 46 + 15 * CGFloat(depth) }
         var csharpY: CGFloat { isFileView ? 5 : 6 }
-        var badgeX: CGFloat { isFileView ? 226 : 227 }
+        var badgeX: CGFloat {
+            let preferred = isFileView ? rowWidth - 22 : rowWidth - 21
+            return max(textX + 20, preferred)
+        }
         var badgeY: CGFloat { isFileView ? 5 : 6 }
         var selectionX: CGFloat { isFileView ? 0 : 1 }
-        var selectionWidth: CGFloat { isFileView ? 248 : 246 }
+        var selectionWidth: CGFloat { isFileView ? rowWidth : max(0, rowWidth - 2) }
     }
 }

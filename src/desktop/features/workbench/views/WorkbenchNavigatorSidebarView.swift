@@ -1,3 +1,4 @@
+import AppKit
 import MinkDesignSystem
 import SwiftUI
 
@@ -6,6 +7,8 @@ import SwiftUI
 @MainActor
 public struct WorkbenchNavigatorSidebarView: View {
     @Bindable private var viewModel: WorkbenchViewModel
+    @State private var dragStartWidth: CGFloat?
+    @State private var hoveredHeaderAction: String?
 
     public init(viewModel: WorkbenchViewModel) {
         self.viewModel = viewModel
@@ -16,9 +19,15 @@ public struct WorkbenchNavigatorSidebarView: View {
             let width = proxy.size.width
             let height = proxy.size.height
             let filterY = height - 39
+            let treeTop: CGFloat = 124
+            let treeHeight = max(0, filterY - 8 - treeTop)
+            let rowWidth = max(width - 16, 0)
+            let plusX = max(width - 57, 130)
+            let foldX = max(width - 30, 157)
+            let gradientPoints = Self.navigatorGradientPoints(width: width, height: height)
 
             ZStack(alignment: .topLeading) {
-                // Navigator gradient
+                // Navigator gradient matching Pencil's 155° unit-space linear gradient
                 Rectangle()
                     .fill(
                         LinearGradient(
@@ -26,8 +35,8 @@ public struct WorkbenchNavigatorSidebarView: View {
                                 MinkPalette.navigatorGradientTop.color,
                                 MinkPalette.navigatorGradientBottom.color,
                             ],
-                            startPoint: UnitPoint(x: 0.65, y: 0),
-                            endPoint: UnitPoint(x: 0.35, y: 1)
+                            startPoint: gradientPoints.start,
+                            endPoint: gradientPoints.end
                         )
                     )
                     .frame(width: width, height: height)
@@ -44,7 +53,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                         WorkspaceExplorerMode.fileView.title,
                     ],
                     selectedIndex: viewModel.explorerMode == .solutionView ? 0 : 1,
-                    width: width - 24,
+                    width: max(width - 24, 0),
                     identifiers: [
                         "workbench.explorer.solutionView",
                         "workbench.explorer.fileView",
@@ -53,7 +62,8 @@ public struct WorkbenchNavigatorSidebarView: View {
                     activeText: WorkbenchColors.segmentActiveText,
                     inactiveText: WorkbenchColors.segmentInactiveText,
                     activeFill: WorkbenchColors.segmentActiveFill,
-                    trackFill: WorkbenchColors.segmentTrack
+                    trackFill: WorkbenchColors.segmentTrack,
+                    labelHorizontalOffsets: [-2, 1]
                 ) { index in
                     viewModel.setExplorerMode(index == 0 ? .solutionView : .fileView)
                 }
@@ -67,9 +77,23 @@ public struct WorkbenchNavigatorSidebarView: View {
                     font: WorkbenchFonts.ui12Semibold,
                     color: WorkbenchColors.sidebarHeaderText
                 )
+
+                if hoveredHeaderAction == "new" {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(MinkPalette.hoverHighlightFill.color)
+                        .frame(width: 22, height: 22)
+                        .offset(x: plusX - 4, y: 96)
+                }
+                if hoveredHeaderAction == "collapse" {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(MinkPalette.hoverHighlightFill.color)
+                        .frame(width: 22, height: 22)
+                        .offset(x: foldX - 4, y: 96)
+                }
+
                 WorkbenchIcon(
                     .plus,
-                    x: 207,
+                    x: plusX,
                     y: 100,
                     width: 15,
                     height: 15,
@@ -77,7 +101,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                 )
                 WorkbenchIcon(
                     .foldVertical,
-                    x: 234,
+                    x: foldX,
                     y: 100,
                     width: 15,
                     height: 15,
@@ -87,7 +111,10 @@ public struct WorkbenchNavigatorSidebarView: View {
                     Color.clear.frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
-                .offset(x: 203, y: 96)
+                .offset(x: plusX - 4, y: 96)
+                .onHover { hovering in
+                    hoveredHeaderAction = hovering ? "new" : (hoveredHeaderAction == "new" ? nil : hoveredHeaderAction)
+                }
                 .accessibilityLabel("New file")
                 .accessibilityIdentifier("workbench.sidebar.new")
 
@@ -97,29 +124,42 @@ public struct WorkbenchNavigatorSidebarView: View {
                     Color.clear.frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
-                .offset(x: 230, y: 96)
+                .offset(x: foldX - 4, y: 96)
+                .onHover { hovering in
+                    hoveredHeaderAction = hovering ? "collapse" : (hoveredHeaderAction == "collapse" ? nil : hoveredHeaderAction)
+                }
                 .accessibilityLabel("Collapse all")
                 .accessibilityIdentifier("workbench.sidebar.collapse")
 
-                // Tree
+                // Scrollable explorer tree bounded cleanly above the filter field
                 let visibleNodes = viewModel.visibleTreeNodes(for: viewModel.explorerMode)
                 let selectedID = viewModel.selectedNodeId(for: viewModel.explorerMode)
-                ForEach(Array(visibleNodes.enumerated()), id: \.element.id) { index, node in
-                    WorkbenchTreeRowView(
-                        node: node,
-                        mode: viewModel.explorerMode,
-                        isSelected: selectedID == node.id,
-                        onSelect: { viewModel.selectNode(node.id) },
-                        onToggleExpansion: { viewModel.toggleNodeExpansion(node.id) }
-                    )
-                    .frame(width: max(width - 16, 0), alignment: .leading)
-                    .offset(x: 8, y: 124 + CGFloat(index) * 26)
+                let treeContentHeight = CGFloat(visibleNodes.count) * 26
+
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(visibleNodes) { node in
+                            WorkbenchTreeRowView(
+                                node: node,
+                                mode: viewModel.explorerMode,
+                                isSelected: selectedID == node.id,
+                                rowWidth: rowWidth,
+                                onSelect: { viewModel.selectNode(node.id) },
+                                onToggleExpansion: { viewModel.toggleNodeExpansion(node.id) }
+                            )
+                        }
+                    }
+                    .padding(.leading, 8)
+                    .frame(width: width, alignment: .topLeading)
                 }
+                .scrollIndicators(treeContentHeight > treeHeight ? .automatic : .never)
+                .frame(width: width, height: treeHeight, alignment: .topLeading)
+                .offset(x: 0, y: treeTop)
 
                 // Filter field
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(MinkPalette.filterFieldBackground.color)
-                    .frame(width: width - 24, height: 27)
+                    .frame(width: max(width - 24, 0), height: 27)
                     .offset(x: 12, y: filterY)
 
                 WorkbenchIcon(
@@ -139,16 +179,10 @@ public struct WorkbenchNavigatorSidebarView: View {
                         font: WorkbenchFonts.ui12Regular,
                         color: WorkbenchColors.sidebarHeaderText
                     )
-                } else {
-                    WorkbenchLabel(
-                        text: viewModel.fileFilter,
-                        x: 43,
-                        y: filterY + 5,
-                        font: WorkbenchFonts.ui12Regular,
-                        color: MinkPalette.ink.color
-                    )
+                    .allowsHitTesting(false)
                 }
 
+                let textFieldRightInset: CGFloat = viewModel.fileFilter.isEmpty ? 40 : 58
                 TextField(
                     "",
                     text: Binding(
@@ -159,10 +193,30 @@ public struct WorkbenchNavigatorSidebarView: View {
                 .textFieldStyle(.plain)
                 .font(WorkbenchFonts.ui12Regular)
                 .foregroundStyle(MinkPalette.ink.color)
-                .frame(width: max(width - 83, 20), height: 17)
+                .frame(width: max(width - 43 - textFieldRightInset, 20), height: 17)
                 .offset(x: 43, y: filterY + 5)
                 .accessibilityLabel("Filter files")
                 .accessibilityIdentifier("workbench.sidebar.filter")
+
+                if !viewModel.fileFilter.isEmpty {
+                    Button {
+                        viewModel.fileFilter = ""
+                    } label: {
+                        MinkIcon(
+                            .x,
+                            size: 11,
+                            accessibilityLabel: nil,
+                            appliesBakedRotation: false,
+                            tint: WorkbenchColors.sidebarHeaderText
+                        )
+                        .frame(width: 17, height: 17)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: max(width - 54, 46), y: filterY + 5)
+                    .accessibilityLabel("Clear filter")
+                    .accessibilityIdentifier("workbench.sidebar.filter.clear")
+                }
 
                 WorkbenchIcon(
                     .circleEllipsis,
@@ -178,6 +232,26 @@ public struct WorkbenchNavigatorSidebarView: View {
                     .fill(WorkbenchColors.tabDivider)
                     .frame(width: 1, height: max(height - 52, 0))
                     .offset(x: width - 1, y: 52)
+
+                // Interactive drag-to-resize splitter along trailing edge
+                Color.clear
+                    .frame(width: 6, height: max(height - 52, 0))
+                    .contentShape(Rectangle())
+                    .offset(x: width - 3, y: 52)
+                    .workbenchResizeCursor(.resizeLeftRight)
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                if dragStartWidth == nil {
+                                    dragStartWidth = viewModel.preferredSidebarWidth
+                                }
+                                let start = dragStartWidth ?? viewModel.preferredSidebarWidth
+                                viewModel.setSidebarWidth(start + value.translation.width)
+                            }
+                            .onEnded { _ in
+                                dragStartWidth = nil
+                            }
+                    )
 
                 // Invisible sidebar toggle so VoiceOver can toggle visibility
                 Button {
@@ -195,6 +269,26 @@ public struct WorkbenchNavigatorSidebarView: View {
             .frame(width: width, height: height, alignment: .topLeading)
             .clipped()
         }
+    }
+
+    /// Computes exact SwiftUI `LinearGradient` start/end `UnitPoint`s that match
+    /// Pencil's `rotation: 155` unit-square linear gradient on any `width` x `height`.
+    private static func navigatorGradientPoints(
+        width: CGFloat,
+        height: CGFloat
+    ) -> (start: UnitPoint, end: UnitPoint) {
+        let angle = 25.0 * Double.pi / 180.0
+        let safeW = Double(max(width, 1))
+        let safeH = Double(max(height, 1))
+        let gx = -sin(angle) / safeW
+        let gy = cos(angle) / safeH
+        let normSq = gx * gx + gy * gy
+        let dx = gx / normSq
+        let dy = gy / normSq
+        return (
+            start: UnitPoint(x: 0.5 - dx / (2.0 * safeW), y: 0.5 - dy / (2.0 * safeH)),
+            end: UnitPoint(x: 0.5 + dx / (2.0 * safeW), y: 0.5 + dy / (2.0 * safeH))
+        )
     }
 
     private func collapseAll() {

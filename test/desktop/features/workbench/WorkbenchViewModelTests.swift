@@ -287,6 +287,24 @@ struct WorkbenchViewModelTests {
 
         vm.clearConsoleLogs()
         #expect(vm.consoleLogs.isEmpty)
+
+        // Short window clamping keeps a usable editor height even if bottomPanelHeight was large.
+        vm.setBottomPanelHeight(600)
+        #expect(vm.bottomPanelHeight == 600)
+        let shortAvailable: CGFloat = 655 // 800pt window height minus chrome
+        let clampedForShort = vm.clampedBottomPanelHeight(forAvailableHeight: shortAvailable)
+        #expect(shortAvailable - clampedForShort >= WorkbenchViewModel.minimumEditorHeight)
+        #expect(clampedForShort == shortAvailable - WorkbenchViewModel.minimumEditorHeight)
+
+        // Very short window falls back to preserving 45% editor height.
+        let tinyAvailable: CGFloat = 400
+        let clampedForTiny = vm.clampedBottomPanelHeight(forAvailableHeight: tinyAvailable)
+        #expect(tinyAvailable - clampedForTiny >= tinyAvailable * 0.45)
+
+        // Evaluating an expression appends to the debug console.
+        vm.evaluateExpression("items.Count")
+        #expect(vm.consoleLogs.count == 1)
+        #expect(vm.consoleLogs.first?.message == "> items.Count")
     }
 
     // MARK: - Focus cycling

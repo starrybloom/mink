@@ -1,3 +1,4 @@
+import AppKit
 import MinkDesignSystem
 import SwiftUI
 
@@ -130,15 +131,243 @@ struct WorkbenchIcon: View {
     }
 
     var body: some View {
-        MinkIcon(
-            name,
-            accessibilityLabel: nil,
-            appliesBakedRotation: appliesBakedRotation,
-            tint: tint
+        let originX = floor(x)
+        let originY = floor(y)
+        let subX = x - originX
+        let subY = y - originY
+
+        if (subX != 0 || subY != 0), !appliesBakedRotation, rotationDegrees == 0 {
+            let definition = MinkIcon.definition(for: name)
+            SubpixelIconShape(
+                definition: definition,
+                targetRect: CGRect(x: subX, y: subY, width: width, height: height)
+            )
+            .fill(tint)
+            .frame(width: width + ceil(subX), height: height + ceil(subY), alignment: .topLeading)
+            .offset(x: originX, y: originY)
+            .accessibilityHidden(true)
+        } else {
+            MinkIcon(
+                name,
+                accessibilityLabel: nil,
+                appliesBakedRotation: appliesBakedRotation,
+                tint: tint
+            )
+            .frame(width: width, height: height)
+            .rotationEffect(.degrees(rotationDegrees))
+            .offset(x: x, y: y)
+        }
+    }
+}
+
+private struct SubpixelIconShape: Shape {
+    let definition: MinkIconDefinition
+    let targetRect: CGRect
+
+    func path(in rect: CGRect) -> Path {
+        definition.path(in: targetRect) ?? Path()
+    }
+}
+
+/// A rotated rail icon whose exported SVG paths already live in the icon's
+/// native square box (`width` x `height`) while the catalog `viewBox` records
+/// tight glyph bounds. Rendering the parsed paths 1:1 and applying rotation +
+/// sub-pixel translation inside the path prevents both stretching and half-point
+/// view-origin snapping.
+@MainActor
+struct WorkbenchRailIcon: View {
+    let name: MinkIconName
+    let x: CGFloat
+    let y: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+    let tint: Color
+    let rotationDegrees: Double
+
+    init(
+        _ name: MinkIconName,
+        x: CGFloat,
+        y: CGFloat,
+        width: CGFloat,
+        height: CGFloat,
+        tint: Color,
+        rotationDegrees: Double
+    ) {
+        self.name = name
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.tint = tint
+        self.rotationDegrees = rotationDegrees
+    }
+
+    var body: some View {
+        let definition = MinkIcon.definition(for: name)
+        let originX = floor(x)
+        let originY = floor(y)
+        let subX = x - originX
+        let subY = y - originY
+
+        NativeBoxIconShape(
+            paths: definition.paths,
+            boxSize: CGSize(width: width, height: height),
+            rotationDegrees: rotationDegrees,
+            subpixelOffset: CGPoint(x: subX, y: subY)
         )
-        .frame(width: width, height: height)
-        .rotationEffect(.degrees(rotationDegrees))
-        .offset(x: x, y: y)
+        .fill(tint)
+        .frame(width: width + ceil(subX), height: height + ceil(subY), alignment: .topLeading)
+        .offset(x: originX, y: originY)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct NativeBoxIconShape: Shape {
+    let paths: [String]
+    let boxSize: CGSize
+    let rotationDegrees: Double
+    let subpixelOffset: CGPoint
+
+    func path(in rect: CGRect) -> Path {
+        let cx = boxSize.width / 2
+        let cy = boxSize.height / 2
+        let radians = rotationDegrees * .pi / 180
+        let transform = CGAffineTransform(translationX: cx + subpixelOffset.x, y: cy + subpixelOffset.y)
+            .rotated(by: radians)
+            .translatedBy(x: -cx, y: -cy)
+
+        var combined = Path()
+        for source in paths {
+            let parsed = MinkSVGPathParser.path(from: source)
+            combined.addPath(parsed.applying(transform))
+        }
+        return combined
+    }
+}
+
+/// Maps `WorkspaceTreeIconKind` and `WorkspaceTreeTint` to catalog icons and colors.
+@MainActor
+enum WorkbenchIconCatalog {
+    static func iconName(for kind: WorkspaceTreeIconKind) -> MinkIconName {
+        switch kind {
+        case .solution:
+            return .layers
+        case .project:
+            return .box
+        case .dependencies:
+            return .blocks
+        case .folder:
+            return .folder
+        case .folderOpen:
+            return .folderOpen
+        case .folderCode:
+            return .folderCode
+        case .folderCog:
+            return .folderCog
+        case .fileCode:
+            return .fileCode
+        case .fileText:
+            return .fileText
+        case .fileCog:
+            return .fileCog
+        case .braces:
+            return .braces
+        case .gitBranch:
+            return .gitBranch
+        case .csharp:
+            return .csharp
+        case .github:
+            return .github
+        case .workflow:
+            return .workflow
+        case .flask:
+            return .flaskConical
+        case .sliders:
+            return .slidersHorizontal
+        case .scale:
+            return .scale
+        case .bookOpen:
+            return .bookOpen
+        }
+    }
+
+    static func tintColor(_ tint: WorkspaceTreeTint) -> Color {
+        switch tint {
+        case .solution:
+            return WorkbenchColors.tintSolution
+        case .solutionAccent:
+            return WorkbenchColors.tintSolutionAccent
+        case .project:
+            return WorkbenchColors.tintProject
+        case .csharp:
+            return WorkbenchColors.tintCSharp
+        case .json:
+            return WorkbenchColors.tintJson
+        case .git:
+            return WorkbenchColors.tintGit
+        case .config:
+            return WorkbenchColors.tintConfig
+        case .tests:
+            return WorkbenchColors.tintTests
+        case .readme:
+            return WorkbenchColors.tintReadme
+        }
+    }
+
+    static func defaultTintColor(for kind: WorkspaceTreeIconKind) -> Color {
+        switch kind {
+        case .solution:
+            return WorkbenchColors.tintSolution
+        case .workflow:
+            return WorkbenchColors.tintSolutionAccent
+        case .project, .dependencies, .folder, .folderOpen, .folderCog, .fileCode, .fileCog:
+            return WorkbenchColors.tintProject
+        case .folderCode, .fileText, .bookOpen:
+            return WorkbenchColors.tintReadme
+        case .csharp:
+            return WorkbenchColors.tintCSharp
+        case .braces:
+            return WorkbenchColors.tintJson
+        case .gitBranch:
+            return WorkbenchColors.tintGit
+        case .github, .sliders, .scale:
+            return WorkbenchColors.tintConfig
+        case .flask:
+            return WorkbenchColors.tintTests
+        }
+    }
+}
+
+/// Pushes an AppKit resize cursor while hovered and pops cleanly on exit/disappear.
+@MainActor
+private struct WorkbenchResizeCursorModifier: ViewModifier {
+    let cursor: NSCursor
+    @State private var isPushed = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { hovering in
+                if hovering && !isPushed {
+                    cursor.push()
+                    isPushed = true
+                } else if !hovering && isPushed {
+                    NSCursor.pop()
+                    isPushed = false
+                }
+            }
+            .onDisappear {
+                if isPushed {
+                    NSCursor.pop()
+                    isPushed = false
+                }
+            }
+    }
+}
+
+extension View {
+    @MainActor
+    func workbenchResizeCursor(_ cursor: NSCursor) -> some View {
+        modifier(WorkbenchResizeCursorModifier(cursor: cursor))
     }
 }
 
@@ -155,12 +384,18 @@ struct WorkbenchSegmentedControl: View {
     let inactiveText: Color
     let activeFill: Color
     let trackFill: Color
+    var labelHorizontalOffsets: [CGFloat] = []
     let onSelect: (Int) -> Void
 
+    @State private var hoveredIndex: Int?
+
     var body: some View {
-        let segmentWidth = (width - 4) / CGFloat(max(1, titles.count))
+        let segmentWidth = max(0, (width - 4) / CGFloat(max(1, titles.count)))
         HStack(spacing: 0) {
             ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
+                let labelOffset = labelHorizontalOffsets.indices.contains(index)
+                    ? labelHorizontalOffsets[index]
+                    : 0
                 Button {
                     onSelect(index)
                 } label: {
@@ -169,16 +404,27 @@ struct WorkbenchSegmentedControl: View {
                         .foregroundStyle(index == selectedIndex ? activeText : inactiveText)
                         .lineLimit(1)
                         .drawingGroup()
+                        .offset(x: labelOffset, y: 0)
                         .frame(width: segmentWidth, height: 21)
                         .background {
                             if index == selectedIndex {
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                                     .fill(activeFill)
+                            } else if hoveredIndex == index {
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(MinkPalette.hoverHighlightFill.color)
                             }
                         }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { hovering in
+                    if hovering {
+                        hoveredIndex = index
+                    } else if hoveredIndex == index {
+                        hoveredIndex = nil
+                    }
+                }
                 .accessibilityLabel(title)
                 .accessibilityAddTraits(index == selectedIndex ? .isSelected : [])
                 .accessibilityIdentifier(

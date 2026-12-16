@@ -1,12 +1,14 @@
 import MinkDesignSystem
 import SwiftUI
 
-/// 36pt open-documents tab strip with a flush active tab, C# badges, close
-/// control, and trailing new/split actions. Collapses to zero height when no
-/// documents are open.
+/// 36pt open-documents tab strip with a flush active tab, file-type icons, close
+/// control, horizontal scrolling, and trailing new/split actions. Collapses to
+/// zero height when no documents are open.
 @MainActor
 public struct WorkbenchTabStripView: View {
     @Bindable private var viewModel: WorkbenchViewModel
+    @State private var hoveredTabId: String?
+    @State private var hoveredAction: String?
 
     public init(viewModel: WorkbenchViewModel) {
         self.viewModel = viewModel
@@ -14,9 +16,18 @@ public struct WorkbenchTabStripView: View {
 
     static let height: CGFloat = 36
 
+    /// Resolves the semantic catalog icon name rendered for a document's icon kind.
+    public static func iconName(for kind: WorkspaceTreeIconKind) -> MinkIconName {
+        WorkbenchIconCatalog.iconName(for: kind)
+    }
+
     public var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
+            let scrollWidth = max(width - 78, 0)
+            let layouts = tabLayouts()
+            let totalTabsWidth = layouts.last.map { $0.x + $0.width } ?? 0
+
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(MinkPalette.bar.color)
@@ -27,9 +38,29 @@ public struct WorkbenchTabStripView: View {
                     .frame(width: width, height: 1)
                     .offset(x: 0, y: 0)
 
-                ForEach(tabLayouts()) { layout in
-                    tabView(layout)
-                        .offset(x: layout.x, y: 0)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    ZStack(alignment: .topLeading) {
+                        ForEach(layouts) { layout in
+                            tabView(layout)
+                                .offset(x: layout.x, y: 0)
+                        }
+                    }
+                    .frame(width: max(totalTabsWidth, scrollWidth), height: Self.height, alignment: .topLeading)
+                }
+                .frame(width: scrollWidth, height: Self.height, alignment: .topLeading)
+                .clipped()
+
+                if hoveredAction == "new" {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(MinkPalette.hoverHighlightFill.color)
+                        .frame(width: 24, height: 24)
+                        .offset(x: width - 70, y: 7)
+                }
+                if hoveredAction == "split" {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(MinkPalette.hoverHighlightFill.color)
+                        .frame(width: 24, height: 24)
+                        .offset(x: width - 35, y: 7)
                 }
 
                 WorkbenchIcon(
@@ -54,6 +85,9 @@ public struct WorkbenchTabStripView: View {
                 }
                 .buttonStyle(.plain)
                 .offset(x: width - 70, y: 7)
+                .onHover { hovering in
+                    hoveredAction = hovering ? "new" : (hoveredAction == "new" ? nil : hoveredAction)
+                }
                 .accessibilityLabel("New file")
                 .accessibilityIdentifier("workbench.tab.new")
 
@@ -62,6 +96,9 @@ public struct WorkbenchTabStripView: View {
                 }
                 .buttonStyle(.plain)
                 .offset(x: width - 35, y: 7)
+                .onHover { hovering in
+                    hoveredAction = hovering ? "split" : (hoveredAction == "split" ? nil : hoveredAction)
+                }
                 .accessibilityLabel("Split editor")
                 .accessibilityIdentifier("workbench.tab.split")
             }
@@ -94,10 +131,18 @@ public struct WorkbenchTabStripView: View {
 
     private func tabView(_ layout: TabLayout) -> some View {
         let document = layout.document
+        let isHovered = hoveredTabId == document.id
+        let showsClose = layout.isActive || isHovered
+
         return ZStack(alignment: .topLeading) {
             if layout.isActive {
                 Rectangle()
                     .fill(MinkPalette.canvas.color)
+                    .frame(width: layout.width, height: 35)
+                    .offset(x: 0, y: 1)
+            } else if isHovered {
+                Rectangle()
+                    .fill(MinkPalette.hoverHighlightFill.color)
                     .frame(width: layout.width, height: 35)
                     .offset(x: 0, y: 1)
             }
@@ -107,16 +152,7 @@ public struct WorkbenchTabStripView: View {
                 .frame(width: 1, height: 35)
                 .offset(x: 0, y: 1)
 
-            WorkbenchLabel(
-                text: "C#",
-                x: 17,
-                y: 11,
-                font: WorkbenchFonts.ui12Bold,
-                color: MinkPalette.iconCSharp.color,
-                width: 17,
-                height: 15,
-                alignment: .center
-            )
+            tabIconView(for: document)
 
             WorkbenchLabel(
                 text: document.fileName,
@@ -126,7 +162,7 @@ public struct WorkbenchTabStripView: View {
                 color: layout.isActive ? MinkPalette.ink.color : MinkPalette.sub.color
             )
 
-            if layout.isActive {
+            if showsClose {
                 WorkbenchIcon(
                     .x,
                     x: layout.width - 26,
@@ -152,7 +188,7 @@ public struct WorkbenchTabStripView: View {
             } label: {
                 Color.clear
                     .frame(
-                        width: max(layout.width - (layout.isActive ? 31 : 1), 0),
+                        width: max(layout.width - (showsClose ? 31 : 1), 0),
                         height: 35
                     )
                     .contentShape(Rectangle())
@@ -166,6 +202,38 @@ public struct WorkbenchTabStripView: View {
             .accessibilityIdentifier("workbench.tab.\(document.id)")
         }
         .frame(width: layout.width, height: Self.height, alignment: .topLeading)
+        .onHover { hovering in
+            if hovering {
+                hoveredTabId = document.id
+            } else if hoveredTabId == document.id {
+                hoveredTabId = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tabIconView(for document: WorkbenchDocument) -> some View {
+        if document.iconKind == .csharp {
+            WorkbenchLabel(
+                text: "C#",
+                x: 17,
+                y: 11,
+                font: WorkbenchFonts.ui12Bold,
+                color: MinkPalette.iconCSharp.color,
+                width: 17,
+                height: 15,
+                alignment: .center
+            )
+        } else {
+            WorkbenchIcon(
+                WorkbenchIconCatalog.iconName(for: document.iconKind),
+                x: 17,
+                y: 10,
+                width: 16,
+                height: 16,
+                tint: WorkbenchIconCatalog.defaultTintColor(for: document.iconKind)
+            )
+        }
     }
 
     private static func tabWidth(for fileName: String, isActive: Bool) -> CGFloat {

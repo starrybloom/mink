@@ -1,3 +1,4 @@
+import AppKit
 import MinkDesignSystem
 import SwiftUI
 
@@ -5,9 +6,12 @@ import SwiftUI
 @MainActor
 public struct WorkbenchToolbarView: View {
     @Bindable private var viewModel: WorkbenchViewModel
+    public let leadingSafeInset: CGFloat
+    @State private var hoveredButton: String?
 
-    public init(viewModel: WorkbenchViewModel) {
+    public init(viewModel: WorkbenchViewModel, leadingSafeInset: CGFloat = 0) {
         self.viewModel = viewModel
+        self.leadingSafeInset = leadingSafeInset
     }
 
     public var body: some View {
@@ -16,25 +20,113 @@ public struct WorkbenchToolbarView: View {
         }
     }
 
+    private struct ToolbarLayout {
+        let baseX: CGFloat
+        let titleX: CGFloat
+        let showsBranch: Bool
+        let branchTextMaxWidth: CGFloat
+        let branchChevronX: CGFloat
+        let pillX: CGFloat
+        let pillWidth: CGFloat
+        let showsTargetAndDestination: Bool
+        let showsSegmented: Bool
+        let segmentedX: CGFloat
+        let runClusterX: CGFloat
+        let searchX: CGFloat
+    }
+
+    private func computeLayout(width: CGFloat) -> ToolbarLayout {
+        let baseX = leadingSafeInset
+        let titleX = baseX + 78
+        let searchX = max(baseX + 120, width - 40)
+        let searchLeft = max(baseX + 100, searchX - 16)
+        let hasBranch = !viewModel.branchName.isEmpty
+        let hasTargetOrDestination = !viewModel.targetName.isEmpty || !viewModel.destinationName.isEmpty
+
+        let fullPillWidth: CGFloat = viewModel.runState == .ready ? 576 : 712
+        let compactPillWidth: CGFloat = viewModel.runState == .ready ? 336 : 472
+        let preferredPillX = baseX + 164
+        let availableFromPreferred = max(0, searchLeft - preferredPillX)
+
+        let pillX: CGFloat
+        let pillWidth: CGFloat
+        let showsTargetAndDestination: Bool
+        let showsSegmented: Bool
+        let segmentedX: CGFloat
+        let runClusterX: CGFloat
+
+        if hasTargetOrDestination && availableFromPreferred >= fullPillWidth {
+            pillX = preferredPillX
+            pillWidth = fullPillWidth
+            showsTargetAndDestination = true
+            showsSegmented = true
+            segmentedX = pillX + 242
+            runClusterX = pillX + 408
+        } else {
+            showsTargetAndDestination = false
+            let desiredWidth = compactPillWidth
+            if availableFromPreferred >= desiredWidth {
+                pillX = preferredPillX
+                pillWidth = desiredWidth
+            } else {
+                pillX = max(titleX + 48, searchLeft - desiredWidth)
+                pillWidth = max(0, min(desiredWidth, searchLeft - pillX))
+            }
+            let minWidthForSegmented: CGFloat = viewModel.runState == .ready ? 316 : 452
+            showsSegmented = pillWidth >= minWidthForSegmented
+            segmentedX = pillX + 10
+            runClusterX = showsSegmented ? pillX + 168 : pillX + 6
+        }
+
+        let branchTextX = titleX + 17
+        let branchMaxWidth = max(24, pillX - branchTextX - 22)
+        let branchFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
+        let measuredBranchWidth = ceil(
+            (viewModel.branchName as NSString).size(withAttributes: [.font: branchFont]).width
+        )
+        let clampedBranchWidth = min(measuredBranchWidth, branchMaxWidth)
+        let branchChevronX = branchTextX + clampedBranchWidth + 6
+
+        return ToolbarLayout(
+            baseX: baseX,
+            titleX: titleX,
+            showsBranch: hasBranch,
+            branchTextMaxWidth: branchMaxWidth,
+            branchChevronX: branchChevronX,
+            pillX: pillX,
+            pillWidth: pillWidth,
+            showsTargetAndDestination: showsTargetAndDestination,
+            showsSegmented: showsSegmented,
+            segmentedX: segmentedX,
+            runClusterX: runClusterX,
+            searchX: searchX
+        )
+    }
+
     @ViewBuilder
     private func toolbarContent(width: CGFloat) -> some View {
+        let layout = computeLayout(width: width)
+        let titleMaxWidth = max(24, layout.pillX - layout.titleX - 10)
+
         ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(MinkPalette.canvas.color)
                 .frame(width: width, height: 52)
 
             // Navigation chevrons
+            hoverHighlight(id: "back", x: layout.baseX + 10, y: 14, width: 26, height: 24)
             WorkbenchIcon(
                 .chevronLeft,
-                x: 14,
+                x: layout.baseX + 14,
                 y: 17,
                 width: 18,
                 height: 18,
                 tint: MinkPalette.ink.color
             )
+            hoverHighlight(id: "forward", x: layout.baseX + 38, y: 14, width: 26, height: 24)
             WorkbenchIcon(
                 .chevronRight,
-                x: 42,
+                x: layout.baseX + 42,
                 y: 17,
                 width: 18,
                 height: 18,
@@ -42,115 +134,149 @@ public struct WorkbenchToolbarView: View {
             )
 
             // Workspace title and branch
-            WorkbenchLabel(
-                text: viewModel.workspaceTitle,
-                x: 78,
-                y: 9,
-                font: WorkbenchFonts.ui14Semibold,
-                color: MinkPalette.ink.color
-            )
-            WorkbenchIcon(
-                .gitBranch,
-                x: 78,
-                y: 29,
-                width: 12,
-                height: 12,
-                tint: MinkPalette.sub.color
-            )
-            WorkbenchLabel(
-                text: viewModel.branchName,
-                x: 95,
-                y: 26,
-                font: WorkbenchFonts.ui12Regular,
-                color: MinkPalette.sub.color
-            )
-            WorkbenchIcon(
-                .chevronDown,
-                x: 129,
-                y: 29,
-                width: 12,
-                height: 12,
-                tint: MinkPalette.sub.color
-            )
+            if !viewModel.workspaceTitle.isEmpty {
+                WorkbenchLabel(
+                    text: viewModel.workspaceTitle,
+                    x: layout.titleX,
+                    y: layout.showsBranch ? 9 : 17,
+                    font: WorkbenchFonts.ui14Semibold,
+                    color: MinkPalette.ink.color,
+                    width: titleMaxWidth,
+                    alignment: .leading
+                )
+                .truncationMode(.tail)
+            }
+
+            if layout.showsBranch {
+                hoverHighlight(
+                    id: "branch",
+                    x: layout.titleX - 4,
+                    y: 23,
+                    width: min(max(layout.branchChevronX + 16 - (layout.titleX - 4), 48), layout.pillX - layout.titleX),
+                    height: 22
+                )
+                WorkbenchIcon(
+                    .gitBranch,
+                    x: layout.titleX,
+                    y: 29,
+                    width: 12,
+                    height: 12,
+                    tint: MinkPalette.sub.color
+                )
+                WorkbenchLabel(
+                    text: viewModel.branchName,
+                    x: layout.titleX + 17,
+                    y: 26,
+                    font: WorkbenchFonts.ui12Regular,
+                    color: MinkPalette.sub.color,
+                    width: layout.branchTextMaxWidth,
+                    alignment: .leading
+                )
+                .truncationMode(.tail)
+                WorkbenchIcon(
+                    .chevronDown,
+                    x: layout.branchChevronX,
+                    y: 29,
+                    width: 12,
+                    height: 12,
+                    tint: MinkPalette.sub.color
+                )
+            }
 
             // Scheme, destination, and configuration pill
-            let pillWidth: CGFloat = viewModel.runState == .ready ? 576 : 712
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(MinkPalette.toolbarPillBackground.color)
-                .frame(width: pillWidth, height: 30)
-                .offset(x: 164, y: 11)
-
-            WorkbenchIcon(
-                .box,
-                x: 176,
-                y: 18,
-                width: 16,
-                height: 16,
-                tint: MinkPalette.iconProject.color
-            )
-            WorkbenchLabel(
-                text: viewModel.targetName,
-                x: 199,
-                y: 18,
-                font: WorkbenchFonts.ui13Medium,
-                color: MinkPalette.ink.color
-            )
-            WorkbenchIcon(
-                .chevronRight,
-                x: 274,
-                y: 20,
-                width: 12,
-                height: 12,
-                tint: MinkPalette.sub.color
-            )
-            WorkbenchIcon(
-                .laptop,
-                x: 295,
-                y: 18,
-                width: 16,
-                height: 16,
-                tint: MinkPalette.sub.color
-            )
-            WorkbenchLabel(
-                text: viewModel.destinationName,
-                x: 318,
-                y: 18,
-                font: WorkbenchFonts.ui13Regular,
-                color: MinkPalette.ink.color
-            )
-            WorkbenchIcon(
-                .chevronsUpDown,
-                x: 375,
-                y: 19,
-                width: 14,
-                height: 14,
-                tint: MinkPalette.sub.color
-            )
-
-            WorkbenchSegmentedControl(
-                titles: [BuildConfiguration.debug.title, BuildConfiguration.release.title],
-                selectedIndex: viewModel.buildConfiguration == .debug ? 0 : 1,
-                width: 144,
-                identifiers: [
-                    "workbench.toolbar.config.debug",
-                    "workbench.toolbar.config.release",
-                ],
-                font: WorkbenchFonts.ui12Medium,
-                activeText: WorkbenchColors.segmentActiveText,
-                inactiveText: WorkbenchColors.segmentInactiveText,
-                activeFill: WorkbenchColors.segmentActiveFill,
-                trackFill: WorkbenchColors.segmentTrack
-            ) { index in
-                viewModel.setBuildConfiguration(index == 0 ? .debug : .release)
+            if layout.pillWidth > 0 {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(MinkPalette.toolbarPillBackground.color)
+                    .frame(width: layout.pillWidth, height: 30)
+                    .offset(x: layout.pillX, y: 11)
             }
-            .offset(x: 406, y: 14)
 
-            runAndDebugControls
+            if layout.showsTargetAndDestination {
+                hoverHighlight(id: "target", x: layout.pillX + 6, y: 14, width: 100, height: 24)
+                hoverHighlight(id: "destination", x: layout.pillX + 124, y: 14, width: 100, height: 24)
+
+                WorkbenchIcon(
+                    .box,
+                    x: layout.pillX + 12,
+                    y: 18,
+                    width: 16,
+                    height: 16,
+                    tint: MinkPalette.iconProject.color
+                )
+                WorkbenchLabel(
+                    text: viewModel.targetName,
+                    x: layout.pillX + 35,
+                    y: 18,
+                    font: WorkbenchFonts.ui13Medium,
+                    color: MinkPalette.ink.color,
+                    width: 72,
+                    alignment: .leading
+                )
+                .truncationMode(.tail)
+                WorkbenchIcon(
+                    .chevronRight,
+                    x: layout.pillX + 110,
+                    y: 20,
+                    width: 12,
+                    height: 12,
+                    tint: MinkPalette.sub.color
+                )
+                WorkbenchIcon(
+                    .laptop,
+                    x: layout.pillX + 131,
+                    y: 18,
+                    width: 16,
+                    height: 16,
+                    tint: MinkPalette.sub.color
+                )
+                WorkbenchLabel(
+                    text: viewModel.destinationName,
+                    x: layout.pillX + 154,
+                    y: 18,
+                    font: WorkbenchFonts.ui13Regular,
+                    color: MinkPalette.ink.color,
+                    width: 56,
+                    alignment: .leading
+                )
+                .truncationMode(.tail)
+                WorkbenchIcon(
+                    .chevronsUpDown,
+                    x: layout.pillX + 211,
+                    y: 19,
+                    width: 14,
+                    height: 14,
+                    tint: MinkPalette.sub.color
+                )
+            }
+
+            if layout.showsSegmented {
+                WorkbenchSegmentedControl(
+                    titles: [BuildConfiguration.debug.title, BuildConfiguration.release.title],
+                    selectedIndex: viewModel.buildConfiguration == .debug ? 0 : 1,
+                    width: 144,
+                    identifiers: [
+                        "workbench.toolbar.config.debug",
+                        "workbench.toolbar.config.release",
+                    ],
+                    font: WorkbenchFonts.ui12Medium,
+                    activeText: WorkbenchColors.segmentActiveText,
+                    inactiveText: WorkbenchColors.segmentInactiveText,
+                    activeFill: WorkbenchColors.segmentActiveFill,
+                    trackFill: WorkbenchColors.segmentTrack,
+                    labelHorizontalOffsets: [-3, 1]
+                ) { index in
+                    viewModel.setBuildConfiguration(index == 0 ? .debug : .release)
+                }
+                .offset(x: layout.segmentedX, y: 14)
+            }
+
+            runAndDebugControls(xOffset: layout.runClusterX)
 
             // Search
+            hoverHighlight(id: "search", x: layout.searchX - 3, y: 14, width: 26, height: 24)
             WorkbenchIcon(
                 .search,
-                x: width - 40,
+                x: layout.searchX,
                 y: 17,
                 width: 18,
                 height: 18,
@@ -158,10 +284,26 @@ public struct WorkbenchToolbarView: View {
             )
 
             // Transparent hit targets with VoiceOver labels
-            toolbarHitTargets(width: width)
+            toolbarHitTargets(layout: layout)
         }
         .frame(width: width, height: 52, alignment: .topLeading)
         .clipped()
+    }
+
+    @ViewBuilder
+    private func hoverHighlight(
+        id: String,
+        x: CGFloat,
+        y: CGFloat,
+        width: CGFloat,
+        height: CGFloat
+    ) -> some View {
+        if hoveredButton == id {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(MinkPalette.hoverHighlightFill.color)
+                .frame(width: width, height: height)
+                .offset(x: x, y: y)
+        }
     }
 
     // MARK: - Run and debug cluster
@@ -202,11 +344,20 @@ public struct WorkbenchToolbarView: View {
     private var runControlIdentifier: String { "workbench.toolbar.run" }
 
     @ViewBuilder
-    private var runAndDebugControls: some View {
+    private func runAndDebugControls(xOffset: CGFloat) -> some View {
         let state = viewModel.runState
         let stepsOpacity: Double = state == .running ? 0.35 : 1.0
 
         ZStack(alignment: .topLeading) {
+            hoverHighlight(id: "build", x: 100, y: 14, width: 26, height: 24)
+            hoverHighlight(id: "run", x: 132, y: 13, width: 28, height: 26)
+            if state != .ready {
+                hoverHighlight(id: "stop", x: 169, y: 14, width: 24, height: 24)
+                hoverHighlight(id: "stepOver", x: 201, y: 13, width: 26, height: 26)
+                hoverHighlight(id: "stepInto", x: 235, y: 13, width: 26, height: 26)
+                hoverHighlight(id: "hotReload", x: 268, y: 13, width: 28, height: 26)
+            }
+
             WorkbenchIcon(
                 statusIcon,
                 x: 10,
@@ -278,69 +429,82 @@ public struct WorkbenchToolbarView: View {
             .accessibilityLabel("Run status \(state.statusTitle)")
             .accessibilityIdentifier("workbench.toolbar.status")
 
-            Button {} label: {
-                Color.clear.frame(width: 26, height: 24)
+            transparentButton(
+                id: "build",
+                x: 100,
+                y: 14,
+                width: 26,
+                height: 24,
+                label: "Build",
+                identifier: "workbench.toolbar.build"
+            ) {
+                viewModel.triggerBuild()
             }
-            .buttonStyle(.plain)
-            .offset(x: 100, y: 14)
-            .accessibilityLabel("Build")
-            .accessibilityIdentifier("workbench.toolbar.build")
 
-            Button {
-                switch viewModel.runState {
-                case .ready:
-                    viewModel.run()
-                case .running:
-                    viewModel.pause()
-                case .paused:
-                    viewModel.continueExecution()
-                }
-            } label: {
-                Color.clear.frame(width: 28, height: 26)
+            transparentButton(
+                id: "run",
+                x: 132,
+                y: 13,
+                width: 28,
+                height: 26,
+                label: runControlLabel,
+                identifier: runControlIdentifier
+            ) {
+                viewModel.toggleRunPause()
             }
-            .buttonStyle(.plain)
-            .offset(x: 132, y: 13)
-            .accessibilityLabel(runControlLabel)
-            .accessibilityIdentifier(runControlIdentifier)
 
             if state != .ready {
-                Button {
+                transparentButton(
+                    id: "stop",
+                    x: 169,
+                    y: 14,
+                    width: 24,
+                    height: 24,
+                    label: "Stop",
+                    identifier: "workbench.toolbar.stop"
+                ) {
                     viewModel.stop()
-                } label: {
-                    Color.clear.frame(width: 24, height: 24)
                 }
-                .buttonStyle(.plain)
-                .offset(x: 169, y: 14)
-                .accessibilityLabel("Stop")
-                .accessibilityIdentifier("workbench.toolbar.stop")
 
-                Button {} label: {
-                    Color.clear.frame(width: 26, height: 26)
+                transparentButton(
+                    id: "stepOver",
+                    x: 201,
+                    y: 13,
+                    width: 26,
+                    height: 26,
+                    label: "Step Over",
+                    identifier: "workbench.toolbar.stepOver"
+                ) {
+                    viewModel.stepOver()
                 }
-                .buttonStyle(.plain)
-                .offset(x: 201, y: 13)
-                .accessibilityLabel("Step Over")
-                .accessibilityIdentifier("workbench.toolbar.stepOver")
 
-                Button {} label: {
-                    Color.clear.frame(width: 26, height: 26)
+                transparentButton(
+                    id: "stepInto",
+                    x: 235,
+                    y: 13,
+                    width: 26,
+                    height: 26,
+                    label: "Step Into",
+                    identifier: "workbench.toolbar.stepInto"
+                ) {
+                    viewModel.stepInto()
                 }
-                .buttonStyle(.plain)
-                .offset(x: 235, y: 13)
-                .accessibilityLabel("Step Into")
-                .accessibilityIdentifier("workbench.toolbar.stepInto")
 
-                Button {} label: {
-                    Color.clear.frame(width: 28, height: 26)
+                transparentButton(
+                    id: "hotReload",
+                    x: 268,
+                    y: 13,
+                    width: 28,
+                    height: 26,
+                    label: "Hot Reload",
+                    identifier: "workbench.toolbar.hotReload"
+                ) {
+                    viewModel.hotReload()
                 }
-                .buttonStyle(.plain)
-                .offset(x: 268, y: 13)
-                .accessibilityLabel("Hot Reload")
-                .accessibilityIdentifier("workbench.toolbar.hotReload")
             }
         }
         .frame(width: 302, height: 52, alignment: .topLeading)
-        .offset(x: 572, y: 0)
+        .offset(x: xOffset, y: 0)
     }
 
     @ViewBuilder
@@ -410,45 +574,76 @@ public struct WorkbenchToolbarView: View {
     // MARK: - Hit targets
 
     @ViewBuilder
-    private func toolbarHitTargets(width: CGFloat) -> some View {
+    private func toolbarHitTargets(layout: ToolbarLayout) -> some View {
         transparentButton(
-            x: 10, y: 14, width: 26, height: 24,
+            id: "back",
+            x: layout.baseX + 10,
+            y: 14,
+            width: 26,
+            height: 24,
             label: "Back",
             identifier: "workbench.toolbar.back"
         ) {}
 
         transparentButton(
-            x: 38, y: 14, width: 26, height: 24,
+            id: "forward",
+            x: layout.baseX + 38,
+            y: 14,
+            width: 26,
+            height: 24,
             label: "Forward",
             identifier: "workbench.toolbar.forward"
         ) {}
 
-        transparentButton(
-            x: 74, y: 22, width: 76, height: 26,
-            label: "Branch \(viewModel.branchName)",
-            identifier: "workbench.toolbar.branch"
-        ) {}
+        if layout.showsBranch {
+            transparentButton(
+                id: "branch",
+                x: layout.titleX - 4,
+                y: 22,
+                width: max(48, layout.branchChevronX + 16 - (layout.titleX - 4)),
+                height: 26,
+                label: "Branch \(viewModel.branchName)",
+                identifier: "workbench.toolbar.branch"
+            ) {}
+        }
+
+        if layout.showsTargetAndDestination {
+            transparentButton(
+                id: "target",
+                x: layout.pillX + 6,
+                y: 14,
+                width: 100,
+                height: 24,
+                label: "Target \(viewModel.targetName)",
+                identifier: "workbench.toolbar.target"
+            ) {}
+
+            transparentButton(
+                id: "destination",
+                x: layout.pillX + 124,
+                y: 14,
+                width: 100,
+                height: 24,
+                label: "Destination \(viewModel.destinationName)",
+                identifier: "workbench.toolbar.destination"
+            ) {}
+        }
 
         transparentButton(
-            x: 170, y: 14, width: 100, height: 24,
-            label: "Target \(viewModel.targetName)",
-            identifier: "workbench.toolbar.target"
-        ) {}
-
-        transparentButton(
-            x: 288, y: 14, width: 100, height: 24,
-            label: "Destination \(viewModel.destinationName)",
-            identifier: "workbench.toolbar.destination"
-        ) {}
-
-        transparentButton(
-            x: width - 43, y: 14, width: 26, height: 24,
+            id: "search",
+            x: layout.searchX - 3,
+            y: 14,
+            width: 26,
+            height: 24,
             label: "Search",
             identifier: "workbench.toolbar.search"
-        ) {}
+        ) {
+            viewModel.requestSearch()
+        }
     }
 
     private func transparentButton(
+        id: String,
         x: CGFloat,
         y: CGFloat,
         width: CGFloat,
@@ -464,6 +659,13 @@ public struct WorkbenchToolbarView: View {
         }
         .buttonStyle(.plain)
         .offset(x: x, y: y)
+        .onHover { hovering in
+            if hovering {
+                hoveredButton = id
+            } else if hoveredButton == id {
+                hoveredButton = nil
+            }
+        }
         .accessibilityLabel(label)
         .accessibilityIdentifier(identifier)
     }

@@ -1,16 +1,21 @@
+import AppKit
 import MinkDesignSystem
 import SwiftUI
 
 /// Resizable bottom panel with Debug Console / Build / Issues / Terminal tabs,
-/// console log rows, and the expression prompt.
+/// scrollable console log rows, and the expression prompt.
 @MainActor
 public struct WorkbenchBottomPanelView: View {
     @Bindable private var viewModel: WorkbenchViewModel
+    public let availableHeight: CGFloat?
     @State private var dragStartHeight: CGFloat?
     @State private var expression: String = ""
+    @State private var hoveredAction: String?
+    @FocusState private var isPromptFocused: Bool
 
-    public init(viewModel: WorkbenchViewModel) {
+    public init(viewModel: WorkbenchViewModel, availableHeight: CGFloat? = nil) {
         self.viewModel = viewModel
+        self.availableHeight = availableHeight
     }
 
     public var body: some View {
@@ -49,6 +54,12 @@ public struct WorkbenchBottomPanelView: View {
                 tabLabel(.issues, x: 190)
                 tabLabel(.terminal, x: 248)
 
+                // Subtle hover highlights for trailing actions
+                trailingHoverPill(id: "filter", x: width - 131)
+                trailingHoverPill(id: "clear", x: width - 99)
+                trailingHoverPill(id: "collapse", x: width - 67)
+                trailingHoverPill(id: "close", x: width - 35)
+
                 // Trailing action icons
                 WorkbenchIcon(
                     .listFilter,
@@ -86,9 +97,31 @@ public struct WorkbenchBottomPanelView: View {
                 // Console body
                 switch viewModel.activeBottomPanelTab {
                 case .debugConsole:
-                    debugConsoleBody(width: width)
-                case .build, .issues, .terminal:
-                    EmptyView()
+                    debugConsoleBody(width: width, height: height)
+                case .build:
+                    emptyTabBody(
+                        icon: .hammer,
+                        title: "No build output yet",
+                        subtitle: "Run a build to inspect compiler diagnostics and timing.",
+                        width: width,
+                        height: height
+                    )
+                case .issues:
+                    emptyTabBody(
+                        icon: .circleCheck,
+                        title: "No issues detected",
+                        subtitle: "0 errors, 0 warnings across the workspace.",
+                        width: width,
+                        height: height
+                    )
+                case .terminal:
+                    emptyTabBody(
+                        icon: .chevronRight,
+                        title: "Terminal ready",
+                        subtitle: "Start a shell session in the workspace directory.",
+                        width: width,
+                        height: height
+                    )
                 }
 
                 // Tab hit targets
@@ -99,6 +132,7 @@ public struct WorkbenchBottomPanelView: View {
 
                 // Trailing action hit targets
                 panelButton(
+                    id: "filter",
                     x: width - 131,
                     y: 7,
                     width: 23,
@@ -108,6 +142,7 @@ public struct WorkbenchBottomPanelView: View {
                 ) {}
 
                 panelButton(
+                    id: "clear",
                     x: width - 99,
                     y: 7,
                     width: 23,
@@ -119,6 +154,7 @@ public struct WorkbenchBottomPanelView: View {
                 }
 
                 panelButton(
+                    id: "collapse",
                     x: width - 67,
                     y: 7,
                     width: 23,
@@ -130,6 +166,7 @@ public struct WorkbenchBottomPanelView: View {
                 }
 
                 panelButton(
+                    id: "close",
                     x: width - 35,
                     y: 7,
                     width: 23,
@@ -145,14 +182,20 @@ public struct WorkbenchBottomPanelView: View {
                     .frame(width: width, height: 6)
                     .contentShape(Rectangle())
                     .offset(x: 0, y: -2)
+                    .workbenchResizeCursor(.resizeUpDown)
                     .gesture(
-                        DragGesture(minimumDistance: 1)
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
                             .onChanged { value in
                                 if dragStartHeight == nil {
                                     dragStartHeight = viewModel.bottomPanelHeight
                                 }
                                 let start = dragStartHeight ?? viewModel.bottomPanelHeight
-                                viewModel.setBottomPanelHeight(start - value.translation.height)
+                                let proposed = start - value.translation.height
+                                if let availableHeight {
+                                    viewModel.setBottomPanelHeight(proposed, availableHeight: availableHeight)
+                                } else {
+                                    viewModel.setBottomPanelHeight(proposed)
+                                }
                             }
                             .onEnded { _ in
                                 dragStartHeight = nil
@@ -161,6 +204,16 @@ public struct WorkbenchBottomPanelView: View {
             }
             .frame(width: width, height: height, alignment: .topLeading)
             .clipped()
+        }
+    }
+
+    @ViewBuilder
+    private func trailingHoverPill(id: String, x: CGFloat) -> some View {
+        if hoveredAction == id {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(MinkPalette.hoverHighlightFill.color)
+                .frame(width: 23, height: 23)
+                .offset(x: x, y: 7)
         }
     }
 
@@ -212,6 +265,7 @@ public struct WorkbenchBottomPanelView: View {
     }
 
     private func panelButton(
+        id: String,
         x: CGFloat,
         y: CGFloat,
         width: CGFloat,
@@ -227,6 +281,13 @@ public struct WorkbenchBottomPanelView: View {
         }
         .buttonStyle(.plain)
         .offset(x: x, y: y)
+        .onHover { hovering in
+            if hovering {
+                hoveredAction = id
+            } else if hoveredAction == id {
+                hoveredAction = nil
+            }
+        }
         .accessibilityLabel(label)
         .accessibilityIdentifier(identifier)
     }
@@ -234,66 +295,115 @@ public struct WorkbenchBottomPanelView: View {
     // MARK: - Debug console
 
     @ViewBuilder
-    private func debugConsoleBody(width: CGFloat) -> some View {
-        ForEach(Array(viewModel.consoleLogs.enumerated()), id: \.element.id) { index, entry in
-            let y = 47 + CGFloat(index) * 22
-            WorkbenchLabel(
-                text: entry.timestamp,
-                x: 19,
-                y: y,
-                font: WorkbenchFonts.mono13Regular,
-                color: WorkbenchColors.consoleTimestamp,
-                height: 17
-            )
-            WorkbenchLabel(
-                text: entry.categoryLabel,
-                x: 108,
-                y: y,
-                font: WorkbenchFonts.mono13Regular,
-                color: categoryColor(entry.category),
-                height: 17
-            )
-            WorkbenchLabel(
-                text: entry.message,
-                x: 170,
-                y: y,
-                font: WorkbenchFonts.mono13Regular,
-                color: entry.isEmphasized ? MinkPalette.iconCSharp.color : MinkPalette.ink.color,
-                height: 17
-            )
-        }
+    private func debugConsoleBody(width: CGFloat, height: CGFloat) -> some View {
+        let promptY = max(44, height - 31)
+        let logsTop: CGFloat = 40
+        let logsHeight = max(0, (promptY - 5) - logsTop)
+        let logsContentHeight = 7 + CGFloat(viewModel.consoleLogs.count) * 22
 
-        // Expression prompt
+        ScrollView(.vertical) {
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(viewModel.consoleLogs.enumerated()), id: \.element.id) { index, entry in
+                    let y = 7 + CGFloat(index) * 22
+                    WorkbenchLabel(
+                        text: entry.timestamp,
+                        x: 19,
+                        y: y,
+                        font: WorkbenchFonts.mono13Regular,
+                        color: WorkbenchColors.consoleTimestamp,
+                        height: 17
+                    )
+                    WorkbenchLabel(
+                        text: entry.categoryLabel,
+                        x: 108,
+                        y: y,
+                        font: WorkbenchFonts.mono13Regular,
+                        color: categoryColor(entry.category),
+                        height: 17
+                    )
+                    WorkbenchLabel(
+                        text: entry.message,
+                        x: 170,
+                        y: y,
+                        font: WorkbenchFonts.mono13Regular,
+                        color: entry.isEmphasized ? MinkPalette.iconCSharp.color : MinkPalette.ink.color,
+                        height: 17
+                    )
+                }
+            }
+            .frame(width: width, height: max(logsHeight, logsContentHeight), alignment: .topLeading)
+        }
+        .scrollIndicators(logsContentHeight > logsHeight ? .automatic : .never)
+        .frame(width: width, height: logsHeight, alignment: .topLeading)
+        .offset(x: 0, y: logsTop)
+
+        // Expression prompt pinned to the bottom edge of the panel
         WorkbenchIcon(
             .chevronRight,
             x: 17,
-            y: 172,
+            y: promptY + 2,
             width: 15,
             height: 15,
             tint: MinkPalette.iconProject.color
         )
-        Rectangle()
-            .fill(MinkPalette.iconProject.color)
-            .frame(width: 1, height: 17)
-            .offset(x: 39, y: 171)
+        if !isPromptFocused && expression.isEmpty {
+            Rectangle()
+                .fill(MinkPalette.iconProject.color)
+                .frame(width: 1, height: 17)
+                .offset(x: 39, y: promptY + 1)
+        }
         if expression.isEmpty {
             WorkbenchLabel(
                 text: "Evaluate expression",
                 x: 43,
-                y: 170,
+                y: promptY,
                 font: WorkbenchFonts.mono13Regular,
                 color: MinkPalette.sub.color,
                 height: 17
             )
+            .allowsHitTesting(false)
         }
         TextField("", text: $expression)
             .textFieldStyle(.plain)
             .font(WorkbenchFonts.mono13Regular)
             .foregroundStyle(MinkPalette.ink.color)
-            .frame(width: max(width - 250, 120), height: 17)
-            .offset(x: 43, y: 170)
+            .focused($isPromptFocused)
+            .onSubmit {
+                viewModel.evaluateExpression(expression)
+                expression = ""
+            }
+            .frame(width: max(width - 60, 120), height: 17)
+            .offset(x: 43, y: promptY)
             .accessibilityLabel("Evaluate expression")
             .accessibilityIdentifier("workbench.bottomPanel.evaluate")
+    }
+
+    @ViewBuilder
+    private func emptyTabBody(
+        icon: MinkIconName,
+        title: String,
+        subtitle: String,
+        width: CGFloat,
+        height: CGFloat
+    ) -> some View {
+        let bodyHeight = max(0, height - 36)
+        VStack(spacing: 6) {
+            MinkIcon(
+                icon,
+                size: 16,
+                accessibilityLabel: nil,
+                appliesBakedRotation: false,
+                tint: MinkPalette.sub.color
+            )
+            Text(title)
+                .font(WorkbenchFonts.ui13Medium)
+                .foregroundStyle(MinkPalette.ink.color)
+            Text(subtitle)
+                .font(WorkbenchFonts.ui12Regular)
+                .foregroundStyle(MinkPalette.sub.color)
+        }
+        .frame(width: width, height: bodyHeight)
+        .offset(x: 0, y: 36)
     }
 
     private func categoryColor(_ category: ConsoleLogCategory) -> Color {

@@ -15,6 +15,7 @@ public struct WorkbenchLeftToolRailView: View {
     public var body: some View {
         GeometryReader { proxy in
             let height = proxy.size.height
+            let debugBaseY = max(452, height - 148)
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(MinkPalette.rail.color)
@@ -38,17 +39,30 @@ public struct WorkbenchLeftToolRailView: View {
                     .offset(x: 4, y: 0)
                 }
 
+                // Subtle hover highlight on inactive left rail tabs
+                if let hoveredTab, hoveredTab != viewModel.selectedLeftRailTab,
+                   let rect = hoverPillRect(for: hoveredTab, debugBaseY: debugBaseY) {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(MinkPalette.hoverHighlightFill.color)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(MinkPalette.hoverHighlightBorder.color, lineWidth: 1)
+                        )
+                        .frame(width: rect.width, height: rect.height)
+                        .offset(x: rect.minX, y: rect.minY)
+                }
+
                 explorerTab
                 gitTab
                 pullRequestsTab
                 nuGetTab
-                debugTab(height: height)
+                debugTab(baseY: debugBaseY)
 
                 // Dividers
                 Rectangle()
                     .fill(MinkPalette.toolGroupDivider.color)
                     .frame(width: 20, height: 1)
-                    .offset(x: 10, y: 914)
+                    .offset(x: 10, y: debugBaseY - 10)
                 Rectangle()
                     .fill(MinkPalette.toolGroupDivider.color)
                     .frame(width: 20, height: 1)
@@ -56,7 +70,7 @@ public struct WorkbenchLeftToolRailView: View {
 
                 // Settings utility button
                 WorkbenchIcon(
-                    .settings,
+                    .materialSettings,
                     x: 10,
                     y: height - 35,
                     width: 20,
@@ -109,7 +123,7 @@ public struct WorkbenchLeftToolRailView: View {
                 }
                 railButton(
                     tab: .debug,
-                    y: height - 148,
+                    y: debugBaseY,
                     height: 86,
                     label: "Debug",
                     identifier: "workbench.rail.debug"
@@ -126,6 +140,23 @@ public struct WorkbenchLeftToolRailView: View {
                 .accessibilityIdentifier("workbench.rail.settings")
             }
             .frame(width: 40, height: height, alignment: .topLeading)
+        }
+    }
+
+    private func hoverPillRect(for tab: ToolRailTab, debugBaseY: CGFloat) -> CGRect? {
+        switch tab {
+        case .explorer:
+            return CGRect(x: 4, y: 6, width: 32, height: 95)
+        case .git:
+            return CGRect(x: 4, y: 112, width: 32, height: 64)
+        case .pullRequests:
+            return CGRect(x: 4, y: 176, width: 32, height: 125)
+        case .nuGetManager:
+            return CGRect(x: 4, y: 301, width: 32, height: 137)
+        case .debug:
+            return CGRect(x: 4, y: debugBaseY, width: 32, height: 86)
+        default:
+            return nil
         }
     }
 
@@ -149,14 +180,14 @@ public struct WorkbenchLeftToolRailView: View {
                 font: WorkbenchFonts.ui12Semibold,
                 color: labelColor
             )
-            WorkbenchIcon(
+            WorkbenchRailIcon(
                 .files,
                 x: 14,
                 y: 73,
                 width: 16,
                 height: 16,
                 tint: iconColor,
-                appliesBakedRotation: false
+                rotationDegrees: -90
             )
         }
     }
@@ -193,14 +224,14 @@ public struct WorkbenchLeftToolRailView: View {
                 font: WorkbenchFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
-            WorkbenchIcon(
+            WorkbenchRailIcon(
                 .gitPullRequest,
                 x: 12.5,
                 y: 273,
                 width: 15,
                 height: 15,
                 tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconPurple,
-                appliesBakedRotation: false
+                rotationDegrees: -90
             )
         }
     }
@@ -215,21 +246,19 @@ public struct WorkbenchLeftToolRailView: View {
                 font: WorkbenchFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
-            WorkbenchIcon(
+            WorkbenchRailIcon(
                 .package,
                 x: 12.5,
                 y: 411,
                 width: 15,
                 height: 15,
                 tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconBlue,
-                appliesBakedRotation: false
+                rotationDegrees: -90
             )
         }
     }
 
-    private func debugTab(height: CGFloat) -> some View {
-        // Anchored with the viewport: design y is 924 for a 1072pt rail.
-        let baseY = height - 148
+    private func debugTab(baseY: CGFloat) -> some View {
         let hovered = hoveredTab == .debug
         return Group {
             verticalLabel(
@@ -239,14 +268,14 @@ public struct WorkbenchLeftToolRailView: View {
                 font: WorkbenchFonts.ui12Medium,
                 color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
             )
-            WorkbenchIcon(
+            WorkbenchRailIcon(
                 .bugReport,
                 x: 11.5,
                 y: baseY + 57,
                 width: 17,
                 height: 17,
                 tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconGreen,
-                appliesBakedRotation: false
+                rotationDegrees: -90
             )
         }
     }
@@ -258,14 +287,22 @@ public struct WorkbenchLeftToolRailView: View {
         font: Font,
         color: Color
     ) -> some View {
-        Text(title)
-            .font(font)
-            .foregroundStyle(color)
-            .lineLimit(1)
-            .fixedSize()
-            .drawingGroup()
-            .rotationEffect(.degrees(-90))
-            .position(x: centerX, y: centerY)
+        let canvasHeight: CGFloat = 150
+        let originY = floor(centerY - canvasHeight / 2)
+        let localCenterY = centerY - originY
+        return Canvas { context, _ in
+            let resolved = context.resolve(
+                Text(title)
+                    .font(font)
+                    .foregroundStyle(color)
+            )
+            context.translateBy(x: centerX, y: localCenterY)
+            context.rotate(by: .degrees(-90))
+            context.draw(resolved, at: .zero, anchor: .center)
+        }
+        .frame(width: 40, height: canvasHeight)
+        .offset(x: 0, y: originY)
+        .allowsHitTesting(false)
     }
 
     private func railButton(

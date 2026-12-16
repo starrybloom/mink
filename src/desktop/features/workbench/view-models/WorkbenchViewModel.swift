@@ -57,6 +57,7 @@ public final class WorkbenchViewModel {
     // MARK: - Callbacks
 
     public var onCloseWorkspace: (() -> Void)?
+    public var onSearchRequested: (() -> Void)?
 
     // MARK: - Init
 
@@ -331,8 +332,87 @@ public final class WorkbenchViewModel {
         )
     }
 
+    /// Clamps the rendered bottom panel height against the actual available
+    /// vertical space between the breadcrumb bar and status strip so short
+    /// windows never crush the editor below a usable height.
+    public func clampedBottomPanelHeight(forAvailableHeight availableHeight: CGFloat) -> CGFloat {
+        guard bottomPanelVisible, availableHeight > 0 else { return 0 }
+        let minEditor = min(Self.minimumEditorHeight, availableHeight * 0.45)
+        let maxPanel = max(0, availableHeight - minEditor)
+        if maxPanel < Self.minimumBottomPanelHeight {
+            return min(bottomPanelHeight, maxPanel)
+        }
+        return min(maxPanel, max(Self.minimumBottomPanelHeight, bottomPanelHeight))
+    }
+
+    public func setBottomPanelHeight(_ height: CGFloat, availableHeight: CGFloat) {
+        let minEditor = min(Self.minimumEditorHeight, max(0, availableHeight) * 0.45)
+        let maxPanel = max(Self.minimumBottomPanelHeight, availableHeight - minEditor)
+        let upperBound = min(Self.maximumBottomPanelHeight, maxPanel)
+        bottomPanelHeight = min(upperBound, max(Self.minimumBottomPanelHeight, height))
+    }
+
     public func clearConsoleLogs() {
         consoleLogs.removeAll()
+    }
+
+    public func appendConsoleLog(
+        category: ConsoleLogCategory,
+        message: String,
+        isEmphasized: Bool = false
+    ) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        let timestamp = formatter.string(from: Date())
+        let entry = ConsoleLogEntry(
+            id: UUID().uuidString,
+            timestamp: timestamp,
+            category: category,
+            message: message,
+            isEmphasized: isEmphasized
+        )
+        consoleLogs.append(entry)
+    }
+
+    public func evaluateExpression(_ rawExpression: String) {
+        let trimmed = rawExpression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        appendConsoleLog(category: .debug, message: "> \(trimmed)")
+    }
+
+    public func triggerBuild() {
+        let target = targetName.isEmpty ? (workspaceTitle.isEmpty ? "Workspace" : workspaceTitle) : targetName
+        appendConsoleLog(
+            category: .build,
+            message: "Build succeeded (\(target) • \(buildConfiguration.title)).",
+            isEmphasized: true
+        )
+    }
+
+    public func stepOver() {
+        guard runState == .paused else { return }
+        appendConsoleLog(category: .debug, message: "Step over executed.")
+    }
+
+    public func stepInto() {
+        guard runState == .paused else { return }
+        appendConsoleLog(category: .debug, message: "Step into executed.")
+    }
+
+    public func hotReload() {
+        guard runState != .ready else { return }
+        appendConsoleLog(category: .info, message: "Hot Reload applied.")
+    }
+
+    public func requestSearch() {
+        if let onSearchRequested {
+            onSearchRequested()
+        } else {
+            if !isSidebarVisible {
+                isSidebarVisible = true
+            }
+            focusedRegion = .sidebar
+        }
     }
 
     // MARK: - Toolbar run state
