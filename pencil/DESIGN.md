@@ -2,11 +2,11 @@
 
 Mink is a native macOS IDE for C#. Keep the code in view, make the current task easy to recognize, and let people work from the keyboard without losing their place.
 
-The editable reference is [mink-desktop.pen](./mink-desktop.pen). **01 Design System** contains eight light/dark board pairs. **02 System** contains the examples organized into 20 domains. Measurements are macOS points at the reference scale. See the [screen registry](#screen-registry) for exact Pencil IDs and [coverage notes](#coverage-and-open-decisions) for differences from [#811](https://github.com/starrybloom/mink/issues/811).
+The editable reference is [mink-desktop.pen](./mink-desktop.pen). **01 Design System** contains twelve light/dark board pairs. Workflow pages: **02 Workbench**, **03 Home**, **04 Git**, **05 Application shell**, **06 NuGet**, **07 Run & debug**, **08 Settings**, **09 Window transitions** and **10 Native macOS**. See the [issue and screen map](../design/screens.md). Measurements are macOS points at the reference scale. See the [screen registry](#screen-registry) for exact Pencil IDs and [coverage notes](#coverage-and-open-decisions) for differences from [#811](https://github.com/starrybloom/mink/issues/811).
 
 ## Design boards and changes
 
-IDs are **dark / light** throughout this document. Board numbers refer to **01 Design System**; domain numbers refer to **02 System**.
+IDs are **dark / light** throughout this document. Board numbers refer to **01 Design System**; domain numbers identify sections across the workflow pages, not page numbers.
 
 | Board | Pencil IDs | What to use it for | Related screens / issues |
 | --- | --- | --- | --- |
@@ -18,8 +18,12 @@ IDs are **dark / light** throughout this document. Board numbers refer to **01 D
 | 06 Window modes | `exaYs` / `aKRC6` | New: scaled geometry, compact toolbar and overflow menu | 11–12, 15–20 · #772, #775–778, #787, #804 |
 | 07 Documents & inspector | `axoUr` / `YQIDy` | New: dirty and pinned strips, chooser, expanded Properties | 03, 13, 15–16, 18–19 · #774, #788–796 |
 | 08 Window transitions | `e7ahvJ` / `B5YrQ` | New: close, recovery, bounded progress and failed open | 14, 16, 19 · #791, #800, #802, #805–807, #809 |
+| 09 Home & recent work | `u4WP4` / `Sxr3E` | Launch actions, focused location, missing location and context menu | 02, 11, 21–22 · #779–787, #6 |
+| 10 Application shell | `LR1a1` / `GBIvz` | Shared 40 pt toolbar, compact actions, global status and Output | 23–25 · #772–778 |
+| 11 Workbench interactions | `GhcSX` / `h6orWk` | Workspace actions, tab group and commands, filtered chooser, divider adjustment and Issues | 26–28 · #788–796 |
+| 12 Native macOS | `dmEa2` / `hqqDu` | Menu bar, application and window commands, focused text, filters and open panels | 29–32 · #797–803 |
 
-**How the links work:** board 05’s Loading and Recoverable error components have live instances in the corresponding Home windows. The dark icon board references the light board’s theme-aware masters. The other screen-to-board mappings identify source examples, not automatic inheritance. Boards 06–08 extract ten reusable components per appearance without replacing the existing screen layers. Use a component instance for new work; check existing copies separately when changing a master.
+**How the links work:** Board 10 owns the workspace and compact toolbars, global status and Output panel for sections 23–25. The [shell checkpoint](../design/screens.md#application-shell-checkpoint) links each state to both appearances and its next action. Board 11 adds six components per appearance for the [workbench checkpoint](../design/screens.md#workbench-checkpoint). Board 05’s Loading and Recoverable error components have live instances in the corresponding Home windows. The dark icon board references the light board’s theme-aware masters. The other screen-to-board mappings identify source examples, not automatic inheritance. Boards 06–08 extract ten reusable components per appearance without replacing the existing screen layers. Use a component instance for new work; check existing copies separately when changing a master.
 
 ## Window and layout
 
@@ -27,15 +31,17 @@ Use one unified toolbar with native window controls. Place the solution and bran
 
 | Region | Reference size | Behavior |
 | --- | ---: | --- |
-| Unified toolbar | 52 high | Keep Build, Run, and debugging actions together. |
+| Unified toolbar | 40 high | Use a 28 pt target group. Keep the sidebar toggle, Run, command search and More visible at 720 pt. Older workbench examples use 52 pt. |
 | Tool rails | 40 wide each | Rotate the icon and label together. Join the open tab to its panel without an accent line. |
 | Navigator | 264 wide | Show the active tool's hierarchy. Let the editor reclaim the width when hidden. |
 | Document strip | 36 high | Connect the active document to the editor surface. |
 | Symbol path | 31 high | Show project, file, and symbol context below the tabs. |
 | Editor | Flexible | Give source code the remaining space. Keep the console and Issues in the bottom panel. |
-| Status bar | 26 high | Show build state, diagnostic counts, and runtime context. |
+| Status bar | 24 high | Show readiness and tools on the left. Hide document details on the right when the last tab closes. Older examples use 26 pt. |
 
-At the 1440 × 1124 reference size, the horizontal split is `40 + 264 + 1096 + 40`. The merge example uses a wider window to keep three panes and the conflict tree visible. These are examples, not minimum window sizes.
+In sections 23–25 the 1440 × 1110 shell has no fixed tool rails. The editor takes the space left by the 264 pt navigator, 336 pt inspector and 190 pt Output panel. At 720 × 480 move the view selector to the navigator footer. Restore the prior width and selection after toggling.
+
+At the older 1440 × 1124 reference size, the horizontal split is `40 + 264 + 1096 + 40`. The merge example uses a wider window to keep three panes and the conflict tree visible. These are examples, not minimum window sizes.
 
 ### Window modes
 
@@ -144,7 +150,7 @@ Board 05 compares buttons, segmented controls, search fields, navigator rows and
 | Reading history | Loading template, indeterminate progress | Keep launch actions available; replace the loading view when the read finishes. |
 | History unreadable | Recoverable error template | Retry the history read or open a project directly. Do not imply the list is empty. |
 | Search has no matches | Preserve search query and type filter | Clear Search restores the list. |
-| Solution open, no document | Centered monochrome Mink only | Keep the navigator and toolbar available. Do not reuse the targetless workspace actions here. |
+| Solution open, no document | Mink mark, solution name, Open File and Focus Navigator | Collapse the tab strip. Keep the navigator selection and toolbar. Do not reuse targetless workspace actions here. |
 
 ### Documents and Properties
 
@@ -161,6 +167,14 @@ Board 05 compares buttons, segmented controls, search fields, navigator rows and
 | Build | Framework, build action, copy to output, code analysis |
 | Symbol | Declaration, accessibility, references, tests |
 | Source control | Branch, status, last commit, author |
+
+### Native menus and open panels
+
+Use board 12 for [command availability and routing](../design/screens.md#native-macos-checkpoint). Native controls remain system-owned; the mockups describe their state rather than a replacement for NSOpenPanel or NSMenu. File, toolbar and Home entry points share one command decision. Keep ⌘O for Open Solution or Project, ⇧⌘O for Open Folder and ⌘N for New Project as displayed on Home. Do not assign a second action to a shortcut.
+
+Resolve text editing against the first responder. Return commits marked text before it can activate a selection. Escape dismisses the active sheet first. Closing the final window leaves Mink running; confirmed Quit does not reopen Home. Keep a single active decision per owner without blocking independent windows.
+
+Section 30 uses `dpVSG` as an illustrative NSOpenPanel reference in both appearances, not a custom file browser. The observed sheet was 800 × 448 pt on macOS 15.7.9; let AppKit control geometry, view mode and sidebar. Follow [WorkspacePickerService.swift](../src/desktop/shell/WorkspacePickerService.swift): “Choose a project or solution” accepts supported files; “Choose a folder to open” accepts one directory. Both use Open. Locate uses Locate. Dim incompatible choices without injecting custom picker controls. Revalidate after dismissal and present any failure in the owner, preserving its selection.
 
 ### Window-owned transitions
 
@@ -184,7 +198,7 @@ Center a 388 × 146 confirmation or recovery dialog in the **owning window**, no
 
 ## Screen registry
 
-Each cell lists **dark / light** frame IDs in `02 System`. A dash means no separate example in that mode, not a prohibition. Use the base name to find the frame in Pencil. Zoom and Full Screen are independent copies. The 23 paired rows with both desktop modes account for 46 Zoom and 46 Full Screen frames.
+Each cell lists **dark / light** frame IDs on the owning workflow page. A dash means no separate example in that mode, not a prohibition. Use the base name to find the frame in Pencil. Zoom and Full Screen are independent copies. The 23 paired rows with both desktop modes account for 46 Zoom and 46 Full Screen frames.
 
 - **15 / 18** — editor and shell: six scenarios per appearance.
 - **16 / 19** — documents and transitions: eight scenarios per appearance.
@@ -224,12 +238,18 @@ Each cell lists **dark / light** frame IDs in `02 System`. A dash means no separ
 | 13 Open documents chooser | `OD5jI` / `HcKpj` | `e3hvp` / `reGcK` | `izeQn` / `tid1Z` | Tab overflow → filter and switch · #793 |
 | 13 Properties · resize hover | `c4VUEY` / `nKFJN` | — | — | 264-point inspector → drag · #774, #794–795 |
 | 13 Properties · resizing | `JRV0z` / `VRP4t` | `Yb5FE` / `h5fXag` | `xqIQY` / `W74rTC` | 336-point inspector and collapsed console · #774, #794–795 |
-| 13 Workspace summary | `wdEtC` / `DoYwV` | — | — | Reuses the No File Open treatment · #788 exception |
+| 13 Workspace summary | `wdEtC` / `DoYwV` | — | — | Original silhouette study. Use section 26 for #788. |
 | 14 Save before closing | `SYeIo` / `q2OAZ` | `JZOQ4` / `a1wzZ` | `aAoX1` / `Ux2mW` | Unsaved tab → save decision · #791, #800 |
 | 14 Recover unsaved edits | `DqopT` / `FkrTf` | `LPlkd` / `z5XYQF` | `G98rw` / `UEPks` | Interrupted edits → review copy · #800 |
 | 14 Inactive window | `tn8ml` / `ApoPE` | `K0TxX` / `p9chI` | `eYwjj` / `HFxLu` | Window loses key status · #802 |
 | 14 Opening workspace | `jBpdt` / `Nzvp7` | `p62an` / `VfkrP` | `Hqo3a` / `J7h3qk` | Switch → cancel, success or failure · #805–806 |
 | 14 Workspace unavailable | `zGij1` / `WFap0` | `NuDjn` / `eUhmG` | `cdtxP` / `XMYiY` | Preserve current workspace → retry or locate · #807, #809 |
+
+**10 Native macOS** sections 29–32 add 22 paired [menu, open panel, window lifecycle and focus examples](../design/screens.md#native-macos-checkpoint). The VoiceOver route is an acceptance checklist, not a test result.
+
+**02 Workbench** sections 26–28 add eighteen dark/light pairs for [document and tool interactions](../design/screens.md#workbench-checkpoint). Use the same tab identity across pin, move, close and chooser operations. Tab selection survives a change of keyboard focus. After dismissing a tool, restore the active document’s caret and scroll position or focus the workspace actions if no documents remain.
+
+**03 Home** sections 21–22 add twelve dark/light pairs for keyboard selection, filtering, pinning, removal and recovery. Their [frame links and acceptance notes](../design/screens.md#home-checkpoint) are maintained in the screen map.
 
 **01 Launch concepts** are seven independent artwork studies, not theme pairs: First Light `vtE0k`, Refraction `J7IESv`, Night Shift `oZ4Eu`, Overdrive `I4CJd`, Event Horizon `UBZkk`, Folded Worlds `UjXC3`, Signal `YFtj3`.
 
@@ -237,9 +257,9 @@ Each cell lists **dark / light** frame IDs in `02 System`. A dash means no separ
 
 This registry maps the supplied #811 checklist to visual examples. It is not a live GitHub audit or evidence of implemented behavior.
 
-- **#780 — Home action parity:** the four domain 11 examples include New File and Open File. The original domain 02 examples retain the older action set. Refresh those four pairs if the expanded set is required throughout Home; no new flow is needed.
-- **#788 — deliberate exception:** the approved workspace summary restores the silhouette without inline actions. If the issue requires visible keyboard actions, add a separate action-bearing summary pair or agree on an exception. Do not replace the targetless Empty workspace with this state.
-- **#775–776 — toolbar parity:** domain 12 illustrates the leading toggle and trailing menu. Older toolbar examples are not all wired to that specimen. Treat them as legacy variants, not alternative behavior requirements.
+- **#779–787 — Home:** use board 09’s shared launch rail at standard size. Compact Home keeps the same order with narrower controls. Focus the list when populated and Open Solution or Project when empty. Escape dismisses the menu before clearing search. Removing a location moves focus to the nearest survivor. Retry and Locate preserve the original pin and path until validation succeeds. Never transfer trust. Verify focus restoration, persistence and VoiceOver in the native build.
+- **#788 — action-bearing summary:** `o2a1B6` / `luMkv` is the reference for an open solution without tabs. Sections 03 and 13 retain the original silhouette for comparison. Empty workspace still represents a window with no target.
+- **#772–778 — shell:** sections 23–25 supersede the older toolbar geometry in section 12. Verify native dragging, window buttons, accessible toggle names, restoration and keyboard routing in the running app.
 - **Optional additional examples, not asserted requirements:** a revealed Full Screen menu bar and traffic lights, a completed workspace switch, and the recovered-copy editor would show outcomes beyond the current static states. Confirm scope before creating them.
 
 ## Review checklist
