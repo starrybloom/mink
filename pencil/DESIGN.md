@@ -19,11 +19,17 @@ IDs are **dark / light** throughout this document. Board numbers refer to **01 D
 | 07 Documents & inspector | `axoUr` / `YQIDy` | New: dirty and pinned strips, chooser, expanded Properties | 03, 13, 15–16, 18–19 · #774, #788–796 |
 | 08 Window transitions | `e7ahvJ` / `B5YrQ` | New: close, recovery, bounded progress and failed open | 14, 16, 19 · #791, #800, #802, #805–807, #809 |
 | 09 Home & recent work | `u4WP4` / `Sxr3E` | Launch actions, focused location, missing location and context menu | 02, 11, 21–22 · #779–787, #6 |
-| 10 Application shell | `LR1a1` / `GBIvz` | Shared 40 pt toolbar, compact actions, global status and Output | 23–25 · #772–778 |
+| 10 Application shell | `LR1a1` / `GBIvz` | Shared 52 pt unified toolbar, compact actions, global status and Output | 23–25 · #772–778 |
 | 11 Workbench interactions | `GhcSX` / `h6orWk` | Workspace actions, tab group and commands, filtered chooser, divider adjustment and Issues | 26–28 · #788–796 |
 | 12 Native macOS | `dmEa2` / `hqqDu` | Menu bar, application and window commands, focused text, filters and open panels | 29–32 · #797–803 |
 
 **How the links work:** Board 10 owns the workspace and compact toolbars, global status and Output panel for sections 23–25. The [shell checkpoint](../design/screens.md#application-shell-checkpoint) links each state to both appearances and its next action. Board 11 adds six components per appearance for the [workbench checkpoint](../design/screens.md#workbench-checkpoint). Board 05’s Loading and Recoverable error components have live instances in the corresponding Home windows. The dark icon board references the light board’s theme-aware masters. The other screen-to-board mappings identify source examples, not automatic inheritance. Boards 06–08 extract ten reusable components per appearance without replacing the existing screen layers. Use a component instance for new work; check existing copies separately when changing a master.
+
+### Desktop shell and sidebar components
+
+Use [Shell / Desktop](./mink-desktop.pen#g2I9B) on **11 Components** as the first layer of a standard desktop window. The master links both rails, the workspace toolbar and global status. It starts with no selected tool, open panel or document details. Place document and panel content above the instance, inside the central area. Override the active tool, title, status details and native window controls on the instance. Center the action group on the full window, independent of open panels. Expand it from 576 pt to 712 pt during debugging, adding 68 pt on each side. Use the same toolbar for [Ready](./mink-desktop.pen#Qy0Xp) and [Paused](./mink-desktop.pen#g9E2AC). Show merge progress instead of build diagnostics during conflict resolution. See [Editor only](./mink-desktop.pen#f2cFq) and [Properties open](./mink-desktop.pen#BNPGi).
+
+On **11 Components**, edit [Sidebar / Tool tab](./mink-desktop.pen#V7xTcM) for shared geometry and typography. Edit [Navigator rail](./mink-desktop.pen#PQbJ4) or [Inspector rail](./mink-desktop.pen#b6EE8k) for tool order, names and icons. Both rails use the same tab. `sidebarState` selects `rest`, `hover`, `selected` or `inactive`; `mode` selects the palette. Keep screen instances linked. Full-screen examples offset the lower tools by 28 pt.
 
 ## Window and layout
 
@@ -31,15 +37,15 @@ Use one unified toolbar with native window controls. Place the solution and bran
 
 | Region | Reference size | Behavior |
 | --- | ---: | --- |
-| Unified toolbar | 40 high | Use a 28 pt target group. Keep the sidebar toggle, Run, command search and More visible at 720 pt. Older workbench examples use 52 pt. |
-| Tool rails | 40 wide each | Rotate the icon and label together. Join the open tab to its panel without an accent line. |
+| Unified toolbar | 52 high | Place Back and Forward beside the window controls, then stack the project above its Git branch. Use the rails instead of sidebar toggles. The 40 pt compact toolbar retains its toggle at 720 pt where rails are absent. |
+| Tool rails | 40 wide each | Rotate the icon and label together. Keep the selected tab transparent. An accented icon and semibold label identify the open tool. Hover uses a translucent inset. Inactive windows retain the semibold label in a muted color. |
 | Navigator | 264 wide | Show the active tool's hierarchy. Let the editor reclaim the width when hidden. |
 | Document strip | 36 high | Connect the active document to the editor surface. |
 | Symbol path | 31 high | Show project, file, and symbol context below the tabs. |
 | Editor | Flexible | Give source code the remaining space. Keep the console and Issues in the bottom panel. |
 | Status bar | 24 high | Show readiness and tools on the left. Hide document details on the right when the last tab closes. Older examples use 26 pt. |
 
-In sections 23–25 the 1440 × 1110 shell has no fixed tool rails. The editor takes the space left by the 264 pt navigator, 336 pt inspector and 190 pt Output panel. At 720 × 480 move the view selector to the navigator footer. Restore the prior width and selection after toggling.
+The 1440 × 1110 shell reserves 52 pt for the [unified toolbar](./mink-desktop.pen#kBALD), 24 pt for status and 40 pt on each side for tool rails. The 1360 × 1034 center starts at (40, 52). Opening the 264 pt navigator, 336 pt inspector or 190 pt Output panel reduces the available document area. At 720 × 480 move the view selector to the navigator footer. Restore the prior width and selection after toggling.
 
 At the older 1440 × 1124 reference size, the horizontal split is `40 + 264 + 1096 + 40`. The merge example uses a wider window to keep three panes and the conflict tree visible. These are examples, not minimum window sizes.
 
@@ -67,7 +73,7 @@ Use the `mink-*` variables from the design boards. Switch the `mode` theme betwe
 | Token | Light | Dark | Use |
 | --- | --- | --- | --- |
 | `mink-canvas` | `#F9FAFB` | `#202329` | Window and editor |
-| `mink-bar` | `#E9EDF2` | `#292D34` | Document strip and grouped controls |
+| `mink-bar` | `#E9EDF2` | `#292D34` | Title bar, document strip and grouped controls. Light workspace rails and open sidebars use the same solid fill. |
 | `mink-rail` | `#F2F4F7` | `#23262D` | Tool rails |
 | `mink-console` | `#F5F7F9` | `#1D2026` | Console background |
 | `mink-line` | `#D8DFE6` | `#393F49` | Dividers |

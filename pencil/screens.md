@@ -20,6 +20,7 @@ Each Pencil link points to the local file with the frame ID as its fragment. If 
 | 08 Settings | [Editor settings](../pencil/mink-desktop.pen#W5BvR) | Preferences and search. |
 | 09 Window transitions | [Opening](../pencil/mink-desktop.pen#jBpdt) | Open, failure, close, recovery and inactivity. |
 | 10 Native macOS | [File menu](../pencil/mink-desktop.pen#BVWaZ) | Menus, focused commands, open panels, quit decisions and activation. |
+| 11 Components | [Shell / Desktop](./mink-desktop.pen#g2I9B) · [Sidebar tabs & tool rails](./mink-desktop.pen#MYaRt) | All 200 desktop workspace windows (100 light, 100 dark) share the panel-free shell and its [unified toolbar](./mink-desktop.pen#kBALD), including Zoom and Full Screen. Compare the centered [Ready actions](./mink-desktop.pen#Qy0Xp) with the [expanded debug actions](./mink-desktop.pen#g9E2AC). Edit the shared [tool tab](./mink-desktop.pen#V7xTcM), [navigator](./mink-desktop.pen#PQbJ4) and [inspector](./mink-desktop.pen#b6EE8k) masters. |
 
 ## Native macOS checkpoint
 
@@ -81,7 +82,7 @@ Page **02 Workbench** · [Board 11 dark](../pencil/mink-desktop.pen#GhcSX) / [li
 
 ## Application shell checkpoint
 
-[Board 10 dark](../pencil/mink-desktop.pen#LR1a1) / [light](../pencil/mink-desktop.pen#GBIvz) owns the [workspace toolbar](../pencil/mink-desktop.pen#kBALD), [compact toolbar](../pencil/mink-desktop.pen#OW0Qa), [status strip](../pencil/mink-desktop.pen#ZJ0vq) and [Output](../pencil/mink-desktop.pen#vsawX). Sections 23–25 use live instances. These are visual state links, not a clickable prototype.
+[Board 10 dark](../pencil/mink-desktop.pen#LR1a1) / [light](../pencil/mink-desktop.pen#GBIvz) shows the [shared workspace toolbar](./mink-desktop.pen#kBALD), [compact toolbar](../pencil/mink-desktop.pen#OW0Qa), [status strip](../pencil/mink-desktop.pen#ZJ0vq) and [Output](../pencil/mink-desktop.pen#vsawX). Sections 23–25 use live instances. These are visual state links, not a clickable prototype.
 
 | Screen | Pencil · D / L | Description and next state |
 |---|---|---|
@@ -97,7 +98,7 @@ Page **02 Workbench** · [Board 11 dark](../pencil/mink-desktop.pen#GhcSX) / [li
 | Compact editor | [MoeKW](../pencil/mink-desktop.pen#MoeKW) / [R5a65S](../pencil/mink-desktop.pen#R5a65S) | [#778](https://github.com/starrybloom/mink/issues/778) · Hide the navigator. Keep the primary action, search and More visible. |
 | Compact actions | [X8zom](../pencil/mink-desktop.pen#X8zom) / [ALQkF](../pencil/mink-desktop.pen#ALQkF) | #778 · Open More for destination, branch, inspector and terminal. Escape returns focus to More. |
 | Run unavailable | [rsDs9](../pencil/mink-desktop.pen#rsDs9) / [YNvMT](../pencil/mink-desktop.pen#YNvMT) | [#775](https://github.com/starrybloom/mink/issues/775) · Explain why Run is unavailable. Choose a runnable target to restore the ready state. |
-| Full Screen · Navigator | [lkLDl](../pencil/mink-desktop.pen#lkLDl) / [OC7RP](../pencil/mink-desktop.pen#OC7RP) | #773 · Hide native traffic lights, keep Exit Full Screen and the navigator toggle. |
+| Full Screen · Navigator | [lkLDl](../pencil/mink-desktop.pen#lkLDl) / [OC7RP](../pencil/mink-desktop.pen#OC7RP) | #773 · Place Back and Forward after Exit Full Screen. Use the left rail to toggle the navigator. |
 | Full Screen · Editor only | [egrSq](../pencil/mink-desktop.pen#egrSq) / [rVXLJ](../pencil/mink-desktop.pen#rVXLJ) | #773 · Exit Full Screen with navigation hidden → Editor only. |
 
 **Native checks still needed:** dragging and traffic lights, persistent sidebar width, keyboard access to disabled explanations, task routing and restoration after resizing. No issue is closed by the visual pass.
@@ -138,7 +139,7 @@ Launch artwork studies (not app states): [First Light](../pencil/mink-desktop.pe
 | 07 Documents & inspector | [axoUr](../pencil/mink-desktop.pen#axoUr) / [YQIDy](../pencil/mink-desktop.pen#YQIDy) | New: dirty and pinned strips, chooser, expanded Properties |
 | 08 Window transitions | [e7ahvJ](../pencil/mink-desktop.pen#e7ahvJ) / [B5YrQ](../pencil/mink-desktop.pen#B5YrQ) | New: close, recovery, bounded progress and failed open |
 | 09 Home & recent work | [u4WP4](../pencil/mink-desktop.pen#u4WP4) / [Sxr3E](../pencil/mink-desktop.pen#Sxr3E) | Launch actions, focused location, missing location and context menu |
-| 10 Application shell | [LR1a1](../pencil/mink-desktop.pen#LR1a1) / [GBIvz](../pencil/mink-desktop.pen#GBIvz) | 40 pt toolbar, compact actions, global status and Output. |
+| 10 Application shell | [LR1a1](../pencil/mink-desktop.pen#LR1a1) / [GBIvz](../pencil/mink-desktop.pen#GBIvz) | 52 pt unified toolbar, compact actions, global status and Output. |
 | 11 Workbench interactions | [GhcSX](../pencil/mink-desktop.pen#GhcSX) / [h6orWk](../pencil/mink-desktop.pen#h6orWk) | Workspace actions, tabs, commands, chooser, resize and Issues. |
 | 12 Native macOS | [dmEa2](../pencil/mink-desktop.pen#dmEa2) / [hqqDu](../pencil/mink-desktop.pen#hqqDu) | Shared menus, open panel and responder rules. |
 | 02 Open | [H9q5V](../pencil/mink-desktop.pen#H9q5V) / [iZ7n6](../pencil/mink-desktop.pen#iZ7n6) | Home entry → recent, project picker or direct open |
