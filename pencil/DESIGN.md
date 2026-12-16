@@ -25,6 +25,24 @@ IDs are **dark / light** throughout this document. Board numbers refer to **01 D
 
 **How the links work:** Board 10 owns the workspace and compact toolbars, global status and Output panel for sections 23–25. The [shell checkpoint](../design/screens.md#application-shell-checkpoint) links each state to both appearances and its next action. Board 11 adds six components per appearance for the [workbench checkpoint](../design/screens.md#workbench-checkpoint). Board 05’s Loading and Recoverable error components have live instances in the corresponding Home windows. The dark icon board references the light board’s theme-aware masters. The other screen-to-board mappings identify source examples, not automatic inheritance. Boards 06–08 extract ten reusable components per appearance without replacing the existing screen layers. Use a component instance for new work; check existing copies separately when changing a master.
 
+### Code documents
+
+[Document / Code](./mink-desktop.pen#i7jW2) owns the editor surface, clipping and active line. Swap its source instance for [regular C#](./mink-desktop.pen#NXTAm), [compact C#](./mink-desktop.pen#D09uU), [tests](./mink-desktop.pen#wfQvQ) or paused code. Keep the source fill transparent over the active line and match the highlight width to the editor. Paused code supplies its own execution highlight. Tabs and breadcrumbs stay outside the document. [Code / Test outcome](./mink-desktop.pen#LyaEz) pairs a green circled check or red circled X with the test count and outcome so color is never the only signal.
+
+### Editor assistance
+
+[Section 34](./mink-desktop.pen#S8eo1) uses the same [Order.cs example](./mink-desktop.pen#dnAlJ) across six states in both appearances. Mark errors, warnings and suggestions with distinct gutter icons and underline the affected range. [Line actions](./mink-desktop.pen#q6Dul) open below the gutter lightbulb. Put fixes first in a 244 pt filterable list, followed by inspection and refactoring actions. Show severity, diagnostic ID, source location and the selected change in a separate 320 pt preview to the right. Browsing does not edit the document.
+
+Use 12 pt popover text, 13 pt signatures and 22–23 pt list rows. Keep source text at its existing size. Anchor [member suggestions](./mink-desktop.pen#ZnFJm) at the caret after the receiver. Keep the active line visible. The selected member and hover use the same [method Quick Info](./mink-desktop.pen#rdm8z), with XML summary, parameters, return value, exceptions and source location. [Property Quick Info](./mink-desktop.pen#piwD1) shows accessors and the summary without empty method sections.
+
+### Agent workspace
+
+[Section 35](./mink-desktop.pen#C9aUqE) opens [Agent / Workspace chat](./mink-desktop.pen#P7ILA) from the right rail. The 444 pt inspector keeps the source visible and pins [Agent / Composer](./mink-desktop.pen#roOtC) below the conversation. Show attached lines, model, execution environment and approval mode before sending. Show the command and working directory before one-time approval. Keep the failed test result separate from the proposed diff: applying changes requires a second decision and does not imply the fix passed verification.
+
+### Test Explorer
+
+[Section 33](./mink-desktop.pen#WWdxu) pairs the 444 pt [Tests / Explorer](./mink-desktop.pen#EXoCS) inspector with [Tests / Checkout source](./mink-desktop.pen#wfQvQ). Group by project and class, show aggregate failures on collapsed branches, and reveal long lists in batches. Keep search, target selection and rerun actions above the tree. The selected failure stays below the tree with expected and actual values and a link to the highlighted assertion.
+
 ### Desktop shell and sidebar components
 
 Use [Shell / Desktop](./mink-desktop.pen#g2I9B) on **11 Components** as the first layer of a standard desktop window. The master links both rails, the workspace toolbar and global status. It starts with no selected tool, open panel or document details. Place document and panel content above the instance, inside the central area. Override the active tool, title, status details and native window controls on the instance. Center the action group on the full window, independent of open panels. Expand it from 576 pt to 712 pt during debugging, adding 68 pt on each side. Use the same toolbar for [Ready](./mink-desktop.pen#Qy0Xp) and [Paused](./mink-desktop.pen#g9E2AC). Show merge progress instead of build diagnostics during conflict resolution. See [Editor only](./mink-desktop.pen#f2cFq) and [Properties open](./mink-desktop.pen#BNPGi).
@@ -43,7 +61,7 @@ Use one unified toolbar with native window controls. Place the solution and bran
 | Document strip | 36 high | Connect the active document to the editor surface. |
 | Symbol path | 31 high | Show project, file, and symbol context below the tabs. |
 | Editor | Flexible | Give source code the remaining space. Keep the console and Issues in the bottom panel. |
-| Status bar | 24 high | Show readiness and tools on the left. Hide document details on the right when the last tab closes. Older examples use 26 pt. |
+| Status bar | 24 high | Show readiness and tools on the left. The 84 pt [zoom control](./mink-desktop.pen#L32jP) shows editor zoom for source files and app zoom otherwise. Its [popover](./mink-desktop.pen#C8n7U7) adjusts each independently; Reset restores only that row to 100%. Hide document details on the right when the last tab closes. Older examples use 26 pt. |
 
 The 1440 × 1110 shell reserves 52 pt for the [unified toolbar](./mink-desktop.pen#kBALD), 24 pt for status and 40 pt on each side for tool rails. The 1360 × 1034 center starts at (40, 52). Opening the 264 pt navigator, 336 pt inspector or 190 pt Output panel reduces the available document area. At 720 × 480 move the view selector to the navigator footer. Restore the prior width and selection after toggling.
 
