@@ -2,7 +2,8 @@ import MinkDesignSystem
 import SwiftUI
 
 /// Right-hand pane listing pinned and recently opened workspaces, the search
-/// field, type selector, empty state, and footer.
+/// field, type selector, history loading/unavailable feedback states (#782),
+/// empty/no-matches states (#784), compact layout (#787), and footer.
 @MainActor
 public struct HomeRecentsListView: View {
     private enum HoverControl {
@@ -10,15 +11,17 @@ public struct HomeRecentsListView: View {
         case typeSelector
         case openSelected
         case showInFinder
-        case clearFilter
+        case clearSearch
     }
 
     private let viewModel: HomeViewModel
+    private let isCompact: Bool
     @FocusState private var isSearchFocused: Bool
     @State private var hoveredControl: HoverControl?
 
-    public init(viewModel: HomeViewModel) {
+    public init(viewModel: HomeViewModel, isCompact: Bool = false) {
         self.viewModel = viewModel
+        self.isCompact = isCompact
     }
 
     public var body: some View {
@@ -26,13 +29,14 @@ public struct HomeRecentsListView: View {
         let recently = viewModel.recentlyOpenedWorkspaces
 
         GeometryReader { proxy in
-            let paneWidth = max(proxy.size.width, 512)
-            let paneHeight = max(proxy.size.height, 540)
-            let footerDividerY = paneHeight - 53
+            let paneWidth = max(proxy.size.width, isCompact ? 320 : 512)
+            let paneHeight = max(proxy.size.height, isCompact ? 480 : 540)
+            let footerDividerY = isCompact ? (paneHeight - 42) : (paneHeight - 53)
             let layout = HomeListLayout.make(
                 pinned: pinned,
                 recently: recently,
-                footerDividerY: footerDividerY
+                footerDividerY: footerDividerY,
+                isCompact: isCompact
             )
 
             ZStack(alignment: .topLeading) {
@@ -46,51 +50,104 @@ public struct HomeRecentsListView: View {
 
                 titleView(paneWidth: paneWidth)
 
-                if viewModel.recents.isEmpty {
-                    HomeEmptyRecentsView()
-                        .frame(width: paneWidth, height: paneHeight, alignment: .topLeading)
-                } else {
-                    searchFocusShortcut
+                switch viewModel.historyState {
+                case .loading:
                     moreButton(paneWidth: paneWidth)
-                    searchField(paneWidth: paneWidth)
-                    typeSelectorButton(paneWidth: paneWidth)
+                    historyFeedbackCard(
+                        kind: .loading,
+                        message: nil,
+                        onRetry: nil,
+                        accessibilityPrefix: "home.history.loading",
+                        paneWidth: paneWidth,
+                        paneHeight: paneHeight
+                    )
 
-                    if viewModel.filteredWorkspaces.isEmpty {
-                        noMatchingProjectsView(paneWidth: paneWidth, paneHeight: paneHeight)
+                case let .unavailable(message):
+                    moreButton(paneWidth: paneWidth)
+                    historyFeedbackCard(
+                        kind: .recoverableError,
+                        message: message,
+                        onRetry: { viewModel.retryLoadHistory() },
+                        accessibilityPrefix: "home.history.unavailable",
+                        paneWidth: paneWidth,
+                        paneHeight: paneHeight
+                    )
+
+                case .loaded:
+                    if viewModel.recents.isEmpty {
+                        HomeEmptyRecentsView()
+                            .frame(width: paneWidth, height: paneHeight, alignment: .topLeading)
                     } else {
-                        scrollableList(
-                            layout: layout,
-                            paneWidth: paneWidth,
-                            paneHeight: paneHeight
-                        )
+                        searchFocusShortcut
+                        moreButton(paneWidth: paneWidth)
+                        searchField(paneWidth: paneWidth)
+                        typeSelectorButton(paneWidth: paneWidth)
 
-                        if layout.showsFooter {
-                            footer(paneWidth: paneWidth, paneHeight: paneHeight)
-                        }
-                    }
+                        if viewModel.filteredWorkspaces.isEmpty {
+                            noMatchingProjectsView(paneWidth: paneWidth, paneHeight: paneHeight)
+                        } else {
+                            scrollableList(
+                                layout: layout,
+                                paneWidth: paneWidth,
+                                paneHeight: paneHeight
+                            )
 
-                    if viewModel.isTypeSelectorOpen {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .frame(width: paneWidth, height: paneHeight)
-                            .onTapGesture {
-                                viewModel.dismissTypeSelector()
+                            if layout.showsFooter {
+                                footer(paneWidth: paneWidth, paneHeight: paneHeight)
                             }
-                            .accessibilityHidden(true)
-                            .zIndex(9)
+                        }
 
-                        HomeTypeSelectorPopover(
-                            selectedFilter: viewModel.typeFilter,
-                            highlightedFilter: viewModel.highlightedTypeFilter,
-                            onSelect: { viewModel.selectTypeFilter($0) }
-                        )
-                        .homePlaced(x: paneWidth - 206, y: 94, width: 183, height: 102)
-                        .zIndex(10)
+                        if viewModel.isTypeSelectorOpen {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .frame(width: paneWidth, height: paneHeight)
+                                .onTapGesture {
+                                    viewModel.dismissTypeSelector()
+                                }
+                                .accessibilityHidden(true)
+                                .zIndex(9)
+
+                            let popoverX = max(12, paneWidth - (isCompact ? 196 : 206))
+                            HomeTypeSelectorPopover(
+                                selectedFilter: viewModel.typeFilter,
+                                highlightedFilter: viewModel.highlightedTypeFilter,
+                                onSelect: { viewModel.selectTypeFilter($0) }
+                            )
+                            .homePlaced(x: popoverX, y: 94, width: 183, height: 102)
+                            .zIndex(10)
+                        }
                     }
                 }
             }
             .frame(width: paneWidth, height: paneHeight, alignment: .topLeading)
         }
+    }
+
+    // MARK: - History feedback states (#782)
+
+    private func historyFeedbackCard(
+        kind: MinkFeedbackKind,
+        message: String?,
+        onRetry: (@MainActor () -> Void)?,
+        accessibilityPrefix: String,
+        paneWidth: CGFloat,
+        paneHeight: CGFloat
+    ) -> some View {
+        let cardWidth = min(MinkMetrics.feedbackCardSize.width, max(paneWidth - 24, 280))
+        let cardHeight = MinkMetrics.feedbackCardSize.height
+        let cardX = floor((paneWidth - cardWidth) / 2)
+        let cardY = floor((paneHeight - cardHeight) / 2)
+
+        return MinkFeedbackTemplateView(
+            kind: kind,
+            message: message,
+            surfaceBackground: MinkPalette.canvas,
+            primaryActionTitle: kind == .recoverableError ? "Try Again" : nil,
+            onPrimaryAction: onRetry,
+            accessibilityIdentifierPrefix: accessibilityPrefix
+        )
+        .frame(width: cardWidth, height: cardHeight)
+        .homePlaced(x: cardX, y: cardY, width: cardWidth, height: cardHeight)
     }
 
     // MARK: - Header and controls
@@ -117,7 +174,7 @@ public struct HomeRecentsListView: View {
         .homePlaced(
             x: 24,
             y: 20,
-            width: max(paneWidth - 88, 220),
+            width: max(paneWidth - 80, 220),
             height: 24,
             alignment: .leading
         )
@@ -125,6 +182,7 @@ public struct HomeRecentsListView: View {
 
     private func moreButton(paneWidth: CGFloat) -> some View {
         let isHovered = hoveredControl == .more
+        let xPosition = paneWidth - (isCompact ? 40 : 44)
         return ZStack {
             MinkIcon(.ellipsis, size: 19)
                 .foregroundStyle(
@@ -136,21 +194,35 @@ public struct HomeRecentsListView: View {
                 .allowsHitTesting(false)
 
             Menu {
+                Button("New File") {
+                    viewModel.perform(.newFile)
+                }
                 Button("Open Project or Solution…") {
                     viewModel.perform(.openProjectOrSolution)
+                }
+                Button("Open File…") {
+                    viewModel.perform(.openFile)
                 }
                 Button("Open Folder…") {
                     viewModel.perform(.openFolder)
                 }
-                Divider()
-                Button("Reset Filters") {
-                    viewModel.resetFilters()
-                }
-                .disabled(!viewModel.hasActiveFilters)
-                if viewModel.hasMissingWorkspaces {
+                if viewModel.historyState.isUnavailable {
                     Divider()
-                    Button("Remove Missing Items", role: .destructive) {
-                        viewModel.removeMissingWorkspaces()
+                    Button("Try Again") {
+                        viewModel.retryLoadHistory()
+                    }
+                }
+                if viewModel.historyState.isLoaded {
+                    Divider()
+                    Button("Reset Filters") {
+                        viewModel.resetFilters()
+                    }
+                    .disabled(!viewModel.hasActiveFilters)
+                    if viewModel.hasMissingWorkspaces {
+                        Divider()
+                        Button("Remove Missing Items", role: .destructive) {
+                            viewModel.removeMissingWorkspaces()
+                        }
                     }
                 }
             } label: {
@@ -169,65 +241,97 @@ public struct HomeRecentsListView: View {
         .onHover { hovering in
             hoveredControl = hovering ? .more : (hoveredControl == .more ? nil : hoveredControl)
         }
-        .homePlaced(x: paneWidth - 44, y: 26, width: 19, height: 19)
+        .homePlaced(x: xPosition, y: 26, width: 19, height: 19)
     }
 
     private func searchField(paneWidth: CGFloat) -> some View {
-        let fieldWidth = max(paneWidth - 193, 180)
+        let fieldX: CGFloat = isCompact ? 18 : 23
+        let fieldWidth: CGFloat = isCompact
+            ? max(paneWidth - 84, 160)
+            : max(paneWidth - 193, 180)
+
         return HomeSearchField(
             query: Binding(
                 get: { viewModel.searchQuery },
                 set: { viewModel.searchQuery = $0 }
             ),
             width: fieldWidth,
+            isCompact: isCompact,
             isFocused: $isSearchFocused
         )
-        .homePlaced(x: 23, y: 60, width: fieldWidth, height: 30)
+        .homePlaced(x: fieldX, y: 60, width: fieldWidth, height: 30)
     }
 
+    @ViewBuilder
     private func typeSelectorButton(paneWidth: CGFloat) -> some View {
         let isHovered = hoveredControl == .typeSelector
-        return Button {
-            viewModel.toggleTypeSelector()
-        } label: {
-            ZStack(alignment: .topLeading) {
-                Color.clear
 
-                MinkIcon(.listFilter, size: 15)
-                    .foregroundStyle(MinkPalette.homeTextSubtle.color)
-                    .homePlaced(x: 10, y: 8, width: 15, height: 15)
-
-                MinkCrispText(
-                    viewModel.typeFilter.title,
-                    style: .control,
-                    color: MinkPalette.homeTextPrimary.color,
-                    truncationMode: .tail,
-                    accessibilityHidden: true
-                )
-                .homePlaced(x: 34, y: 7, width: 72, height: 16, alignment: .leading)
-
-                MinkIcon(.chevronsUpDown, size: 14)
-                    .foregroundStyle(MinkPalette.homeTextSubtle.color)
-                    .homePlaced(x: 114, y: 8, width: 14, height: 14)
+        if isCompact {
+            Button {
+                viewModel.toggleTypeSelector()
+            } label: {
+                ZStack {
+                    Color.clear
+                    MinkIcon(.listFilter, size: 18)
+                        .foregroundStyle(
+                            isHovered
+                                ? MinkPalette.ink.color
+                                : MinkPalette.sub.color
+                        )
+                }
+                .frame(width: 30, height: 30)
+                .contentShape(RoundedRectangle(cornerRadius: 6))
             }
-            .frame(width: 138, height: 30, alignment: .topLeading)
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(MinkPalette.homeTypeSelectorFill.color)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(MinkPalette.homeTypeSelectorBorder.color, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 7))
+            .buttonStyle(HomeInteractiveButtonStyle(cornerRadius: 6, isPrimary: false, isHovered: isHovered))
+            .onHover { hovering in
+                hoveredControl = hovering ? .typeSelector : (hoveredControl == .typeSelector ? nil : hoveredControl)
+            }
+            .accessibilityLabel(Text("Filter by type, \(viewModel.typeFilter.title)"))
+            .accessibilityIdentifier("home.typeSelector")
+            .homePlaced(x: paneWidth - 53, y: 60, width: 30, height: 30)
+        } else {
+            Button {
+                viewModel.toggleTypeSelector()
+            } label: {
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+
+                    MinkIcon(.listFilter, size: 15)
+                        .foregroundStyle(MinkPalette.homeTextSubtle.color)
+                        .homePlaced(x: 10, y: 8, width: 15, height: 15)
+
+                    MinkCrispText(
+                        viewModel.typeFilter.title,
+                        style: .control,
+                        color: MinkPalette.homeTextPrimary.color,
+                        truncationMode: .tail,
+                        accessibilityHidden: true
+                    )
+                    .homePlaced(x: 34, y: 7, width: 72, height: 16, alignment: .leading)
+
+                    MinkIcon(.chevronsUpDown, size: 14)
+                        .foregroundStyle(MinkPalette.homeTextSubtle.color)
+                        .homePlaced(x: 114, y: 8, width: 14, height: 14)
+                }
+                .frame(width: 138, height: 30, alignment: .topLeading)
+                .background(
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(MinkPalette.homeTypeSelectorFill.color)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(MinkPalette.homeTypeSelectorBorder.color, lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+            }
+            .buttonStyle(HomeInteractiveButtonStyle(cornerRadius: 7, isPrimary: false, isHovered: isHovered))
+            .onHover { hovering in
+                hoveredControl = hovering ? .typeSelector : (hoveredControl == .typeSelector ? nil : hoveredControl)
+            }
+            .accessibilityLabel(Text("Filter by type, \(viewModel.typeFilter.title)"))
+            .accessibilityIdentifier("home.typeSelector")
+            .homePlaced(x: paneWidth - 161, y: 60, width: 138, height: 30)
         }
-        .buttonStyle(HomeInteractiveButtonStyle(cornerRadius: 7, isPrimary: false, isHovered: isHovered))
-        .onHover { hovering in
-            hoveredControl = hovering ? .typeSelector : (hoveredControl == .typeSelector ? nil : hoveredControl)
-        }
-        .accessibilityLabel(Text("Filter by type, \(viewModel.typeFilter.title)"))
-        .accessibilityIdentifier("home.typeSelector")
-        .homePlaced(x: paneWidth - 161, y: 60, width: 138, height: 30)
     }
 
     // MARK: - List sections
@@ -238,10 +342,21 @@ public struct HomeRecentsListView: View {
         paneHeight: CGFloat
     ) -> some View {
         let listTop: CGFloat = 104
-        let viewportBottom = layout.showsFooter ? (paneHeight - 53) : (paneHeight - 30)
+        let viewportBottom: CGFloat
+        if isCompact {
+            viewportBottom = layout.showsFooter ? (layout.footerDividerY - 4) : (paneHeight - 20)
+        } else {
+            viewportBottom = layout.showsFooter ? (paneHeight - 53) : (paneHeight - 30)
+        }
         let viewportHeight = max(viewportBottom - listTop, 0)
         let contentHeight = max(layout.contentBottom - listTop + 12, viewportHeight)
-        let rowWidth = max(paneWidth - 28, 320)
+        let rowWidth = isCompact
+            ? max(paneWidth - 24, 240)
+            : max(paneWidth - 28, 320)
+        let headerX: CGFloat = isCompact ? 20 : 24
+        let headerColor = isCompact
+            ? MinkPalette.sub.color
+            : MinkPalette.homeTextSecondary.color
 
         return ScrollView(.vertical) {
             ZStack(alignment: .topLeading) {
@@ -249,18 +364,18 @@ public struct HomeRecentsListView: View {
                     MinkCrispText(
                         "Pinned",
                         style: .sectionHeader,
-                        color: MinkPalette.homeTextSecondary.color
+                        color: headerColor
                     )
-                    .homePlaced(x: 24, y: y - listTop, width: 120, height: 15, alignment: .leading)
+                    .homePlaced(x: headerX, y: y - listTop, width: 120, height: 15, alignment: .leading)
                 }
 
                 if let y = layout.recentHeaderY {
                     MinkCrispText(
                         "Recently Opened",
                         style: .sectionHeader,
-                        color: MinkPalette.homeTextSecondary.color
+                        color: headerColor
                     )
-                    .homePlaced(x: 24, y: y - listTop, width: 160, height: 15, alignment: .leading)
+                    .homePlaced(x: headerX, y: y - listTop, width: 160, height: 15, alignment: .leading)
                 }
 
                 ForEach(layout.slots) { slot in
@@ -277,12 +392,13 @@ public struct HomeRecentsListView: View {
                             workspace: slot.workspace,
                             isSelected: viewModel.selectedWorkspaceID == slot.workspace.id,
                             isHighlighted: viewModel.highlightedWorkspaceID == slot.workspace.id,
+                            isCompact: isCompact,
                             onOpen: { viewModel.openWorkspace(id: slot.workspace.id) },
                             onTogglePin: { viewModel.togglePin(for: slot.workspace.id) },
                             onShowInFinder: { viewModel.showInFinder(for: slot.workspace.id) },
                             onRemove: { viewModel.removeWorkspace(id: slot.workspace.id) }
                         )
-                        .homePlaced(x: slot.x, y: slot.y - listTop, width: rowWidth, height: 49)
+                        .homePlaced(x: slot.x, y: slot.y - listTop, width: rowWidth, height: slot.height)
                     }
                 }
             }
@@ -293,73 +409,72 @@ public struct HomeRecentsListView: View {
     }
 
     private func noMatchingProjectsView(paneWidth: CGFloat, paneHeight: CGFloat) -> some View {
-        let contentTop: CGFloat = 104
-        let availableHeight = max(paneHeight - contentTop, 200)
-        let centerY = contentTop + floor((availableHeight - 134) / 2)
-        let textWidth = min(max(paneWidth - 52, 240), 420)
-        let textX = floor((paneWidth - textWidth) / 2)
-        let isHovered = hoveredControl == .clearFilter
+        let iconY = max(124, floor((paneHeight - 138) / 2))
+        let isHovered = hoveredControl == .clearSearch
+        let trimmedQuery = viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subtitle = trimmedQuery.isEmpty
+            ? "Try a different search query or type filter."
+            : "No recent name or path contains “\(trimmedQuery)”."
 
         return ZStack(alignment: .topLeading) {
-            MinkIcon(.search, size: 32)
-                .foregroundStyle(HomeColors.emptyFolderIcon.color)
-                .homePlaced(x: floor((paneWidth - 32) / 2), y: centerY, width: 32, height: 32)
+            MinkIcon(.search, size: 28)
+                .foregroundStyle(MinkPalette.sub.color)
+                .homePlaced(x: floor((paneWidth - 28) / 2), y: iconY, width: 28, height: 28)
 
             MinkCrispText(
                 "No matching projects",
-                style: .emptyTitle,
-                color: MinkPalette.homeEmptyTitle.color,
+                size: 17,
+                weight: .semibold,
+                color: MinkPalette.ink.color,
                 horizontalAlignment: .center
             )
             .homePlaced(
-                x: textX,
-                y: centerY + 44,
-                width: textWidth,
-                height: 24,
+                x: 0,
+                y: iconY + 46,
+                width: paneWidth,
+                height: 22,
                 alignment: .center
             )
 
             MinkCrispText(
-                "Try a different search query or type filter.",
+                subtitle,
                 style: .body,
-                color: MinkPalette.homeTextDescription.color,
+                color: MinkPalette.sub.color,
                 horizontalAlignment: .center
             )
             .homePlaced(
-                x: textX,
-                y: centerY + 74,
-                width: textWidth,
-                height: 18,
+                x: 0,
+                y: iconY + 79,
+                width: paneWidth,
+                height: 16,
                 alignment: .center
             )
 
             Button {
-                viewModel.resetFilters()
+                viewModel.clearSearch()
             } label: {
                 ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(MinkPalette.homeTypeSelectorFill.color)
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(MinkPalette.homeTypeSelectorBorder.color, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 6, style: .circular)
+                        .fill(MinkPalette.dialogPrimaryButtonFill.color)
                     MinkCrispText(
-                        "Clear Filter",
-                        style: .label,
-                        color: MinkPalette.homeTextPrimary.color,
+                        "Clear Search",
+                        style: .control,
+                        color: MinkPalette.onPrimary.color,
                         horizontalAlignment: .center,
                         accessibilityHidden: true
                     )
-                    .homePlaced(x: 0, y: 7, width: 108, height: 15, alignment: .center)
+                    .homePlaced(x: 0, y: 6, width: 132, height: 16, alignment: .center)
                 }
-                .frame(width: 108, height: 30, alignment: .topLeading)
+                .frame(width: 132, height: 28, alignment: .topLeading)
                 .contentShape(RoundedRectangle(cornerRadius: 6))
             }
-            .buttonStyle(HomeInteractiveButtonStyle(cornerRadius: 6, isPrimary: false, isHovered: isHovered))
+            .buttonStyle(HomeInteractiveButtonStyle(cornerRadius: 6, isPrimary: true, isHovered: isHovered))
             .onHover { hovering in
-                hoveredControl = hovering ? .clearFilter : (hoveredControl == .clearFilter ? nil : hoveredControl)
+                hoveredControl = hovering ? .clearSearch : (hoveredControl == .clearSearch ? nil : hoveredControl)
             }
-            .accessibilityLabel(Text("Clear Filter"))
-            .accessibilityIdentifier("home.clearFilter")
-            .homePlaced(x: floor((paneWidth - 108) / 2), y: centerY + 104, width: 108, height: 30)
+            .accessibilityLabel(Text("Clear Search"))
+            .accessibilityIdentifier("home.search.clear")
+            .homePlaced(x: floor((paneWidth - 132) / 2), y: iconY + 119, width: 132, height: 28)
         }
         .frame(width: paneWidth, height: paneHeight, alignment: .topLeading)
         .accessibilityElement(children: .contain)
@@ -368,7 +483,84 @@ public struct HomeRecentsListView: View {
 
     // MARK: - Footer
 
+    @ViewBuilder
     private func footer(paneWidth: CGFloat, paneHeight: CGFloat) -> some View {
+        if isCompact {
+            compactFooter(paneWidth: paneWidth, paneHeight: paneHeight)
+        } else {
+            standardFooter(paneWidth: paneWidth, paneHeight: paneHeight)
+        }
+    }
+
+    private func compactFooter(paneWidth: CGFloat, paneHeight: CGFloat) -> some View {
+        let dividerY = paneHeight - 42
+        let textY = paneHeight - 29
+        let isOpenHovered = hoveredControl == .openSelected
+        let isFinderHovered = hoveredControl == .showInFinder
+        let openTextColor = isOpenHovered
+            ? MinkPalette.ink.color
+            : MinkPalette.sub.color
+        let finderTextColor = isFinderHovered
+            ? MinkPalette.ink.color
+            : MinkPalette.sub.color
+
+        return ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .homePlaced(x: 18, y: dividerY, width: max(paneWidth - 36, 180), height: 1)
+
+            Button {
+                viewModel.openSelectedWorkspace()
+            } label: {
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                    MinkCrispText(
+                        "↩   Open selected",
+                        style: .meta,
+                        color: openTextColor,
+                        accessibilityHidden: true
+                    )
+                    .homePlaced(x: 6, y: 6, width: 130, height: 15, alignment: .leading)
+                }
+                .frame(width: 142, height: 28, alignment: .topLeading)
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(HomeInteractiveButtonStyle(cornerRadius: 6, isPrimary: false, isHovered: isOpenHovered))
+            .onHover { hovering in
+                hoveredControl = hovering ? .openSelected : (hoveredControl == .openSelected ? nil : hoveredControl)
+            }
+            .accessibilityLabel(Text("Open selected"))
+            .accessibilityIdentifier("home.openSelected")
+            .homePlaced(x: 15, y: textY - 6, width: 142, height: 28)
+
+            Button {
+                viewModel.showSelectedInFinder()
+            } label: {
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                    MinkCrispText(
+                        "Show in Finder   ›",
+                        style: .meta,
+                        color: finderTextColor,
+                        accessibilityHidden: true
+                    )
+                    .homePlaced(x: 6, y: 6, width: 112, height: 15, alignment: .leading)
+                }
+                .frame(width: 124, height: 28, alignment: .topLeading)
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(HomeInteractiveButtonStyle(cornerRadius: 6, isPrimary: false, isHovered: isFinderHovered))
+            .onHover { hovering in
+                hoveredControl = hovering ? .showInFinder : (hoveredControl == .showInFinder ? nil : hoveredControl)
+            }
+            .accessibilityLabel(Text("Show in Finder"))
+            .accessibilityIdentifier("home.showInFinder")
+            .homePlaced(x: paneWidth - 133, y: textY - 6, width: 124, height: 28)
+        }
+        .frame(width: paneWidth, height: paneHeight, alignment: .topLeading)
+    }
+
+    private func standardFooter(paneWidth: CGFloat, paneHeight: CGFloat) -> some View {
         let dividerY = paneHeight - 53
         let buttonsY = paneHeight - 44
         let isOpenHovered = hoveredControl == .openSelected
@@ -464,12 +656,28 @@ private struct HomeListLayout {
     let slots: [HomeRowSlot]
     let contentBottom: CGFloat
     let footerDividerY: CGFloat
+    let isCompact: Bool
 
     var showsFooter: Bool {
-        !slots.isEmpty && contentBottom <= footerDividerY
+        if isCompact {
+            return !slots.isEmpty
+        }
+        return !slots.isEmpty && contentBottom <= footerDividerY
     }
 
     static func make(
+        pinned: [RecentWorkspace],
+        recently: [RecentWorkspace],
+        footerDividerY: CGFloat,
+        isCompact: Bool
+    ) -> HomeListLayout {
+        if isCompact {
+            return makeCompact(pinned: pinned, recently: recently, footerDividerY: footerDividerY)
+        }
+        return makeStandard(pinned: pinned, recently: recently, footerDividerY: footerDividerY)
+    }
+
+    private static func makeStandard(
         pinned: [RecentWorkspace],
         recently: [RecentWorkspace],
         footerDividerY: CGFloat
@@ -508,7 +716,52 @@ private struct HomeListLayout {
             recentHeaderY: recentHeaderY,
             slots: slots,
             contentBottom: contentBottom,
-            footerDividerY: footerDividerY
+            footerDividerY: footerDividerY,
+            isCompact: false
+        )
+    }
+
+    private static func makeCompact(
+        pinned: [RecentWorkspace],
+        recently: [RecentWorkspace],
+        footerDividerY: CGFloat
+    ) -> HomeListLayout {
+        var cursor: CGFloat = 112
+        var slots: [HomeRowSlot] = []
+        var pinnedHeaderY: CGFloat?
+        var recentHeaderY: CGFloat?
+
+        func appendSection(_ items: [RecentWorkspace], headerY: inout CGFloat?, headerGap: CGFloat) {
+            guard !items.isEmpty else { return }
+            headerY = cursor
+            cursor += 15 + headerGap
+            for (index, workspace) in items.enumerated() {
+                let height: CGFloat = workspace.isMissing ? 132 : 50
+                slots.append(HomeRowSlot(workspace: workspace, x: 12, y: cursor, height: height))
+                cursor += height
+                if workspace.isMissing {
+                    cursor += 5
+                }
+                if index < items.count - 1 {
+                    cursor += 3
+                }
+            }
+        }
+
+        appendSection(pinned, headerY: &pinnedHeaderY, headerGap: 9)
+        if pinnedHeaderY != nil && !recently.isEmpty {
+            cursor += 12
+        }
+        appendSection(recently, headerY: &recentHeaderY, headerGap: 10)
+
+        let contentBottom = slots.map { $0.y + $0.height }.max() ?? 112
+        return HomeListLayout(
+            pinnedHeaderY: pinnedHeaderY,
+            recentHeaderY: recentHeaderY,
+            slots: slots,
+            contentBottom: contentBottom,
+            footerDividerY: footerDividerY,
+            isCompact: true
         )
     }
 }
@@ -518,26 +771,45 @@ private struct HomeListLayout {
 private struct HomeSearchField: View {
     @Binding var query: String
     let width: CGFloat
+    let isCompact: Bool
     let isFocused: FocusState<Bool>.Binding
     @State private var isClearHovered = false
 
     var body: some View {
-        let textWidth = max(width - 79, 80)
+        let cornerRadius: CGFloat = isCompact ? 6 : 7
+        let fillColor = isCompact
+            ? MinkPalette.console.color
+            : MinkPalette.homeSearchBackground.color
+        let iconSize: CGFloat = isCompact ? 16 : 15
+        let iconY: CGFloat = isCompact ? 7 : 8
+        let iconColor = isCompact
+            ? MinkPalette.sub.color
+            : MinkPalette.homeTextSecondary.color
+        let textWidth = max(width - (isCompact ? 66 : 79), 80)
 
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 7)
-                .fill(MinkPalette.homeSearchBackground.color)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
+                .fill(fillColor)
                 .frame(width: width, height: 30)
 
-            MinkIcon(.search, size: 15)
-                .foregroundStyle(MinkPalette.homeTextSecondary.color)
-                .homePlaced(x: 10, y: 8, width: 15, height: 15)
+            MinkIcon(.search, size: iconSize)
+                .foregroundStyle(iconColor)
+                .homePlaced(x: 10, y: iconY, width: iconSize, height: iconSize)
 
             if query.isEmpty {
                 MinkCrispText(
                     "Filter by name or path",
                     style: .body,
-                    color: MinkPalette.homeTextSecondary.color,
+                    color: iconColor,
+                    accessibilityHidden: true
+                )
+                .homePlaced(x: 33, y: 7, width: textWidth, height: 16, alignment: .leading)
+                .allowsHitTesting(false)
+            } else if !isFocused.wrappedValue {
+                MinkCrispText(
+                    query,
+                    style: .body,
+                    color: MinkPalette.ink.color,
                     accessibilityHidden: true
                 )
                 .homePlaced(x: 33, y: 7, width: textWidth, height: 16, alignment: .leading)
@@ -547,7 +819,7 @@ private struct HomeSearchField: View {
             TextField("", text: $query)
                 .textFieldStyle(.plain)
                 .font(MinkTypography.font(for: .body))
-                .foregroundStyle(MinkPalette.homeTextPrimary.color)
+                .foregroundStyle(isFocused.wrappedValue ? MinkPalette.homeTextPrimary.color : .clear)
                 .focused(isFocused)
                 .frame(width: textWidth, height: 16)
                 .homePlaced(x: 33, y: 7, width: textWidth, height: 16, alignment: .leading)
@@ -555,32 +827,34 @@ private struct HomeSearchField: View {
                 .accessibilityIdentifier("home.searchField")
 
             if query.isEmpty {
-                MinkCrispText(
-                    "⌘F",
-                    style: .meta,
-                    color: MinkPalette.homeTextSecondary.color,
-                    accessibilityHidden: true
-                )
-                .homePlaced(x: width - 33, y: 8, width: 20, height: 15, alignment: .leading)
-                .allowsHitTesting(false)
+                if !isCompact {
+                    MinkCrispText(
+                        "⌘F",
+                        style: .meta,
+                        color: MinkPalette.homeTextSecondary.color,
+                        accessibilityHidden: true
+                    )
+                    .homePlaced(x: width - 33, y: 8, width: 20, height: 15, alignment: .leading)
+                    .allowsHitTesting(false)
+                }
             } else {
                 Button {
                     query = ""
                 } label: {
-                    MinkIcon(.x, size: 13)
+                    MinkIcon(.circleX, size: 15)
                         .foregroundStyle(
                             isClearHovered
-                                ? MinkPalette.homeTextPrimary.color
-                                : MinkPalette.homeTextSecondary.color
+                                ? MinkPalette.ink.color
+                                : MinkPalette.sub.color
                         )
-                        .frame(width: 20, height: 20)
+                        .frame(width: 21, height: 21)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .onHover { isClearHovered = $0 }
                 .accessibilityLabel(Text("Clear search"))
                 .accessibilityIdentifier("home.searchField.clear")
-                .homePlaced(x: width - 28, y: 5, width: 20, height: 20)
+                .homePlaced(x: width - 32, y: 5, width: 21, height: 21)
             }
         }
         .frame(width: width, height: 30, alignment: .topLeading)

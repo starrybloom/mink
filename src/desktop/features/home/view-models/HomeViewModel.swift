@@ -30,18 +30,22 @@ public final class HomeViewModel {
     public var highlightedTypeFilter: WorkspaceTypeFilter?
     public var highlightedWorkspaceID: RecentWorkspace.ID?
     public var selectedWorkspaceID: RecentWorkspace.ID?
+    public var historyState: HomeHistoryState
     public private(set) var recoveryError: String?
 
     // MARK: - Callbacks for shell/root wiring
 
     public var onOpenWorkspace: ((RecentWorkspace) -> Void)?
     public var onNewProject: (() -> Void)?
+    public var onNewFile: (() -> Void)?
     public var onOpenProjectPicker: (() -> Void)?
+    public var onOpenFilePicker: (() -> Void)?
     public var onOpenFolderPicker: (() -> Void)?
     public var onCloneRepository: (() -> Void)?
     public var onOpenSettings: (() -> Void)?
     public var onLocateWorkspace: ((RecentWorkspace) -> Void)?
     public var onShowInFinder: ((RecentWorkspace) -> Void)?
+    public var onRetryHistory: (() -> Void)?
 
     @ObservationIgnored private let fileExists: @Sendable (String) -> Bool
 
@@ -50,6 +54,7 @@ public final class HomeViewModel {
         searchQuery: String = "",
         typeFilter: WorkspaceTypeFilter = .all,
         selectedWorkspaceID: RecentWorkspace.ID? = nil,
+        historyState: HomeHistoryState = .loaded,
         fileExists: @escaping @Sendable (String) -> Bool = { path in
             FileManager.default.fileExists(atPath: path)
         }
@@ -58,6 +63,7 @@ public final class HomeViewModel {
         self.searchQuery = searchQuery
         self.typeFilter = typeFilter
         self.selectedWorkspaceID = selectedWorkspaceID
+        self.historyState = historyState
         self.fileExists = fileExists
     }
 
@@ -97,7 +103,7 @@ public final class HomeViewModel {
     }
 
     public var initialFocusTarget: FocusTarget {
-        if let first = visibleWorkspaces.first {
+        if historyState.isLoaded, let first = visibleWorkspaces.first {
             return .workspace(first.id)
         }
         return .primaryAction
@@ -203,11 +209,31 @@ public final class HomeViewModel {
         highlightedTypeFilter = nil
     }
 
+    /// Clears the active search query to restore matching workspaces (#784).
+    /// If the current type filter still yields no matches, also resets the
+    /// type filter to `.all`.
+    public func clearSearch() {
+        searchQuery = ""
+        if filteredWorkspaces.isEmpty && typeFilter != .all {
+            typeFilter = .all
+        }
+        dismissTypeSelector()
+    }
+
     /// Resets search query and type filter to their default unfiltered state.
     public func resetFilters() {
         searchQuery = ""
         typeFilter = .all
         dismissTypeSelector()
+    }
+
+    // MARK: - History loading & retry (#782)
+
+    /// Retries loading recent workspace history after a read failure.
+    /// Transitions into `.loading` before notifying `onRetryHistory`.
+    public func retryLoadHistory() {
+        historyState = .loading
+        onRetryHistory?()
     }
 
     // MARK: - Pinning
@@ -310,8 +336,12 @@ public final class HomeViewModel {
         switch action {
         case .newProject:
             onNewProject?()
+        case .newFile:
+            onNewFile?()
         case .openProjectOrSolution:
             onOpenProjectPicker?()
+        case .openFile:
+            onOpenFilePicker?()
         case .openFolder:
             onOpenFolderPicker?()
         case .cloneRepository:

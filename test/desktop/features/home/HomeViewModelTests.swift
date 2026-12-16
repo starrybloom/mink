@@ -543,11 +543,13 @@ struct HomeViewModelTests {
     func launchActionsDispatchSingleIntent() {
         let viewModel = makeViewModel()
         var counts: [String: Int] = [
-            "new": 0, "openProject": 0, "openFolder": 0, "clone": 0, "settings": 0,
+            "new": 0, "newFile": 0, "openProject": 0, "openFile": 0, "openFolder": 0, "clone": 0, "settings": 0,
             "openWorkspace": 0, "locate": 0, "finder": 0,
         ]
         viewModel.onNewProject = { counts["new", default: 0] += 1 }
+        viewModel.onNewFile = { counts["newFile", default: 0] += 1 }
         viewModel.onOpenProjectPicker = { counts["openProject", default: 0] += 1 }
+        viewModel.onOpenFilePicker = { counts["openFile", default: 0] += 1 }
         viewModel.onOpenFolderPicker = { counts["openFolder", default: 0] += 1 }
         viewModel.onCloneRepository = { counts["clone", default: 0] += 1 }
         viewModel.onOpenSettings = { counts["settings", default: 0] += 1 }
@@ -559,21 +561,126 @@ struct HomeViewModelTests {
         #expect(counts["new"] == 1)
         #expect(counts.values.reduce(0, +) == 1)
 
+        viewModel.perform(.newFile)
+        #expect(counts["newFile"] == 1)
+        #expect(counts.values.reduce(0, +) == 2)
+
         viewModel.perform(.openProjectOrSolution)
         #expect(counts["openProject"] == 1)
-        #expect(counts.values.reduce(0, +) == 2)
+        #expect(counts.values.reduce(0, +) == 3)
+
+        viewModel.perform(.openFile)
+        #expect(counts["openFile"] == 1)
+        #expect(counts.values.reduce(0, +) == 4)
 
         viewModel.perform(.openFolder)
         #expect(counts["openFolder"] == 1)
-        #expect(counts.values.reduce(0, +) == 3)
+        #expect(counts.values.reduce(0, +) == 5)
 
         viewModel.perform(.cloneRepository)
         #expect(counts["clone"] == 1)
-        #expect(counts.values.reduce(0, +) == 4)
+        #expect(counts.values.reduce(0, +) == 6)
 
         viewModel.perform(.settings)
         #expect(counts["settings"] == 1)
-        #expect(counts.values.reduce(0, +) == 5)
+        #expect(counts.values.reduce(0, +) == 7)
+    }
+
+    @Test("New File and Open File action metadata match #780 spec")
+    func fileActionMetadata() {
+        #expect(HomeLaunchAction.newFile.title == "New File")
+        #expect(HomeLaunchAction.newFile.shortcut == nil)
+        #expect(HomeLaunchAction.openFile.title == "Open File…")
+        #expect(HomeLaunchAction.openFile.shortcut == nil)
+        #expect(HomeLaunchAction.allCases == [
+            .newProject,
+            .newFile,
+            .openProjectOrSolution,
+            .openFile,
+            .openFolder,
+            .cloneRepository,
+            .settings,
+        ])
+    }
+
+    // MARK: - History loading & unavailable states (#782)
+
+    @Test("History state defaults to loaded and tracks loading/unavailable transitions and retry")
+    func historyStateTransitionsAndRetry() {
+        let viewModel = makeViewModel()
+        #expect(viewModel.historyState == .loaded)
+        #expect(viewModel.historyState.isLoaded)
+        #expect(!viewModel.historyState.isLoading)
+        #expect(!viewModel.historyState.isUnavailable)
+        #expect(viewModel.historyState.unavailableMessage == nil)
+
+        var retryCount = 0
+        viewModel.onRetryHistory = { retryCount += 1 }
+
+        viewModel.historyState = .loading
+        #expect(viewModel.historyState.isLoading)
+        #expect(viewModel.initialFocusTarget == .primaryAction)
+
+        let customMessage = "Recent history file could not be read."
+        viewModel.historyState = .unavailable(message: customMessage)
+        #expect(viewModel.historyState.isUnavailable)
+        #expect(viewModel.historyState.unavailableMessage == customMessage)
+        #expect(viewModel.initialFocusTarget == .primaryAction)
+
+        viewModel.retryLoadHistory()
+        #expect(retryCount == 1)
+        #expect(viewModel.historyState == .loading)
+
+        // Default unavailable message matches Board 05 / Domain 11 copy.
+        #expect(HomeHistoryState.unavailable.unavailableMessage == "You can still open a project directly.")
+
+        // Callback can synchronously resolve back to loaded.
+        viewModel.historyState = .unavailable
+        viewModel.onRetryHistory = { [weak viewModel] in
+            retryCount += 1
+            viewModel?.historyState = .loaded
+        }
+        viewModel.retryLoadHistory()
+        #expect(retryCount == 2)
+        #expect(viewModel.historyState == .loaded)
+    }
+
+    // MARK: - Clear search (#784)
+
+    @Test("Clear search restores recents and preserves compatible type filter")
+    func clearSearchRestoresRecents() {
+        let viewModel = makeViewModel()
+        viewModel.searchQuery = "shipping"
+        #expect(viewModel.filteredWorkspaces.isEmpty)
+
+        viewModel.clearSearch()
+        #expect(viewModel.searchQuery.isEmpty)
+        #expect(viewModel.typeFilter == .all)
+        #expect(viewModel.filteredWorkspaces.count == viewModel.recents.count)
+
+        // Compatible type filter is preserved when clearing search already restores items.
+        viewModel.typeFilter = .solutions
+        viewModel.searchQuery = "shipping"
+        viewModel.isTypeSelectorOpen = true
+        #expect(viewModel.filteredWorkspaces.isEmpty)
+
+        viewModel.clearSearch()
+        #expect(viewModel.searchQuery.isEmpty)
+        #expect(viewModel.typeFilter == .solutions)
+        #expect(!viewModel.isTypeSelectorOpen)
+        #expect(viewModel.filteredWorkspaces.count == 4)
+
+        // If the active type filter alone yields zero matches, clearSearch also resets typeFilter.
+        let solutionsOnly = RecentWorkspace.sampleHarborSet.filter { $0.kind == .solution }
+        let restricted = makeViewModel(recents: solutionsOnly)
+        restricted.typeFilter = .projects
+        restricted.searchQuery = "shipping"
+        #expect(restricted.filteredWorkspaces.isEmpty)
+
+        restricted.clearSearch()
+        #expect(restricted.searchQuery.isEmpty)
+        #expect(restricted.typeFilter == .all)
+        #expect(restricted.filteredWorkspaces.count == solutionsOnly.count)
     }
 
     @Test("Show in Finder dispatches one request for the target workspace")
