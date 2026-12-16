@@ -434,6 +434,31 @@ struct WorkbenchShellSourceEditorCanvas: View {
                     codeLensTops: layout.codeLensTops
                 )
 
+                ForEach(layout.codeLensTops.indices, id: \.self) { index in
+                    let item = layout.codeLensTops[index]
+                    if let passed = item.lens.testsPassedText {
+                        Rectangle()
+                            .fill(MinkPalette.sub.color)
+                            .frame(width: 1, height: 12)
+                            .offset(x: 168, y: item.y + 2)
+                        WorkbenchIcon(
+                            .circleCheck,
+                            x: 186,
+                            y: item.y,
+                            width: 14,
+                            height: 14,
+                            tint: MinkPalette.pass.color
+                        )
+                        WorkbenchLabel(
+                            text: passed,
+                            x: 206,
+                            y: item.y,
+                            font: WorkbenchNSFonts.ui12Regular,
+                            color: MinkPalette.sub.color
+                        )
+                    }
+                }
+
                 ForEach(document.codeLines) { line in
                     if line.isFoldable,
                        let top = layout.lineTops[line.number],
@@ -593,14 +618,8 @@ struct WorkbenchShellSourceEditorCanvas: View {
                 }
 
                 for item in codeLensTops {
-                    let text: String
-                    if let passed = item.lens.testsPassedText {
-                        text = "\(item.lens.leadingText)     |     \(passed)"
-                    } else {
-                        text = item.lens.leadingText
-                    }
                     drawRun(
-                        text,
+                        item.lens.leadingText,
                         font: lensFont,
                         ascent: lensAscent,
                         color: subCG,

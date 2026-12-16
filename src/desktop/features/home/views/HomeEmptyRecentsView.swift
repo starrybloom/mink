@@ -21,7 +21,7 @@ public struct HomeEmptyRecentsView: View {
                     .foregroundStyle(HomeColors.emptyFolderIcon.color)
                     .homePlaced(x: iconX, y: iconY, width: 54, height: 54)
 
-                Circle()
+                Rectangle()
                     .fill(MinkPalette.homeWindowBackground.color)
                     .homePlaced(x: iconX + 30, y: iconY + 28, width: 30, height: 30)
 

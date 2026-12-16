@@ -2,87 +2,86 @@ import AppKit
 import MinkDesignSystem
 import SwiftUI
 
-/// 40pt left navigator rail with vertical labels, icons, dividers, and the
-/// continuous active Explorer surface.
+/// 40pt left navigator rail matching `Sidebar / Navigator rail` (PQbJ4):
+/// flat `sidebarSurface` fill, `sidebarRule` divider, rotated tool tabs with
+/// shared face/ink/glyph state tokens, and the bottom Settings utility.
 @MainActor
 public struct WorkbenchLeftToolRailView: View {
     @Bindable private var viewModel: WorkbenchViewModel
+    public let isWindowActive: Bool
     @State private var hoveredTab: ToolRailTab?
 
-    public init(viewModel: WorkbenchViewModel) {
+    public init(viewModel: WorkbenchViewModel, isWindowActive: Bool = true) {
         self.viewModel = viewModel
+        self.isWindowActive = isWindowActive
     }
+
+    private struct TabSpec {
+        let tab: ToolRailTab
+        let yBase: CGFloat
+        let length: CGFloat
+        let icon: MinkIconName
+        let usesBakedRailIcon: Bool
+        let labelCenterX: CGFloat
+        let identifier: String
+    }
+
+    private static let leadingTabs: [TabSpec] = [
+        TabSpec(tab: .explorer, yBase: 6, length: 98, icon: .files, usesBakedRailIcon: true, labelCenterX: 20.5, identifier: "workbench.rail.explorer"),
+        TabSpec(tab: .git, yBase: 112, length: 64, icon: .gitBranch, usesBakedRailIcon: false, labelCenterX: 20.25, identifier: "workbench.rail.git"),
+        TabSpec(tab: .pullRequests, yBase: 176, length: 125, icon: .gitPullRequest, usesBakedRailIcon: true, labelCenterX: 20.25, identifier: "workbench.rail.pullRequests"),
+        TabSpec(tab: .nuGetManager, yBase: 301, length: 137, icon: .package, usesBakedRailIcon: true, labelCenterX: 20.25, identifier: "workbench.rail.nuGetManager"),
+    ]
+
+    private static let debugSpec = TabSpec(tab: .debug, yBase: 0, length: 86, icon: .bug, usesBakedRailIcon: false, labelCenterX: 20.25, identifier: "workbench.rail.debug")
 
     public var body: some View {
         GeometryReader { proxy in
             let height = proxy.size.height
-            let debugBaseY = max(452, height - 148)
+            let debugY = max(452, height - 148)
+            let toolGroupDividerY = height - 158
+            let utilityDividerY = height - 50
+            let utilityY = height - 33
+
             ZStack(alignment: .topLeading) {
                 Rectangle()
-                    .fill(MinkPalette.rail.color)
+                    .fill(MinkPalette.sidebarSurface.color)
                     .frame(width: 40, height: height)
 
-                // Separator along the rail's trailing edge
+                // Trailing 1pt sidebar rule
                 Rectangle()
-                    .fill(WorkbenchColors.railSeparator)
+                    .fill(MinkPalette.sidebarRule.color)
                     .frame(width: 1, height: height)
                     .offset(x: 39, y: 0)
 
-                // Continuous active Explorer surface
-                if viewModel.selectedLeftRailTab == .explorer {
-                    MinkIcon(
-                        .openTabContinuousSurface,
-                        accessibilityLabel: nil,
-                        appliesBakedRotation: false,
-                        tint: MinkPalette.activeToolTabFill.color
-                    )
-                    .frame(width: 36, height: 107)
-                    .offset(x: 4, y: 0)
-                }
+                tabContent(for: Self.leadingTabs[0], y: Self.leadingTabs[0].yBase)
+                tabContent(for: Self.leadingTabs[1], y: Self.leadingTabs[1].yBase)
+                tabContent(for: Self.leadingTabs[2], y: Self.leadingTabs[2].yBase)
+                tabContent(for: Self.leadingTabs[3], y: Self.leadingTabs[3].yBase)
+                tabContent(for: Self.debugSpec, y: debugY)
 
-                // Subtle hover highlight on inactive left rail tabs
-                if let hoveredTab, hoveredTab != viewModel.selectedLeftRailTab,
-                   let rect = hoverPillRect(for: hoveredTab, debugBaseY: debugBaseY) {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(MinkPalette.hoverHighlightFill.color)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(MinkPalette.hoverHighlightBorder.color, lineWidth: 1)
-                        )
-                        .frame(width: rect.width, height: rect.height)
-                        .offset(x: rect.minX, y: rect.minY)
-                }
-
-                explorerTab
-                gitTab
-                pullRequestsTab
-                nuGetTab
-                debugTab(baseY: debugBaseY)
-
-                // Dividers
                 Rectangle()
-                    .fill(MinkPalette.toolGroupDivider.color)
+                    .fill(MinkPalette.sidebarRule.color)
                     .frame(width: 20, height: 1)
-                    .offset(x: 10, y: debugBaseY - 10)
+                    .offset(x: 10, y: toolGroupDividerY)
                 Rectangle()
-                    .fill(MinkPalette.toolGroupDivider.color)
+                    .fill(MinkPalette.sidebarRule.color)
                     .frame(width: 20, height: 1)
-                    .offset(x: 10, y: height - 50)
+                    .offset(x: 10, y: utilityDividerY)
 
-                // Settings utility button
                 WorkbenchIcon(
-                    .materialSettings,
-                    x: 10,
-                    y: height - 35,
-                    width: 20,
-                    height: 20,
-                    tint: WorkbenchColors.railIconSettings
+                    .settings,
+                    x: 11.5,
+                    y: utilityY,
+                    width: 17,
+                    height: 17,
+                    tint: MinkPalette.sub.color
                 )
 
                 railButton(
                     tab: .explorer,
-                    y: 6,
-                    height: 95,
+                    y: Self.leadingTabs[0].yBase,
+                    height: Self.leadingTabs[0].length,
                     label: "Explorer",
                     identifier: "workbench.rail.explorer"
                 ) {
@@ -97,8 +96,8 @@ public struct WorkbenchLeftToolRailView: View {
                 }
                 railButton(
                     tab: .git,
-                    y: 112,
-                    height: 64,
+                    y: Self.leadingTabs[1].yBase,
+                    height: Self.leadingTabs[1].length,
                     label: "Git",
                     identifier: "workbench.rail.git"
                 ) {
@@ -106,8 +105,8 @@ public struct WorkbenchLeftToolRailView: View {
                 }
                 railButton(
                     tab: .pullRequests,
-                    y: 176,
-                    height: 125,
+                    y: Self.leadingTabs[2].yBase,
+                    height: Self.leadingTabs[2].length,
                     label: "Pull Requests",
                     identifier: "workbench.rail.pullRequests"
                 ) {
@@ -115,8 +114,8 @@ public struct WorkbenchLeftToolRailView: View {
                 }
                 railButton(
                     tab: .nuGetManager,
-                    y: 301,
-                    height: 137,
+                    y: Self.leadingTabs[3].yBase,
+                    height: Self.leadingTabs[3].length,
                     label: "NuGet Manager",
                     identifier: "workbench.rail.nuGetManager"
                 ) {
@@ -124,8 +123,8 @@ public struct WorkbenchLeftToolRailView: View {
                 }
                 railButton(
                     tab: .debug,
-                    y: debugBaseY,
-                    height: 86,
+                    y: debugY,
+                    height: Self.debugSpec.length,
                     label: "Debug",
                     identifier: "workbench.rail.debug"
                 ) {
@@ -136,7 +135,7 @@ public struct WorkbenchLeftToolRailView: View {
                     Color.clear.frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
-                .offset(x: 8, y: height - 37)
+                .offset(x: 8, y: max(0, utilityY - 4))
                 .accessibilityLabel("Settings")
                 .accessibilityIdentifier("workbench.rail.settings")
             }
@@ -144,165 +143,26 @@ public struct WorkbenchLeftToolRailView: View {
         }
     }
 
-    private func hoverPillRect(for tab: ToolRailTab, debugBaseY: CGFloat) -> CGRect? {
-        switch tab {
-        case .explorer:
-            return CGRect(x: 4, y: 6, width: 32, height: 95)
-        case .git:
-            return CGRect(x: 4, y: 112, width: 32, height: 64)
-        case .pullRequests:
-            return CGRect(x: 4, y: 176, width: 32, height: 125)
-        case .nuGetManager:
-            return CGRect(x: 4, y: 301, width: 32, height: 137)
-        case .debug:
-            return CGRect(x: 4, y: debugBaseY, width: 32, height: 86)
-        default:
-            return nil
+    private func state(for tab: ToolRailTab) -> WorkbenchRailTabState {
+        if viewModel.selectedLeftRailTab == tab {
+            return isWindowActive ? .selected : .inactive
         }
+        if hoveredTab == tab {
+            return .hover
+        }
+        return .rest
     }
 
-    // MARK: - Tabs
-
-    private var explorerTab: some View {
-        let active = viewModel.selectedLeftRailTab == .explorer
-        let hovered = hoveredTab == .explorer
-        let labelColor = active
-            ? WorkbenchColors.railLabelActive
-            : (hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel)
-        let iconColor = active
-            ? WorkbenchColors.railIconActive
-            : (hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconPurple)
-
-        return Group {
-            verticalLabel(
-                "Explorer",
-                centerX: 22.75,
-                centerY: 41.5,
-                boxLength: 49,
-                font: WorkbenchNSFonts.ui12Semibold,
-                color: labelColor
-            )
-            WorkbenchRailIcon(
-                .files,
-                x: 14,
-                y: 73,
-                width: 16,
-                height: 16,
-                tint: iconColor,
-                rotationDegrees: -90
-            )
-        }
-    }
-
-    private var gitTab: some View {
-        let hovered = hoveredTab == .git
-        return Group {
-            verticalLabel(
-                "Git",
-                centerX: 20.75,
-                centerY: 133.5,
-                boxLength: 17,
-                font: WorkbenchNSFonts.ui12Medium,
-                color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
-            )
-            WorkbenchIcon(
-                .gitBranch,
-                x: 13,
-                y: 149,
-                width: 14,
-                height: 14,
-                tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconPurple,
-                rotationDegrees: -90
-            )
-        }
-    }
-
-    private var pullRequestsTab: some View {
-        let hovered = hoveredTab == .pullRequests
-        return Group {
-            verticalLabel(
-                "Pull Requests",
-                centerX: 20.75,
-                centerY: 227,
-                boxLength: 78,
-                font: WorkbenchNSFonts.ui12Medium,
-                color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
-            )
-            WorkbenchRailIcon(
-                .gitPullRequest,
-                x: 12.5,
-                y: 273,
-                width: 15,
-                height: 15,
-                tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconPurple,
-                rotationDegrees: -90
-            )
-        }
-    }
-
-    private var nuGetTab: some View {
-        let hovered = hoveredTab == .nuGetManager
-        return Group {
-            verticalLabel(
-                "NuGet Manager",
-                centerX: 20.75,
-                centerY: 358.5,
-                boxLength: 91,
-                font: WorkbenchNSFonts.ui12Medium,
-                color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
-            )
-            WorkbenchRailIcon(
-                .package,
-                x: 12.5,
-                y: 411,
-                width: 15,
-                height: 15,
-                tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconBlue,
-                rotationDegrees: -90
-            )
-        }
-    }
-
-    private func debugTab(baseY: CGFloat) -> some View {
-        let hovered = hoveredTab == .debug
-        return Group {
-            verticalLabel(
-                "Debug",
-                centerX: 20.75,
-                centerY: baseY + 31,
-                boxLength: 38,
-                font: WorkbenchNSFonts.ui12Medium,
-                color: hovered ? WorkbenchColors.railLabelHover : WorkbenchColors.railLabel
-            )
-            WorkbenchRailIcon(
-                .bugReport,
-                x: 11.5,
-                y: baseY + 57,
-                width: 17,
-                height: 17,
-                tint: hovered ? WorkbenchColors.railIconHover : WorkbenchColors.railIconGreen,
-                rotationDegrees: -90
-            )
-        }
-    }
-
-    private func verticalLabel(
-        _ title: String,
-        centerX: CGFloat,
-        centerY: CGFloat,
-        boxLength: CGFloat,
-        font: NSFont,
-        color: Color
-    ) -> some View {
-        WorkbenchVerticalLabel(
-            title: title,
-            centerX: centerX,
-            centerY: centerY,
-            boxLength: boxLength,
-            canvasHeight: 150,
-            rotationDegrees: -90,
-            font: font,
-            color: color
+    private func tabContent(for spec: TabSpec, y: CGFloat) -> some View {
+        WorkbenchRailTabContent(
+            title: spec.tab.title,
+            icon: spec.icon,
+            usesBakedRailIcon: spec.usesBakedRailIcon,
+            tabY: y,
+            length: spec.length,
+            isLeft: true,
+            state: state(for: spec.tab),
+            labelCenterX: spec.labelCenterX
         )
     }
 

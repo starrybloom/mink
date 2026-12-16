@@ -178,11 +178,10 @@ public struct WorkbenchView: View {
         let centralX: CGFloat = MinkMetrics.toolRailWidth + sidebarWidth
         let rightRailX = width - MinkMetrics.toolRailWidth
         let centralWidth = max(0, rightRailX - centralX)
-        let toolbarWidth = max(0, width - centralX)
         let toolbarHeight = MinkMetrics.toolbarHeight
         let statusHeight = MinkMetrics.statusStripHeight
         let contentBottom = height - statusHeight
-        let railHeight = max(0, height - toolbarHeight)
+        let railHeight = max(0, contentBottom - toolbarHeight)
         let tabHeight: CGFloat = 36
         let breadcrumbHeight: CGFloat = 31
         let inspectorWidth: CGFloat = viewModel.isInspectorVisible
@@ -205,11 +204,6 @@ public struct WorkbenchView: View {
             0,
             availableEditorAndPanelHeight - effectivePanelHeight - collapsedStripHeight
         )
-        let toolbarLeadingSafeInset: CGFloat = (!showsWindowChrome && !isFullScreen && !viewModel.isSidebarVisible)
-            ? 40
-            : 0
-        let chromeOpacity: Double = isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity
-
         let shell = ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(MinkPalette.canvas.color)
@@ -220,34 +214,38 @@ public struct WorkbenchView: View {
                     viewModel: viewModel,
                     isWindowActive: isWindowActive
                 )
-                .frame(width: sidebarWidth, height: height)
+                .frame(width: sidebarWidth, height: contentBottom)
                 .offset(x: MinkMetrics.toolRailWidth, y: 0)
             }
 
-            WorkbenchLeftToolRailView(viewModel: viewModel)
-                .opacity(chromeOpacity)
+            WorkbenchLeftToolRailView(viewModel: viewModel, isWindowActive: isWindowActive)
                 .frame(width: MinkMetrics.toolRailWidth, height: railHeight)
                 .offset(x: 0, y: toolbarHeight)
 
-            WorkbenchRightToolRailView(viewModel: viewModel)
-                .opacity(chromeOpacity)
+            WorkbenchRightToolRailView(
+                viewModel: viewModel,
+                isWindowActive: isWindowActive,
+                selectedTab: viewModel.isInspectorVisible ? .properties : nil
+            )
                 .frame(width: MinkMetrics.toolRailWidth, height: railHeight)
                 .offset(x: rightRailX, y: toolbarHeight)
 
             WorkbenchToolbarView(
                 viewModel: viewModel,
-                leadingSafeInset: toolbarLeadingSafeInset,
+                leadingSafeInset: 0,
                 showsShellToggles: showsShellToggles,
                 isFullScreen: isFullScreen,
                 isInspectorVisible: viewModel.isInspectorVisible,
+                isWindowToolbar: true,
+                showsTrafficLights: showsWindowChrome && !isFullScreen,
+                isWindowActive: isWindowActive,
                 onToggleSidebar: { viewModel.toggleSidebar() },
                 onToggleInspector: { viewModel.toggleInspector() },
                 onOverflowTapped: { viewModel.toggleOverflowMenu() },
                 onExitFullScreen: onExitFullScreen
             )
-            .opacity(chromeOpacity)
-            .frame(width: toolbarWidth, height: toolbarHeight)
-            .offset(x: centralX, y: 0)
+            .frame(width: width, height: toolbarHeight)
+            .offset(x: 0, y: 0)
 
             if viewModel.hasOpenDocuments {
                 if showsShellToggles {
@@ -262,7 +260,7 @@ public struct WorkbenchView: View {
                         onToggleChooser: { viewModel.toggleDocumentChooser() },
                         onCloseDocument: { doc in viewModel.requestCloseTab(doc.id) }
                     )
-                    .opacity(chromeOpacity)
+                    .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: editorColumnWidth, height: tabHeight)
                     .offset(x: centralX, y: toolbarHeight)
                 } else {
@@ -271,14 +269,13 @@ public struct WorkbenchView: View {
                         onNewDocument: onNewFile,
                         onCloseDocument: { doc in viewModel.requestCloseTab(doc.id) }
                     )
-                    .opacity(chromeOpacity)
+                    .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: editorColumnWidth, height: tabHeight)
                     .offset(x: centralX, y: toolbarHeight)
                 }
 
                 if let document = viewModel.activeDocument {
                     WorkbenchBreadcrumbBarView(document: document)
-                        .opacity(chromeOpacity)
                         .frame(width: editorColumnWidth, height: breadcrumbHeight)
                         .offset(x: centralX, y: toolbarHeight + tabHeight)
 
@@ -330,8 +327,8 @@ public struct WorkbenchView: View {
             }
 
             WorkbenchStatusStripView(viewModel: viewModel)
-                .frame(width: centralWidth, height: statusHeight)
-                .offset(x: centralX, y: contentBottom)
+                .frame(width: width, height: statusHeight)
+                .offset(x: 0, y: contentBottom)
 
             if viewModel.isDocumentChooserOpen {
                 let chooserX = max(16, rightRailX - WorkbenchDocumentChooserView.width - 8)

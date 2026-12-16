@@ -14,6 +14,7 @@ public enum ToolRailTab: String, Sendable, Hashable, CaseIterable, Identifiable 
     case outline
     case syntaxTree
     case bookmarks
+    case agent
     case tests
     case extensions
 
@@ -32,6 +33,7 @@ public enum ToolRailTab: String, Sendable, Hashable, CaseIterable, Identifiable 
         .outline,
         .syntaxTree,
         .bookmarks,
+        .agent,
         .tests,
         .extensions,
     ]
@@ -60,6 +62,8 @@ public enum ToolRailTab: String, Sendable, Hashable, CaseIterable, Identifiable 
             return "Syntax Tree Visualizer"
         case .bookmarks:
             return "Bookmarks"
+        case .agent:
+            return "Agent"
         case .tests:
             return "Tests"
         case .extensions:
@@ -78,29 +82,30 @@ public enum ToolRailTab: String, Sendable, Hashable, CaseIterable, Identifiable 
         case .nuGetManager:
             return .package
         case .debug:
-            return .bugReport
+            return .bug
         case .properties:
-            return .tune
+            return .slidersHorizontal
         case .outline:
-            return .formatListBulleted
+            return .lucideListTree
         case .syntaxTree:
             return .network
         case .bookmarks:
-            return .bookmark
+            return .lucideBookmark
+        case .agent:
+            return .lucideMessageSquare
         case .tests:
-            return .science
+            return .flaskConical
         case .extensions:
-            return .extensionIcon
+            return .blocks
         }
     }
 
     /// Icons with Pencil's rotation baked into their exported SVG coordinates.
     public var usesBakedSVGRotation: Bool {
         switch self {
-        case .explorer, .pullRequests, .nuGetManager, .debug,
-             .properties, .outline, .syntaxTree, .bookmarks, .tests, .extensions:
+        case .explorer, .pullRequests, .nuGetManager, .syntaxTree:
             return true
-        case .git:
+        default:
             return false
         }
     }

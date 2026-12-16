@@ -592,12 +592,19 @@ struct HomeViewModelTests {
         #expect(HomeLaunchAction.newFile.shortcut == nil)
         #expect(HomeLaunchAction.openFile.title == "Open File…")
         #expect(HomeLaunchAction.openFile.shortcut == nil)
+        #expect(HomeLaunchAction.openProjectOrSolution.title == "Open Solution or Project…")
+        #expect(HomeLaunchAction.openProjectOrSolution.compactTitle == "Open Project or Solution…")
+        #expect(HomeLaunchAction.openProjectOrSolution.shortcut == "⌘O")
+        #expect(HomeLaunchAction.openFolder.title == "Open Folder…")
+        #expect(HomeLaunchAction.openFolder.shortcut == "⇧⌘O")
+        #expect(HomeLaunchAction.newProject.title == "New Project…")
+        #expect(HomeLaunchAction.newProject.shortcut == "⌘N")
         #expect(HomeLaunchAction.allCases == [
-            .newProject,
-            .newFile,
             .openProjectOrSolution,
-            .openFile,
             .openFolder,
+            .openFile,
+            .newFile,
+            .newProject,
             .cloneRepository,
             .settings,
         ])

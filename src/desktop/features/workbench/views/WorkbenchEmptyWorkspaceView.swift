@@ -200,7 +200,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
 
         return ZStack(alignment: .topLeading) {
             Rectangle()
-                .fill(MinkPalette.canvas.color)
+                .fill(MinkPalette.bar.color)
                 .frame(width: width, height: MinkMetrics.toolbarHeight)
 
             if showsWindowChrome && !isFullScreen {

@@ -97,11 +97,10 @@ public struct WorkbenchDocumentsInspectorHostView: View {
             let centralX: CGFloat = MinkMetrics.toolRailWidth + sidebarWidth
             let rightRailX = width - MinkMetrics.toolRailWidth
             let centralWidth = max(0, rightRailX - centralX)
-            let toolbarWidth = max(0, width - centralX)
             let toolbarHeight = MinkMetrics.toolbarHeight
             let statusHeight = MinkMetrics.statusStripHeight
             let contentBottom = height - statusHeight
-            let railHeight = max(0, height - toolbarHeight)
+            let railHeight = max(0, contentBottom - toolbarHeight)
             let tabHeight = WorkbenchTabStripView.height
             let breadcrumbHeight: CGFloat = 31
             let inspectorWidth: CGFloat = isInspectorOpen ? propertiesModel.inspectorWidth : 0
@@ -113,7 +112,6 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                 : 0
             let editorHeight = max(0, contentBottom - editorTop - collapsedStripHeight)
             let isWindowActive = configuration.isWindowActive
-            let chromeOpacity: Double = isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity
 
             let shell = ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -125,7 +123,7 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                         viewModel: viewModel,
                         isWindowActive: isWindowActive
                     )
-                    .frame(width: sidebarWidth, height: height)
+                    .frame(width: sidebarWidth, height: contentBottom)
                     .offset(x: MinkMetrics.toolRailWidth, y: 0)
 
                     if let rowIndex = configuration.selectedSidebarRowIndex,
@@ -140,34 +138,27 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                     }
                 }
 
-                WorkbenchLeftToolRailView(viewModel: viewModel)
-                    .opacity(chromeOpacity)
+                WorkbenchLeftToolRailView(viewModel: viewModel, isWindowActive: isWindowActive)
                     .frame(width: MinkMetrics.toolRailWidth, height: railHeight)
                     .offset(x: 0, y: toolbarHeight)
 
-                WorkbenchRightToolRailView(viewModel: viewModel)
-                    .opacity(chromeOpacity)
+                WorkbenchRightToolRailView(
+                    viewModel: viewModel,
+                    isWindowActive: isWindowActive,
+                    selectedTab: isInspectorOpen ? .properties : nil
+                )
                     .frame(width: MinkMetrics.toolRailWidth, height: railHeight)
                     .offset(x: rightRailX, y: toolbarHeight)
 
-                if isInspectorOpen {
-                    rightRailOpenPropertiesJoin(x: rightRailX, y: toolbarHeight + 6)
-                        .opacity(chromeOpacity)
-                }
-
-                // Toolbar composed with WorkbenchToolbarView (trailing 40pt reserved for overflow)
                 WorkbenchToolbarView(
                     viewModel: viewModel,
-                    leadingSafeInset: 0
+                    leadingSafeInset: 0,
+                    isWindowToolbar: true,
+                    showsTrafficLights: showsWindowChrome,
+                    isWindowActive: isWindowActive
                 )
-                .opacity(chromeOpacity)
-                .frame(width: max(0, toolbarWidth - 40), height: toolbarHeight)
-                .offset(x: centralX, y: 0)
-
-                domain13ToolbarTrailingOverflow(x: width - 40, y: 0)
-                    .opacity(chromeOpacity)
-                domain13LeadingSidebarToggleButton(x: 98, y: 17)
-                    .opacity(chromeOpacity)
+                .frame(width: width, height: toolbarHeight)
+                .offset(x: 0, y: 0)
 
                 if viewModel.hasOpenDocuments {
                     let activeTabConfig = TabStripEnhancedConfiguration(
@@ -185,7 +176,7 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                             isChooserOpen.toggle()
                         }
                     )
-                    .opacity(chromeOpacity)
+                    .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: editorColumnWidth, height: tabHeight)
                     .offset(x: centralX, y: toolbarHeight)
 
@@ -236,15 +227,10 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                     )
                 }
 
-                // Global 26pt status strip
-                if viewModel.hasOpenDocuments && configuration.showsOrderSourcePreview {
-                    domain13StatusStrip(width: centralWidth)
-                        .offset(x: centralX, y: contentBottom)
-                } else {
-                    WorkbenchStatusStripView(viewModel: viewModel)
-                        .frame(width: centralWidth, height: statusHeight)
-                        .offset(x: centralX, y: contentBottom)
-                }
+                // Global full-width 26pt status strip
+                WorkbenchStatusStripView(viewModel: viewModel)
+                    .frame(width: width, height: statusHeight)
+                    .offset(x: 0, y: contentBottom)
 
                 // Floating tab drag preview & drop insertion indicator
                 if let previewDocument = configuration.reorderPreviewDocument,
@@ -303,60 +289,6 @@ public struct WorkbenchDocumentsInspectorHostView: View {
 
     // MARK: - Domain 13 chrome overlays
 
-    private func domain13LeadingSidebarToggleButton(x: CGFloat, y: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            WorkbenchIcon(
-                .panelLeft,
-                x: x,
-                y: y,
-                width: 18,
-                height: 18,
-                tint: MinkPalette.sub.color
-            )
-
-            Button {
-                viewModel.toggleSidebar()
-            } label: {
-                Color.clear
-                    .frame(width: 26, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .offset(x: x - 4, y: y - 3)
-            .accessibilityLabel("Toggle navigator sidebar")
-            .accessibilityIdentifier("workbench.toolbar.toggleSidebar")
-        }
-    }
-
-    private func domain13ToolbarTrailingOverflow(x: CGFloat, y: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            Rectangle()
-                .fill(MinkPalette.canvas.color)
-                .frame(width: 40, height: MinkMetrics.toolbarHeight)
-
-            WorkbenchIcon(
-                .ellipsis,
-                x: 0,
-                y: 17,
-                width: 18,
-                height: 18,
-                tint: MinkPalette.sub.color
-            )
-
-            Button {} label: {
-                Color.clear
-                    .frame(width: 26, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .offset(x: -4, y: 14)
-            .accessibilityLabel("More toolbar actions")
-            .accessibilityIdentifier("workbench.toolbar.overflow")
-        }
-        .frame(width: 40, height: MinkMetrics.toolbarHeight, alignment: .topLeading)
-        .offset(x: x, y: y)
-    }
-
     private func domain13SidebarSelectionOverlay(
         fileName: String,
         sidebarX: CGFloat,
@@ -398,38 +330,6 @@ public struct WorkbenchDocumentsInspectorHostView: View {
         .allowsHitTesting(false)
     }
 
-    private func rightRailOpenPropertiesJoin(x: CGFloat, y: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            Rectangle()
-                .fill(MinkPalette.bar.color)
-                .frame(width: 40, height: 107)
-
-            WorkbenchVerticalLabel(
-                title: "Properties",
-                centerX: 20.5,
-                centerY: 66,
-                boxLength: 60,
-                canvasHeight: 107,
-                rotationDegrees: 90,
-                font: WorkbenchNSFonts.ui12Medium,
-                color: WorkbenchColors.propertiesIdleText
-            )
-
-            WorkbenchRailIcon(
-                .tune,
-                x: 11.5,
-                y: 12,
-                width: 17,
-                height: 17,
-                tint: WorkbenchColors.propertiesIdleText,
-                rotationDegrees: 90
-            )
-        }
-        .frame(width: 40, height: 107, alignment: .topLeading)
-        .offset(x: x, y: y)
-        .allowsHitTesting(false)
-    }
-
     private func domain13BreadcrumbBar(width: CGFloat, isWindowActive: Bool) -> some View {
         ZStack(alignment: .topLeading) {
             Rectangle()
@@ -448,97 +348,6 @@ public struct WorkbenchDocumentsInspectorHostView: View {
             .accessibilityIdentifier("workbench.breadcrumb.path")
         }
         .frame(width: width, height: 31, alignment: .topLeading)
-        .clipped()
-    }
-
-    private func domain13StatusStrip(width: CGFloat) -> some View {
-        let doc = viewModel.activeDocument
-        let cursorText = doc?.cursorLabel ?? "Ln 8, Col 1"
-        let encoding = doc?.encoding ?? "UTF-8"
-        let lineEnding = doc?.lineEnding ?? "LF"
-        let language = doc?.language ?? "C#"
-        let sdkLabel = doc?.sdkLabel ?? ".NET 9.0"
-        let metricsText = "\(cursorText)        Spaces: 4        \(encoding)        \(lineEnding)        \(language)"
-
-        return ZStack(alignment: .topLeading) {
-            Rectangle()
-                .fill(MinkPalette.statusBar.color)
-                .frame(width: width, height: 26)
-
-            WorkbenchIcon(
-                .circleCheck,
-                x: 14,
-                y: 6,
-                width: 14,
-                height: 14,
-                tint: MinkPalette.pass.color
-            )
-            WorkbenchLabel(
-                text: "Build succeeded",
-                x: 35,
-                y: 5,
-                font: WorkbenchNSFonts.ui12Regular,
-                color: MinkPalette.sub.color
-            )
-            .accessibilityLabel("Build succeeded")
-            .accessibilityIdentifier("workbench.status.build")
-
-            WorkbenchIcon(
-                .circleX,
-                x: 153,
-                y: 6,
-                width: 15,
-                height: 15,
-                tint: MinkPalette.sub.color
-            )
-            WorkbenchLabel(
-                text: "0",
-                x: 173,
-                y: 5,
-                font: WorkbenchNSFonts.ui12Regular,
-                color: MinkPalette.sub.color
-            )
-            .accessibilityLabel("0 errors")
-            .accessibilityIdentifier("workbench.status.errors")
-
-            WorkbenchIcon(
-                .triangleAlert,
-                x: 196,
-                y: 6,
-                width: 15,
-                height: 15,
-                tint: MinkPalette.sub.color
-            )
-            WorkbenchLabel(
-                text: "0",
-                x: 217,
-                y: 5,
-                font: WorkbenchNSFonts.ui12Regular,
-                color: MinkPalette.sub.color
-            )
-            .accessibilityLabel("0 warnings")
-            .accessibilityIdentifier("workbench.status.warnings")
-
-            WorkbenchLabel(
-                text: metricsText,
-                x: max(240, width - 426),
-                y: 5,
-                font: WorkbenchNSFonts.ui12Regular,
-                color: MinkPalette.sub.color
-            )
-            .accessibilityLabel("\(cursorText), Spaces: 4, \(encoding), \(lineEnding), \(language)")
-            .accessibilityIdentifier("workbench.status.metrics")
-
-            WorkbenchLabel(
-                text: sdkLabel,
-                x: max(240, width - 70),
-                y: 5,
-                font: WorkbenchNSFonts.ui12Regular,
-                color: MinkPalette.sub.color
-            )
-            .accessibilityIdentifier("workbench.status.sdk")
-        }
-        .frame(width: width, height: 26, alignment: .topLeading)
         .clipped()
     }
 
@@ -1126,15 +935,37 @@ private struct Domain13OrderSourceEditorView: View {
                 .frame(width: width, height: 22)
                 .offset(x: 0, y: 193)
 
-            // CodeLens row above line 8
+            // CodeLens row above line 8: reference count, divider, and paired
+            // circled-check test outcome.
             WorkbenchLabel(
-                text: "12 references     |     4 tests passed",
+                text: "12 references",
                 x: 73,
                 y: 173,
                 font: WorkbenchNSFonts.ui12Regular,
                 color: MinkPalette.sub.color
             )
             .accessibilityIdentifier("workbench.editor.codeLens")
+
+            Rectangle()
+                .fill(MinkPalette.sub.color)
+                .frame(width: 1, height: 12)
+                .offset(x: 168, y: 175)
+
+            WorkbenchIcon(
+                .circleCheck,
+                x: 186,
+                y: 173,
+                width: 14,
+                height: 14,
+                tint: MinkPalette.pass.color
+            )
+            WorkbenchLabel(
+                text: "4 tests passed",
+                x: 206,
+                y: 173,
+                font: WorkbenchNSFonts.ui12Regular,
+                color: MinkPalette.sub.color
+            )
 
             // Fold chevrons on lines 8 and 14
             WorkbenchIcon(

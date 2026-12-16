@@ -170,7 +170,7 @@ public struct WorkbenchCompactToolbarView: View {
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
-                    .fill(MinkPalette.canvas.color)
+                    .fill(MinkPalette.bar.color)
                     .frame(width: width, height: MinkMetrics.toolbarHeight)
 
                 if showsTrafficLights && !isFullScreen {
@@ -260,7 +260,7 @@ public struct WorkbenchCompactToolbarView: View {
 
                 // Compact scheme, configuration, status, Build & Run pill
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(MinkPalette.bar.color)
+                    .fill(MinkPalette.readyToolbarScheme.color)
                     .frame(width: 353, height: 32)
                     .offset(x: 228, y: 10)
 
@@ -654,7 +654,7 @@ public struct WorkbenchToolbarOverflowMenuView: View {
                 shapeSize: Self.referenceSize,
                 cornerRadius: 10,
                 color: Color.black.opacity(Double(0x38) / 255.0),
-                blurRadius: 16,
+                blurRadius: 22,
                 offsetY: 8,
                 padding: 56
             )

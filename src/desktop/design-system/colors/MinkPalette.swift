@@ -53,7 +53,38 @@ public enum MinkPalette {
     public static let bar = MinkColorToken(lightHex: "#E9EDF2", darkHex: "#292D34")
     public static let rail = MinkColorToken(lightHex: "#F2F4F7", darkHex: "#23262D")
     public static let console = MinkColorToken(lightHex: "#F5F7F9", darkHex: "#1D2026")
-    public static let statusBar = MinkColorToken(lightHex: "#E9EDF2", darkHex: "#2A2F36")
+    public static let statusBar = MinkColorToken(lightHex: "#E9EDF2", darkHex: "#292D34")
+    public static let sidebarSurface = MinkColorToken(lightHex: "#E9EDF2", darkHex: "#23272E")
+    public static let sidebarRule = MinkColorToken(lightHex: "#D3DAE2", darkHex: "#414751")
+    public static let primaryFocusRing = MinkColorToken(lightHex: "#1455C8", darkHex: "#66A3FF")
+    public static let sidebarTabFaceRest = MinkColorToken(lightHex: "#00000000", darkHex: "#00000000")
+    public static let sidebarTabFaceHover = MinkColorToken(lightHex: "#23375312", darkHex: "#FFFFFF10")
+    public static let sidebarTabFaceSelected = MinkColorToken(lightHex: "#00000000", darkHex: "#00000000")
+    public static let sidebarTabFaceInactive = MinkColorToken(lightHex: "#00000000", darkHex: "#00000000")
+    public static let sidebarTabInkRest = MinkColorToken(lightHex: "#495463", darkHex: "#C1C9D4")
+    public static let sidebarTabInkHover = MinkColorToken(lightHex: "#172331", darkHex: "#F3F6FB")
+    public static let sidebarTabInkSelected = MinkColorToken(lightHex: "#114F96", darkHex: "#B9DBFF")
+    public static let sidebarTabInkInactive = MinkColorToken(lightHex: "#586371", darkHex: "#C0C7D0")
+    public static let sidebarTabGlyphRest = MinkColorToken(lightHex: "#556578", darkHex: "#ACB8CA")
+    public static let sidebarTabGlyphHover = MinkColorToken(lightHex: "#21364B", darkHex: "#E9F0FB")
+    public static let sidebarTabGlyphSelected = MinkColorToken(lightHex: "#0868C6", darkHex: "#82BEFF")
+    public static let sidebarTabGlyphInactive = MinkColorToken(lightHex: "#687889", darkHex: "#BFC8D4")
+    public static let readyToolbarInk = MinkColorToken(lightHex: "#262C34", darkHex: "#DFE3EA")
+    public static let readyToolbarForward = MinkColorToken(lightHex: "#86909B", darkHex: "#818792")
+    public static let readyToolbarTitle = MinkColorToken(lightHex: "#262C34", darkHex: "#DFE3EA")
+    public static let readyToolbarSecondary = MinkColorToken(lightHex: "#546171", darkHex: "#A6AFBC")
+    public static let readyToolbarScheme = MinkColorToken(lightHex: "#E6E9F0", darkHex: "#30343B")
+    public static let readyToolbarProject = MinkColorToken(lightHex: "#2866A0", darkHex: "#8ABFF4")
+    public static let readyToolbarSegment = MinkColorToken(lightHex: "#17294214", darkHex: "#171A2088")
+    public static let readyToolbarChosen = MinkColorToken(lightHex: "#FFFFFF", darkHex: "#525963")
+    public static let readyToolbarDebug = MinkColorToken(lightHex: "#262C34", darkHex: "#E3E6EB")
+    public static let readyToolbarRelease = MinkColorToken(lightHex: "#546171", darkHex: "#AEB7C3")
+    public static let readyToolbarStop = MinkColorToken(lightHex: "#C53D3E", darkHex: "#F18C86")
+    public static let readyToolbarPass = MinkColorToken(lightHex: "#146F59", darkHex: "#92D9BC")
+    public static let readyToolbarHotReload = MinkColorToken(lightHex: "#92520B", darkHex: "#EDAB78")
+    public static let readyToolbarDivider = MinkColorToken(lightHex: "#C8CFD7", darkHex: "#555961")
+    public static let readyToolbarRunning = MinkColorToken(lightHex: "#2866A0", darkHex: "#85BEFF")
+    public static let readyToolbarBuild = MinkColorToken(lightHex: "#262C34", darkHex: "#DFE3EA")
     public static let breadcrumbBar = MinkColorToken(lightHex: "#F3F5F8", darkHex: "#24272E")
     public static let navigatorGradientTop = MinkColorToken(lightHex: "#E8EEF5F5", darkHex: "#343C48F5")
     public static let navigatorGradientBottom = MinkColorToken(lightHex: "#DFE6EEF5", darkHex: "#292E37F5")
@@ -314,5 +345,36 @@ public enum MinkPalette {
         MinkNamedColorToken(name: "iconConfig", token: iconConfig),
         MinkNamedColorToken(name: "iconTests", token: iconTests),
         MinkNamedColorToken(name: "iconReadme", token: iconReadme),
+        MinkNamedColorToken(name: "sidebarSurface", token: sidebarSurface),
+        MinkNamedColorToken(name: "sidebarRule", token: sidebarRule),
+        MinkNamedColorToken(name: "primaryFocusRing", token: primaryFocusRing),
+        MinkNamedColorToken(name: "sidebarTabFaceRest", token: sidebarTabFaceRest),
+        MinkNamedColorToken(name: "sidebarTabFaceHover", token: sidebarTabFaceHover),
+        MinkNamedColorToken(name: "sidebarTabFaceSelected", token: sidebarTabFaceSelected),
+        MinkNamedColorToken(name: "sidebarTabFaceInactive", token: sidebarTabFaceInactive),
+        MinkNamedColorToken(name: "sidebarTabInkRest", token: sidebarTabInkRest),
+        MinkNamedColorToken(name: "sidebarTabInkHover", token: sidebarTabInkHover),
+        MinkNamedColorToken(name: "sidebarTabInkSelected", token: sidebarTabInkSelected),
+        MinkNamedColorToken(name: "sidebarTabInkInactive", token: sidebarTabInkInactive),
+        MinkNamedColorToken(name: "sidebarTabGlyphRest", token: sidebarTabGlyphRest),
+        MinkNamedColorToken(name: "sidebarTabGlyphHover", token: sidebarTabGlyphHover),
+        MinkNamedColorToken(name: "sidebarTabGlyphSelected", token: sidebarTabGlyphSelected),
+        MinkNamedColorToken(name: "sidebarTabGlyphInactive", token: sidebarTabGlyphInactive),
+        MinkNamedColorToken(name: "readyToolbarInk", token: readyToolbarInk),
+        MinkNamedColorToken(name: "readyToolbarForward", token: readyToolbarForward),
+        MinkNamedColorToken(name: "readyToolbarTitle", token: readyToolbarTitle),
+        MinkNamedColorToken(name: "readyToolbarSecondary", token: readyToolbarSecondary),
+        MinkNamedColorToken(name: "readyToolbarScheme", token: readyToolbarScheme),
+        MinkNamedColorToken(name: "readyToolbarProject", token: readyToolbarProject),
+        MinkNamedColorToken(name: "readyToolbarSegment", token: readyToolbarSegment),
+        MinkNamedColorToken(name: "readyToolbarChosen", token: readyToolbarChosen),
+        MinkNamedColorToken(name: "readyToolbarDebug", token: readyToolbarDebug),
+        MinkNamedColorToken(name: "readyToolbarRelease", token: readyToolbarRelease),
+        MinkNamedColorToken(name: "readyToolbarStop", token: readyToolbarStop),
+        MinkNamedColorToken(name: "readyToolbarPass", token: readyToolbarPass),
+        MinkNamedColorToken(name: "readyToolbarHotReload", token: readyToolbarHotReload),
+        MinkNamedColorToken(name: "readyToolbarDivider", token: readyToolbarDivider),
+        MinkNamedColorToken(name: "readyToolbarRunning", token: readyToolbarRunning),
+        MinkNamedColorToken(name: "readyToolbarBuild", token: readyToolbarBuild),
     ]
 }

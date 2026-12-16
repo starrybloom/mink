@@ -1,6 +1,6 @@
 import Foundation
 
-/// Identifies every icon in the Mink catalog: the 107 Lucide / Material
+/// Identifies every icon in the Mink catalog: the 113 Lucide / Material
 /// Symbols Rounded glyphs, the 7 custom toolbar/debugger paths, and the C#
 /// text glyph extracted from Pencil.
 public enum MinkIconName: String, CaseIterable, Sendable, Hashable {
@@ -16,6 +16,12 @@ public enum MinkIconName: String, CaseIterable, Sendable, Hashable {
     case bell = "lucide:bell"
     case blocks = "lucide:blocks"
     case bookOpen = "lucide:book-open"
+    case lucideBookmark = "lucide:bookmark"
+    case lucideListTree = "lucide:list-tree"
+    case lucideMessageSquare = "lucide:message-square"
+    case lucideMonitor = "lucide:monitor"
+    case lucidePanelBottom = "lucide:panel-bottom"
+    case lucideType = "lucide:type"
     case box = "lucide:box"
     case boxes = "lucide:boxes"
     case braces = "lucide:braces"

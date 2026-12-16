@@ -10,6 +10,9 @@ public struct WorkbenchToolbarView: View {
     public let showsShellToggles: Bool
     public let isFullScreen: Bool
     public let isInspectorVisible: Bool
+    public let isWindowToolbar: Bool
+    public let showsTrafficLights: Bool
+    public let isWindowActive: Bool
     public let onToggleSidebar: (() -> Void)?
     public let onToggleInspector: (() -> Void)?
     public let onOverflowTapped: (() -> Void)?
@@ -22,6 +25,9 @@ public struct WorkbenchToolbarView: View {
         showsShellToggles: Bool = false,
         isFullScreen: Bool = false,
         isInspectorVisible: Bool = false,
+        isWindowToolbar: Bool = false,
+        showsTrafficLights: Bool = false,
+        isWindowActive: Bool = true,
         onToggleSidebar: (() -> Void)? = nil,
         onToggleInspector: (() -> Void)? = nil,
         onOverflowTapped: (() -> Void)? = nil,
@@ -32,6 +38,9 @@ public struct WorkbenchToolbarView: View {
         self.showsShellToggles = showsShellToggles
         self.isFullScreen = isFullScreen
         self.isInspectorVisible = isInspectorVisible
+        self.isWindowToolbar = isWindowToolbar
+        self.showsTrafficLights = showsTrafficLights
+        self.isWindowActive = isWindowActive
         self.onToggleSidebar = onToggleSidebar
         self.onToggleInspector = onToggleInspector
         self.onOverflowTapped = onOverflowTapped
@@ -64,6 +73,41 @@ public struct WorkbenchToolbarView: View {
     }
 
     private func computeLayout(width: CGFloat) -> ToolbarLayout {
+        if isWindowToolbar {
+            let baseX: CGFloat = 82
+            let titleX: CGFloat = baseX + 78
+            let hasBranch = !viewModel.branchName.isEmpty
+            let hasTargetOrDestination = !viewModel.targetName.isEmpty || !viewModel.destinationName.isEmpty
+            let fullPillWidth: CGFloat = viewModel.runState == .ready ? 576 : 712
+            let pillWidth: CGFloat = hasTargetOrDestination ? fullPillWidth : 0
+            let pillX = max(0, floor((width - pillWidth) / 2))
+            let branchTextX = titleX + 17
+            let branchMaxWidth = max(24, pillX - branchTextX - 22)
+            let branchFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
+            let measuredBranchWidth = ceil(
+                (viewModel.branchName as NSString).size(withAttributes: [.font: branchFont]).width
+            )
+            let clampedBranchWidth = min(measuredBranchWidth, branchMaxWidth)
+            let branchChevronX = branchTextX + clampedBranchWidth + 6
+            return ToolbarLayout(
+                exitFullScreenX: isFullScreen ? 18 : nil,
+                sidebarToggleX: nil,
+                baseX: baseX,
+                titleX: titleX,
+                showsBranch: hasBranch,
+                branchTextMaxWidth: branchMaxWidth,
+                branchChevronX: branchChevronX,
+                pillX: pillX,
+                pillWidth: pillWidth,
+                showsTargetAndDestination: hasTargetOrDestination,
+                showsSegmented: hasTargetOrDestination,
+                segmentedX: pillX + 242,
+                runClusterX: pillX + 408,
+                searchX: max(pillX + pillWidth + 24, width - 80),
+                inspectorToggleX: nil,
+                overflowX: width - 40
+            )
+        }
         let exitFullScreenX: CGFloat? = isFullScreen ? leadingSafeInset + 18 : nil
         let sidebarToggleX: CGFloat? = showsShellToggles
             ? (isFullScreen ? leadingSafeInset + 56 : leadingSafeInset + 14)
@@ -163,8 +207,12 @@ public struct WorkbenchToolbarView: View {
 
         ZStack(alignment: .topLeading) {
             Rectangle()
-                .fill(MinkPalette.canvas.color)
+                .fill(MinkPalette.bar.color)
                 .frame(width: width, height: 52)
+
+            if isWindowToolbar && showsTrafficLights && !isFullScreen {
+                WorkbenchWindowTrafficLights(isWindowActive: isWindowActive)
+            }
 
             if let exitX = layout.exitFullScreenX {
                 hoverHighlight(id: "exitFullScreen", x: exitX - 4, y: 14, width: 26, height: 24)
@@ -264,7 +312,7 @@ public struct WorkbenchToolbarView: View {
             // Scheme, destination, and configuration pill
             if layout.pillWidth > 0 {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(MinkPalette.toolbarPillBackground.color)
+                    .fill(MinkPalette.readyToolbarScheme.color)
                     .frame(width: layout.pillWidth, height: 30)
                     .offset(x: layout.pillX, y: 11)
             }
@@ -383,7 +431,7 @@ public struct WorkbenchToolbarView: View {
                     y: 17,
                     width: 18,
                     height: 18,
-                    tint: MinkPalette.sub.color
+                    tint: MinkPalette.ink.color
                 )
             }
 

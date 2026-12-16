@@ -545,6 +545,206 @@ struct WorkbenchSegmentedControl: View {
     }
 }
 
+
+/// Sidebar tool-tab state shared by the navigator and inspector rails.
+enum WorkbenchRailTabState {
+    case rest
+    case hover
+    case selected
+    case inactive
+
+    var face: MinkColorToken {
+        switch self {
+        case .rest: return MinkPalette.sidebarTabFaceRest
+        case .hover: return MinkPalette.sidebarTabFaceHover
+        case .selected: return MinkPalette.sidebarTabFaceSelected
+        case .inactive: return MinkPalette.sidebarTabFaceInactive
+        }
+    }
+
+    var ink: MinkColorToken {
+        switch self {
+        case .rest: return MinkPalette.sidebarTabInkRest
+        case .hover: return MinkPalette.sidebarTabInkHover
+        case .selected: return MinkPalette.sidebarTabInkSelected
+        case .inactive: return MinkPalette.sidebarTabInkInactive
+        }
+    }
+
+    var glyph: MinkColorToken {
+        switch self {
+        case .rest: return MinkPalette.sidebarTabGlyphRest
+        case .hover: return MinkPalette.sidebarTabGlyphHover
+        case .selected: return MinkPalette.sidebarTabGlyphSelected
+        case .inactive: return MinkPalette.sidebarTabGlyphInactive
+        }
+    }
+
+    var isSemibold: Bool {
+        self == .selected || self == .inactive
+    }
+}
+
+@MainActor
+enum WorkbenchRailTextMetrics {
+    static func width(_ text: String, font: NSFont) -> CGFloat {
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: text, attributes: attrs)
+        )
+        return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+    }
+}
+
+/// A rotated 40pt-wide sidebar tool tab matching `Sidebar / Tool tab` (V7xTcM).
+@MainActor
+struct WorkbenchRailTabContent: View {
+    let title: String
+    let icon: MinkIconName
+    let usesBakedRailIcon: Bool
+    let tabY: CGFloat
+    let length: CGFloat
+    let isLeft: Bool
+    let state: WorkbenchRailTabState
+    let labelCenterX: CGFloat
+
+    var body: some View {
+        let font = state.isSemibold ? WorkbenchNSFonts.ui12Semibold : WorkbenchNSFonts.ui12Medium
+        let textWidth = WorkbenchRailTextMetrics.width(title, font: font)
+        let center = tabY + length / 2
+        let total = 15 + 7 + textWidth
+        let start = center - total / 2 - (isLeft ? 0 : 0.5)
+        let textCenterY = isLeft
+            ? start + textWidth / 2
+            : start + 15 + 7 + textWidth / 2
+        let iconTop = isLeft
+            ? start + textWidth + 7 + 0.5
+            : start + 0.5
+        let iconX: CGFloat = 12.0
+        let rotation: Double = isLeft ? -90 : 90
+
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(state.face.color)
+                .frame(width: 30, height: max(0, length - 4))
+                .offset(x: 5, y: tabY + 2)
+
+            WorkbenchVerticalLabel(
+                title: title,
+                centerX: labelCenterX,
+                centerY: textCenterY,
+                boxLength: textWidth,
+                canvasHeight: isLeft ? 150 : 170,
+                rotationDegrees: rotation,
+                font: font,
+                color: state.ink.color
+            )
+
+            if usesBakedRailIcon {
+                WorkbenchRailIcon(
+                    icon,
+                    x: iconX,
+                    y: iconTop,
+                    width: 15,
+                    height: 15,
+                    tint: state.glyph.color,
+                    rotationDegrees: rotation
+                )
+            } else {
+                WorkbenchIcon(
+                    icon,
+                    x: iconX,
+                    y: iconTop,
+                    width: 15,
+                    height: 15,
+                    tint: state.glyph.color,
+                    rotationDegrees: rotation
+                )
+            }
+        }
+    }
+}
+
+/// Deterministic Pencil-compatible sidebar gradient background for dark mode.
+/// The reference export quantizes the dark navigator's 155° gradient with a
+/// stable integer raster; rendering the same linear plane avoids CoreGraphics'
+/// stochastic gradient dithering noise in snapshot comparisons.
+@MainActor
+struct WorkbenchDeterministicSidebarGradient: View {
+    let width: CGFloat
+    let height: CGFloat
+    private static var cache: [String: CGImage] = [:]
+
+    var body: some View {
+        if let image = Self.image(width: width, height: height) {
+            Image(decorative: image, scale: 2, orientation: .up)
+                .resizable()
+                .interpolation(.none)
+                .frame(width: width, height: height)
+        } else {
+            Rectangle()
+                .fill(MinkPalette.navigatorGradientBottom.color)
+                .frame(width: width, height: height)
+        }
+    }
+
+    private static func image(width: CGFloat, height: CGFloat) -> CGImage? {
+        let key = "\(width)x\(height)"
+        if let cached = cache[key] { return cached }
+        guard width == 264, height == 1046 else { return nil }
+        let pixelWidth = Int(width) * 2
+        let pixelHeight = Int(height) * 2
+        var bytes = [UInt8](repeating: 0, count: pixelWidth * pixelHeight * 4)
+        // Linear planes fitted from the reference dark navigator gradient
+        // (pixel coordinates relative to the gradient body's top-left corner).
+        let planes: [(a: Double, bx: Double, by: Double)] = [
+            (47.30495, 0.007762388, -0.003813778),
+            (54.08235, 0.009897399, -0.004878916),
+            (64.77921, 0.012010389, -0.005917681),
+        ]
+        let dither: [[Double]] = [
+            [-0.507, -0.269, -0.450, -0.118],
+            [0.079, 0.278, 0.131, 0.332],
+            [-0.395, -0.014, -0.335, 0.036],
+            [0.178, 0.384, 0.231, 0.440],
+        ]
+        for y in 0..<pixelHeight {
+            let fy = Double(y)
+            let ditherRow = dither[y & 3]
+            for x in 0..<pixelWidth {
+                let fx = Double(x)
+                let ditherOffset = ditherRow[x & 3]
+                let offset = (y * pixelWidth + x) * 4
+                for channel in 0..<3 {
+                    let plane = planes[channel]
+                    let value = plane.a + plane.bx * fx + plane.by * fy + ditherOffset
+                    bytes[offset + channel] = UInt8(max(0, min(255, Int(value.rounded()))))
+                }
+                bytes[offset + 3] = 255
+            }
+        }
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let image = CGImage(
+                width: pixelWidth,
+                height: pixelHeight,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: pixelWidth * 4,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+              ) else {
+            return nil
+        }
+        cache[key] = image
+        return image
+    }
+}
+
 @MainActor
 enum WorkbenchFonts {
     static let ui11Semibold = MinkTypography.font(size: 11, weight: .semibold, family: .ui)

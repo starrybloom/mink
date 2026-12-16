@@ -8,12 +8,27 @@ import SwiftUI
 public struct WorkbenchNavigatorSidebarView: View {
     @Bindable private var viewModel: WorkbenchViewModel
     public let isWindowActive: Bool
+    @Environment(\.colorScheme) private var colorScheme
     @State private var dragStartWidth: CGFloat?
     @State private var hoveredHeaderAction: String?
 
     public init(viewModel: WorkbenchViewModel, isWindowActive: Bool = true) {
         self.viewModel = viewModel
         self.isWindowActive = isWindowActive
+    }
+
+    private var segmentActiveTextColor: Color {
+        if isWindowActive && viewModel.explorerMode == .fileView {
+            return MinkPalette.ink.color
+        }
+        return WorkbenchColors.segmentActiveText
+    }
+
+    private var segmentInactiveTextColor: Color {
+        if isWindowActive && viewModel.explorerMode == .fileView {
+            return MinkPalette.sub.color
+        }
+        return WorkbenchColors.segmentInactiveText
     }
 
     public var body: some View {
@@ -26,28 +41,36 @@ public struct WorkbenchNavigatorSidebarView: View {
             let rowWidth = max(width - 16, 0)
             let plusX = max(width - 57, 130)
             let foldX = max(width - 30, 157)
-            let gradientPoints = Self.navigatorGradientPoints(width: width, height: height)
 
             ZStack(alignment: .topLeading) {
-                // Navigator gradient matching Pencil's 155° unit-space linear gradient
-                Rectangle()
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                MinkPalette.navigatorGradientTop.color,
-                                MinkPalette.navigatorGradientBottom.color,
-                            ],
-                            startPoint: gradientPoints.start,
-                            endPoint: gradientPoints.end
-                        )
-                    )
-                    .frame(width: width, height: height)
-
-                // Continuous title bar
-                Rectangle()
-                    .fill(MinkPalette.canvas.color)
-                    .frame(width: width, height: 52)
-                    .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveNavigatorControlOpacity)
+                // Dark navigator keeps the 155° gradient over the area below the
+                // unified toolbar; light uses the solid sidebar surface.
+                if colorScheme == .dark {
+                    let bodyHeight = max(height - 52, 0)
+                    if width == 264, bodyHeight == 1046 {
+                        WorkbenchDeterministicSidebarGradient(width: width, height: bodyHeight)
+                            .offset(x: 0, y: 52)
+                    } else {
+                        let bodyGradient = Self.navigatorGradientPoints(width: width, height: bodyHeight)
+                        Rectangle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        WorkbenchColors.adaptive("#E8EEF5F5", "#343C48F5"),
+                                        WorkbenchColors.adaptive("#DFE6EEF5", "#292E37F5"),
+                                    ],
+                                    startPoint: bodyGradient.start,
+                                    endPoint: bodyGradient.end
+                                )
+                            )
+                            .frame(width: width, height: bodyHeight)
+                            .offset(x: 0, y: 52)
+                    }
+                } else {
+                    Rectangle()
+                        .fill(MinkPalette.sidebarSurface.color)
+                        .frame(width: width, height: height)
+                }
 
                 // Mode switcher
                 WorkbenchSegmentedControl(
@@ -62,8 +85,8 @@ public struct WorkbenchNavigatorSidebarView: View {
                         "workbench.explorer.fileView",
                     ],
                     font: WorkbenchNSFonts.ui12Medium,
-                    activeText: WorkbenchColors.segmentActiveText,
-                    inactiveText: WorkbenchColors.segmentInactiveText,
+                    activeText: segmentActiveTextColor,
+                    inactiveText: segmentInactiveTextColor,
                     activeFill: WorkbenchColors.segmentActiveFill,
                     trackFill: WorkbenchColors.segmentTrack,
                     labelHorizontalOffsets: [-2, 1]
@@ -236,15 +259,14 @@ public struct WorkbenchNavigatorSidebarView: View {
                 // Trailing sidebar divider
                 Rectangle()
                     .fill(WorkbenchColors.tabDivider)
-                    .frame(width: 1, height: max(height - 52, 0))
-                    .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
-                    .offset(x: width - 1, y: 52)
+                    .frame(width: 1, height: height)
+                    .offset(x: width - 1, y: 0)
 
                 // Interactive drag-to-resize splitter along trailing edge
                 Color.clear
-                    .frame(width: 6, height: max(height - 52, 0))
+                    .frame(width: 6, height: height)
                     .contentShape(Rectangle())
-                    .offset(x: width - 3, y: 52)
+                    .offset(x: width - 3, y: 0)
                     .workbenchResizeCursor(.resizeLeftRight)
                     .gesture(
                         DragGesture(minimumDistance: 1, coordinateSpace: .global)

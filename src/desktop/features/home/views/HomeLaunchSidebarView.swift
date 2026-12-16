@@ -2,14 +2,12 @@ import MinkDesignSystem
 import SwiftUI
 
 /// Left launch sidebar with welcome artwork, primary launch actions, and
-/// settings. Supports the expanded Domain 11 action set (`New File`,
-/// `Open File…`), the compact 238pt sidebar (`#787`), and the legacy Domain 02
-/// 4-action variant when `showsFileActions == false`.
+/// settings. Uses the shared Board 09 launch rail action order and supports
+/// the compact 238pt sidebar (`#787`).
 @MainActor
 public struct HomeLaunchSidebarView: View {
     private let viewModel: HomeViewModel
     private let showsTrafficLights: Bool
-    private let showsFileActions: Bool
     private let isCompact: Bool
     @Environment(\.colorScheme) private var colorScheme
     @State private var hoveredAction: HomeLaunchAction?
@@ -22,7 +20,6 @@ public struct HomeLaunchSidebarView: View {
     ) {
         self.viewModel = viewModel
         self.showsTrafficLights = showsTrafficLights
-        self.showsFileActions = showsFileActions
         self.isCompact = isCompact
     }
 
@@ -30,36 +27,24 @@ public struct HomeLaunchSidebarView: View {
         isCompact ? HomeView.compactSidebarWidth : MinkMetrics.homeSidebarWidth
     }
 
-    private var usesDomain11Chrome: Bool {
-        showsFileActions || isCompact
+    private var showsPrimaryFocusRing: Bool {
+        viewModel.historyState.isLoaded && viewModel.recents.isEmpty
     }
 
-    private var visibleActions: [HomeLaunchAction] {
-        if showsFileActions {
-            return [
-                .newProject,
-                .newFile,
-                .openProjectOrSolution,
-                .openFile,
-                .openFolder,
-                .cloneRepository,
-            ]
-        }
-        return [
-            .newProject,
-            .openProjectOrSolution,
-            .openFolder,
-            .cloneRepository,
-        ]
-    }
+    private static let visibleActions: [HomeLaunchAction] = [
+        .openProjectOrSolution,
+        .openFolder,
+        .openFile,
+        .newFile,
+        .newProject,
+        .cloneRepository,
+    ]
 
     public var body: some View {
         GeometryReader { proxy in
             let minHeight: CGFloat = isCompact ? HomeView.compactWindowSize.height : MinkMetrics.homeWindowSize.height
             let height = max(proxy.size.height, minHeight)
-            let settingsY: CGFloat = usesDomain11Chrome
-                ? max(height - 51, isCompact ? 418 : 468)
-                : max(height - 54, 434)
+            let settingsY: CGFloat = max(height - 51, isCompact ? 418 : 468)
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -71,7 +56,7 @@ public struct HomeLaunchSidebarView: View {
                 }
                 welcomeMark
 
-                ForEach(Array(visibleActions.enumerated()), id: \.element.id) { index, action in
+                ForEach(Array(Self.visibleActions.enumerated()), id: \.element.id) { index, action in
                     launchButton(action, y: actionY(at: index))
                 }
 
@@ -88,10 +73,7 @@ public struct HomeLaunchSidebarView: View {
         if isCompact {
             return 160 + CGFloat(index) * 43
         }
-        if showsFileActions {
-            return 196 + CGFloat(index) * 46
-        }
-        return 241 + CGFloat(index) * 48
+        return 196 + CGFloat(index) * 46
     }
 
     // MARK: - Welcome block
@@ -116,10 +98,8 @@ public struct HomeLaunchSidebarView: View {
         let frame: CGRect
         if isCompact {
             frame = CGRect(x: 51, y: 61, width: 136, height: 59)
-        } else if showsFileActions {
-            frame = CGRect(x: 90, y: 76, width: 174, height: 75)
         } else {
-            frame = CGRect(x: 80, y: 91, width: 194, height: 84)
+            frame = CGRect(x: 90, y: 76, width: 174, height: 75)
         }
 
         return Group {
@@ -138,14 +118,11 @@ public struct HomeLaunchSidebarView: View {
     // MARK: - Launch actions
 
     private func launchButton(_ action: HomeLaunchAction, y: CGFloat) -> some View {
-        if usesDomain11Chrome {
-            return AnyView(domain11LaunchButton(action, y: y))
-        }
-        return AnyView(legacyLaunchButton(action, y: y))
+        domain11LaunchButton(action, y: y)
     }
 
     private func domain11LaunchButton(_ action: HomeLaunchAction, y: CGFloat) -> some View {
-        let isPrimary = action == .newProject
+        let isPrimary = action == .openProjectOrSolution
         let isHovered = hoveredAction == action
         let buttonX: CGFloat = isCompact ? 12 : 22
         let buttonWidth: CGFloat = isCompact ? 214 : 310
@@ -175,7 +152,7 @@ public struct HomeLaunchSidebarView: View {
                     .homePlaced(x: 11, y: 10, width: 16, height: 16)
 
                 MinkCrispText(
-                    action.title,
+                    isCompact ? action.compactTitle : action.title,
                     style: titleStyle,
                     color: foreground,
                     accessibilityHidden: true
@@ -213,88 +190,22 @@ public struct HomeLaunchSidebarView: View {
                 isHovered: isHovered
             )
         )
+        .overlay(alignment: .topLeading) {
+            if isPrimary && showsPrimaryFocusRing {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                    .frame(width: buttonWidth + 8, height: buttonHeight + 8)
+                    .offset(x: -4, y: -4)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .onHover { hovering in
             hoveredAction = hovering ? action : (hoveredAction == action ? nil : hoveredAction)
         }
         .accessibilityLabel(Text(action.title))
         .accessibilityIdentifier(accessibilityIdentifier(for: action))
         .homePlaced(x: buttonX, y: y, width: buttonWidth, height: buttonHeight)
-    }
-
-    private func legacyLaunchButton(_ action: HomeLaunchAction, y: CGFloat) -> some View {
-        let isPrimary = action == .newProject
-        let isHovered = hoveredAction == action
-        let foreground = isPrimary
-            ? MinkPalette.homeTextOnPrimary.color
-            : MinkPalette.homeTextPrimary.color
-        let shortcutColor = isPrimary
-            ? MinkPalette.homeShortcutOnPrimary.color
-            : MinkPalette.homeTextSecondary.color
-        let fill = isPrimary
-            ? MinkPalette.homePrimaryActionFill.color
-            : MinkPalette.homeSecondaryActionFill.color
-        let border = isPrimary
-            ? MinkPalette.homePrimaryActionBorder.color
-            : MinkPalette.homeSecondaryActionBorder.color
-
-        return Button {
-            viewModel.dismissTypeSelector()
-            viewModel.perform(action)
-        } label: {
-            ZStack(alignment: .topLeading) {
-                MinkIcon(icon(for: action), size: 18)
-                    .foregroundStyle(isPrimary ? MinkPalette.homeTextOnPrimary.color : HomeColors.actionIcon.color)
-                    .homePlaced(x: 12, y: 10, width: 18, height: 18)
-
-                MinkCrispText(
-                    action.title,
-                    style: .control,
-                    color: foreground,
-                    accessibilityHidden: true
-                )
-                .homePlaced(x: 41, y: 11, width: 200, height: 16, alignment: .leading)
-
-                if let shortcut = action.shortcut {
-                    MinkCrispText(
-                        shortcut,
-                        style: .label,
-                        color: shortcutColor,
-                        horizontalAlignment: .trailing,
-                        accessibilityHidden: true
-                    )
-                    .homePlaced(
-                        x: 248,
-                        y: 11,
-                        width: 49,
-                        height: 15,
-                        alignment: Alignment(horizontal: .trailing, vertical: .center)
-                    )
-                }
-            }
-            .frame(width: 310, height: 38, alignment: .topLeading)
-            .background(
-                RoundedRectangle(cornerRadius: MinkMetrics.homeActionCornerRadius)
-                    .fill(fill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: MinkMetrics.homeActionCornerRadius)
-                    .strokeBorder(border, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: MinkMetrics.homeActionCornerRadius))
-        }
-        .buttonStyle(
-            HomeInteractiveButtonStyle(
-                cornerRadius: MinkMetrics.homeActionCornerRadius,
-                isPrimary: isPrimary,
-                isHovered: isHovered
-            )
-        )
-        .onHover { hovering in
-            hoveredAction = hovering ? action : (hoveredAction == action ? nil : hoveredAction)
-        }
-        .accessibilityLabel(Text(action.title))
-        .accessibilityIdentifier(accessibilityIdentifier(for: action))
-        .homePlaced(x: 22, y: y, width: 310, height: 38)
     }
 
     private func settingsButton(y: CGFloat) -> some View {
