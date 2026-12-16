@@ -197,6 +197,10 @@ public struct WorkbenchNavigatorSidebarView: View {
                                 rowWidth: rowWidth,
                                 style: rowStyle,
                                 showsCSharpGlyph: !(isCompact && node.name == "IOrderService.cs"),
+                                isKeyboardFocused: viewModel.focusedRegion == .sidebar
+                                    && selectedID == node.id
+                                    && isWindowActive
+                                    && rowStyle == .checkpoint,
                                 onSelect: { viewModel.selectNode(node.id) },
                                 onToggleExpansion: { viewModel.toggleNodeExpansion(node.id) }
                             )

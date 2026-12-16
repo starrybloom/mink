@@ -11,17 +11,23 @@ public struct WorkbenchTooltipPopoverView: View {
     public let width: CGFloat
     public let height: CGFloat
     public let cornerRadius: CGFloat
+    public let font: NSFont
+    public let textVerticalOffset: CGFloat
 
     public init(
         text: String,
         width: CGFloat,
         height: CGFloat = 30,
-        cornerRadius: CGFloat = 6
+        cornerRadius: CGFloat = 6,
+        font: NSFont? = nil,
+        textVerticalOffset: CGFloat = 0
     ) {
         self.text = text
         self.width = width
         self.height = height
         self.cornerRadius = cornerRadius
+        self.font = font ?? WorkbenchNSFonts.ui13Regular
+        self.textVerticalOffset = textVerticalOffset
     }
 
     /// Natural width of a single-line tooltip: measured 13pt text plus 12pt
@@ -29,10 +35,11 @@ public struct WorkbenchTooltipPopoverView: View {
     public static func measuredWidth(
         for text: String,
         minimum: CGFloat,
-        horizontalPadding: CGFloat = 12
+        horizontalPadding: CGFloat = 12,
+        font: NSFont? = nil
     ) -> CGFloat {
-        let font = MinkTypography.nsFont(size: 13, weight: .regular, family: .ui)
-        let measured = ceil((text as NSString).size(withAttributes: [.font: font]).width)
+        let resolvedFont = font ?? MinkTypography.nsFont(size: 13, weight: .regular, family: .ui)
+        let measured = ceil((text as NSString).size(withAttributes: [.font: resolvedFont]).width)
         return max(minimum, measured + horizontalPadding * 2)
     }
 
@@ -44,7 +51,7 @@ public struct WorkbenchTooltipPopoverView: View {
 
             MinkCrispText(
                 text,
-                font: WorkbenchNSFonts.ui13Regular,
+                font: font,
                 color: MinkPalette.popoverTextPrimary.color,
                 horizontalAlignment: .leading,
                 verticalAlignment: .center,
@@ -52,7 +59,7 @@ public struct WorkbenchTooltipPopoverView: View {
             )
             .fixedSize()
             .frame(width: max(0, width - 24), height: height, alignment: .leading)
-            .offset(x: 12, y: 0)
+            .offset(x: 12, y: textVerticalOffset)
         }
         .frame(width: width, height: height, alignment: .topLeading)
         .overlay(

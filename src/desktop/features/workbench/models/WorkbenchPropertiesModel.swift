@@ -133,6 +133,7 @@ public final class WorkbenchPropertiesModel {
     public static let defaultWidth: CGFloat = 264
     public static let expandedWidth: CGFloat = 336
     public static let maximumWidth: CGFloat = 420
+    public static let keyboardResizeStep: CGFloat = 10
 
     public var documentFileName: String
     public var documentLocationSubtitle: String
@@ -143,6 +144,15 @@ public final class WorkbenchPropertiesModel {
     public var selectedEntryID: String
     public var inspectorWidth: CGFloat
     public var resizeState: PropertiesInspectorResizeState
+    /// Whether keyboard focus currently sits in the properties filter field
+    /// (`I8wBxH` / `LO3R6`).
+    public var isFilterFocused: Bool = false
+    /// Whether the leading inspector divider is being adjusted from the
+    /// keyboard (`KB2IE` / `N08lD6`).
+    public private(set) var isKeyboardResizing: Bool = false
+    /// Inspector width captured when the keyboard resize session began, used
+    /// to restore the original width when Escape cancels.
+    public private(set) var keyboardResizeInitialWidth: CGFloat?
     public private(set) var lastCopiedPath: String?
     public var onDrillDownLink: ((PropertiesInspectorEntry) -> Void)?
     public var onCloseInspector: (() -> Void)?
@@ -269,6 +279,42 @@ public final class WorkbenchPropertiesModel {
 
     public func setInspectorWidth(_ proposed: CGFloat) {
         inspectorWidth = Self.clampWidth(proposed)
+    }
+
+    // MARK: - Keyboard divider resizing
+
+    /// Begins a keyboard resize session at the current inspector width.
+    public func beginKeyboardResize() {
+        guard !isKeyboardResizing else { return }
+        keyboardResizeInitialWidth = inspectorWidth
+        isKeyboardResizing = true
+        resizeState = .idle
+    }
+
+    /// Adjusts the inspector width by `delta` points within the supported
+    /// width range while a keyboard resize session is active.
+    public func adjustKeyboardResize(delta: CGFloat) {
+        guard isKeyboardResizing else { return }
+        setInspectorWidth(inspectorWidth + delta)
+    }
+
+    /// Commits the adjusted width and ends the keyboard resize session.
+    public func commitKeyboardResize() {
+        guard isKeyboardResizing else { return }
+        isKeyboardResizing = false
+        keyboardResizeInitialWidth = nil
+        resizeState = .idle
+    }
+
+    /// Cancels the keyboard resize session and restores the original width.
+    public func cancelKeyboardResize() {
+        guard isKeyboardResizing else { return }
+        if let initial = keyboardResizeInitialWidth {
+            setInspectorWidth(initial)
+        }
+        isKeyboardResizing = false
+        keyboardResizeInitialWidth = nil
+        resizeState = .idle
     }
 
     public func copyPath(writeToPasteboard: Bool = true) {

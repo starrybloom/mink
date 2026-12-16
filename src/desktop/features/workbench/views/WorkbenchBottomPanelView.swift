@@ -68,131 +68,367 @@ public struct WorkbenchBottomPanelView: View {
             let width = proxy.size.width
             let height = proxy.size.height
             let activeTab = viewModel.activeBottomPanelTab
-            let isOutputActive = activeTab == .build
 
-            ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(MinkPalette.bar.color)
-                    .frame(width: width, height: height)
+            if activeTab == .issues {
+                checkpointIssuesBody(width: width, height: height)
+            } else {
+                checkpointBuildOutputBody(width: width, height: height)
+            }
+        }
+    }
 
-                Rectangle()
-                    .fill(MinkPalette.line.color)
-                    .frame(width: width, height: 1)
-                    .offset(x: 0, y: 0)
+    private func checkpointBuildOutputBody(width: CGFloat, height: CGFloat) -> some View {
+        let isOutputActive = viewModel.activeBottomPanelTab == .build
+        let isPanelFocused = viewModel.focusedRegion == .bottomPanel
 
-                // Active tab label + inactive tabs (tab order: Output, Issues,
-                // Terminal, Debug Console)
-                WorkbenchLabel(
-                    text: "Output",
-                    x: 18,
-                    y: 12,
-                    font: WorkbenchNSFonts.ui13Semibold,
-                    color: isOutputActive ? MinkPalette.link.color : MinkPalette.sub.color,
-                    accessibilityHidden: true
+        return ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(MinkPalette.bar.color)
+                .frame(width: width, height: height)
+
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .frame(width: width, height: 1)
+                .offset(x: 0, y: 0)
+
+            // Active tab label + inactive tabs (tab order: Output, Issues,
+            // Terminal, Debug Console)
+            WorkbenchLabel(
+                text: "Output",
+                x: 18,
+                y: 12,
+                font: WorkbenchNSFonts.ui13Semibold,
+                color: isOutputActive ? MinkPalette.link.color : MinkPalette.sub.color,
+                accessibilityHidden: true
+            )
+            WorkbenchLabel(
+                text: "Issues             Terminal             Debug Console",
+                x: 97,
+                y: 12,
+                font: WorkbenchNSFonts.ui13Medium,
+                color: MinkPalette.sub.color,
+                accessibilityHidden: true
+            )
+
+            // Active tab underline
+            Rectangle()
+                .fill(MinkPalette.link.color)
+                .frame(width: 49, height: 2)
+                .offset(x: 16, y: 36)
+
+            if isOutputActive && isPanelFocused {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                    .frame(width: 67, height: 30)
+                    .offset(x: 12, y: 4)
+                    .accessibilityHidden(true)
+            }
+
+            WorkbenchIcon(
+                .x,
+                x: width - 34,
+                y: 12,
+                width: 16,
+                height: 16,
+                tint: MinkPalette.sub.color
+            )
+            overridePanelButton(
+                id: "outputClose",
+                x: width - 40,
+                y: 6,
+                width: 28,
+                height: 28,
+                label: "Close output",
+                identifier: "workbench.bottomPanel.close"
+            ) {
+                viewModel.bottomPanelVisible = false
+            }
+
+            // Build log surface
+            Rectangle()
+                .fill(MinkPalette.console.color)
+                .frame(width: width, height: max(0, height - 38))
+                .offset(x: 0, y: 38)
+
+            if isOutputActive {
+                ForEach(Array(viewModel.outputLines.enumerated()), id: \.offset) { index, line in
+                    WorkbenchLabel(
+                        text: line,
+                        x: 18,
+                        y: 51 + CGFloat(index) * 24,
+                        font: WorkbenchNSFonts.mono13Regular,
+                        color: checkpointOutputLineColor(line),
+                        accessibilityHidden: true
+                    )
+                }
+            }
+
+            // Tab hit targets
+            overridePanelButton(
+                id: "output",
+                x: 10,
+                y: 4,
+                width: 72,
+                height: 30,
+                label: "Output",
+                identifier: BottomPanelTab.build.accessibilityIdentifier
+            ) {
+                viewModel.selectBottomPanelTab(.build)
+            }
+            overridePanelButton(
+                id: "issues",
+                x: 97,
+                y: 4,
+                width: 58,
+                height: 30,
+                label: "Issues",
+                identifier: BottomPanelTab.issues.accessibilityIdentifier
+            ) {
+                viewModel.selectBottomPanelTab(.issues)
+            }
+            overridePanelButton(
+                id: "terminal",
+                x: 176,
+                y: 4,
+                width: 68,
+                height: 30,
+                label: "Terminal",
+                identifier: BottomPanelTab.terminal.accessibilityIdentifier
+            ) {
+                viewModel.selectBottomPanelTab(.terminal)
+            }
+            overridePanelButton(
+                id: "debugConsole",
+                x: 272,
+                y: 4,
+                width: 112,
+                height: 30,
+                label: "Debug Console",
+                identifier: BottomPanelTab.debugConsole.accessibilityIdentifier
+            ) {
+                viewModel.selectBottomPanelTab(.debugConsole)
+            }
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+        .clipped()
+    }
+
+    private func checkpointIssuesBody(width: CGFloat, height: CGFloat) -> some View {
+        let isPanelFocused = viewModel.focusedRegion == .bottomPanel
+        let detailText = viewModel.selectedIssue?.detail
+            ?? "Select a diagnostic to inspect its details."
+
+        return ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(MinkPalette.bar.color)
+                .frame(width: width, height: height)
+
+            // Tab labels: Output, Issues N, Terminal, Debug Console
+            WorkbenchLabel(
+                text: "Output",
+                x: 18,
+                y: 12,
+                font: WorkbenchNSFonts.ui13Medium,
+                color: MinkPalette.sub.color,
+                accessibilityHidden: true
+            )
+            WorkbenchLabel(
+                text: "Issues   \(viewModel.issues.count)",
+                x: 96,
+                y: 12,
+                font: WorkbenchNSFonts.ui13Medium,
+                color: MinkPalette.link.color,
+                accessibilityHidden: true
+            )
+            WorkbenchLabel(
+                text: "Terminal",
+                x: 189,
+                y: 12,
+                font: WorkbenchNSFonts.ui13Medium,
+                color: MinkPalette.sub.color,
+                accessibilityHidden: true
+            )
+            WorkbenchLabel(
+                text: "Debug Console",
+                x: 290,
+                y: 12,
+                font: WorkbenchNSFonts.ui13Medium,
+                color: MinkPalette.sub.color,
+                accessibilityHidden: true
+            )
+
+            Rectangle()
+                .fill(MinkPalette.link.color)
+                .frame(width: 65, height: 2)
+                .offset(x: 94, y: 36)
+
+            WorkbenchIcon(
+                .listFilter,
+                x: width - 76,
+                y: 11,
+                width: 16,
+                height: 16,
+                tint: MinkPalette.sub.color
+            )
+            WorkbenchIcon(
+                .x,
+                x: width - 34,
+                y: 11,
+                width: 16,
+                height: 16,
+                tint: MinkPalette.sub.color
+            )
+            overridePanelButton(
+                id: "issuesClose",
+                x: width - 42,
+                y: 5,
+                width: 30,
+                height: 30,
+                label: "Close issues",
+                identifier: "workbench.bottomPanel.close"
+            ) {
+                viewModel.bottomPanelVisible = false
+            }
+
+            // Issues body surface
+            Rectangle()
+                .fill(MinkPalette.console.color)
+                .frame(width: width, height: max(0, height - 38))
+                .offset(x: 0, y: 38)
+
+            ForEach(Array(viewModel.issues.enumerated()), id: \.element.id) { index, issue in
+                let rowY = 50 + CGFloat(index) * 34
+                let isSelected = viewModel.selectedIssueId == issue.id
+                let markerTint: Color = issue.severity == .error
+                    ? MinkPalette.fail.color
+                    : (issue.severity == .warning ? MinkPalette.warn.color : MinkPalette.link.color)
+
+                if isSelected {
+                    let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    shape
+                        .fill(MinkPalette.checkpointSelection.color)
+                        .frame(width: max(0, width - 20), height: 32)
+                        .offset(x: 10, y: rowY)
+                    if isPanelFocused {
+                        shape
+                            .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 1)
+                            .frame(width: max(0, width - 20), height: 32)
+                            .offset(x: 10, y: rowY)
+                    }
+                }
+
+                WorkbenchIcon(
+                    .info,
+                    x: 22,
+                    y: rowY + 8,
+                    width: 16,
+                    height: 16,
+                    tint: markerTint
                 )
+
                 WorkbenchLabel(
-                    text: "Issues            Terminal            Debug Console",
-                    x: 97,
-                    y: 12,
+                    text: issue.code,
+                    x: 51,
+                    y: rowY + 8,
                     font: WorkbenchNSFonts.ui13Medium,
                     color: MinkPalette.sub.color,
                     accessibilityHidden: true
                 )
 
-                // Active tab underline
-                Rectangle()
-                    .fill(MinkPalette.link.color)
-                    .frame(width: 49, height: 2)
-                    .offset(x: 16, y: 36)
-
-                WorkbenchIcon(
-                    .x,
-                    x: width - 34,
-                    y: 12,
-                    width: 16,
-                    height: 16,
-                    tint: MinkPalette.sub.color
+                WorkbenchLabel(
+                    text: issue.message,
+                    x: 148,
+                    y: rowY + 8,
+                    font: WorkbenchNSFonts.ui13Medium,
+                    color: MinkPalette.ink.color,
+                    accessibilityHidden: true
                 )
-                overridePanelButton(
-                    id: "outputClose",
-                    x: width - 40,
-                    y: 6,
-                    width: 28,
-                    height: 28,
-                    label: "Close output",
-                    identifier: "workbench.bottomPanel.close"
-                ) {
-                    viewModel.bottomPanelVisible = false
-                }
 
-                // Build log surface
-                Rectangle()
-                    .fill(MinkPalette.console.color)
-                    .frame(width: width, height: max(0, height - 38))
-                    .offset(x: 0, y: 38)
+                WorkbenchLabel(
+                    text: issue.locationLabel,
+                    x: max(148, width - 281),
+                    y: rowY + 8,
+                    font: WorkbenchNSFonts.ui13Medium,
+                    color: MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
 
-                if isOutputActive {
-                    ForEach(Array(viewModel.outputLines.enumerated()), id: \.offset) { index, line in
-                        WorkbenchLabel(
-                            text: line,
-                            x: 18,
-                            y: 51 + CGFloat(index) * 24,
-                            font: WorkbenchNSFonts.mono13Regular,
-                            color: checkpointOutputLineColor(line),
-                            accessibilityHidden: true
-                        )
-                    }
+                Button {
+                    viewModel.selectIssue(issue.id)
+                } label: {
+                    Color.clear
+                        .frame(width: max(0, width - 20), height: 32)
+                        .contentShape(Rectangle())
                 }
-
-                // Tab hit targets
-                overridePanelButton(
-                    id: "output",
-                    x: 10,
-                    y: 4,
-                    width: 72,
-                    height: 30,
-                    label: "Output",
-                    identifier: BottomPanelTab.build.accessibilityIdentifier
-                ) {
-                    viewModel.selectBottomPanelTab(.build)
-                }
-                overridePanelButton(
-                    id: "issues",
-                    x: 97,
-                    y: 4,
-                    width: 58,
-                    height: 30,
-                    label: "Issues",
-                    identifier: BottomPanelTab.issues.accessibilityIdentifier
-                ) {
-                    viewModel.selectBottomPanelTab(.issues)
-                }
-                overridePanelButton(
-                    id: "terminal",
-                    x: 176,
-                    y: 4,
-                    width: 68,
-                    height: 30,
-                    label: "Terminal",
-                    identifier: BottomPanelTab.terminal.accessibilityIdentifier
-                ) {
-                    viewModel.selectBottomPanelTab(.terminal)
-                }
-                overridePanelButton(
-                    id: "debugConsole",
-                    x: 272,
-                    y: 4,
-                    width: 112,
-                    height: 30,
-                    label: "Debug Console",
-                    identifier: BottomPanelTab.debugConsole.accessibilityIdentifier
-                ) {
-                    viewModel.selectBottomPanelTab(.debugConsole)
-                }
+                .buttonStyle(.plain)
+                .offset(x: 10, y: rowY)
+                .accessibilityLabel("\(issue.code): \(issue.message), \(issue.locationLabel)")
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                .accessibilityIdentifier("workbench.issues.row.\(issue.id)")
             }
-            .frame(width: width, height: height, alignment: .topLeading)
-            .clipped()
+
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .frame(width: max(0, width - 30), height: 1)
+                .offset(x: 15, y: 134)
+
+            WorkbenchLabel(
+                text: detailText,
+                x: 22,
+                y: 150,
+                font: WorkbenchNSFonts.ui13Medium,
+                color: MinkPalette.sub.color
+            )
+            .accessibilityIdentifier("workbench.issues.detail")
+
+            // Tab hit targets
+            overridePanelButton(
+                id: "output",
+                x: 10,
+                y: 4,
+                width: 72,
+                height: 30,
+                label: "Output",
+                identifier: BottomPanelTab.build.accessibilityIdentifier
+            ) {
+                viewModel.selectBottomPanelTab(.build)
+            }
+            overridePanelButton(
+                id: "issues",
+                x: 90,
+                y: 4,
+                width: 86,
+                height: 30,
+                label: "Issues",
+                identifier: BottomPanelTab.issues.accessibilityIdentifier
+            ) {
+                viewModel.selectBottomPanelTab(.issues)
+            }
+            overridePanelButton(
+                id: "terminal",
+                x: 182,
+                y: 4,
+                width: 68,
+                height: 30,
+                label: "Terminal",
+                identifier: BottomPanelTab.terminal.accessibilityIdentifier
+            ) {
+                viewModel.selectBottomPanelTab(.terminal)
+            }
+            overridePanelButton(
+                id: "debugConsole",
+                x: 282,
+                y: 4,
+                width: 112,
+                height: 30,
+                label: "Debug Console",
+                identifier: BottomPanelTab.debugConsole.accessibilityIdentifier
+            ) {
+                viewModel.selectBottomPanelTab(.debugConsole)
+            }
         }
+        .frame(width: width, height: height, alignment: .topLeading)
+        .clipped()
     }
 
     private func checkpointOutputLineColor(_ line: String) -> Color {

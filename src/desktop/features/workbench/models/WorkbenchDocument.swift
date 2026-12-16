@@ -19,10 +19,14 @@ public struct SyntaxToken: Sendable, Equatable, Hashable {
 
     public let text: String
     public let kind: Kind
+    /// Optional explicit zero-based column for Pencil-matched source layouts
+    /// where a token is positioned independently of preceding token widths.
+    public let columnOverride: Int?
 
-    public init(_ text: String, _ kind: Kind) {
+    public init(_ text: String, _ kind: Kind, column: Int? = nil) {
         self.text = text
         self.kind = kind
+        self.columnOverride = column
     }
 
     public var characterCount: Int { text.count }

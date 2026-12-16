@@ -401,6 +401,7 @@ struct WorkbenchShellSourceEditorCanvas: View {
     let currentLineNumber: Int?
     let showsCodeLens: Bool
     let lineTokenOffsets: [Int: CGFloat]
+    let showsCaret: Bool
 
     init(
         document: WorkbenchDocument,
@@ -409,7 +410,8 @@ struct WorkbenchShellSourceEditorCanvas: View {
         characterAdvance: CGFloat,
         currentLineNumber: Int?,
         showsCodeLens: Bool,
-        lineTokenOffsets: [Int: CGFloat] = [:]
+        lineTokenOffsets: [Int: CGFloat] = [:],
+        showsCaret: Bool = false
     ) {
         self.document = document
         self.codeFontSize = codeFontSize
@@ -418,6 +420,7 @@ struct WorkbenchShellSourceEditorCanvas: View {
         self.currentLineNumber = currentLineNumber
         self.showsCodeLens = showsCodeLens
         self.lineTokenOffsets = lineTokenOffsets
+        self.showsCaret = showsCaret
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -491,6 +494,20 @@ struct WorkbenchShellSourceEditorCanvas: View {
                             tint: MinkPalette.sub.color
                         )
                     }
+                }
+
+                if showsCaret,
+                   let activeLine = currentLineNumber,
+                   let top = layout.lineTops[activeLine],
+                   top + 18 <= height {
+                    let columnIndex = max(0, document.cursorColumn - 1)
+                    let caretX = Self.codeLeadingX + CGFloat(columnIndex) * characterAdvance
+                        - (document.cursorColumn <= 1 ? 1 : 0)
+                    Rectangle()
+                        .fill(MinkPalette.link.color)
+                        .frame(width: 2, height: 18)
+                        .offset(x: caretX, y: top)
+                        .accessibilityHidden(true)
                 }
             }
             .frame(width: width, height: height, alignment: .topLeading)
@@ -617,10 +634,11 @@ struct WorkbenchShellSourceEditorCanvas: View {
 
                     var column = 0
                     for token in line.tokens {
+                        let tokenColumn = token.columnOverride ?? column
                         if !token.text.isEmpty {
                             let isWhitespaceOnly = token.text.allSatisfy(\.isWhitespace)
                             if !isWhitespaceOnly {
-                                let tokenX = Self.codeLeadingX + CGFloat(column) * advance
+                                let tokenX = Self.codeLeadingX + CGFloat(tokenColumn) * advance
                                     + (lineTokenOffsets[line.number] ?? 0)
                                 let color = tokenColors[token.kind] ?? gutterCG
                                 drawRun(
@@ -633,7 +651,7 @@ struct WorkbenchShellSourceEditorCanvas: View {
                                 )
                             }
                         }
-                        column += token.characterCount
+                        column = tokenColumn + token.characterCount
                     }
                 }
 

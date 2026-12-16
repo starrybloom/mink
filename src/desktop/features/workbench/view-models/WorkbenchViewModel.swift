@@ -60,8 +60,30 @@ public final class WorkbenchViewModel {
     public let documentChooserState: WorkbenchDocumentChooserState
     public var isOverflowMenuOpen: Bool = false
     public var pendingTransition: WorkbenchTransitionState?
+    /// Active document name displayed when a dirty background tab is queued
+    /// for closing (`nv6Zw` / `p4mw2`).
+    public var pendingCloseActiveDocumentName: String?
+    private var pendingCloseQueue: [String] = []
     public private(set) var savedDocumentIds: Set<String> = []
     public private(set) var discardedRecoveryDocumentIds: Set<String> = []
+
+    // MARK: - Tab interaction & editor focus chrome (Sections 26–28)
+
+    /// Document whose tab context menu (`nL75E` / `EjQu2`) is currently open.
+    public var activeTabContextMenuDocumentId: String?
+    /// Index of the highlighted command inside the open tab context menu.
+    public var focusedTabContextCommandIndex: Int = 0
+    /// Dirty document whose close affordance substitutes for its dirty dot
+    /// while keyboard-focused (`bUcaP` / `oLRLF`).
+    public var keyboardFocusedCloseTabId: String?
+    /// Document whose tab renders the keyboard move focus ring
+    /// (`NT0Xf` / `l0IJAN`).
+    public var keyboardFocusedTabId: String?
+    /// Opt-in active clean close button; interaction checkpoints render the
+    /// shared Document group without x on a clean active tab.
+    public var showsActiveCleanTabCloseButton: Bool = true
+    /// Opt-in editor caret rendering for checkpoint interaction states.
+    public var showsEditorCaret: Bool = false
 
     // MARK: - Bottom panel
 
@@ -70,6 +92,8 @@ public final class WorkbenchViewModel {
     public var activeBottomPanelTab: BottomPanelTab = .debugConsole
     public var consoleLogs: [ConsoleLogEntry] = []
     public var outputLines: [String] = []
+    public var issues: [WorkbenchDiagnostic] = []
+    public var selectedIssueId: String?
 
     // MARK: - Zoom & status detail (Application shell checkpoint)
 
@@ -97,7 +121,9 @@ public final class WorkbenchViewModel {
         self.propertiesModel = WorkbenchPropertiesModel.makeOrderModel()
         self.documentChooserState = WorkbenchDocumentChooserState(items: [])
         self.propertiesModel.onCloseInspector = { [weak self] in
-            self?.isInspectorVisible = false
+            guard let self else { return }
+            self.isInspectorVisible = false
+            self.restoreFocusIfHidden()
         }
     }
 
@@ -160,7 +186,14 @@ public final class WorkbenchViewModel {
 
     /// Full document metrics line for the 24pt checkpoint status strip.
     public var statusMetricsText: String {
-        statusDocumentMetrics.joined(separator: String(repeating: " ", count: 7))
+        let metrics = statusDocumentMetrics
+        guard let cursor = metrics.first else { return "" }
+        let separator = String(repeating: " ", count: 7)
+        // Keep "Spaces:" anchored at a fixed column so longer `Ln 10, Col 10`
+        // labels pack with five spaces instead of seven.
+        let cursorPadding = String(repeating: " ", count: max(1, 18 - cursor.count))
+        let remainder = metrics.dropFirst().joined(separator: separator)
+        return remainder.isEmpty ? cursor : cursor + cursorPadding + remainder
     }
 
     /// Compact metrics line used by 720pt compact windows.
@@ -203,6 +236,7 @@ public final class WorkbenchViewModel {
 
     public func toggleSidebar() {
         isSidebarVisible.toggle()
+        restoreFocusIfHidden()
     }
 
     public func setSidebarWidth(_ width: CGFloat) {
@@ -350,7 +384,6 @@ public final class WorkbenchViewModel {
         if openDocumentIds.isEmpty {
             activeDocumentId = nil
             bottomPanelVisible = false
-            selectedNodeIds.removeAll()
         }
         syncDocumentDerivedState()
     }
@@ -359,7 +392,21 @@ public final class WorkbenchViewModel {
     /// `Save before closing` transition while closing clean documents immediately.
     public func requestCloseTab(_ documentId: String) {
         guard openDocumentIds.contains(documentId) else { return }
+        requestCloseTabInternal(documentId, isQueued: false)
+    }
+
+    private func requestCloseTabInternal(_ documentId: String, isQueued: Bool) {
+        guard openDocumentIds.contains(documentId) else { return }
         if let document = documents[documentId], document.isDirty {
+            if !isQueued && pendingTransition != nil {
+                if !pendingCloseQueue.contains(documentId) {
+                    pendingCloseQueue.append(documentId)
+                }
+                return
+            }
+            pendingCloseActiveDocumentName = documentId == activeDocumentId
+                ? nil
+                : activeDocument?.fileName
             pendingTransition = .saveBeforeClosing(
                 documentId: document.id,
                 documentName: document.fileName
@@ -367,6 +414,24 @@ public final class WorkbenchViewModel {
             return
         }
         closeTab(documentId)
+    }
+
+    private func presentNextQueuedCloseIfNeeded() {
+        while let next = pendingCloseQueue.first {
+            pendingCloseQueue.removeFirst()
+            guard openDocumentIds.contains(next) else { continue }
+            if let document = documents[next], document.isDirty {
+                pendingCloseActiveDocumentName = next == activeDocumentId
+                    ? nil
+                    : activeDocument?.fileName
+                pendingTransition = .saveBeforeClosing(
+                    documentId: document.id,
+                    documentName: document.fileName
+                )
+                return
+            }
+            closeTab(next)
+        }
     }
 
     public func markDocumentDirty(_ isDirty: Bool, for documentId: String? = nil) {
@@ -387,7 +452,9 @@ public final class WorkbenchViewModel {
         }
         savedDocumentIds.insert(documentId)
         pendingTransition = nil
+        pendingCloseActiveDocumentName = nil
         closeTab(documentId)
+        presentNextQueuedCloseIfNeeded()
     }
 
     /// Confirms Don't Save in the `Save before closing` transition: discards
@@ -399,12 +466,16 @@ public final class WorkbenchViewModel {
             documents[documentId] = doc
         }
         pendingTransition = nil
+        pendingCloseActiveDocumentName = nil
         closeTab(documentId)
+        presentNextQueuedCloseIfNeeded()
     }
 
     /// Dismisses an active document-level transition without altering tabs or edits.
     public func cancelPendingTransition() {
         pendingTransition = nil
+        pendingCloseActiveDocumentName = nil
+        pendingCloseQueue.removeAll()
     }
 
     /// Presents the `Recover unsaved edits` window-owned dialog for a document.
@@ -478,6 +549,7 @@ public final class WorkbenchViewModel {
         if isInspectorVisible {
             syncPropertiesInspector()
         }
+        restoreFocusIfHidden()
     }
 
     public func setInspectorWidth(_ width: CGFloat) {
@@ -543,6 +615,38 @@ public final class WorkbenchViewModel {
         let id = openDocumentIds.remove(at: fromIndex)
         let destination = max(0, min(toIndex, openDocumentIds.count))
         openDocumentIds.insert(id, at: destination)
+        syncDocumentDerivedState()
+    }
+
+    /// Moves a tab one slot toward the leading edge while staying strictly
+    /// inside its pinned or unpinned segment (`#792`).
+    @discardableResult
+    public func moveTabLeft(documentId: String) -> Bool {
+        guard let index = openDocumentIds.firstIndex(of: documentId), index > 0 else {
+            return false
+        }
+        let isPinned = documents[documentId]?.isPinned == true
+        let neighbor = openDocumentIds[index - 1]
+        guard (documents[neighbor]?.isPinned == true) == isPinned else { return false }
+        openDocumentIds.swapAt(index, index - 1)
+        syncDocumentDerivedState()
+        return true
+    }
+
+    /// Moves a tab one slot toward the trailing edge while staying strictly
+    /// inside its pinned or unpinned segment (`#792`).
+    @discardableResult
+    public func moveTabRight(documentId: String) -> Bool {
+        guard let index = openDocumentIds.firstIndex(of: documentId),
+              index + 1 < openDocumentIds.count else {
+            return false
+        }
+        let isPinned = documents[documentId]?.isPinned == true
+        let neighbor = openDocumentIds[index + 1]
+        guard (documents[neighbor]?.isPinned == true) == isPinned else { return false }
+        openDocumentIds.swapAt(index, index + 1)
+        syncDocumentDerivedState()
+        return true
     }
 
     public func togglePin(documentId: String) {
@@ -553,6 +657,54 @@ public final class WorkbenchViewModel {
         let pinned = openDocumentIds.filter { documents[$0]?.isPinned == true }
         let unpinned = openDocumentIds.filter { documents[$0]?.isPinned != true }
         openDocumentIds = pinned + unpinned
+        syncDocumentDerivedState()
+    }
+
+    /// Closes every open tab except `keepingDocumentId`, routing dirty tabs
+    /// through the pending close queue (`#791`–`#792`).
+    public func closeOtherTabs(keeping keepingDocumentId: String) {
+        guard openDocumentIds.contains(keepingDocumentId) else { return }
+        let candidates = openDocumentIds.filter { $0 != keepingDocumentId }
+        queueCloseRequests(candidates)
+    }
+
+    /// Closes every open tab to the right of `documentId`, routing dirty tabs
+    /// through the pending close queue (`#792`).
+    public func closeTabsToRight(of documentId: String) {
+        guard let index = openDocumentIds.firstIndex(of: documentId) else { return }
+        let candidates = Array(openDocumentIds.dropFirst(index + 1))
+        queueCloseRequests(candidates)
+    }
+
+    private func queueCloseRequests(_ candidates: [String]) {
+        var dirtyIDs: [String] = []
+        for id in candidates {
+            if documents[id]?.isDirty == true {
+                dirtyIDs.append(id)
+            } else {
+                closeTab(id)
+            }
+        }
+        guard !dirtyIDs.isEmpty else { return }
+        pendingCloseQueue.append(contentsOf: dirtyIDs)
+        if pendingTransition == nil {
+            presentNextQueuedCloseIfNeeded()
+        }
+    }
+
+    public func openTabContextMenu(for documentId: String) {
+        guard openDocumentIds.contains(documentId) else { return }
+        activeTabContextMenuDocumentId = documentId
+        focusedTabContextCommandIndex = 0
+    }
+
+    public func dismissTabContextMenu() {
+        activeTabContextMenuDocumentId = nil
+    }
+
+    public var activeTabContextMenuDocument: WorkbenchDocument? {
+        guard let activeTabContextMenuDocumentId else { return nil }
+        return documents[activeTabContextMenuDocumentId]
     }
 
     public func updateCursor(
@@ -591,6 +743,51 @@ public final class WorkbenchViewModel {
 
     public func toggleBottomPanel() {
         bottomPanelVisible.toggle()
+        restoreFocusIfHidden()
+    }
+
+    public var selectedIssue: WorkbenchDiagnostic? {
+        guard let selectedIssueId else { return nil }
+        return issues.first(where: { $0.id == selectedIssueId })
+    }
+
+    public func selectIssue(_ issueId: String) {
+        guard issues.contains(where: { $0.id == issueId }) else { return }
+        selectedIssueId = issueId
+    }
+
+    public func moveIssueSelectionDown() {
+        guard !issues.isEmpty else { return }
+        guard let selectedIssueId,
+              let index = issues.firstIndex(where: { $0.id == selectedIssueId }) else {
+            self.selectedIssueId = issues.first?.id
+            return
+        }
+        let next = min(index + 1, issues.count - 1)
+        self.selectedIssueId = issues[next].id
+    }
+
+    public func moveIssueSelectionUp() {
+        guard !issues.isEmpty else { return }
+        guard let selectedIssueId,
+              let index = issues.firstIndex(where: { $0.id == selectedIssueId }) else {
+            self.selectedIssueId = issues.first?.id
+            return
+        }
+        let previous = max(index - 1, 0)
+        self.selectedIssueId = issues[previous].id
+    }
+
+    /// Opens the bottom panel on the Issues tab, preserving diagnostic
+    /// selection when switching between Issues and Output (`#794`).
+    public func toggleIssuesPanel() {
+        if bottomPanelVisible && activeBottomPanelTab == .issues {
+            bottomPanelVisible = false
+            restoreFocusIfHidden()
+        } else {
+            activeBottomPanelTab = .issues
+            bottomPanelVisible = true
+        }
     }
 
     public func setBottomPanelHeight(_ height: CGFloat) {
@@ -629,6 +826,7 @@ public final class WorkbenchViewModel {
     public func toggleOutputPanel() {
         if bottomPanelVisible && activeBottomPanelTab == .build {
             bottomPanelVisible = false
+            restoreFocusIfHidden()
         } else {
             activeBottomPanelTab = .build
             bottomPanelVisible = true
@@ -765,6 +963,8 @@ public final class WorkbenchViewModel {
     public func requestSearch() {
         if let onSearchRequested {
             onSearchRequested()
+        } else if windowMode == .standalone || windowMode == .emptyWorkspace {
+            focusedRegion = .toolbar
         } else {
             if !isSidebarVisible {
                 isSidebarVisible = true
@@ -850,17 +1050,30 @@ public final class WorkbenchViewModel {
         focusedRegion = .editor
     }
 
-    private var visibleFocusRegions: [WorkbenchRegionFocus] {
-        WorkbenchRegionFocus.allCases.filter { region in
+    public var visibleFocusRegions: [WorkbenchRegionFocus] {
+        if windowMode == .standalone || windowMode == .emptyWorkspace {
+            return [.toolbar, .editor]
+        }
+        return WorkbenchRegionFocus.allCases.filter { region in
             switch region {
             case .sidebar:
                 return isSidebarVisible
+            case .inspector:
+                return isInspectorVisible
             case .bottomPanel:
                 return bottomPanelVisible
             case .toolbar, .editor:
                 return true
             }
         }
+    }
+
+    /// Moves keyboard focus back to a visible region (preferring the editor)
+    /// when the focused region is hidden or unavailable (`#794`, `#796`).
+    private func restoreFocusIfHidden() {
+        let visible = visibleFocusRegions
+        guard !visible.contains(focusedRegion) else { return }
+        focusedRegion = visible.contains(.editor) ? .editor : (visible.first ?? .editor)
     }
 
     // MARK: - Workspace lifecycle
@@ -907,6 +1120,14 @@ public final class WorkbenchViewModel {
         isStatusDetailOpen = false
         isWorkspaceTitleTooltipVisible = false
         isRunUnavailablePopoverOpen = false
+        pendingCloseActiveDocumentName = nil
+        pendingCloseQueue.removeAll()
+        activeTabContextMenuDocumentId = nil
+        focusedTabContextCommandIndex = 0
+        keyboardFocusedCloseTabId = nil
+        keyboardFocusedTabId = nil
+        showsEditorCaret = false
+        selectedIssueId = nil
         savedDocumentIds.removeAll()
         discardedRecoveryDocumentIds.removeAll()
         syncDocumentDerivedState()

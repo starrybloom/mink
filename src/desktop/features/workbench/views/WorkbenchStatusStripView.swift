@@ -263,7 +263,7 @@ public struct WorkbenchStatusStripView: View {
             let hasDocument = viewModel.activeDocument != nil
             let zoomIcon: MinkIconName = hasDocument ? .lucideType : .lucideMonitor
             let zoomHighlighted = isZoomHighlighted || viewModel.isZoomPopoverOpen
-            let outputActive = viewModel.bottomPanelVisible && viewModel.activeBottomPanelTab == .build
+            let outputActive = viewModel.bottomPanelVisible
             let inspectorActive = viewModel.isInspectorVisible
 
             ZStack(alignment: .topLeading) {
@@ -397,9 +397,12 @@ public struct WorkbenchStatusStripView: View {
                 // Document metrics (hidden when the last tab closes)
                 if hasDocument {
                     let text = metricsText ?? viewModel.statusMetricsText
-                    let resolvedX = metricsX ?? max(240, width - 350)
                     let metricsFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
                     let measuredWidth = ceil((text as NSString).size(withAttributes: [.font: metricsFont]).width)
+                    let cursorLabel = viewModel.activeDocument?.cursorLabel ?? ""
+                    let extraCursorCharacters = max(0, cursorLabel.count - "Ln 8, Col 1".count)
+                    let resolvedX = metricsX
+                        ?? max(240, width - 350 - CGFloat(extraCursorCharacters) * 8)
 
                     WorkbenchLabel(
                         text: text,

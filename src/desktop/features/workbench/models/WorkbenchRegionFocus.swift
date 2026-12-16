@@ -5,13 +5,14 @@ public enum WorkbenchRegionFocus: String, Sendable, Hashable, CaseIterable {
     case toolbar
     case sidebar
     case editor
+    case inspector
     case bottomPanel
 
     public var isVisibleWhenCollapsed: Bool {
         switch self {
         case .toolbar, .editor:
             return true
-        case .sidebar, .bottomPanel:
+        case .sidebar, .inspector, .bottomPanel:
             return false
         }
     }

@@ -683,6 +683,428 @@ struct WorkbenchViewModelTests {
         #expect(vm.effectiveInspectorWidth(forAvailableWidth: 800) == 336)
     }
 
+    // MARK: - Sections 26–28 & 31 interactions
+
+    @Test("Closing the last tab preserves the navigator selection and returns to workspace actions (#788)")
+    func closingLastTabPreservesNavigatorSelection() {
+        let vm = WorkbenchCheckpointFixtures.makeInteractionViewModel(tabSet: .standard)
+        let selectionBefore = vm.selectedNodeId(for: .solutionView)
+        #expect(selectionBefore == "solution.Models.Order.cs")
+        vm.bottomPanelVisible = true
+        let ids = Array(vm.openDocumentIds)
+        #expect(ids.count == 5)
+
+        for id in ids {
+            vm.closeTab(id)
+        }
+
+        #expect(vm.openDocumentIds.isEmpty)
+        #expect(vm.activeDocumentId == nil)
+        #expect(!vm.hasOpenDocuments)
+        #expect(!vm.bottomPanelVisible)
+        #expect(vm.selectedNodeId(for: .solutionView) == selectionBefore)
+    }
+
+    @Test("Thirty open documents disambiguate duplicate names and filter deterministically (#789, #793)")
+    func thirtyDocumentsFilteringAndDisambiguation() throws {
+        let vm = WorkbenchCheckpointFixtures.makeInteractionViewModel(
+            tabSet: .thirtyDocumentsFind,
+            pinnedOrderService: true
+        )
+        #expect(vm.openDocuments.count == 30)
+        #expect(vm.openDocumentIds.first == "OrderService.cs")
+        #expect(vm.documents["OrderService.cs"]?.isPinned == true)
+
+        let layouts = WorkbenchTabStripView.computeEnhancedLayouts(
+            documents: vm.openDocuments,
+            activeDocumentId: vm.activeDocumentId
+        )
+        #expect(layouts.count == 30)
+        #expect(layouts.first?.isPinnedBoundary == true)
+        let byID = Dictionary(uniqueKeysWithValues: layouts.map { ($0.id, $0) })
+        #expect(byID["OrderService.cs"]?.parentHint == nil)
+        #expect(byID["Program.cs"]?.parentHint == "Api")
+        #expect(byID[WorkbenchCheckpointFixtures.modelsOrderDocumentID]?.parentHint == "Models")
+        #expect(byID[WorkbenchCheckpointFixtures.invoiceDocumentID]?.parentHint == nil)
+        #expect(byID[WorkbenchCheckpointFixtures.testsProgramDocumentID]?.parentHint == "Tests")
+        #expect(byID[WorkbenchCheckpointFixtures.contractsOrderDocumentID]?.parentHint == "Contracts")
+
+        let activeBefore = vm.activeDocumentId
+        #expect(activeBefore == WorkbenchCheckpointFixtures.modelsOrderDocumentID)
+
+        vm.toggleDocumentChooser()
+        #expect(vm.isDocumentChooserOpen)
+        #expect(vm.documentChooserState.items.count == 30)
+
+        vm.documentChooserState.filterQuery = "Order"
+        let matches = vm.documentChooserState.filteredItems
+        #expect(matches.map(\.fileName) == [
+            "OrderService.cs",
+            "Order.cs",
+            "OrderItem.cs",
+            "OrdersController.cs",
+            "OrderTests.cs",
+            "Order.cs",
+        ])
+        #expect(matches.map(\.contextLabel) == [
+            "Services",
+            "Models",
+            "Models",
+            "Controllers",
+            "Harbor.Tests",
+            "Contracts",
+        ])
+        #expect(matches.first(where: { $0.isPinned })?.fileName == "OrderService.cs")
+        #expect(matches.first(where: { $0.isDirty && $0.contextLabel == "Models" })?.fileName == "Order.cs")
+
+        // Highlight targets the last result; Escape leaves Models active.
+        let last = try #require(matches.last)
+        vm.documentChooserState.selectedDocumentId = last.id
+        #expect(vm.documentChooserState.selectedDocumentId == WorkbenchCheckpointFixtures.contractsOrderDocumentID)
+        vm.dismissDocumentChooser()
+        #expect(!vm.isDocumentChooserOpen)
+        #expect(vm.activeDocumentId == WorkbenchCheckpointFixtures.modelsOrderDocumentID)
+
+        // Moving selection wraps through the filtered list; commit activates the choice.
+        vm.toggleDocumentChooser()
+        vm.documentChooserState.selectedDocumentId = matches[0].id
+        vm.documentChooserState.moveSelection(delta: 1)
+        #expect(vm.documentChooserState.selectedDocumentId == WorkbenchCheckpointFixtures.modelsOrderDocumentID)
+        #expect(vm.documentChooserState.commitSelection() == WorkbenchCheckpointFixtures.modelsOrderDocumentID)
+        vm.dismissDocumentChooser()
+        #expect(vm.activeDocumentId == WorkbenchCheckpointFixtures.modelsOrderDocumentID)
+    }
+
+    @Test("Models and Contracts documents restore independent cursor and scroll positions (#789, #790)")
+    func documentCaretAndScrollRestore() {
+        let vm = WorkbenchCheckpointFixtures.makeInteractionViewModel(tabSet: .standard)
+        let modelsID = WorkbenchCheckpointFixtures.modelsOrderDocumentID
+        let contractsID = WorkbenchCheckpointFixtures.contractsOrderDocumentID
+
+        vm.updateScrollOffset(140, for: modelsID)
+        #expect(vm.activeDocumentId == modelsID)
+        #expect(vm.activeDocument?.cursorLine == 8)
+        #expect(vm.activeDocument?.cursorColumn == 1)
+        #expect(vm.activeDocument?.scrollOffset == 140)
+
+        vm.activateDocument(contractsID)
+        #expect(vm.activeDocumentId == contractsID)
+        #expect(vm.activeDocument?.cursorLine == 10)
+        #expect(vm.activeDocument?.cursorColumn == 10)
+        #expect(vm.activeDocument?.codeLines.count == 12)
+        #expect(vm.activeDocument?.codeLensLines.first?.leadingText == "5 references")
+        #expect(vm.activeDocument?.codeLensLines.first?.testsPassedText == "2 tests passed")
+        vm.updateScrollOffset(80, for: contractsID)
+
+        vm.activateDocument(modelsID)
+        #expect(vm.activeDocument?.cursorLine == 8)
+        #expect(vm.activeDocument?.cursorColumn == 1)
+        #expect(vm.activeDocument?.scrollOffset == 140)
+
+        vm.activateDocument(contractsID)
+        #expect(vm.activeDocument?.cursorLine == 10)
+        #expect(vm.activeDocument?.cursorColumn == 10)
+        #expect(vm.activeDocument?.scrollOffset == 80)
+        #expect(vm.statusMetricsText.hasPrefix("Ln 10, Col 10     Spaces: 4"))
+    }
+
+    @Test("Pin and unpin preserve the active document and the pinned boundary (#792)")
+    func pinUnpinPreservesActiveDocumentAndOrder() {
+        let vm = WorkbenchCheckpointFixtures.makeInteractionViewModel(tabSet: .standard)
+        let activeID = vm.activeDocumentId
+        let original = vm.openDocumentIds
+        #expect(original == [
+            "Program.cs",
+            WorkbenchCheckpointFixtures.modelsOrderDocumentID,
+            WorkbenchCheckpointFixtures.contractsOrderDocumentID,
+            "OrderService.cs",
+            WorkbenchCheckpointFixtures.testsProgramDocumentID,
+        ])
+
+        vm.togglePin(documentId: "OrderService.cs")
+        #expect(vm.openDocumentIds == ["OrderService.cs"] + original.filter { $0 != "OrderService.cs" })
+        #expect(vm.activeDocumentId == activeID)
+        #expect(vm.documents["OrderService.cs"]?.isPinned == true)
+
+        // Pinned tab cannot move past the boundary or into the unpinned group.
+        #expect(vm.moveTabLeft(documentId: "OrderService.cs") == false)
+        #expect(vm.moveTabRight(documentId: "OrderService.cs") == false)
+        #expect(vm.moveTabLeft(documentId: "Program.cs") == false)
+
+        vm.togglePin(documentId: "OrderService.cs")
+        #expect(vm.documents["OrderService.cs"]?.isPinned == false)
+        #expect(Set(vm.openDocumentIds) == Set(original))
+        #expect(vm.activeDocumentId == activeID)
+    }
+
+    @Test("Keyboard tab moves stay within the pinned or unpinned segment (#792)")
+    func keyboardTabMoveRespectsPinnedBoundary() {
+        let vm = WorkbenchCheckpointFixtures.makeInteractionViewModel(
+            tabSet: .standard,
+            pinnedOrderService: true
+        )
+        let modelsID = WorkbenchCheckpointFixtures.modelsOrderDocumentID
+        #expect(vm.openDocumentIds == [
+            "OrderService.cs",
+            "Program.cs",
+            modelsID,
+            WorkbenchCheckpointFixtures.contractsOrderDocumentID,
+            WorkbenchCheckpointFixtures.testsProgramDocumentID,
+        ])
+
+        #expect(vm.moveTabLeft(documentId: modelsID) == true)
+        #expect(vm.openDocumentIds == [
+            "OrderService.cs",
+            modelsID,
+            "Program.cs",
+            WorkbenchCheckpointFixtures.contractsOrderDocumentID,
+            WorkbenchCheckpointFixtures.testsProgramDocumentID,
+        ])
+        #expect(vm.activeDocumentId == modelsID)
+
+        #expect(vm.moveTabRight(documentId: modelsID) == true)
+        #expect(vm.openDocumentIds == [
+            "OrderService.cs",
+            "Program.cs",
+            modelsID,
+            WorkbenchCheckpointFixtures.contractsOrderDocumentID,
+            WorkbenchCheckpointFixtures.testsProgramDocumentID,
+        ])
+        #expect(vm.moveTabRight(documentId: WorkbenchCheckpointFixtures.testsProgramDocumentID) == false)
+        #expect(vm.moveTabLeft(documentId: "OrderService.cs") == false)
+    }
+
+    @Test("Close Other Tabs and Close Tabs to the Right route dirty tabs through confirmation (#791, #792)")
+    func closeOtherTabsAndCloseTabsToRight() {
+        let modelsID = WorkbenchCheckpointFixtures.modelsOrderDocumentID
+        let vm = WorkbenchCheckpointFixtures.makeInteractionViewModel(tabSet: .standard)
+
+        vm.closeOtherTabs(keeping: modelsID)
+        #expect(vm.openDocumentIds == [modelsID, "OrderService.cs"])
+        #expect(
+            vm.pendingTransition
+                == .saveBeforeClosing(documentId: "OrderService.cs", documentName: "OrderService.cs")
+        )
+        vm.cancelPendingTransition()
+        #expect(vm.pendingTransition == nil)
+        #expect(vm.openDocumentIds == [modelsID, "OrderService.cs"])
+        #expect(vm.documents["OrderService.cs"]?.isDirty == true)
+
+        vm.closeOtherTabs(keeping: modelsID)
+        vm.confirmDontSaveAndCloseTab()
+        #expect(vm.openDocumentIds == [modelsID])
+        #expect(vm.pendingTransition == nil)
+        #expect(vm.documents["OrderService.cs"]?.isDirty == false)
+
+        let vm2 = WorkbenchCheckpointFixtures.makeInteractionViewModel(tabSet: .standard)
+        vm2.closeTabsToRight(of: modelsID)
+        #expect(vm2.openDocumentIds == ["Program.cs", modelsID, "OrderService.cs"])
+        #expect(
+            vm2.pendingTransition
+                == .saveBeforeClosing(documentId: "OrderService.cs", documentName: "OrderService.cs")
+        )
+        vm2.confirmSaveAndCloseTab()
+        #expect(vm2.openDocumentIds == ["Program.cs", modelsID])
+        #expect(vm2.savedDocumentIds.contains("OrderService.cs"))
+        #expect(vm2.activeDocumentId == modelsID)
+    }
+
+    @Test("Issues selection moves with arrows and persists across Issues and Output tabs (#794)")
+    func issuesSelectionAndPanelPersistence() throws {
+        let vm = WorkbenchCheckpointFixtures.makeViewModel()
+        let samples = WorkbenchDiagnostic.harborSample
+        #expect(samples.count == 2)
+        #expect(samples[0].code == "IDE0005")
+        #expect(samples[0].message == "Remove unnecessary using directive")
+        #expect(samples[0].locationLabel == "Program.cs : 3")
+        #expect(samples[0].detail == "Program.cs   ›   Line 3      Remove the unused import to keep the file clean.")
+        #expect(samples[1].code == "IDE0300")
+        #expect(samples[1].locationLabel == "OrderService.cs : 42")
+
+        vm.issues = samples
+        #expect(vm.selectedIssue == nil)
+        vm.toggleIssuesPanel()
+        #expect(vm.bottomPanelVisible)
+        #expect(vm.activeBottomPanelTab == .issues)
+
+        let first = try #require(samples.first)
+        let second = samples[1]
+        vm.selectIssue(first.id)
+        #expect(vm.selectedIssueId == first.id)
+        #expect(vm.selectedIssue?.id == first.id)
+        vm.selectIssue("missing")
+        #expect(vm.selectedIssueId == first.id)
+
+        vm.moveIssueSelectionDown()
+        #expect(vm.selectedIssueId == second.id)
+        vm.moveIssueSelectionDown()
+        #expect(vm.selectedIssueId == second.id)
+        vm.moveIssueSelectionUp()
+        #expect(vm.selectedIssueId == first.id)
+        vm.moveIssueSelectionUp()
+        #expect(vm.selectedIssueId == first.id)
+
+        // Switching to Output and back preserves the selected diagnostic.
+        vm.toggleOutputPanel()
+        #expect(vm.bottomPanelVisible)
+        #expect(vm.activeBottomPanelTab == .build)
+        #expect(vm.selectedIssueId == first.id)
+        vm.selectBottomPanelTab(.issues)
+        #expect(vm.selectedIssueId == first.id)
+        vm.toggleIssuesPanel()
+        #expect(!vm.bottomPanelVisible)
+        #expect(vm.selectedIssueId == first.id)
+    }
+
+    @Test("Properties keyboard resize adjusts width, commits, and restores on Escape cancel (#795)")
+    func propertiesKeyboardResize() {
+        let vm = WorkbenchCheckpointFixtures.makeViewModel()
+        vm.isInspectorVisible = true
+        vm.setInspectorWidth(336)
+        let model = vm.propertiesModel
+
+        #expect(model.isKeyboardResizing == false)
+        #expect(model.keyboardResizeInitialWidth == nil)
+        model.isFilterFocused = true
+        #expect(model.isFilterFocused)
+        model.isFilterFocused = false
+
+        // Adjusting outside a session is ignored.
+        model.adjustKeyboardResize(delta: 20)
+        #expect(model.inspectorWidth == 336)
+
+        model.beginKeyboardResize()
+        #expect(model.isKeyboardResizing)
+        #expect(model.keyboardResizeInitialWidth == 336)
+        for _ in 0..<4 {
+            model.adjustKeyboardResize(delta: WorkbenchPropertiesModel.keyboardResizeStep)
+        }
+        #expect(model.inspectorWidth == 376)
+
+        // Escape restores the starting width.
+        model.cancelKeyboardResize()
+        #expect(!model.isKeyboardResizing)
+        #expect(model.keyboardResizeInitialWidth == nil)
+        #expect(model.inspectorWidth == 336)
+
+        // Return applies the adjusted width.
+        model.beginKeyboardResize()
+        for _ in 0..<4 {
+            model.adjustKeyboardResize(delta: WorkbenchPropertiesModel.keyboardResizeStep)
+        }
+        model.commitKeyboardResize()
+        #expect(!model.isKeyboardResizing)
+        #expect(model.keyboardResizeInitialWidth == nil)
+        #expect(model.inspectorWidth == 376)
+
+        // Clamps during adjustment and restores the committed width on cancel.
+        model.beginKeyboardResize()
+        model.adjustKeyboardResize(delta: 10_000)
+        #expect(model.inspectorWidth == WorkbenchPropertiesModel.maximumWidth)
+        model.cancelKeyboardResize()
+        #expect(model.inspectorWidth == 376)
+
+        // Cancel outside a session is a no-op.
+        model.cancelKeyboardResize()
+        #expect(model.inspectorWidth == 376)
+    }
+
+    @Test("Focus cycle includes the inspector, falls back on hide, and skips absent regions in standalone and empty modes (#794, #796)")
+    func focusCycleAndHiddenRegionFallback() {
+        let vm = WorkbenchCheckpointFixtures.makeViewModel()
+        vm.isSidebarVisible = true
+        vm.isInspectorVisible = true
+        vm.bottomPanelVisible = true
+        vm.windowMode = .windowed
+        #expect(vm.visibleFocusRegions == [.toolbar, .sidebar, .editor, .inspector, .bottomPanel])
+
+        vm.focusRegion(.toolbar)
+        vm.focusNextRegion()
+        #expect(vm.focusedRegion == .sidebar)
+        vm.focusNextRegion()
+        #expect(vm.focusedRegion == .editor)
+        vm.focusNextRegion()
+        #expect(vm.focusedRegion == .inspector)
+        vm.focusNextRegion()
+        #expect(vm.focusedRegion == .bottomPanel)
+        vm.focusNextRegion()
+        #expect(vm.focusedRegion == .toolbar)
+        vm.focusPreviousRegion()
+        #expect(vm.focusedRegion == .bottomPanel)
+
+        // Hiding the focused region returns focus to the editor.
+        vm.focusRegion(.inspector)
+        vm.toggleInspector()
+        #expect(!vm.isInspectorVisible)
+        #expect(vm.focusedRegion == .editor)
+
+        vm.focusRegion(.bottomPanel)
+        vm.toggleBottomPanel()
+        #expect(!vm.bottomPanelVisible)
+        #expect(vm.focusedRegion == .editor)
+
+        vm.focusRegion(.sidebar)
+        vm.toggleSidebar()
+        #expect(!vm.isSidebarVisible)
+        #expect(vm.focusedRegion == .editor)
+
+        // Standalone skips stale sidebar/inspector/bottom panel flags.
+        vm.isSidebarVisible = true
+        vm.isInspectorVisible = true
+        vm.bottomPanelVisible = true
+        vm.windowMode = .standalone
+        #expect(vm.visibleFocusRegions == [.toolbar, .editor])
+        vm.focusRegion(.editor)
+        vm.focusNextRegion()
+        #expect(vm.focusedRegion == .toolbar)
+        vm.focusNextRegion()
+        #expect(vm.focusedRegion == .editor)
+        vm.focusPreviousRegion()
+        #expect(vm.focusedRegion == .toolbar)
+        vm.requestSearch()
+        #expect(vm.focusedRegion == .toolbar)
+
+        // Empty workspace uses the same reduced cycle.
+        vm.windowMode = .emptyWorkspace
+        #expect(vm.visibleFocusRegions == [.toolbar, .editor])
+        vm.focusRegion(.editor)
+        vm.focusNextRegion()
+        #expect(vm.focusedRegion == .toolbar)
+        vm.focusPreviousRegion()
+        #expect(vm.focusedRegion == .editor)
+    }
+
+    @Test("Save before quitting transition names the document, path, and remaining unsaved files (#800, #801)")
+    func saveBeforeQuittingTransitionState() {
+        let active = WorkbenchTransitionState.saveBeforeQuitting(
+            documentId: WorkbenchCheckpointFixtures.modelsOrderDocumentID,
+            documentName: "Order.cs",
+            relativePath: "Models/Order.cs",
+            remainingDirtyCount: 1,
+            workspaceName: "Harbor"
+        )
+        #expect(active.usesWindowScrim)
+        #expect(
+            active == .saveBeforeQuitting(
+                documentId: WorkbenchCheckpointFixtures.modelsOrderDocumentID,
+                documentName: "Order.cs",
+                relativePath: "Models/Order.cs",
+                remainingDirtyCount: 1,
+                workspaceName: "Harbor"
+            )
+        )
+
+        let next = WorkbenchTransitionState.saveBeforeQuitting(
+            documentId: "OrderService.cs",
+            documentName: "OrderService.cs",
+            relativePath: "Services/OrderService.cs",
+            remainingDirtyCount: 0,
+            workspaceName: "Harbor"
+        )
+        #expect(next != active)
+        #expect(next.usesWindowScrim)
+    }
+
     // MARK: - Helpers
 
     private static func allNames(in nodes: [WorkspaceTreeNode]) -> [String] {

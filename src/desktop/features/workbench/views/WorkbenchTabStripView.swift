@@ -19,19 +19,24 @@ public struct TabStripEnhancedConfiguration: Sendable, Equatable {
     public var isChooserOpen: Bool
     /// Whether an active, clean, unpinned tab renders its close affordance at rest.
     public var showsActiveCleanCloseButton: Bool
+    /// Whether the pinned boundary divider uses the 2pt outline style from the
+    /// Application Shell checkpoint Document group component.
+    public var showsCheckpointPinnedBoundary: Bool
 
     public init(
         parentHints: [String: String] = [:],
         hoveredCloseTabId: String? = nil,
         draggedTabId: String? = nil,
         isChooserOpen: Bool = false,
-        showsActiveCleanCloseButton: Bool = true
+        showsActiveCleanCloseButton: Bool = true,
+        showsCheckpointPinnedBoundary: Bool = false
     ) {
         self.parentHints = parentHints
         self.hoveredCloseTabId = hoveredCloseTabId
         self.draggedTabId = draggedTabId
         self.isChooserOpen = isChooserOpen
         self.showsActiveCleanCloseButton = showsActiveCleanCloseButton
+        self.showsCheckpointPinnedBoundary = showsCheckpointPinnedBoundary
     }
 }
 
@@ -197,8 +202,8 @@ public struct WorkbenchTabStripView: View {
                 for: document.fileName,
                 parentHint: resolvedHint
             )
-            let hintOffsetX = resolvedHint.map { _ in
-                enhancedParentHintOffsetX(for: document.fileName)
+            let hintOffsetX = resolvedHint.map { hint in
+                enhancedParentHintOffsetX(for: document.fileName, parentHint: hint)
             }
 
             result.append(
@@ -328,14 +333,39 @@ public struct WorkbenchTabStripView: View {
                 activeDocumentId: viewModel.activeDocumentId,
                 parentHints: configuration.parentHints
             )
+            let maxVisibleExtent = width - 161
+            let visibleLayouts = layouts.filter { $0.x + $0.width <= maxVisibleExtent + 0.5 }
+            let hasOverflow = layouts.count > visibleLayouts.count
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(MinkPalette.bar.color)
                     .frame(width: width, height: Self.height)
 
-                ForEach(layouts) { layout in
+                ForEach(visibleLayouts) { layout in
                     enhancedTabView(layout, configuration: configuration)
+                }
+
+                if hasOverflow {
+                    WorkbenchIcon(
+                        .ellipsis,
+                        x: width - 220,
+                        y: 10,
+                        width: 17,
+                        height: 17,
+                        tint: MinkPalette.sub.color
+                    )
+                    .accessibilityLabel("More open tabs")
+
+                    WorkbenchLabel(
+                        text: "\(viewModel.openDocuments.count)",
+                        x: width - 120,
+                        y: 10,
+                        font: WorkbenchNSFonts.ui13Medium,
+                        color: MinkPalette.link.color
+                    )
+                    .accessibilityLabel("\(viewModel.openDocuments.count) open documents")
+                    .accessibilityIdentifier("workbench.tab.openCount")
                 }
 
                 // Opaque trailing control mask cleanly clips overflowing tabs
@@ -427,9 +457,11 @@ public struct WorkbenchTabStripView: View {
         let isCloseHovered = configuration.hoveredCloseTabId == document.id
             || hoveredCloseTabId == document.id
         let isDragged = configuration.draggedTabId == document.id
-        let showsCloseButton = isCloseHovered || (isHovered && !document.isPinned)
-            || (configuration.showsActiveCleanCloseButton && layout.isActive && !document.isDirty && !document.isPinned)
-        let showsDirtyDot = document.isDirty && !isCloseHovered && !isHovered
+        let isKeyboardCloseFocused = viewModel.keyboardFocusedCloseTabId == document.id
+        let isKeyboardMoveFocused = viewModel.keyboardFocusedTabId == document.id
+        let showsCloseButton = !isKeyboardCloseFocused && (isCloseHovered || (isHovered && !document.isPinned)
+            || (configuration.showsActiveCleanCloseButton && layout.isActive && !document.isDirty && !document.isPinned))
+        let showsDirtyDot = document.isDirty && !isKeyboardCloseFocused && !isCloseHovered && !isHovered
 
         ZStack(alignment: .topLeading) {
             if layout.isActive {
@@ -520,6 +552,31 @@ public struct WorkbenchTabStripView: View {
                     .offset(x: layout.dirtyDotX, y: 14)
             }
 
+            if isKeyboardCloseFocused {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                    .frame(width: 22, height: 23)
+                    .offset(x: layout.x + layout.width - 30, y: 6)
+                    .accessibilityHidden(true)
+
+                WorkbenchIcon(
+                    .x,
+                    x: layout.closeIconX,
+                    y: 11,
+                    width: 14,
+                    height: 14,
+                    tint: MinkPalette.ink.color
+                )
+            }
+
+            if isKeyboardMoveFocused {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                    .frame(width: max(0, layout.width - 3), height: 32)
+                    .offset(x: layout.x + 1, y: 2)
+                    .accessibilityHidden(true)
+            }
+
             // Dragged tab wash dimming the source slot during reorder
             if isDragged {
                 Rectangle()
@@ -529,10 +586,17 @@ public struct WorkbenchTabStripView: View {
             }
 
             // Trailing divider (stronger pinned boundary divider after pinned group)
-            Rectangle()
-                .fill(layout.isPinnedBoundary ? MinkPalette.sub.color : MinkPalette.line.color)
-                .frame(width: 1, height: 26)
-                .offset(x: layout.dividerX, y: 5)
+            if layout.isPinnedBoundary && configuration.showsCheckpointPinnedBoundary {
+                Rectangle()
+                    .fill(MinkPalette.popoverBorder.color)
+                    .frame(width: 2, height: 26)
+                    .offset(x: layout.dividerX, y: 5)
+            } else {
+                Rectangle()
+                    .fill(layout.isPinnedBoundary ? MinkPalette.sub.color : MinkPalette.line.color)
+                    .frame(width: 1, height: 26)
+                    .offset(x: layout.dividerX, y: 5)
+            }
 
             // Activate tab hit target
             Button {
@@ -620,12 +684,16 @@ public struct WorkbenchTabStripView: View {
         return nil
     }
 
-    private static func enhancedParentHintOffsetX(for fileName: String) -> CGFloat {
-        switch fileName {
-        case "Order.cs":
-            return 100
-        case "Program.cs":
+    private static func enhancedParentHintOffsetX(for fileName: String, parentHint: String? = nil) -> CGFloat {
+        switch (fileName, parentHint) {
+        case ("Program.cs", "Api"):
+            return 112
+        case ("Program.cs", "Tests"):
             return 115
+        case ("Order.cs", _):
+            return 100
+        case ("Invoice.cs", _):
+            return 112
         default:
             let font = MinkTypography.nsFont(size: 13, weight: .medium, family: .ui)
             let measured = ceil((fileName as NSString).size(withAttributes: [.font: font]).width)
@@ -635,16 +703,18 @@ public struct WorkbenchTabStripView: View {
 
     private static func enhancedTabWidth(for fileName: String, parentHint: String?) -> CGFloat {
         switch (fileName, parentHint) {
-        case ("Program.cs", nil):
+        case ("Program.cs", nil), ("Program.cs", "Api"):
             return 146
+        case ("Program.cs", "Tests"):
+            return 195
         case ("Order.cs", "Models"):
             return 194
         case ("Order.cs", "Contracts"):
             return 212
         case ("OrderService.cs", nil):
             return 188
-        case ("Program.cs", "Tests"):
-            return 195
+        case ("Invoice.cs", "Models"):
+            return 212
         case ("User.cs", nil):
             return 126
         default:

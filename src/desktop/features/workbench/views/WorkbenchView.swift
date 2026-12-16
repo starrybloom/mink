@@ -24,6 +24,8 @@ public struct WorkbenchView: View {
     public let onOpenProject: (() -> Void)?
     public let onOpenFile: (() -> Void)?
     public let onNewFile: (() -> Void)?
+    public let showsWorkspaceActionsOnEmpty: Bool
+    public let onFocusNavigator: (() -> Void)?
 
     /// Responsive width threshold below which the live shell adapts into
     /// `WorkbenchNarrowShellView` with a compact toolbar and collapsed side panels.
@@ -45,7 +47,9 @@ public struct WorkbenchView: View {
         onExitFullScreen: (() -> Void)? = nil,
         onOpenProject: (() -> Void)? = nil,
         onOpenFile: (() -> Void)? = nil,
-        onNewFile: (() -> Void)? = nil
+        onNewFile: (() -> Void)? = nil,
+        showsWorkspaceActionsOnEmpty: Bool = false,
+        onFocusNavigator: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.showsWindowChrome = showsWindowChrome
@@ -63,6 +67,8 @@ public struct WorkbenchView: View {
         self.onOpenProject = onOpenProject
         self.onOpenFile = onOpenFile
         self.onNewFile = onNewFile
+        self.showsWorkspaceActionsOnEmpty = showsWorkspaceActionsOnEmpty
+        self.onFocusNavigator = onFocusNavigator
     }
 
     private var activeTransition: WorkbenchTransitionState? {
@@ -122,6 +128,7 @@ public struct WorkbenchView: View {
                         showsWindowChrome: showsWindowChrome,
                         isFullScreen: isFullScreen,
                         isWindowActive: isWindowActive,
+                        isSearchFocused: viewModel.focusedRegion == .toolbar,
                         onSearch: { viewModel.requestSearch() },
                         onOverflowTapped: { viewModel.toggleOverflowMenu() },
                         onExitFullScreen: onExitFullScreen
@@ -303,7 +310,10 @@ public struct WorkbenchView: View {
                         viewModel: viewModel,
                         presentationState: .enhanced(
                             TabStripEnhancedConfiguration(
-                                isChooserOpen: viewModel.isDocumentChooserOpen
+                                parentHints: [WorkbenchCheckpointFixtures.invoiceDocumentID: "Models"],
+                                isChooserOpen: viewModel.isDocumentChooserOpen,
+                                showsActiveCleanCloseButton: viewModel.showsActiveCleanTabCloseButton,
+                                showsCheckpointPinnedBoundary: usesCheckpointChrome
                             )
                         ),
                         onNewDocument: onNewFile,
@@ -336,7 +346,8 @@ public struct WorkbenchView: View {
                             lineHeight: 22,
                             characterAdvance: 9,
                             currentLineNumber: document.cursorLine,
-                            showsCodeLens: true
+                            showsCodeLens: true,
+                            showsCaret: viewModel.showsEditorCaret && viewModel.focusedRegion == .editor
                         )
                         .frame(width: editorColumnWidth, height: editorHeight)
                         .offset(x: centralX, y: editorTop)
@@ -350,7 +361,18 @@ public struct WorkbenchView: View {
                             .offset(x: centralX, y: editorTop)
                     }
                 } else {
-                    WorkbenchEmptyEditorView()
+                    WorkbenchEmptyEditorView(
+                        showsWorkspaceActions: showsWorkspaceActionsOnEmpty,
+                        workspaceTitle: emptyWorkspaceSolutionTitle,
+                        onOpenFile: onOpenFile,
+                        onFocusNavigator: {
+                            if let onFocusNavigator {
+                                onFocusNavigator()
+                            } else {
+                                viewModel.focusRegion(.sidebar)
+                            }
+                        }
+                    )
                         .frame(
                             width: editorColumnWidth,
                             height: availableEditorAndPanelHeight
@@ -376,7 +398,18 @@ public struct WorkbenchView: View {
                     .offset(x: centralX, y: contentBottom - collapsedStripHeight)
                 }
             } else {
-                WorkbenchEmptyEditorView()
+                WorkbenchEmptyEditorView(
+                    showsWorkspaceActions: showsWorkspaceActionsOnEmpty,
+                    workspaceTitle: emptyWorkspaceSolutionTitle,
+                    onOpenFile: onOpenFile,
+                    onFocusNavigator: {
+                        if let onFocusNavigator {
+                            onFocusNavigator()
+                        } else {
+                            viewModel.focusRegion(.sidebar)
+                        }
+                    }
+                )
                     .frame(width: editorColumnWidth, height: max(0, contentBottom - toolbarHeight))
                     .offset(x: centralX, y: toolbarHeight)
             }
@@ -386,11 +419,22 @@ public struct WorkbenchView: View {
                     .frame(width: inspectorWidth, height: max(0, contentBottom - toolbarHeight))
                     .offset(x: inspectorX, y: toolbarHeight)
 
+                if usesCheckpointChrome {
+                    Rectangle()
+                        .fill(MinkPalette.line.color)
+                        .frame(width: 1, height: max(0, contentBottom - toolbarHeight))
+                        .offset(x: inspectorX, y: toolbarHeight)
+                        .accessibilityHidden(true)
+                }
+
                 WorkbenchPropertiesResizeOverlayView(
                     resizeState: viewModel.propertiesModel.resizeState,
                     boundaryX: inspectorX,
                     topY: toolbarHeight,
-                    height: max(0, contentBottom - toolbarHeight)
+                    height: max(0, contentBottom - toolbarHeight),
+                    keyboardResizeWidth: viewModel.propertiesModel.isKeyboardResizing
+                        ? viewModel.propertiesModel.inspectorWidth
+                        : nil
                 )
             }
 
@@ -432,19 +476,79 @@ public struct WorkbenchView: View {
             }
 
             if viewModel.isDocumentChooserOpen {
-                let chooserX = max(16, rightRailX - WorkbenchDocumentChooserView.width - 8)
-                WorkbenchDocumentChooserView(
-                    state: viewModel.documentChooserState,
-                    showsInitialFocusRing: true,
-                    onSelectDocument: { selectedId in
-                        viewModel.activateDocument(selectedId)
-                        viewModel.dismissDocumentChooser()
-                    },
-                    onDismiss: {
-                        viewModel.dismissDocumentChooser()
+                if usesCheckpointChrome {
+                    let chooserX = max(16, rightRailX - WorkbenchFilteredDocumentsChooserView.width - 16)
+                    WorkbenchFilteredDocumentsChooserView(
+                        state: viewModel.documentChooserState,
+                        showsSearchFocus: true,
+                        onSelectDocument: { selectedId in
+                            viewModel.activateDocument(selectedId)
+                            viewModel.dismissDocumentChooser()
+                        },
+                        onDismiss: {
+                            viewModel.dismissDocumentChooser()
+                        }
+                    )
+                    .offset(x: chooserX, y: 87)
+                } else {
+                    let chooserX = max(16, rightRailX - WorkbenchDocumentChooserView.width - 8)
+                    WorkbenchDocumentChooserView(
+                        state: viewModel.documentChooserState,
+                        showsInitialFocusRing: true,
+                        onSelectDocument: { selectedId in
+                            viewModel.activateDocument(selectedId)
+                            viewModel.dismissDocumentChooser()
+                        },
+                        onDismiss: {
+                            viewModel.dismissDocumentChooser()
+                        }
+                    )
+                    .offset(x: chooserX, y: 85)
+                }
+            }
+
+            if let menuDocument = viewModel.activeTabContextMenuDocument,
+               let menuLayout = WorkbenchTabStripView.computeEnhancedLayouts(
+                   documents: viewModel.openDocuments,
+                   activeDocumentId: viewModel.activeDocumentId
+               ).first(where: { $0.id == menuDocument.id }) {
+                WorkbenchTabCommandsPopoverView(
+                    document: menuDocument,
+                    focusedCommandIndex: viewModel.focusedTabContextCommandIndex,
+                    onSelectCommand: { command in
+                        handleTabContextCommand(command, documentId: menuDocument.id)
                     }
                 )
-                .offset(x: chooserX, y: 85)
+                .offset(
+                    x: centralX + menuLayout.x + 28,
+                    y: toolbarHeight + 32
+                )
+            }
+
+            if let closeId = viewModel.keyboardFocusedCloseTabId,
+               let closeDocument = viewModel.documents[closeId],
+               let closeLayout = WorkbenchTabStripView.computeEnhancedLayouts(
+                   documents: viewModel.openDocuments,
+                   activeDocumentId: viewModel.activeDocumentId
+               ).first(where: { $0.id == closeId }) {
+                let tooltipText = closeDocument.isDirty
+                    ? "Close \(closeDocument.fileName) · Unsaved changes"
+                    : "Close \(closeDocument.fileName)"
+                let tooltipWidth = WorkbenchTooltipPopoverView.measuredWidth(
+                    for: tooltipText,
+                    minimum: 0,
+                    font: WorkbenchNSFonts.ui12Regular
+                ) + 1
+                WorkbenchTooltipPopoverView(
+                    text: tooltipText,
+                    width: tooltipWidth,
+                    font: WorkbenchNSFonts.ui12Regular,
+                    textVerticalOffset: -1
+                )
+                .offset(
+                    x: centralX + closeLayout.x + closeLayout.width - 63,
+                    y: toolbarHeight + 37
+                )
             }
 
             if viewModel.isOverflowMenuOpen {
@@ -464,7 +568,10 @@ public struct WorkbenchView: View {
             if let activeTransition {
                 WorkbenchTransitionDialogHost(
                     transition: activeTransition,
-                    actions: resolvedTransitionActions
+                    actions: resolvedTransitionActions,
+                    backgroundActiveDocumentName: transition == nil
+                        ? viewModel.pendingCloseActiveDocumentName
+                        : nil
                 )
                 .frame(width: width, height: height)
             }
@@ -493,6 +600,29 @@ public struct WorkbenchView: View {
         } else {
             shell
         }
+    }
+
+    private var emptyWorkspaceSolutionTitle: String {
+        guard !viewModel.workspaceTitle.isEmpty, showsWorkspaceActionsOnEmpty else { return "" }
+        return "\(viewModel.workspaceTitle).sln"
+    }
+
+    private func handleTabContextCommand(_ command: WorkbenchTabContextCommand, documentId: String) {
+        switch command {
+        case .togglePin:
+            viewModel.togglePin(documentId: documentId)
+        case .moveLeft:
+            viewModel.moveTabLeft(documentId: documentId)
+        case .moveRight:
+            viewModel.moveTabRight(documentId: documentId)
+        case .close:
+            viewModel.requestCloseTab(documentId)
+        case .closeOthers:
+            viewModel.closeOtherTabs(keeping: documentId)
+        case .closeToRight:
+            viewModel.closeTabsToRight(of: documentId)
+        }
+        viewModel.dismissTabContextMenu()
     }
 
     private func handleOverflowAction(_ action: WorkbenchOverflowAction) {

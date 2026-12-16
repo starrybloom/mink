@@ -19,6 +19,7 @@ public struct WorkbenchTreeRowView: View {
     public let rowWidth: CGFloat
     public let style: WorkbenchTreeRowStyle
     public let showsCSharpGlyph: Bool
+    public let isKeyboardFocused: Bool
     private let onSelect: () -> Void
     private let onToggleExpansion: () -> Void
     @State private var isHovered: Bool = false
@@ -31,6 +32,7 @@ public struct WorkbenchTreeRowView: View {
         rowWidth: CGFloat = 248,
         style: WorkbenchTreeRowStyle = .legacy,
         showsCSharpGlyph: Bool = true,
+        isKeyboardFocused: Bool = false,
         onSelect: @escaping () -> Void,
         onToggleExpansion: @escaping () -> Void
     ) {
@@ -41,6 +43,7 @@ public struct WorkbenchTreeRowView: View {
         self.rowWidth = rowWidth
         self.style = style
         self.showsCSharpGlyph = showsCSharpGlyph
+        self.isKeyboardFocused = isKeyboardFocused
         self.onSelect = onSelect
         self.onToggleExpansion = onToggleExpansion
     }
@@ -69,6 +72,14 @@ public struct WorkbenchTreeRowView: View {
                     .fill(MinkPalette.hoverHighlightFill.color)
                     .frame(width: geometry.selectionWidth, height: 26)
                     .offset(x: geometry.selectionX, y: 0)
+            }
+
+            if isKeyboardFocused && isSelected {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                    .frame(width: geometry.selectionWidth, height: 26)
+                    .offset(x: geometry.selectionX, y: 0)
+                    .accessibilityHidden(true)
             }
 
             if node.showsDisclosure {

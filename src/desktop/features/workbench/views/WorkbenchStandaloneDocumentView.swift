@@ -14,6 +14,7 @@ public struct WorkbenchStandaloneDocumentView: View {
     public let showsWindowChrome: Bool
     public let isFullScreen: Bool
     public let isWindowActive: Bool
+    public let isSearchFocused: Bool
     public let onDocumentMenuTapped: (() -> Void)?
     public let onSearch: (() -> Void)?
     public let onOverflowTapped: (() -> Void)?
@@ -27,6 +28,7 @@ public struct WorkbenchStandaloneDocumentView: View {
         showsWindowChrome: Bool = true,
         isFullScreen: Bool = false,
         isWindowActive: Bool = true,
+        isSearchFocused: Bool = false,
         onDocumentMenuTapped: (() -> Void)? = nil,
         onSearch: (() -> Void)? = nil,
         onOverflowTapped: (() -> Void)? = nil,
@@ -37,6 +39,7 @@ public struct WorkbenchStandaloneDocumentView: View {
         self.showsWindowChrome = showsWindowChrome
         self.isFullScreen = isFullScreen
         self.isWindowActive = isWindowActive
+        self.isSearchFocused = isSearchFocused
         self.onDocumentMenuTapped = onDocumentMenuTapped
         self.onSearch = onSearch
         self.onOverflowTapped = onOverflowTapped
@@ -196,6 +199,13 @@ public struct WorkbenchStandaloneDocumentView: View {
 
             // Trailing search & overflow controls
             hoverRect(id: "search", x: searchX - 4, y: 14, width: 26, height: 24)
+            if isSearchFocused {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                    .frame(width: 32, height: 32)
+                    .offset(x: searchX - 7, y: 10)
+                    .accessibilityHidden(true)
+            }
             WorkbenchIcon(
                 .search,
                 x: searchX,

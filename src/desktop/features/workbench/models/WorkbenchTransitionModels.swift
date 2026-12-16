@@ -4,6 +4,13 @@ import Foundation
 /// (`#791`, `#800`, `#805–807`, `#809`).
 public enum WorkbenchTransitionState: Sendable, Equatable {
     case saveBeforeClosing(documentId: String, documentName: String)
+    case saveBeforeQuitting(
+        documentId: String,
+        documentName: String,
+        relativePath: String?,
+        remainingDirtyCount: Int,
+        workspaceName: String
+    )
     case recoverUnsavedEdits(documentId: String, documentName: String, timestamp: String)
     case openingWorkspace(
         operationId: UUID,
@@ -23,7 +30,7 @@ public enum WorkbenchTransitionState: Sendable, Equatable {
     /// `jBpdt` progress floats without a scrim).
     public var usesWindowScrim: Bool {
         switch self {
-        case .saveBeforeClosing, .recoverUnsavedEdits, .workspaceUnavailable:
+        case .saveBeforeClosing, .saveBeforeQuitting, .recoverUnsavedEdits, .workspaceUnavailable:
             return true
         case .openingWorkspace:
             return false

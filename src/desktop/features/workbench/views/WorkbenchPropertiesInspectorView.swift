@@ -11,72 +11,91 @@ public struct WorkbenchPropertiesResizeOverlayView: View {
     public let boundaryX: CGFloat
     public let topY: CGFloat
     public let height: CGFloat
+    /// When non-nil, renders the keyboard divider boundary and
+    /// `Properties width` adjustment popover (`KB2IE` / `N08lD6`).
+    public let keyboardResizeWidth: CGFloat?
 
     public init(
         resizeState: PropertiesInspectorResizeState,
         boundaryX: CGFloat,
         topY: CGFloat = 52,
-        height: CGFloat = 1046
+        height: CGFloat = 1046,
+        keyboardResizeWidth: CGFloat? = nil
     ) {
         self.resizeState = resizeState
         self.boundaryX = boundaryX
         self.topY = topY
         self.height = height
+        self.keyboardResizeWidth = keyboardResizeWidth
     }
 
     public var body: some View {
-        switch resizeState {
-        case .idle:
-            EmptyView()
-        case .hoveringDivider:
-            ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(MinkPalette.line.color)
-                    .frame(width: 2, height: height)
-                    .offset(x: boundaryX - 2, y: topY)
+        ZStack(alignment: .topLeading) {
+            switch resizeState {
+            case .idle:
+                EmptyView()
+            case .hoveringDivider:
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .fill(MinkPalette.line.color)
+                        .frame(width: 2, height: height)
+                        .offset(x: boundaryX - 2, y: topY)
 
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(MinkPalette.sub.color)
-                    .frame(width: 8, height: 56)
-                    .offset(x: boundaryX - 4, y: topY + 454)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(MinkPalette.sub.color)
+                        .frame(width: 8, height: 56)
+                        .offset(x: boundaryX - 4, y: topY + 454)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            case let .resizing(width):
+                let readoutText = "\(Int(round(width))) pt"
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .fill(MinkPalette.link.color)
+                        .frame(width: 4, height: height)
+                        .offset(x: boundaryX - 2, y: topY)
+
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(MinkPalette.dialogPrimaryButtonFill.color)
+                        .frame(width: 8, height: 56)
+                        .offset(x: boundaryX - 4, y: topY + 454)
+
+                    ZStack(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(MinkPalette.controlFace.color)
+                            .frame(width: 74, height: 28)
+
+                        WorkbenchLabel(
+                            text: readoutText,
+                            x: 15,
+                            y: 6,
+                            font: WorkbenchNSFonts.ui13Regular,
+                            color: MinkPalette.ink.color,
+                            accessibilityHidden: true
+                        )
+                    }
+                    .frame(width: 74, height: 28, alignment: .topLeading)
+                    .offset(x: boundaryX - 90, y: topY + 463)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Properties inspector width \(readoutText)")
+                    .accessibilityIdentifier("workbench.properties.widthReadout")
+                }
+                .allowsHitTesting(false)
             }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        case let .resizing(width):
-            let readoutText = "\(Int(round(width))) pt"
-            ZStack(alignment: .topLeading) {
+
+            if let keyboardResizeWidth {
                 Rectangle()
-                    .fill(MinkPalette.link.color)
+                    .fill(MinkPalette.primaryFocusRing.color)
                     .frame(width: 4, height: height)
                     .offset(x: boundaryX - 2, y: topY)
+                    .accessibilityHidden(true)
 
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(MinkPalette.dialogPrimaryButtonFill.color)
-                    .frame(width: 8, height: 56)
-                    .offset(x: boundaryX - 4, y: topY + 454)
-
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(MinkPalette.controlFace.color)
-                        .frame(width: 74, height: 28)
-
-                    WorkbenchLabel(
-                        text: readoutText,
-                        x: 15,
-                        y: 6,
-                        font: WorkbenchNSFonts.ui13Regular,
-                        color: MinkPalette.ink.color,
-                        accessibilityHidden: true
-                    )
-                }
-                .frame(width: 74, height: 28, alignment: .topLeading)
-                .offset(x: boundaryX - 90, y: topY + 463)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Properties inspector width \(readoutText)")
-                .accessibilityIdentifier("workbench.properties.widthReadout")
+                WorkbenchDividerAdjustmentPopoverView(width: keyboardResizeWidth)
+                    .offset(x: boundaryX - 396, y: topY + 463)
             }
-            .allowsHitTesting(false)
         }
+        .allowsHitTesting(false)
     }
 }
 
@@ -151,6 +170,14 @@ public struct WorkbenchPropertiesInspectorView: View {
                     .fill(MinkPalette.canvas.color)
                     .frame(width: max(40, width - 60), height: 28)
                     .offset(x: 14, y: 49)
+
+                if model.isFilterFocused {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                        .frame(width: max(44, width - 56), height: 32)
+                        .offset(x: 12, y: 47)
+                        .accessibilityHidden(true)
+                }
 
                 WorkbenchIcon(
                     .search,
@@ -303,7 +330,7 @@ public struct WorkbenchPropertiesInspectorView: View {
         var selectionWidth: CGFloat { max(0, width - 18) }
         var valueX: CGFloat { isCompact ? 127 : 151 }
         var controlX: CGFloat { isCompact ? 120 : 144 }
-        var controlWidth: CGFloat { max(48, width - controlX - 16) }
+        var controlWidth: CGFloat { min(176, max(48, width - controlX - 16)) }
         var chevronX: CGFloat { width - 36 }
         var switchX: CGFloat { width - 51 }
     }
