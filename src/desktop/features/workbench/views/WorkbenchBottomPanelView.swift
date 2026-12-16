@@ -2,23 +2,151 @@ import AppKit
 import MinkDesignSystem
 import SwiftUI
 
+/// Controls whether `WorkbenchBottomPanelView` renders its full resizable
+/// console body or the 32pt collapsed Domain 13 command strip above the status bar.
+public enum BottomPanelPresentationMode: Sendable, Equatable {
+    case expanded
+    case collapsedStrip
+}
+
 /// Resizable bottom panel with Debug Console / Build / Issues / Terminal tabs,
-/// scrollable console log rows, and the expression prompt.
+/// scrollable console log rows, expression prompt, and a 32pt collapsed command
+/// strip mode matching Domain 13 (`JRV0z` / `VRP4t`).
 @MainActor
 public struct WorkbenchBottomPanelView: View {
     @Bindable private var viewModel: WorkbenchViewModel
     public let availableHeight: CGFloat?
+    public let presentationMode: BottomPanelPresentationMode
+    public let issueCount: Int
     @State private var dragStartHeight: CGFloat?
     @State private var expression: String = ""
     @State private var hoveredAction: String?
     @FocusState private var isPromptFocused: Bool
 
-    public init(viewModel: WorkbenchViewModel, availableHeight: CGFloat? = nil) {
+    public static let collapsedStripHeight: CGFloat = 32
+
+    public init(
+        viewModel: WorkbenchViewModel,
+        availableHeight: CGFloat? = nil,
+        presentationMode: BottomPanelPresentationMode = .expanded,
+        issueCount: Int = 0
+    ) {
         self.viewModel = viewModel
         self.availableHeight = availableHeight
+        self.presentationMode = presentationMode
+        self.issueCount = issueCount
     }
 
     public var body: some View {
+        switch presentationMode {
+        case .expanded:
+            expandedBody
+        case .collapsedStrip:
+            collapsedStripBody
+        }
+    }
+
+    private var collapsedStripBody: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let height = proxy.size.height
+            let stripLabels = "Issues    \(issueCount)          Output          Terminal          Debug Console"
+
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(MinkPalette.bar.color)
+                    .frame(width: width, height: height)
+
+                if hoveredAction == "expand" {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(MinkPalette.hoverHighlightFill.color)
+                        .frame(width: 23, height: 22)
+                        .offset(x: 11, y: 5)
+                }
+
+                WorkbenchIcon(
+                    .chevronUp,
+                    x: 15,
+                    y: 8,
+                    width: 15,
+                    height: 15,
+                    tint: MinkPalette.sub.color
+                )
+
+                WorkbenchLabel(
+                    text: stripLabels,
+                    x: 47,
+                    y: 8,
+                    font: WorkbenchNSFonts.ui12Regular,
+                    color: MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
+
+                panelButton(
+                    id: "expand",
+                    x: 11,
+                    y: 5,
+                    width: 23,
+                    height: 22,
+                    label: "Expand bottom panel",
+                    identifier: "workbench.bottomPanel.expand"
+                ) {
+                    viewModel.toggleBottomPanel()
+                }
+
+                collapsedStripTabButton(
+                    tab: .issues,
+                    label: "Issues, \(issueCount)",
+                    x: 43,
+                    width: 58
+                )
+                collapsedStripTabButton(
+                    tab: .build,
+                    label: "Output",
+                    x: 118,
+                    width: 54
+                )
+                collapsedStripTabButton(
+                    tab: .terminal,
+                    label: "Terminal",
+                    x: 186,
+                    width: 64
+                )
+                collapsedStripTabButton(
+                    tab: .debugConsole,
+                    label: "Debug Console",
+                    x: 264,
+                    width: 102
+                )
+            }
+            .frame(width: width, height: height, alignment: .topLeading)
+            .clipped()
+        }
+    }
+
+    private func collapsedStripTabButton(
+        tab: BottomPanelTab,
+        label: String,
+        x: CGFloat,
+        width: CGFloat
+    ) -> some View {
+        Button {
+            viewModel.selectBottomPanelTab(tab)
+            if !viewModel.bottomPanelVisible {
+                viewModel.toggleBottomPanel()
+            }
+        } label: {
+            Color.clear
+                .frame(width: width, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .offset(x: x, y: 4)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("workbench.bottomPanel.collapsed.\(tab.rawValue)")
+    }
+
+    private var expandedBody: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let height = proxy.size.height

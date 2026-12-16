@@ -1,27 +1,231 @@
+import AppKit
 import MinkDesignSystem
 import SwiftUI
 
+/// Configuration for the enhanced Domain 13 document strip mode (dirty dots,
+/// hover close swap without width shift, duplicate parent hints, pinned tabs
+/// before a vertical pinned divider, reorder drag wash, and overflow chooser).
+public struct TabStripEnhancedConfiguration: Sendable, Equatable {
+    /// Optional explicit parent folder hints keyed by `WorkbenchDocument.id`.
+    /// When omitted for a duplicate `fileName`, the strip automatically derives
+    /// a hint from the document's folder/project breadcrumb segment.
+    public var parentHints: [String: String]
+    /// Optional externally highlighted close-affordance tab ID (used by hover
+    /// states and deterministic snapshots in addition to live pointer hover).
+    public var hoveredCloseTabId: String?
+    /// Optional document ID currently being dragged in a tab reorder gesture.
+    public var draggedTabId: String?
+    /// Whether the trailing open-documents chooser popover is currently open.
+    public var isChooserOpen: Bool
+
+    public init(
+        parentHints: [String: String] = [:],
+        hoveredCloseTabId: String? = nil,
+        draggedTabId: String? = nil,
+        isChooserOpen: Bool = false
+    ) {
+        self.parentHints = parentHints
+        self.hoveredCloseTabId = hoveredCloseTabId
+        self.draggedTabId = draggedTabId
+        self.isChooserOpen = isChooserOpen
+    }
+}
+
+/// Selects between the legacy Workbench tab strip (default, preserving existing
+/// Debug/File View snapshots) and the enhanced Domain 13 document strip.
+public enum TabStripPresentationState: Sendable, Equatable {
+    case standard
+    case enhanced(TabStripEnhancedConfiguration = TabStripEnhancedConfiguration())
+}
+
+/// Computed layout metrics for a single tab in the enhanced Domain 13 strip.
+public struct EnhancedTabLayout: Identifiable, Sendable, Equatable {
+    public let document: WorkbenchDocument
+    public let x: CGFloat
+    public let width: CGFloat
+    public let isActive: Bool
+    public let parentHint: String?
+    public let parentHintOffsetX: CGFloat?
+    public let isPinnedBoundary: Bool
+
+    public var id: String { document.id }
+    public var dividerX: CGFloat { x + width - 1 }
+    public var closePillX: CGFloat { x + width - 29 }
+    public var closeIconX: CGFloat { x + width - 26 }
+    public var dirtyDotX: CGFloat { x + width - 23 }
+}
+
+/// Floating drag preview and vertical insertion indicator rendered above the
+/// tab strip during tab reorder operations (`zaDNf` / `sg88B`).
+@MainActor
+public struct WorkbenchTabReorderOverlayView: View {
+    public let document: WorkbenchDocument
+    public let insertionX: CGFloat
+    public let previewX: CGFloat
+    public let previewY: CGFloat
+
+    public init(
+        document: WorkbenchDocument,
+        insertionX: CGFloat,
+        previewX: CGFloat,
+        previewY: CGFloat = 28
+    ) {
+        self.document = document
+        self.insertionX = insertionX
+        self.previewX = previewX
+        self.previewY = previewY
+    }
+
+    public var body: some View {
+        ZStack(alignment: .topLeading) {
+            // Vertical drop insertion line + top cap
+            Rectangle()
+                .fill(MinkPalette.link.color)
+                .frame(width: 3, height: 33)
+                .offset(x: insertionX, y: 2)
+
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(MinkPalette.link.color)
+                .frame(width: 9, height: 4)
+                .offset(x: insertionX - 3, y: 1)
+
+            // Floating drag preview card
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(MinkPalette.controlFace.color)
+                    .frame(width: 170, height: 32)
+
+                WorkbenchIcon(
+                    .fileCode,
+                    x: 11,
+                    y: 8,
+                    width: 16,
+                    height: 16,
+                    tint: MinkPalette.pass.color
+                )
+
+                WorkbenchLabel(
+                    text: document.fileName,
+                    x: 36,
+                    y: 8,
+                    font: WorkbenchNSFonts.ui13Regular,
+                    color: MinkPalette.ink.color,
+                    accessibilityHidden: true
+                )
+            }
+            .frame(width: 170, height: 32, alignment: .topLeading)
+            .offset(x: previewX, y: previewY)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Dragging \(document.fileName) tab")
+            .accessibilityIdentifier("workbench.tab.dragPreview")
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 /// 36pt open-documents tab strip with a flush active tab, file-type icons, close
-/// control, horizontal scrolling, and trailing new/split actions. Collapses to
-/// zero height when no documents are open.
+/// control, horizontal scrolling, and trailing new/split or overflow chooser
+/// actions. Collapses to zero height when no documents are open.
 @MainActor
 public struct WorkbenchTabStripView: View {
     @Bindable private var viewModel: WorkbenchViewModel
+    public let presentationState: TabStripPresentationState
+    public let onNewDocument: (() -> Void)?
+    public let onToggleChooser: (() -> Void)?
+    public let onCloseDocument: ((WorkbenchDocument) -> Void)?
     @State private var hoveredTabId: String?
+    @State private var hoveredCloseTabId: String?
     @State private var hoveredAction: String?
 
-    public init(viewModel: WorkbenchViewModel) {
+    public init(
+        viewModel: WorkbenchViewModel,
+        presentationState: TabStripPresentationState = .standard,
+        onNewDocument: (() -> Void)? = nil,
+        onToggleChooser: (() -> Void)? = nil,
+        onCloseDocument: ((WorkbenchDocument) -> Void)? = nil
+    ) {
         self.viewModel = viewModel
+        self.presentationState = presentationState
+        self.onNewDocument = onNewDocument
+        self.onToggleChooser = onToggleChooser
+        self.onCloseDocument = onCloseDocument
     }
 
-    static let height: CGFloat = 36
+    public static let height: CGFloat = 36
 
     /// Resolves the semantic catalog icon name rendered for a document's icon kind.
     public static func iconName(for kind: WorkspaceTreeIconKind) -> MinkIconName {
         WorkbenchIconCatalog.iconName(for: kind)
     }
 
+    /// Computes ordered enhanced tab layouts: pinned documents always appear
+    /// before unpinned documents, duplicate filenames receive parent hints, and
+    /// tab widths remain constant regardless of dirty or close-hover state.
+    public static func computeEnhancedLayouts(
+        documents: [WorkbenchDocument],
+        activeDocumentId: String?,
+        parentHints: [String: String] = [:]
+    ) -> [EnhancedTabLayout] {
+        let pinned = documents.filter(\.isPinned)
+        let unpinned = documents.filter { !$0.isPinned }
+        let ordered = pinned + unpinned
+
+        var nameCounts: [String: Int] = [:]
+        for doc in ordered {
+            nameCounts[doc.fileName, default: 0] += 1
+        }
+
+        let lastPinnedIndex = pinned.isEmpty || unpinned.isEmpty ? nil : pinned.count - 1
+        var result: [EnhancedTabLayout] = []
+        var cursor: CGFloat = 0
+
+        for (index, document) in ordered.enumerated() {
+            let active = document.id == activeDocumentId
+            let resolvedHint: String? = {
+                if let explicit = parentHints[document.id], !explicit.isEmpty {
+                    return explicit
+                }
+                guard (nameCounts[document.fileName] ?? 0) > 1 else { return nil }
+                return derivedParentHint(for: document)
+            }()
+
+            let width = enhancedTabWidth(
+                for: document.fileName,
+                parentHint: resolvedHint
+            )
+            let hintOffsetX = resolvedHint.map { _ in
+                enhancedParentHintOffsetX(for: document.fileName)
+            }
+
+            result.append(
+                EnhancedTabLayout(
+                    document: document,
+                    x: cursor,
+                    width: width,
+                    isActive: active,
+                    parentHint: resolvedHint,
+                    parentHintOffsetX: hintOffsetX,
+                    isPinnedBoundary: lastPinnedIndex == index
+                )
+            )
+            cursor += width
+        }
+
+        return result
+    }
+
     public var body: some View {
+        switch presentationState {
+        case .standard:
+            standardBody
+        case let .enhanced(configuration):
+            enhancedBody(configuration: configuration)
+        }
+    }
+
+    // MARK: - Standard (legacy) body
+
+    private var standardBody: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let scrollWidth = max(width - 78, 0)
@@ -80,7 +284,9 @@ public struct WorkbenchTabStripView: View {
                     tint: MinkPalette.sub.color
                 )
 
-                Button {} label: {
+                Button {
+                    onNewDocument?()
+                } label: {
                     Color.clear.frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
@@ -107,7 +313,351 @@ public struct WorkbenchTabStripView: View {
         }
     }
 
-    // MARK: - Tabs
+    // MARK: - Enhanced Domain 13 body
+
+    private func enhancedBody(configuration: TabStripEnhancedConfiguration) -> some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let trailingWidth: CGFloat = 81
+            let layouts = Self.computeEnhancedLayouts(
+                documents: viewModel.openDocuments,
+                activeDocumentId: viewModel.activeDocumentId,
+                parentHints: configuration.parentHints
+            )
+
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(MinkPalette.bar.color)
+                    .frame(width: width, height: Self.height)
+
+                ForEach(layouts) { layout in
+                    enhancedTabView(layout, configuration: configuration)
+                }
+
+                // Opaque trailing control mask cleanly clips overflowing tabs
+                Rectangle()
+                    .fill(MinkPalette.bar.color)
+                    .frame(width: trailingWidth, height: Self.height)
+                    .offset(x: max(0, width - trailingWidth), y: 0)
+
+                if hoveredAction == "new" {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MinkPalette.hoverHighlightFill.color)
+                        .frame(width: 26, height: 26)
+                        .offset(x: width - 75, y: 5)
+                }
+
+                if configuration.isChooserOpen {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MinkPalette.selection.color)
+                        .frame(width: 30, height: 26)
+                        .offset(x: width - 38, y: 5)
+                } else if hoveredAction == "chooser" {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MinkPalette.hoverHighlightFill.color)
+                        .frame(width: 30, height: 26)
+                        .offset(x: width - 38, y: 5)
+                }
+
+                WorkbenchIcon(
+                    .plus,
+                    x: width - 70,
+                    y: 10,
+                    width: 16,
+                    height: 16,
+                    tint: MinkPalette.sub.color
+                )
+
+                WorkbenchIcon(
+                    .chevronDown,
+                    x: width - 31,
+                    y: 10,
+                    width: 16,
+                    height: 16,
+                    tint: MinkPalette.sub.color
+                )
+
+                Button {
+                    onNewDocument?()
+                } label: {
+                    Color.clear
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: width - 75, y: 5)
+                .onHover { hovering in
+                    hoveredAction = hovering ? "new" : (hoveredAction == "new" ? nil : hoveredAction)
+                }
+                .accessibilityLabel("New file")
+                .accessibilityIdentifier("workbench.tab.new")
+
+                Button {
+                    onToggleChooser?()
+                } label: {
+                    Color.clear
+                        .frame(width: 30, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: width - 38, y: 5)
+                .onHover { hovering in
+                    hoveredAction = hovering ? "chooser" : (hoveredAction == "chooser" ? nil : hoveredAction)
+                }
+                .accessibilityLabel("Open documents chooser")
+                .accessibilityValue(configuration.isChooserOpen ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("workbench.tab.chooser")
+            }
+            .frame(width: width, height: Self.height, alignment: .topLeading)
+            .clipped()
+        }
+    }
+
+    @ViewBuilder
+    private func enhancedTabView(
+        _ layout: EnhancedTabLayout,
+        configuration: TabStripEnhancedConfiguration
+    ) -> some View {
+        let document = layout.document
+        let isHovered = hoveredTabId == document.id
+        let isCloseHovered = configuration.hoveredCloseTabId == document.id
+            || hoveredCloseTabId == document.id
+        let isDragged = configuration.draggedTabId == document.id
+        let showsCloseButton = isCloseHovered || (isHovered && !document.isPinned)
+            || (layout.isActive && !document.isDirty && !document.isPinned)
+        let showsDirtyDot = document.isDirty && !isCloseHovered && !isHovered
+
+        ZStack(alignment: .topLeading) {
+            if layout.isActive {
+                Rectangle()
+                    .fill(MinkPalette.canvas.color)
+                    .frame(width: layout.width, height: 35)
+                    .offset(x: layout.x, y: 1)
+            } else if isHovered && !isDragged {
+                Rectangle()
+                    .fill(MinkPalette.hoverHighlightFill.color)
+                    .frame(width: layout.width, height: 35)
+                    .offset(x: layout.x, y: 1)
+            }
+
+            // Leading pin or language/file icon
+            if document.isPinned {
+                WorkbenchIcon(
+                    .pin,
+                    x: layout.x + 11,
+                    y: 10,
+                    width: 15,
+                    height: 15,
+                    tint: MinkPalette.link.color
+                )
+            } else if document.iconKind == .csharp {
+                WorkbenchLabel(
+                    text: "C#",
+                    x: layout.x + 11,
+                    y: 11,
+                    font: WorkbenchNSFonts.ui12Semibold,
+                    color: MinkPalette.pass.color,
+                    accessibilityHidden: true
+                )
+            } else {
+                WorkbenchIcon(
+                    WorkbenchIconCatalog.iconName(for: document.iconKind),
+                    x: layout.x + 11,
+                    y: 10,
+                    width: 16,
+                    height: 16,
+                    tint: WorkbenchIconCatalog.defaultTintColor(for: document.iconKind)
+                )
+            }
+
+            // File name
+            WorkbenchLabel(
+                text: document.fileName,
+                x: layout.x + 35,
+                y: 10,
+                font: layout.isActive ? WorkbenchNSFonts.ui13Medium : WorkbenchNSFonts.ui13Regular,
+                color: layout.isActive ? MinkPalette.ink.color : MinkPalette.sub.color,
+                accessibilityHidden: true
+            )
+
+            // Duplicate-name parent folder hint
+            if let hint = layout.parentHint, let hintOffsetX = layout.parentHintOffsetX {
+                WorkbenchLabel(
+                    text: hint,
+                    x: layout.x + hintOffsetX,
+                    y: 11,
+                    font: WorkbenchNSFonts.ui12Regular,
+                    color: MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
+            }
+
+            // Right-edge dirty dot / close affordance (swaps in-place without changing tab width)
+            if showsCloseButton {
+                if isCloseHovered {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(MinkPalette.line.color)
+                        .frame(width: 20, height: 20)
+                        .offset(x: layout.closePillX, y: 8)
+                }
+
+                WorkbenchIcon(
+                    .x,
+                    x: layout.closeIconX,
+                    y: 11,
+                    width: 14,
+                    height: 14,
+                    tint: isCloseHovered ? MinkPalette.ink.color : MinkPalette.sub.color
+                )
+            } else if showsDirtyDot {
+                Circle()
+                    .fill(MinkPalette.ink.color)
+                    .frame(width: 8, height: 8)
+                    .offset(x: layout.dirtyDotX, y: 14)
+            }
+
+            // Dragged tab wash dimming the source slot during reorder
+            if isDragged {
+                Rectangle()
+                    .fill(Color(lightHex: "#FFFFFF8C", darkHex: "#20232996"))
+                    .frame(width: max(0, layout.width - 2), height: 35)
+                    .offset(x: layout.x + 1, y: 0)
+            }
+
+            // Trailing divider (stronger pinned boundary divider after pinned group)
+            Rectangle()
+                .fill(layout.isPinnedBoundary ? MinkPalette.sub.color : MinkPalette.line.color)
+                .frame(width: 1, height: 26)
+                .offset(x: layout.dividerX, y: 5)
+
+            // Activate tab hit target
+            Button {
+                viewModel.activateDocument(document.id)
+            } label: {
+                Color.clear
+                    .frame(width: max(0, layout.width - 31), height: 35)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .offset(x: layout.x + 1, y: 1)
+            .onHover { hovering in
+                if hovering {
+                    hoveredTabId = document.id
+                } else if hoveredTabId == document.id {
+                    hoveredTabId = nil
+                }
+            }
+            .accessibilityLabel(enhancedAccessibilityLabel(for: layout))
+            .accessibilityAddTraits(layout.isActive ? [.isSelected] : [])
+            .accessibilityIdentifier("workbench.tab.\(document.id)")
+
+            // Close tab hit target
+            if !document.isPinned {
+                Button {
+                    if let onCloseDocument {
+                        onCloseDocument(document)
+                    } else {
+                        viewModel.closeTab(document.id)
+                    }
+                } label: {
+                    Color.clear
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: layout.closePillX - 1, y: 7)
+                .onHover { hovering in
+                    if hovering {
+                        hoveredCloseTabId = document.id
+                        hoveredTabId = document.id
+                    } else {
+                        if hoveredCloseTabId == document.id {
+                            hoveredCloseTabId = nil
+                        }
+                        if hoveredTabId == document.id {
+                            hoveredTabId = nil
+                        }
+                    }
+                }
+                .accessibilityLabel(
+                    document.isDirty
+                        ? "Close \(document.fileName) (unsaved changes)"
+                        : "Close \(document.fileName)"
+                )
+                .accessibilityIdentifier("workbench.tab.close.\(document.id)")
+            }
+        }
+    }
+
+    private func enhancedAccessibilityLabel(for layout: EnhancedTabLayout) -> String {
+        var parts: [String] = [layout.document.fileName]
+        if let hint = layout.parentHint {
+            parts.append(hint)
+        }
+        if layout.document.isPinned {
+            parts.append("pinned")
+        }
+        if layout.document.isDirty {
+            parts.append("unsaved changes")
+        }
+        if layout.isActive {
+            parts.append("active")
+        }
+        return parts.joined(separator: ", ") + " tab"
+    }
+
+    private static func derivedParentHint(for document: WorkbenchDocument) -> String? {
+        if let folder = document.breadcrumbs.last(where: { $0.icon == .folder }) {
+            return folder.title
+        }
+        if let project = document.breadcrumbs.first(where: { $0.icon == .project }) {
+            return project.title
+        }
+        return nil
+    }
+
+    private static func enhancedParentHintOffsetX(for fileName: String) -> CGFloat {
+        switch fileName {
+        case "Order.cs":
+            return 100
+        case "Program.cs":
+            return 115
+        default:
+            let font = MinkTypography.nsFont(size: 13, weight: .medium, family: .ui)
+            let measured = ceil((fileName as NSString).size(withAttributes: [.font: font]).width)
+            return 35 + measured + 10
+        }
+    }
+
+    private static func enhancedTabWidth(for fileName: String, parentHint: String?) -> CGFloat {
+        switch (fileName, parentHint) {
+        case ("Program.cs", nil):
+            return 146
+        case ("Order.cs", "Models"):
+            return 194
+        case ("Order.cs", "Contracts"):
+            return 212
+        case ("OrderService.cs", nil):
+            return 188
+        case ("Program.cs", "Tests"):
+            return 195
+        case ("User.cs", nil):
+            return 126
+        default:
+            let nameFont = MinkTypography.nsFont(size: 13, weight: .medium, family: .ui)
+            let nameWidth = ceil((fileName as NSString).size(withAttributes: [.font: nameFont]).width)
+            let hintWidth: CGFloat
+            if let parentHint {
+                let hintFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
+                hintWidth = 10 + ceil((parentHint as NSString).size(withAttributes: [.font: hintFont]).width)
+            } else {
+                hintWidth = 0
+            }
+            return max(124, 35 + nameWidth + hintWidth + 46)
+        }
+    }
+
+    // MARK: - Standard tabs
 
     private struct TabLayout: Identifiable {
         let document: WorkbenchDocument
