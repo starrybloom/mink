@@ -166,6 +166,39 @@ public enum MinkPalette {
     public static let dialogButtonFill = MinkColorToken(lightHex: "#FFFFFF", darkHex: "#353A43")
     public static let dialogPrimaryButtonFill = MinkColorToken(lightHex: "#1968CC", darkHex: "#296CC6")
 
+    // MARK: - Checkpoint Surfaces (Boards 09–12)
+
+    public static let popoverSurface = MinkColorToken(lightHex: "#FFFFFF", darkHex: "#25272D")
+    public static let popoverBorder = MinkColorToken(lightHex: "#CFD4DF", darkHex: "#363944")
+    public static let popoverTextPrimary = MinkColorToken(lightHex: "#151820", darkHex: "#EBECEF")
+    public static let popoverTextSecondary = MinkColorToken(lightHex: "#4F5666", darkHex: "#A4ABB8")
+    public static let popoverSeparator = MinkColorToken(lightHex: "#E0E3EB", darkHex: "#2A2C33")
+
+    public static let homeInactiveRow = MinkColorToken(lightHex: "#EAECEF", darkHex: "#23252C")
+    public static let homeInactiveWindowTint = MinkColorToken(lightHex: "#F0F2F536", darkHex: "#191C2236")
+    public static let homeInactiveBorder = MinkColorToken(lightHex: "#CFD4DF", darkHex: "#363944")
+
+    public static let dialogScrim = MinkColorToken(lightHex: "#00000055", darkHex: "#00000055")
+    public static let dialogDestructiveButtonFill = MinkColorToken(lightHex: "#E6E9F0", darkHex: "#282A31")
+    public static let dialogDestructiveButtonBorder = MinkColorToken(lightHex: "#CFD4DF", darkHex: "#363944")
+    public static let dialogDestructiveText = MinkColorToken(lightHex: "#C4212B", darkHex: "#FF7A84")
+
+    public static let zoomPopoverSurface = MinkColorToken(lightHex: "#F9FAFB", darkHex: "#202329")
+    public static let zoomControlSurface = MinkColorToken(lightHex: "#F2F4F7", darkHex: "#23262D")
+    public static let zoomStepperFill = MinkColorToken(lightHex: "#E9EDF2", darkHex: "#292D34")
+    public static let zoomResetText = MinkColorToken(lightHex: "#2363A0", darkHex: "#8ABFF4")
+    public static let zoomControlDivider = MinkColorToken(lightHex: "#D8DFE6", darkHex: "#393F49")
+
+    public static let checkpointSelection = MinkColorToken(lightHex: "#DCE8FD", darkHex: "#1F3559")
+    public static let checkpointHoverFill = MinkColorToken(lightHex: "#E5E8F0", darkHex: "#272930")
+    public static let checkpointPressedFill = MinkColorToken(lightHex: "#D9DEE9", darkHex: "#30333C")
+    public static let checkpointInputFill = MinkColorToken(lightHex: "#ECEEF2", darkHex: "#15161A")
+    public static let checkpointSelectedUnfocused = MinkColorToken(lightHex: "#E7EBF3", darkHex: "#262932")
+    public static let checkpointAccent = MinkColorToken(lightHex: "#0A62D0", darkHex: "#2366D9")
+    public static let checkpointAccentText = MinkColorToken(lightHex: "#0A58BC", darkHex: "#75AEFF")
+    public static let checkpointMutedText = MinkColorToken(lightHex: "#575F70", darkHex: "#979FAD")
+    public static let checkpointDisabledText = MinkColorToken(lightHex: "#788091", darkHex: "#6A707E")
+
     // MARK: - Syntax
 
     public static let keyword = MinkColorToken(lightHex: "#0000C5", darkHex: "#569CD6")
@@ -322,6 +355,32 @@ public enum MinkPalette {
         MinkNamedColorToken(name: "dialogBorder", token: dialogBorder),
         MinkNamedColorToken(name: "dialogButtonFill", token: dialogButtonFill),
         MinkNamedColorToken(name: "dialogPrimaryButtonFill", token: dialogPrimaryButtonFill),
+        MinkNamedColorToken(name: "popoverSurface", token: popoverSurface),
+        MinkNamedColorToken(name: "popoverBorder", token: popoverBorder),
+        MinkNamedColorToken(name: "popoverTextPrimary", token: popoverTextPrimary),
+        MinkNamedColorToken(name: "popoverTextSecondary", token: popoverTextSecondary),
+        MinkNamedColorToken(name: "popoverSeparator", token: popoverSeparator),
+        MinkNamedColorToken(name: "homeInactiveRow", token: homeInactiveRow),
+        MinkNamedColorToken(name: "homeInactiveWindowTint", token: homeInactiveWindowTint),
+        MinkNamedColorToken(name: "homeInactiveBorder", token: homeInactiveBorder),
+        MinkNamedColorToken(name: "dialogScrim", token: dialogScrim),
+        MinkNamedColorToken(name: "dialogDestructiveButtonFill", token: dialogDestructiveButtonFill),
+        MinkNamedColorToken(name: "dialogDestructiveButtonBorder", token: dialogDestructiveButtonBorder),
+        MinkNamedColorToken(name: "dialogDestructiveText", token: dialogDestructiveText),
+        MinkNamedColorToken(name: "zoomPopoverSurface", token: zoomPopoverSurface),
+        MinkNamedColorToken(name: "zoomControlSurface", token: zoomControlSurface),
+        MinkNamedColorToken(name: "zoomStepperFill", token: zoomStepperFill),
+        MinkNamedColorToken(name: "zoomResetText", token: zoomResetText),
+        MinkNamedColorToken(name: "zoomControlDivider", token: zoomControlDivider),
+        MinkNamedColorToken(name: "checkpointSelection", token: checkpointSelection),
+        MinkNamedColorToken(name: "checkpointHoverFill", token: checkpointHoverFill),
+        MinkNamedColorToken(name: "checkpointPressedFill", token: checkpointPressedFill),
+        MinkNamedColorToken(name: "checkpointInputFill", token: checkpointInputFill),
+        MinkNamedColorToken(name: "checkpointSelectedUnfocused", token: checkpointSelectedUnfocused),
+        MinkNamedColorToken(name: "checkpointAccent", token: checkpointAccent),
+        MinkNamedColorToken(name: "checkpointAccentText", token: checkpointAccentText),
+        MinkNamedColorToken(name: "checkpointMutedText", token: checkpointMutedText),
+        MinkNamedColorToken(name: "checkpointDisabledText", token: checkpointDisabledText),
         MinkNamedColorToken(name: "keyword", token: keyword),
         MinkNamedColorToken(name: "type", token: type),
         MinkNamedColorToken(name: "symbol", token: symbol),

@@ -38,6 +38,13 @@ public enum MinkMetrics {
     public static let runToolbarHeight: CGFloat = 52
     public static let symbolPathHeight: CGFloat = 31
 
+    // MARK: - Checkpoint Shell (Boards 09–12)
+
+    public static let checkpointWorkbenchWindowSize = CGSize(width: 1440, height: 1110)
+    public static let checkpointStatusStripHeight: CGFloat = 24
+    public static let clearHistoryDialogSize = CGSize(width: 400, height: 196)
+    public static let zoomPopoverSize = CGSize(width: 296, height: 94)
+
     // MARK: - Shared
 
     public static let spacingXS: CGFloat = 4

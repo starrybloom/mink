@@ -238,6 +238,10 @@ struct TypographyAndMetricsTests {
         #expect(MinkMetrics.conflictTreeIndent == 15)
         #expect(MinkMetrics.settingsRowHeight == 42)
         #expect(MinkMetrics.settingsRowWithHelpHeight == 58)
+        #expect(MinkMetrics.checkpointWorkbenchWindowSize == CGSize(width: 1440, height: 1110))
+        #expect(MinkMetrics.checkpointStatusStripHeight == 24)
+        #expect(MinkMetrics.clearHistoryDialogSize == CGSize(width: 400, height: 196))
+        #expect(MinkMetrics.zoomPopoverSize == CGSize(width: 296, height: 94))
 
         let homeLight = try SpecFixture.loadSpec("home-open-light.json")
         let homeRoot = try #require(SpecFixture.entry(

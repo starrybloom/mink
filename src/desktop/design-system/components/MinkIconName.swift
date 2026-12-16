@@ -1,6 +1,6 @@
 import Foundation
 
-/// Identifies every icon in the Mink catalog: the 113 Lucide / Material
+/// Identifies every icon in the Mink catalog: the 117 Lucide / Material
 /// Symbols Rounded glyphs, the 7 custom toolbar/debugger paths, and the C#
 /// text glyph extracted from Pencil.
 public enum MinkIconName: String, CaseIterable, Sendable, Hashable {
@@ -8,6 +8,7 @@ public enum MinkIconName: String, CaseIterable, Sendable, Hashable {
     case activity = "lucide:activity"
     case archive = "lucide:archive"
     case arrowDownToLine = "lucide:arrow-down-to-line"
+    case arrowLeft = "lucide:arrow-left"
     case arrowRight = "lucide:arrow-right"
     case arrowUp = "lucide:arrow-up"
     case arrowUpFromLine = "lucide:arrow-up-from-line"
@@ -43,6 +44,7 @@ public enum MinkIconName: String, CaseIterable, Sendable, Hashable {
     case cloud = "lucide:cloud"
     case columns2 = "lucide:columns-2"
     case copy = "lucide:copy"
+    case copyX = "lucide:copy-x"
     case cornerDownLeft = "lucide:corner-down-left"
     case ellipsis = "lucide:ellipsis"
     case expand = "lucide:expand"
@@ -84,8 +86,10 @@ public enum MinkIconName: String, CaseIterable, Sendable, Hashable {
     case palette = "lucide:palette"
     case panelLeft = "lucide:panel-left"
     case panelRight = "lucide:panel-right"
+    case panelRightClose = "lucide:panel-right-close"
     case pause = "lucide:pause"
     case pin = "lucide:pin"
+    case play = "lucide:play"
     case plus = "lucide:plus"
     case refreshCcw = "lucide:refresh-ccw"
     case refreshCw = "lucide:refresh-cw"
