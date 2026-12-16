@@ -26,9 +26,10 @@ final class MockWorkspacePickerService: WorkspacePickerService {
     }
 }
 
-@Suite("Native desktop integration")
-@MainActor
-struct NativeIntegrationTests {
+extension DesktopAppKitTestSuite {
+    @Suite("Native desktop integration")
+    @MainActor
+    struct NativeIntegrationTests {
     // MARK: - Picker validation
 
     @Test("WorkspacePickerValidator accepts supported project, solution, and folder kinds")
@@ -617,5 +618,6 @@ struct NativeIntegrationTests {
         NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
         #expect(!state.isFullScreen)
         #expect(state.workbenchViewModel.windowMode == .windowed)
+    }
     }
 }

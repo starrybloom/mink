@@ -28,6 +28,7 @@ final class AccessibilityAuditHelper {
         appearance: NSAppearance.Name = .aqua,
         isActiveWindow: Bool = true
     ) {
+        Self.installMainRunLoopGuardIfNeeded()
         _ = NSApplication.shared
         // SwiftUI only materializes its accessibility node tree when the app
         // runs with a regular activation policy. The window itself stays
@@ -106,6 +107,54 @@ final class AccessibilityAuditHelper {
         helper.window.close()
         drainMainRunLoopStop()
         return elements
+    }
+
+    private static var isMainRunLoopGuardInstalled = false
+    private static var nestedDefaultModeDepth = 0
+    private static var isRunningReplacementLoop = false
+
+    /// Prevents asynchronous `HIToolbox` `CFRunLoopStop(CFRunLoopGetMain())`
+    /// callbacks posted by AppKit's `_NSEventThread` from causing
+    /// `swift_task_asyncMainDrainQueueImpl`'s outer `CFRunLoopRun()` to return
+    /// and prematurely call `exit(0)` during `swift test`.
+    static func installMainRunLoopGuardIfNeeded() {
+        guard !isMainRunLoopGuardInstalled else { return }
+        let processInfo = ProcessInfo.processInfo
+        guard processInfo.processName.contains("testing-helper")
+            || processInfo.arguments.contains("--testing-library")
+        else {
+            return
+        }
+        isMainRunLoopGuardInstalled = true
+
+        let activities = CFRunLoopActivity.entry.rawValue | CFRunLoopActivity.exit.rawValue
+        let observer = CFRunLoopObserverCreateWithHandler(
+            kCFAllocatorDefault,
+            activities,
+            true,
+            Int.max
+        ) { observer, activity in
+            MainActor.assumeIsolated {
+                if activity == .entry {
+                    nestedDefaultModeDepth += 1
+                } else if activity == .exit {
+                    if nestedDefaultModeDepth > 0 {
+                        nestedDefaultModeDepth -= 1
+                    } else if !isRunningReplacementLoop {
+                        isRunningReplacementLoop = true
+                        if let observer {
+                            CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .defaultMode)
+                        }
+                        while true {
+                            CFRunLoopRun()
+                        }
+                    }
+                }
+            }
+        }
+        if let observer {
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .defaultMode)
+        }
     }
 
     static func drainMainRunLoopStop() {
