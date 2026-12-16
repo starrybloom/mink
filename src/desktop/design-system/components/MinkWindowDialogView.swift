@@ -213,7 +213,7 @@ public struct MinkWindowDialogView: View {
                 )
                 .padding(.top, 1)
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 6) {
                     MinkCrispText(
                         title,
                         size: 15,
@@ -364,7 +364,7 @@ public struct MinkProgressPanelView: View {
                 )
                 .padding(.top, 1)
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 6) {
                     MinkCrispText(
                         title,
                         size: 15,
@@ -457,14 +457,58 @@ private struct MinkWindowDialogSurfaceModifier: ViewModifier {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: MinkMetrics.dialogCornerRadius, style: .continuous)
-                    .strokeBorder(MinkPalette.dialogBorder.color, lineWidth: 1)
+                    .stroke(MinkPalette.dialogBorder.color, lineWidth: 1)
             )
-            .shadow(
-                color: Color.black.opacity(Double(0x44) / 255.0),
-                radius: 13,
-                x: 0,
-                y: 8
+            .background {
+                GeometryReader { proxy in
+                    MinkDialogSoftShadow(
+                        shapeSize: proxy.size,
+                        cornerRadius: MinkMetrics.dialogCornerRadius,
+                        color: Color.black.opacity(Double(0x44) / 255.0),
+                        blurRadius: 13,
+                        offsetY: 8,
+                        padding: 48
+                    )
+                    .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                }
+                .allowsHitTesting(false)
+            }
+    }
+}
+
+/// Canvas-backed blurred rounded-rectangle drop shadow matching Pencil's outer
+/// shadow effect (`offset: (0, 8), blur: 26, color: #00000044`) without
+/// SwiftUI `.shadow` Y-inversion under offscreen AppKit rendering.
+@MainActor
+private struct MinkDialogSoftShadow: View {
+    let shapeSize: CGSize
+    let cornerRadius: CGFloat
+    let color: Color
+    let blurRadius: CGFloat
+    let offsetY: CGFloat
+    let padding: CGFloat
+
+    var body: some View {
+        Canvas { context, _ in
+            var shadowContext = context
+            shadowContext.addFilter(.blur(radius: blurRadius))
+            let rect = CGRect(
+                x: padding,
+                y: padding + offsetY,
+                width: shapeSize.width,
+                height: shapeSize.height
             )
+            shadowContext.fill(
+                Path(roundedRect: rect, cornerRadius: cornerRadius),
+                with: .color(color)
+            )
+        }
+        .frame(
+            width: shapeSize.width + padding * 2,
+            height: shapeSize.height + padding * 2
+        )
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -485,7 +529,7 @@ private struct MinkDialogActionButton: View {
                 color: labelColor,
                 horizontalAlignment: .center
             )
-            .padding(.horizontal, MinkMetrics.spacingMD)
+            .padding(.horizontal, MinkMetrics.spacingSM)
             .frame(minWidth: minWidth, minHeight: MinkMetrics.dialogButtonHeight)
             .background(buttonBackground)
         }

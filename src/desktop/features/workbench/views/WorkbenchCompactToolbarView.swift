@@ -70,6 +70,7 @@ public struct WorkbenchCompactToolbarView: View {
     public let isOverflowOpen: Bool
     public let showsTrafficLights: Bool
     public let isFullScreen: Bool
+    public let isWindowActive: Bool
     public let onToggleSidebar: (() -> Void)?
     public let onSelectTarget: (() -> Void)?
     public let onSelectConfiguration: (() -> Void)?
@@ -91,6 +92,7 @@ public struct WorkbenchCompactToolbarView: View {
         isOverflowOpen: Bool = false,
         showsTrafficLights: Bool = true,
         isFullScreen: Bool = false,
+        isWindowActive: Bool = true,
         onToggleSidebar: (() -> Void)? = nil,
         onSelectTarget: (() -> Void)? = nil,
         onSelectConfiguration: (() -> Void)? = nil,
@@ -109,6 +111,7 @@ public struct WorkbenchCompactToolbarView: View {
         self.isOverflowOpen = isOverflowOpen
         self.showsTrafficLights = showsTrafficLights
         self.isFullScreen = isFullScreen
+        self.isWindowActive = isWindowActive
         self.onToggleSidebar = onToggleSidebar
         self.onSelectTarget = onSelectTarget
         self.onSelectConfiguration = onSelectConfiguration
@@ -124,6 +127,7 @@ public struct WorkbenchCompactToolbarView: View {
         isOverflowOpen: Bool = false,
         showsTrafficLights: Bool = true,
         isFullScreen: Bool = false,
+        isWindowActive: Bool = true,
         onToggleSidebar: (() -> Void)? = nil,
         onSelectTarget: (() -> Void)? = nil,
         onSelectConfiguration: (() -> Void)? = nil,
@@ -140,6 +144,7 @@ public struct WorkbenchCompactToolbarView: View {
             isOverflowOpen: isOverflowOpen,
             showsTrafficLights: showsTrafficLights,
             isFullScreen: isFullScreen,
+            isWindowActive: isWindowActive,
             onToggleSidebar: onToggleSidebar ?? { viewModel.toggleSidebar() },
             onSelectTarget: onSelectTarget,
             onSelectConfiguration: onSelectConfiguration ?? {
@@ -169,7 +174,7 @@ public struct WorkbenchCompactToolbarView: View {
                     .frame(width: width, height: MinkMetrics.toolbarHeight)
 
                 if showsTrafficLights && !isFullScreen {
-                    WorkbenchWindowTrafficLights()
+                    WorkbenchWindowTrafficLights(isWindowActive: isWindowActive)
                 }
 
                 if isFullScreen {
@@ -828,18 +833,20 @@ public struct WorkbenchToolbarOverflowMenuView: View {
 /// Decorative macOS traffic lights matching Domain 12 window frames (`19/39/59, y: 20, 12x12`).
 @MainActor
 struct WorkbenchWindowTrafficLights: View {
+    var isWindowActive: Bool = true
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             Circle()
-                .fill(MinkPalette.windowControlClose.color)
+                .fill(isWindowActive ? MinkPalette.windowControlClose.color : WorkbenchColors.inactiveTrafficLight)
                 .frame(width: 12, height: 12)
                 .offset(x: 19, y: 20)
             Circle()
-                .fill(MinkPalette.windowControlMinimize.color)
+                .fill(isWindowActive ? MinkPalette.windowControlMinimize.color : WorkbenchColors.inactiveTrafficLight)
                 .frame(width: 12, height: 12)
                 .offset(x: 39, y: 20)
             Circle()
-                .fill(MinkPalette.windowControlZoom.color)
+                .fill(isWindowActive ? MinkPalette.windowControlZoom.color : WorkbenchColors.inactiveTrafficLight)
                 .frame(width: 12, height: 12)
                 .offset(x: 59, y: 20)
         }

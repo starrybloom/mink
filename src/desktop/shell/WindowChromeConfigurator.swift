@@ -131,6 +131,7 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             let observer = WindowKeyObserver()
             observer.shellState = shellState
             keyObserver = observer
+            shellState.setFullScreen(window.styleMask.contains(.fullScreen))
             NotificationCenter.default.addObserver(
                 observer,
                 selector: #selector(WindowKeyObserver.windowDidBecomeKey(_:)),
@@ -141,6 +142,18 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
                 observer,
                 selector: #selector(WindowKeyObserver.windowDidResignKey(_:)),
                 name: NSWindow.didResignKeyNotification,
+                object: window
+            )
+            NotificationCenter.default.addObserver(
+                observer,
+                selector: #selector(WindowKeyObserver.windowDidEnterFullScreen(_:)),
+                name: NSWindow.didEnterFullScreenNotification,
+                object: window
+            )
+            NotificationCenter.default.addObserver(
+                observer,
+                selector: #selector(WindowKeyObserver.windowDidExitFullScreen(_:)),
+                name: NSWindow.didExitFullScreenNotification,
                 object: window
             )
         }
@@ -243,5 +256,13 @@ private final class WindowKeyObserver: NSObject {
 
     @objc func windowDidResignKey(_ notification: Notification) {
         shellState?.setWindowActive(false)
+    }
+
+    @objc func windowDidEnterFullScreen(_ notification: Notification) {
+        shellState?.setFullScreen(true)
+    }
+
+    @objc func windowDidExitFullScreen(_ notification: Notification) {
+        shellState?.setFullScreen(false)
     }
 }

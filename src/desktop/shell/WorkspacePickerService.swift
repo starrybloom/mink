@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 public enum WorkspacePickerKind: Equatable, Hashable, Sendable {
     case projectOrSolution
     case folder
+    case file
     case locate(expectedKind: RecentWorkspace.Kind)
 }
 
@@ -20,6 +21,8 @@ public enum WorkspacePickerValidator {
             return isProjectOrSolutionFile(url)
         case .folder:
             return isDirectory(url)
+        case .file:
+            return !isDirectory(url)
         case let .locate(expectedKind):
             return isAllowed(url: url, for: expectedKind)
         }
@@ -115,6 +118,12 @@ public final class LiveWorkspacePickerService: WorkspacePickerService {
             panel.canChooseDirectories = true
             panel.allowedContentTypes = [.folder]
             panel.message = "Choose a folder to open"
+            panel.prompt = "Open"
+        case .file:
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowedContentTypes = [.item]
+            panel.message = "Choose a file to open"
             panel.prompt = "Open"
         case let .locate(expectedKind):
             switch expectedKind {

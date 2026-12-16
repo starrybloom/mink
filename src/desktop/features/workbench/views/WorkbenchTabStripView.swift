@@ -17,17 +17,21 @@ public struct TabStripEnhancedConfiguration: Sendable, Equatable {
     public var draggedTabId: String?
     /// Whether the trailing open-documents chooser popover is currently open.
     public var isChooserOpen: Bool
+    /// Whether an active, clean, unpinned tab renders its close affordance at rest.
+    public var showsActiveCleanCloseButton: Bool
 
     public init(
         parentHints: [String: String] = [:],
         hoveredCloseTabId: String? = nil,
         draggedTabId: String? = nil,
-        isChooserOpen: Bool = false
+        isChooserOpen: Bool = false,
+        showsActiveCleanCloseButton: Bool = true
     ) {
         self.parentHints = parentHints
         self.hoveredCloseTabId = hoveredCloseTabId
         self.draggedTabId = draggedTabId
         self.isChooserOpen = isChooserOpen
+        self.showsActiveCleanCloseButton = showsActiveCleanCloseButton
     }
 }
 
@@ -424,7 +428,7 @@ public struct WorkbenchTabStripView: View {
             || hoveredCloseTabId == document.id
         let isDragged = configuration.draggedTabId == document.id
         let showsCloseButton = isCloseHovered || (isHovered && !document.isPinned)
-            || (layout.isActive && !document.isDirty && !document.isPinned)
+            || (configuration.showsActiveCleanCloseButton && layout.isActive && !document.isDirty && !document.isPinned)
         let showsDirtyDot = document.isDirty && !isCloseHovered && !isHovered
 
         ZStack(alignment: .topLeading) {
@@ -724,7 +728,11 @@ public struct WorkbenchTabStripView: View {
                 )
 
                 Button {
-                    viewModel.closeTab(document.id)
+                    if let onCloseDocument {
+                        onCloseDocument(document)
+                    } else {
+                        viewModel.closeTab(document.id)
+                    }
                 } label: {
                     Color.clear.frame(width: 22, height: 22)
                 }

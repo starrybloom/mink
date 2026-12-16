@@ -7,11 +7,13 @@ import SwiftUI
 @MainActor
 public struct WorkbenchNavigatorSidebarView: View {
     @Bindable private var viewModel: WorkbenchViewModel
+    public let isWindowActive: Bool
     @State private var dragStartWidth: CGFloat?
     @State private var hoveredHeaderAction: String?
 
-    public init(viewModel: WorkbenchViewModel) {
+    public init(viewModel: WorkbenchViewModel, isWindowActive: Bool = true) {
         self.viewModel = viewModel
+        self.isWindowActive = isWindowActive
     }
 
     public var body: some View {
@@ -45,6 +47,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                 Rectangle()
                     .fill(MinkPalette.canvas.color)
                     .frame(width: width, height: 52)
+                    .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveNavigatorControlOpacity)
 
                 // Mode switcher
                 WorkbenchSegmentedControl(
@@ -67,6 +70,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                 ) { index in
                     viewModel.setExplorerMode(index == 0 ? .solutionView : .fileView)
                 }
+                .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveNavigatorControlOpacity)
                 .offset(x: 12, y: 59)
 
                 // Explorer header
@@ -143,6 +147,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                                 node: node,
                                 mode: viewModel.explorerMode,
                                 isSelected: selectedID == node.id,
+                                isWindowActive: isWindowActive,
                                 rowWidth: rowWidth,
                                 onSelect: { viewModel.selectNode(node.id) },
                                 onToggleExpansion: { viewModel.toggleNodeExpansion(node.id) }
@@ -232,6 +237,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                 Rectangle()
                     .fill(WorkbenchColors.tabDivider)
                     .frame(width: 1, height: max(height - 52, 0))
+                    .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .offset(x: width - 1, y: 52)
 
                 // Interactive drag-to-resize splitter along trailing edge

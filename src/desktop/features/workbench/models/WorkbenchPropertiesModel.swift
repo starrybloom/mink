@@ -129,10 +129,10 @@ public enum PropertiesInspectorResizeState: Sendable, Equatable {
 @Observable
 @MainActor
 public final class WorkbenchPropertiesModel {
-    public static let minimumWidth: CGFloat = 240
+    public static let minimumWidth: CGFloat = 220
     public static let defaultWidth: CGFloat = 264
     public static let expandedWidth: CGFloat = 336
-    public static let maximumWidth: CGFloat = 480
+    public static let maximumWidth: CGFloat = 420
 
     public var documentFileName: String
     public var documentLocationSubtitle: String
@@ -491,5 +491,215 @@ public final class WorkbenchPropertiesModel {
             inspectorWidth: width,
             resizeState: resizeState
         )
+    }
+
+    /// Synchronizes an existing properties model to reflect the currently active
+    /// `WorkbenchDocument` while preserving inspector width and group collapse state.
+    public func sync(
+        to document: WorkbenchDocument?,
+        workspaceTitle: String,
+        branchName: String
+    ) {
+        guard let document else {
+            documentFileName = workspaceTitle.isEmpty ? "No Document" : workspaceTitle
+            documentLocationSubtitle = "No file selected"
+            fullCopyablePath = workspaceTitle
+            return
+        }
+
+        let projectName = document.breadcrumbs.first(where: { $0.icon == .project })?.title
+            ?? (workspaceTitle.isEmpty ? "Workspace" : workspaceTitle)
+        let folderSegments = document.breadcrumbs
+            .filter { $0.icon == .folder }
+            .map(\.title)
+        let locationComponents = folderSegments + [document.fileName]
+        let relativeLocation = locationComponents.joined(separator: "/")
+        let subtitleParts = [projectName] + folderSegments
+
+        documentFileName = document.fileName
+        documentLocationSubtitle = subtitleParts.joined(separator: " / ")
+        fullCopyablePath = "\(projectName)/\(relativeLocation)"
+
+        let lineCount = document.codeLines.count
+        let byteCount = document.codeLines.reduce(0) { $0 + $1.text.utf8.count + 1 }
+        let symbolTitle = document.breadcrumbs.last(where: { $0.icon == .symbol })?.title
+            ?? (document.fileName as NSString).deletingPathExtension
+        let resolvedBranch = branchName.isEmpty ? "main" : branchName
+        let resolvedFramework = document.sdkLabel.isEmpty ? ".NET 9.0" : document.sdkLabel
+
+        let fileGroup = PropertiesInspectorGroup(
+            id: .file,
+            entries: [
+                PropertiesInspectorEntry(
+                    id: "file.project",
+                    group: .file,
+                    label: "Project",
+                    value: .link(projectName),
+                    helpDescription: "The project that owns \(document.fileName) in the current solution."
+                ),
+                PropertiesInspectorEntry(
+                    id: "file.location",
+                    group: .file,
+                    label: "Location",
+                    value: .link(relativeLocation),
+                    helpDescription: "Relative path to \(document.fileName) inside \(projectName)."
+                ),
+                PropertiesInspectorEntry(
+                    id: "file.size",
+                    group: .file,
+                    label: "Size",
+                    value: .plain("\(lineCount) lines · \(byteCount) B"),
+                    helpDescription: "Total line count and encoded byte size on disk."
+                ),
+                PropertiesInspectorEntry(
+                    id: "file.modified",
+                    group: .file,
+                    label: "Modified",
+                    value: .plain(document.isDirty ? "Unsaved edits" : "Saved"),
+                    helpDescription: "Modification status for \(document.fileName)."
+                ),
+            ]
+        )
+
+        let editorGroup = PropertiesInspectorGroup(
+            id: .editor,
+            entries: [
+                PropertiesInspectorEntry(
+                    id: "editor.language",
+                    group: .editor,
+                    label: "Language",
+                    value: .choice(selected: document.language, options: ["C#", "C# 13.0", "JSON", "Markdown", "Swift"]),
+                    helpDescription: "Language mode used for syntax highlighting and analysis."
+                ),
+                PropertiesInspectorEntry(
+                    id: "editor.encoding",
+                    group: .editor,
+                    label: "Encoding",
+                    value: .choice(selected: document.encoding, options: ["UTF-8", "UTF-8 with BOM", "UTF-16", "ASCII"]),
+                    helpDescription: "Character encoding used when reading and saving \(document.fileName)."
+                ),
+                PropertiesInspectorEntry(
+                    id: "editor.lineEndings",
+                    group: .editor,
+                    label: "Line endings",
+                    value: .choice(selected: document.lineEnding, options: ["LF", "CRLF"]),
+                    helpDescription: "Line separator written when saving changes to disk."
+                ),
+                PropertiesInspectorEntry(
+                    id: "editor.indentation",
+                    group: .editor,
+                    label: "Indentation",
+                    value: .choice(selected: "4 spaces", options: ["2 spaces", "4 spaces", "Tabs"]),
+                    helpDescription: "Indentation style applied when formatting \(document.fileName)."
+                ),
+            ]
+        )
+
+        let buildGroup = PropertiesInspectorGroup(
+            id: .build,
+            entries: [
+                PropertiesInspectorEntry(
+                    id: "build.framework",
+                    group: .build,
+                    label: "Framework",
+                    value: .plain(resolvedFramework),
+                    helpDescription: "Target framework moniker configured by \(projectName)."
+                ),
+                PropertiesInspectorEntry(
+                    id: "build.action",
+                    group: .build,
+                    label: "Build action",
+                    value: .choice(
+                        selected: "Compile",
+                        options: ["Compile", "Content", "EmbeddedResource", "None"]
+                    ),
+                    helpDescription: "The C# compiler includes \(document.fileName)\nwhen you build \(projectName)."
+                ),
+                PropertiesInspectorEntry(
+                    id: "build.copyToOutput",
+                    group: .build,
+                    label: "Copy to output",
+                    value: .choice(selected: "Never", options: ["Never", "PreserveNewest", "Always"]),
+                    helpDescription: "Controls whether \(document.fileName) is copied into the build output directory."
+                ),
+                PropertiesInspectorEntry(
+                    id: "build.codeAnalysis",
+                    group: .build,
+                    label: "Code analysis",
+                    value: .toggle(true),
+                    helpDescription: "Runs Roslyn analyzers and compiler warnings on \(document.fileName)."
+                ),
+            ]
+        )
+
+        let symbolGroup = PropertiesInspectorGroup(
+            id: .symbol,
+            entries: [
+                PropertiesInspectorEntry(
+                    id: "symbol.declaration",
+                    group: .symbol,
+                    label: "Declaration",
+                    value: .plain(symbolTitle),
+                    helpDescription: "Primary symbol declaration at the active caret."
+                ),
+                PropertiesInspectorEntry(
+                    id: "symbol.accessibility",
+                    group: .symbol,
+                    label: "Accessibility",
+                    value: .plain("public"),
+                    helpDescription: "Visibility modifier for \(symbolTitle)."
+                ),
+                PropertiesInspectorEntry(
+                    id: "symbol.references",
+                    group: .symbol,
+                    label: "References",
+                    value: .link("12 usages"),
+                    helpDescription: "Opens all references to \(symbolTitle) across the solution."
+                ),
+                PropertiesInspectorEntry(
+                    id: "symbol.tests",
+                    group: .symbol,
+                    label: "Tests",
+                    value: .statusPass("4 passed"),
+                    helpDescription: "Latest unit test results covering \(symbolTitle)."
+                ),
+            ]
+        )
+
+        let sourceControlGroup = PropertiesInspectorGroup(
+            id: .sourceControl,
+            entries: [
+                PropertiesInspectorEntry(
+                    id: "sourceControl.branch",
+                    group: .sourceControl,
+                    label: "Branch",
+                    value: .link(resolvedBranch),
+                    helpDescription: "Current Git branch checked out for \(projectName)."
+                ),
+                PropertiesInspectorEntry(
+                    id: "sourceControl.status",
+                    group: .sourceControl,
+                    label: "Status",
+                    value: .statusPass(document.isDirty ? "Modified" : "Unchanged"),
+                    helpDescription: "Working tree status for \(relativeLocation)."
+                ),
+                PropertiesInspectorEntry(
+                    id: "sourceControl.lastCommit",
+                    group: .sourceControl,
+                    label: "Last commit",
+                    value: .monospacedLink("ab7e581"),
+                    helpDescription: "Most recent commit that touched \(relativeLocation)."
+                ),
+                PropertiesInspectorEntry(
+                    id: "sourceControl.author",
+                    group: .sourceControl,
+                    label: "Author",
+                    value: .plain("Sam Rivera"),
+                    helpDescription: "Author of the most recent commit touching \(relativeLocation)."
+                ),
+            ]
+        )
+
+        groups = [fileGroup, editorGroup, buildGroup, symbolGroup, sourceControlGroup]
     }
 }

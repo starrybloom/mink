@@ -23,6 +23,8 @@ public struct WorkbenchNarrowShellView: View {
     public let isOverflowMenuOpen: Bool
     public let highlightedOverflowAction: WorkbenchOverflowAction?
     public let showsWindowChrome: Bool
+    public let isFullScreen: Bool
+    public let isWindowActive: Bool
     public let onToggleSidebar: (() -> Void)?
     public let onSelectTab: ((String) -> Void)?
     public let onCloseTab: ((String) -> Void)?
@@ -34,6 +36,7 @@ public struct WorkbenchNarrowShellView: View {
     public let onSearch: (() -> Void)?
     public let onToggleOverflow: (() -> Void)?
     public let onOverflowAction: ((WorkbenchOverflowAction) -> Void)?
+    public let onExitFullScreen: (() -> Void)?
 
     public init(
         workspaceTitle: String = SampleHarborWorkspace.workspaceTitle,
@@ -48,6 +51,8 @@ public struct WorkbenchNarrowShellView: View {
         isOverflowMenuOpen: Bool = false,
         highlightedOverflowAction: WorkbenchOverflowAction? = .runDestination,
         showsWindowChrome: Bool = true,
+        isFullScreen: Bool = false,
+        isWindowActive: Bool = true,
         onToggleSidebar: (() -> Void)? = nil,
         onSelectTab: ((String) -> Void)? = nil,
         onCloseTab: ((String) -> Void)? = nil,
@@ -58,7 +63,8 @@ public struct WorkbenchNarrowShellView: View {
         onRun: (() -> Void)? = nil,
         onSearch: (() -> Void)? = nil,
         onToggleOverflow: (() -> Void)? = nil,
-        onOverflowAction: ((WorkbenchOverflowAction) -> Void)? = nil
+        onOverflowAction: ((WorkbenchOverflowAction) -> Void)? = nil,
+        onExitFullScreen: (() -> Void)? = nil
     ) {
         self.workspaceTitle = workspaceTitle
         self.branchName = branchName
@@ -72,6 +78,8 @@ public struct WorkbenchNarrowShellView: View {
         self.isOverflowMenuOpen = isOverflowMenuOpen
         self.highlightedOverflowAction = highlightedOverflowAction
         self.showsWindowChrome = showsWindowChrome
+        self.isFullScreen = isFullScreen
+        self.isWindowActive = isWindowActive
         self.onToggleSidebar = onToggleSidebar
         self.onSelectTab = onSelectTab
         self.onCloseTab = onCloseTab
@@ -83,6 +91,7 @@ public struct WorkbenchNarrowShellView: View {
         self.onSearch = onSearch
         self.onToggleOverflow = onToggleOverflow
         self.onOverflowAction = onOverflowAction
+        self.onExitFullScreen = onExitFullScreen
     }
 
     public static func defaultTabs() -> [WorkbenchDocument] {
@@ -130,18 +139,23 @@ public struct WorkbenchNarrowShellView: View {
                     isSidebarVisible: false,
                     isOverflowOpen: isOverflowMenuOpen,
                     showsTrafficLights: showsWindowChrome,
+                    isFullScreen: isFullScreen,
+                    isWindowActive: isWindowActive,
                     onToggleSidebar: onToggleSidebar,
                     onSelectTarget: onSelectTarget,
                     onSelectConfiguration: onSelectConfiguration,
                     onBuild: onBuild,
                     onRun: onRun,
                     onSearch: onSearch,
-                    onToggleOverflow: onToggleOverflow
+                    onToggleOverflow: onToggleOverflow,
+                    onExitFullScreen: onExitFullScreen
                 )
+                .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                 .frame(width: width, height: toolbarHeight)
 
                 // Compact 36pt open-documents strip
                 compactTabStrip(width: width)
+                    .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: width, height: tabHeight)
                     .offset(x: 0, y: toolbarHeight)
 

@@ -47,6 +47,18 @@ public final class WorkbenchViewModel {
     public var activeDocumentId: String?
     private var selectedNodeIds: [WorkspaceExplorerMode: String] = [:]
 
+    // MARK: - Window mode, inspector, chooser & transitions (Domains 12–14)
+
+    public var windowMode: WorkbenchWindowMode = .windowed
+    public var isInspectorVisible: Bool = false
+    public let propertiesModel: WorkbenchPropertiesModel
+    public var isDocumentChooserOpen: Bool = false
+    public let documentChooserState: WorkbenchDocumentChooserState
+    public var isOverflowMenuOpen: Bool = false
+    public var pendingTransition: WorkbenchTransitionState?
+    public private(set) var savedDocumentIds: Set<String> = []
+    public private(set) var discardedRecoveryDocumentIds: Set<String> = []
+
     // MARK: - Bottom panel
 
     public var bottomPanelVisible: Bool = false
@@ -61,11 +73,19 @@ public final class WorkbenchViewModel {
 
     // MARK: - Init
 
-    public init() {}
+    public init() {
+        self.propertiesModel = WorkbenchPropertiesModel.makeOrderModel()
+        self.documentChooserState = WorkbenchDocumentChooserState(items: [])
+        self.propertiesModel.onCloseInspector = { [weak self] in
+            self?.isInspectorVisible = false
+        }
+    }
 
     // MARK: - Computed state
 
     public var sidebarWidth: CGFloat { preferredSidebarWidth }
+
+    public var inspectorWidth: CGFloat { propertiesModel.inspectorWidth }
 
     public var activeDocument: WorkbenchDocument? {
         guard let activeDocumentId else { return nil }
@@ -244,11 +264,13 @@ public final class WorkbenchViewModel {
             }
         }
         activeDocumentId = documentId
+        syncDocumentDerivedState()
     }
 
     public func activateDocument(_ documentId: String) {
         guard openDocumentIds.contains(documentId) else { return }
         activeDocumentId = documentId
+        syncDocumentDerivedState()
     }
 
     public func closeTab(_ documentId: String) {
@@ -269,6 +291,190 @@ public final class WorkbenchViewModel {
             bottomPanelVisible = false
             selectedNodeIds.removeAll()
         }
+        syncDocumentDerivedState()
+    }
+
+    /// Requests closing a tab, intercepting dirty documents with a window-owned
+    /// `Save before closing` transition while closing clean documents immediately.
+    public func requestCloseTab(_ documentId: String) {
+        guard openDocumentIds.contains(documentId) else { return }
+        if let document = documents[documentId], document.isDirty {
+            pendingTransition = .saveBeforeClosing(
+                documentId: document.id,
+                documentName: document.fileName
+            )
+            return
+        }
+        closeTab(documentId)
+    }
+
+    public func markDocumentDirty(_ isDirty: Bool, for documentId: String? = nil) {
+        guard let targetId = documentId ?? activeDocumentId,
+              var document = documents[targetId] else { return }
+        document.isDirty = isDirty
+        documents[targetId] = document
+        syncDocumentDerivedState()
+    }
+
+    /// Confirms Save in the `Save before closing` transition: clears dirty flag,
+    /// records the save, dismisses the dialog, and closes the tab.
+    public func confirmSaveAndCloseTab() {
+        guard case let .saveBeforeClosing(documentId, _) = pendingTransition else { return }
+        if var doc = documents[documentId] {
+            doc.isDirty = false
+            documents[documentId] = doc
+        }
+        savedDocumentIds.insert(documentId)
+        pendingTransition = nil
+        closeTab(documentId)
+    }
+
+    /// Confirms Don't Save in the `Save before closing` transition: discards
+    /// pending edits, dismisses the dialog, and closes the tab.
+    public func confirmDontSaveAndCloseTab() {
+        guard case let .saveBeforeClosing(documentId, _) = pendingTransition else { return }
+        if var doc = documents[documentId] {
+            doc.isDirty = false
+            documents[documentId] = doc
+        }
+        pendingTransition = nil
+        closeTab(documentId)
+    }
+
+    /// Dismisses an active document-level transition without altering tabs or edits.
+    public func cancelPendingTransition() {
+        pendingTransition = nil
+    }
+
+    /// Presents the `Recover unsaved edits` window-owned dialog for a document.
+    public func presentRecoverEdits(
+        documentId: String,
+        documentName: String? = nil,
+        timestamp: String = "10:42 AM"
+    ) {
+        let resolvedName = documentName ?? documents[documentId]?.fileName ?? documentId
+        pendingTransition = .recoverUnsavedEdits(
+            documentId: documentId,
+            documentName: resolvedName,
+            timestamp: timestamp
+        )
+    }
+
+    /// Opens recovered edits in a separate copy tab so the saved file on disk
+    /// is never overwritten until the user explicitly chooses to replace it.
+    @discardableResult
+    public func reviewRecoveredCopy() -> String? {
+        guard case let .recoverUnsavedEdits(documentId, documentName, _) = pendingTransition else {
+            return nil
+        }
+        let copyId = "\(documentId).recovered"
+        let baseName = (documentName as NSString).deletingPathExtension
+        let ext = (documentName as NSString).pathExtension
+        let copyName = ext.isEmpty
+            ? "\(baseName) (Recovered)"
+            : "\(baseName) (Recovered).\(ext)"
+
+        let source = documents[documentId]
+        let copyDoc = WorkbenchDocument(
+            id: copyId,
+            fileName: copyName,
+            iconKind: source?.iconKind ?? .csharp,
+            breadcrumbs: source?.breadcrumbs ?? [],
+            codeLines: source?.codeLines ?? [],
+            codeLensLines: source?.codeLensLines ?? [],
+            cursorLine: source?.cursorLine ?? 1,
+            cursorColumn: source?.cursorColumn ?? 1,
+            encoding: source?.encoding ?? "UTF-8",
+            lineEnding: source?.lineEnding ?? "LF",
+            language: source?.language ?? "C#",
+            sdkLabel: source?.sdkLabel ?? "",
+            isDirty: true,
+            isPinned: false
+        )
+        documents[copyId] = copyDoc
+        pendingTransition = nil
+        openDocument(copyId)
+        return copyId
+    }
+
+    /// Defers interrupted-edit recovery without altering the saved file.
+    public func deferRecoverEdits() {
+        guard case .recoverUnsavedEdits = pendingTransition else { return }
+        pendingTransition = nil
+    }
+
+    /// Discards interrupted edits and dismisses the recovery dialog.
+    public func discardRecoveredEdits() {
+        guard case let .recoverUnsavedEdits(documentId, _, _) = pendingTransition else { return }
+        discardedRecoveryDocumentIds.insert(documentId)
+        pendingTransition = nil
+    }
+
+    // MARK: - Inspector, Chooser & Overflow (Domains 12–13)
+
+    public func toggleInspector() {
+        isInspectorVisible.toggle()
+        if isInspectorVisible {
+            syncPropertiesInspector()
+        }
+    }
+
+    public func setInspectorWidth(_ width: CGFloat) {
+        propertiesModel.setInspectorWidth(width)
+    }
+
+    public func toggleDocumentChooser() {
+        isDocumentChooserOpen.toggle()
+        if isDocumentChooserOpen {
+            syncDocumentChooser()
+        }
+    }
+
+    public func dismissDocumentChooser() {
+        isDocumentChooserOpen = false
+    }
+
+    public func toggleOverflowMenu() {
+        isOverflowMenuOpen.toggle()
+    }
+
+    public func dismissOverflowMenu() {
+        isOverflowMenuOpen = false
+    }
+
+    public func syncDocumentDerivedState() {
+        syncDocumentChooser()
+        syncPropertiesInspector()
+    }
+
+    public func syncDocumentChooser() {
+        let items = openDocuments.map { doc in
+            let context = doc.breadcrumbs.last(where: { $0.icon == .folder })?.title
+                ?? doc.breadcrumbs.first(where: { $0.icon == .project })?.title
+                ?? workspaceTitle
+            return DocumentChooserItem(
+                id: doc.id,
+                fileName: doc.fileName,
+                contextLabel: context,
+                iconKind: doc.iconKind,
+                isDirty: doc.isDirty,
+                isPinned: doc.isPinned
+            )
+        }
+        documentChooserState.items = items
+        documentChooserState.activeDocumentId = activeDocumentId
+        if documentChooserState.selectedDocumentId == nil
+            || !items.contains(where: { $0.id == documentChooserState.selectedDocumentId }) {
+            documentChooserState.selectedDocumentId = activeDocumentId ?? items.first?.id
+        }
+    }
+
+    public func syncPropertiesInspector() {
+        propertiesModel.sync(
+            to: activeDocument,
+            workspaceTitle: workspaceTitle,
+            branchName: branchName
+        )
     }
 
     public func moveTab(fromIndex: Int, toIndex: Int) {
@@ -313,6 +519,7 @@ public final class WorkbenchViewModel {
     public func updateDocument(_ document: WorkbenchDocument) {
         guard documents[document.id] != nil else { return }
         documents[document.id] = document
+        syncDocumentDerivedState()
     }
 
     // MARK: - Bottom panel
@@ -533,6 +740,13 @@ public final class WorkbenchViewModel {
         activeDocumentId = nil
         selectedNodeIds.removeAll()
         consoleLogs = []
+        pendingTransition = nil
+        isDocumentChooserOpen = false
+        documentChooserState.filterQuery = ""
+        isOverflowMenuOpen = false
+        savedDocumentIds.removeAll()
+        discardedRecoveryDocumentIds.removeAll()
+        syncDocumentDerivedState()
     }
 
     // MARK: - Tree helpers

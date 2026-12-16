@@ -424,6 +424,136 @@ struct AppShellCoordinatorTests {
         #expect(normalState.workbenchViewModel.consoleLogs.isEmpty)
         #expect(normalState.workbenchViewModel.branchName.isEmpty)
     }
+
+    // MARK: - Home #780/#782 & Window Modes
+
+    @Test("Home New File, Open File, Retry History, and Empty Workspace transitions wire cleanly (#775, #780, #782)")
+    func homeFileActionsRetryHistoryAndWindowModes() async throws {
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Standalone-\(UUID().uuidString).cs")
+        try "public record Invoice(decimal Total);\n".write(to: tempFile, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let picker = MockWorkspacePickerService(result: tempFile)
+        let state = makeState(pickerService: picker)
+
+        // #782 Retry history transitions from unavailable back to loaded
+        state.homeViewModel.historyState = .unavailable(message: "Disk read failed")
+        state.homeViewModel.retryLoadHistory()
+        #expect(state.homeViewModel.historyState == .loaded)
+
+        // #780 New File from Home opens standalone Untitled.cs without a solution tree
+        state.homeViewModel.perform(.newFile)
+        #expect(state.surface == .workbench)
+        #expect(state.workbenchViewModel.windowMode == .standalone)
+        #expect(state.workbenchViewModel.activeDocument?.fileName == "Untitled.cs")
+        #expect(state.workbenchViewModel.solutionTree.isEmpty)
+        #expect(state.activeWindowTitle == "Untitled.cs — Mink")
+
+        // #780 Open File opens a single disk file in standalone mode
+        state.closeWorkspace()
+        await state.openFile()
+        #expect(picker.requests.map(\.kind) == [.file])
+        #expect(state.surface == .workbench)
+        #expect(state.workbenchViewModel.windowMode == .standalone)
+        #expect(state.workbenchViewModel.activeDocument?.fileName == tempFile.lastPathComponent)
+        #expect(state.workbenchViewModel.activeDocument?.codeLines.first?.text == "public record Invoice(decimal Total);")
+
+        // Empty workspace mode clears solution tree & opens targetless window
+        state.openEmptyWorkspace()
+        #expect(state.surface == .workbench)
+        #expect(state.workbenchViewModel.windowMode == .emptyWorkspace)
+        #expect(state.workbenchViewModel.solutionTree.isEmpty)
+        #expect(!state.workbenchViewModel.hasOpenDocuments)
+    }
+
+    // MARK: - Domain 14 Workspace Transition State Machine
+
+    @Test("Opening workspace progress cancel, supersede, and failure preserve current workspace and dirty edits (#805–807, #809)")
+    func workspaceOpeningCancelSupersedeAndFailurePreserveCurrentWorkspace() async throws {
+        let picker = MockWorkspacePickerService(result: nil)
+        let state = makeState(pickerService: picker)
+        state.openWorkspace(at: "/tmp/Harbor.sln", kind: .solution)
+        state.workbenchViewModel.openDocument("Order.cs")
+        state.workbenchViewModel.markDocumentDirty(true, for: "Order.cs")
+
+        // Begin opening Atlas.sln (3 of 8): Harbor stays open and dirty edits remain intact
+        let firstOp = state.beginOpeningWorkspace(
+            name: "Atlas.sln",
+            path: "/tmp/Atlas.sln",
+            kind: .solution,
+            totalProjects: 8,
+            completedProjects: 0
+        )
+        state.updateOpeningProgress(completedProjects: 3, operationId: firstOp)
+        #expect(
+            state.activeTransition
+                == .openingWorkspace(
+                    operationId: firstOp,
+                    targetName: "Atlas.sln",
+                    completedProjects: 3,
+                    totalProjects: 8
+                )
+        )
+        #expect(state.workbenchViewModel.workspaceTitle == "Harbor")
+        #expect(state.workbenchViewModel.documents["Order.cs"]?.isDirty == true)
+
+        // Cancel leaves Harbor open and ignores stale completion
+        state.cancelOpeningWorkspace()
+        #expect(state.activeTransition == nil)
+        #expect(state.completeOpeningWorkspace(operationId: firstOp) == false)
+        #expect(state.workbenchViewModel.workspaceTitle == "Harbor")
+        #expect(state.workbenchViewModel.documents["Order.cs"]?.isDirty == true)
+
+        // Supersede ignores stale progress/completion from earlier operation
+        let secondOp = state.beginOpeningWorkspace(name: "Atlas.sln", path: "/tmp/Atlas.sln", kind: .solution, totalProjects: 8)
+        let thirdOp = state.supersedeOpeningWorkspace(name: "Beacon.sln", path: "/tmp/Beacon.sln", kind: .solution, totalProjects: 4)
+        state.updateOpeningProgress(completedProjects: 7, operationId: secondOp)
+        #expect(state.workspaceOpeningSession?.targetName == "Beacon.sln")
+        #expect(state.workspaceOpeningSession?.completedProjects == 0)
+        #expect(state.completeOpeningWorkspace(operationId: secondOp) == false)
+
+        // Failure preserves Harbor and dirty edits
+        state.handleWorkspaceOpenFailure(
+            targetName: "Atlas.sln",
+            targetPath: "/tmp/Missing/Atlas.sln",
+            targetKind: .solution,
+            operationId: thirdOp
+        )
+        #expect(
+            state.activeTransition
+                == .workspaceUnavailable(
+                    targetName: "Atlas.sln",
+                    targetPath: "/tmp/Missing/Atlas.sln",
+                    currentWorkspaceName: "Harbor.sln"
+                )
+        )
+        #expect(state.workbenchViewModel.workspaceTitle == "Harbor")
+        #expect(state.workbenchViewModel.documents["Order.cs"]?.isDirty == true)
+
+        // Cancelling Locate keeps failure alert and Harbor intact
+        await state.locateFailedWorkspace()
+        #expect(picker.requests.last?.kind == .locate(expectedKind: .solution))
+        #expect(state.workspaceOpenFailure != nil)
+        #expect(state.workbenchViewModel.workspaceTitle == "Harbor")
+
+        // Stay in Harbor dismisses failure alert and keeps Harbor intact
+        state.stayInCurrentWorkspace()
+        #expect(state.activeTransition == nil)
+        #expect(state.workbenchViewModel.workspaceTitle == "Harbor")
+        #expect(state.workbenchViewModel.documents["Order.cs"]?.isDirty == true)
+
+        // Dirty active tab close via Cmd+W intercepts instead of closing immediately
+        state.closeActiveTabOrWindow()
+        #expect(
+            state.activeTransition
+                == .saveBeforeClosing(documentId: "Order.cs", documentName: "Order.cs")
+        )
+        #expect(state.workbenchViewModel.openDocumentIds.contains("Order.cs"))
+        state.confirmCloseDirtyTab()
+        #expect(!state.workbenchViewModel.openDocumentIds.contains("Order.cs"))
+        #expect(state.activeTransition == nil)
+    }
 }
 
 private extension Array where Element == WorkspaceTreeNode {

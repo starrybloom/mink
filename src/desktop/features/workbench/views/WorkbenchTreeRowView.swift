@@ -7,6 +7,7 @@ public struct WorkbenchTreeRowView: View {
     public let node: WorkspaceTreeNode
     public let mode: WorkspaceExplorerMode
     public let isSelected: Bool
+    public let isWindowActive: Bool
     public let rowWidth: CGFloat
     private let onSelect: () -> Void
     private let onToggleExpansion: () -> Void
@@ -16,6 +17,7 @@ public struct WorkbenchTreeRowView: View {
         node: WorkspaceTreeNode,
         mode: WorkspaceExplorerMode,
         isSelected: Bool,
+        isWindowActive: Bool = true,
         rowWidth: CGFloat = 248,
         onSelect: @escaping () -> Void,
         onToggleExpansion: @escaping () -> Void
@@ -23,6 +25,7 @@ public struct WorkbenchTreeRowView: View {
         self.node = node
         self.mode = mode
         self.isSelected = isSelected
+        self.isWindowActive = isWindowActive
         self.rowWidth = rowWidth
         self.onSelect = onSelect
         self.onToggleExpansion = onToggleExpansion
@@ -38,7 +41,7 @@ public struct WorkbenchTreeRowView: View {
         ZStack(alignment: .topLeading) {
             if isSelected {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(MinkPalette.sidebarSelectedDocument.color)
+                    .fill(isWindowActive ? MinkPalette.sidebarSelectedDocument.color : WorkbenchColors.inactiveSelectionFill)
                     .frame(width: geometry.selectionWidth, height: 26)
                     .offset(x: geometry.selectionX, y: 0)
             } else if isHovered {
@@ -100,7 +103,7 @@ public struct WorkbenchTreeRowView: View {
                 x: geometry.textX,
                 y: 5,
                 font: node.isBold ? WorkbenchNSFonts.ui13Semibold : WorkbenchNSFonts.ui13Regular,
-                color: isSelected ? WorkbenchColors.sidebarSelectedText : WorkbenchColors.sidebarText,
+                color: (isSelected && isWindowActive) ? WorkbenchColors.sidebarSelectedText : WorkbenchColors.sidebarText,
                 width: labelMaxWidth,
                 alignment: .leading,
                 truncationMode: .tail,

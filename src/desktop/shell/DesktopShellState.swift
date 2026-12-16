@@ -25,13 +25,93 @@ public final class DesktopShellState {
     // MARK: - Window presentation
 
     public var isWindowActive: Bool = true
+    public var isFullScreen: Bool = false
     public var desiredWindowSize: CGSize
+
+    // MARK: - Domain 14 Workspace Transitions
+
+    /// Active in-flight workspace opening operation (`#805–806`).
+    public struct WorkspaceOpeningSession: Sendable, Equatable {
+        public let operationId: UUID
+        public let targetName: String
+        public let targetPath: String
+        public let targetKind: RecentWorkspace.Kind?
+        public var completedProjects: Int
+        public let totalProjects: Int
+
+        public init(
+            operationId: UUID = UUID(),
+            targetName: String,
+            targetPath: String,
+            targetKind: RecentWorkspace.Kind? = nil,
+            completedProjects: Int = 0,
+            totalProjects: Int = 8
+        ) {
+            self.operationId = operationId
+            self.targetName = targetName
+            self.targetPath = targetPath
+            self.targetKind = targetKind
+            self.completedProjects = max(0, min(completedProjects, max(0, totalProjects)))
+            self.totalProjects = max(0, totalProjects)
+        }
+    }
+
+    /// Failed workspace switch preserving the current workspace and edits (`#807`, `#809`).
+    public struct WorkspaceOpenFailure: Sendable, Equatable {
+        public let targetName: String
+        public let targetPath: String
+        public let targetKind: RecentWorkspace.Kind?
+        public let currentWorkspaceName: String
+        public let folderDescription: String?
+
+        public init(
+            targetName: String,
+            targetPath: String,
+            targetKind: RecentWorkspace.Kind? = nil,
+            currentWorkspaceName: String,
+            folderDescription: String? = nil
+        ) {
+            self.targetName = targetName
+            self.targetPath = targetPath
+            self.targetKind = targetKind
+            self.currentWorkspaceName = currentWorkspaceName
+            self.folderDescription = folderDescription
+        }
+    }
+
+    public private(set) var workspaceOpeningSession: WorkspaceOpeningSession?
+    public private(set) var workspaceOpenFailure: WorkspaceOpenFailure?
+
+    /// Unified window-owned transition state rendered by `WorkbenchTransitionDialogHost`.
+    public var activeTransition: WorkbenchTransitionState? {
+        if let failure = workspaceOpenFailure {
+            return .workspaceUnavailable(
+                targetName: failure.targetName,
+                targetPath: failure.targetPath,
+                currentWorkspaceName: failure.currentWorkspaceName,
+                folderDescription: failure.folderDescription
+            )
+        }
+        if let session = workspaceOpeningSession {
+            return .openingWorkspace(
+                operationId: session.operationId,
+                targetName: session.targetName,
+                completedProjects: session.completedProjects,
+                totalProjects: session.totalProjects
+            )
+        }
+        return workbenchViewModel.pendingTransition
+    }
 
     public var activeWindowTitle: String {
         switch surface {
         case .home:
             return "Mink"
         case .workbench:
+            if workbenchViewModel.windowMode == .standalone,
+               let doc = workbenchViewModel.activeDocument {
+                return "\(doc.fileName) — Mink"
+            }
             let title = workbenchViewModel.workspaceTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             return title.isEmpty ? "Mink" : "\(title) — Mink"
         }
@@ -47,6 +127,9 @@ public final class DesktopShellState {
     public var onRequestWindowClose: (() -> Void)?
     public var onShowAbout: (() -> Void)?
     public var onNewProject: (() -> Void)?
+    public var onToggleFullScreen: (() -> Void)?
+    public var onRetryHistoryLoad: (@MainActor () -> Void)?
+    public var onRetryWorkspaceOpen: (@MainActor (WorkspaceOpenFailure) -> Void)?
     public var revealInFinder: @MainActor (URL) -> Void
 
     @ObservationIgnored private let visibleFrameProvider: @MainActor () -> CGRect
@@ -90,9 +173,17 @@ public final class DesktopShellState {
         homeViewModel.onNewProject = { [weak self] in
             self?.newProject()
         }
+        homeViewModel.onNewFile = { [weak self] in
+            self?.newFile()
+        }
         homeViewModel.onOpenProjectPicker = { [weak self] in
             Task { @MainActor [weak self] in
                 await self?.openProjectOrSolution()
+            }
+        }
+        homeViewModel.onOpenFilePicker = { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.openFile()
             }
         }
         homeViewModel.onOpenFolderPicker = { [weak self] in
@@ -107,6 +198,9 @@ public final class DesktopShellState {
         }
         homeViewModel.onShowInFinder = { [weak self] workspace in
             self?.showInFinder(for: workspace)
+        }
+        homeViewModel.onRetryHistory = { [weak self] in
+            self?.retryHistoryLoad()
         }
         workbenchViewModel.onCloseWorkspace = { [weak self] in
             self?.closeWorkspace()
@@ -219,9 +313,102 @@ public final class DesktopShellState {
         surface = .workbench
     }
 
+    /// Creates a new untitled standalone file (`#780`) or opens an empty
+    /// standalone C# buffer when invoked from Home or an empty workspace.
+    public func newFile() {
+        let existingCount = workbenchViewModel.documents.keys.filter { $0.hasPrefix("untitled.") }.count
+        let suffix = existingCount == 0 ? "" : " \(existingCount + 1)"
+        let fileName = "Untitled\(suffix).cs"
+        let docID = "untitled.\(existingCount + 1)"
+        let doc = WorkbenchDocument(
+            id: docID,
+            fileName: fileName,
+            iconKind: .csharp,
+            breadcrumbs: [
+                BreadcrumbSegment(id: "\(docID)-file", icon: .fileCode, title: fileName, isCurrent: true),
+            ],
+            codeLines: [
+                CodeLine(number: 1, tokens: [
+                    SyntaxToken("// ", .comment),
+                    SyntaxToken(fileName, .comment),
+                ]),
+            ],
+            cursorLine: 1,
+            cursorColumn: 1,
+            encoding: "UTF-8",
+            lineEnding: "LF",
+            language: "C#",
+            sdkLabel: ""
+        )
+
+        if surface == .home || workbenchViewModel.windowMode == .emptyWorkspace {
+            resetWorkbenchState()
+            workbenchViewModel.windowMode = .standalone
+            workbenchViewModel.configureWorkspace(
+                solutionTree: [],
+                fileTree: [],
+                documents: [docID: doc]
+            )
+            workbenchViewModel.openDocument(docID)
+            workbenchViewModel.bottomPanelVisible = false
+            surface = .workbench
+        } else {
+            var docs = workbenchViewModel.documents
+            docs[docID] = doc
+            workbenchViewModel.configureWorkspace(
+                solutionTree: workbenchViewModel.solutionTree,
+                fileTree: workbenchViewModel.fileTree,
+                documents: docs
+            )
+            workbenchViewModel.openDocument(docID)
+        }
+    }
+
+    /// Opens a single file without a solution (`#772`, `#777`, `#780`, `#804`).
+    public func openStandaloneDocument(at url: URL) {
+        let iconKind = Self.fileIconKind(for: url)
+        let docID = "standalone.\(url.path)"
+        let doc = Self.loadDocument(
+            at: url,
+            id: docID,
+            workspaceTitle: url.deletingLastPathComponent().lastPathComponent,
+            folderPath: [],
+            iconKind: iconKind
+        )
+
+        resetWorkbenchState()
+        workbenchViewModel.windowMode = .standalone
+        workbenchViewModel.configureWorkspace(
+            solutionTree: [],
+            fileTree: [],
+            documents: [docID: doc]
+        )
+        workbenchViewModel.openDocument(docID)
+        workbenchViewModel.bottomPanelVisible = false
+        surface = .workbench
+    }
+
+    /// Opens a targetless empty workspace window (`#775–776`).
+    public func openEmptyWorkspace() {
+        resetWorkbenchState()
+        workbenchViewModel.windowMode = .emptyWorkspace
+        surface = .workbench
+    }
+
+    /// Retries loading recent workspace history from Home (`#782`).
+    public func retryHistoryLoad() {
+        if let onRetryHistoryLoad {
+            onRetryHistoryLoad()
+        } else {
+            homeViewModel.historyState = .loaded
+        }
+    }
+
     /// Returns to Home and clears all Workbench session state so reopening a
     /// workspace starts clean.
     public func closeWorkspace() {
+        workspaceOpeningSession = nil
+        workspaceOpenFailure = nil
         resetWorkbenchState()
         if surface != .home {
             surface = .home
@@ -232,20 +419,239 @@ public final class DesktopShellState {
 
     public func closeActiveTabOrWindow() {
         if surface == .workbench, let activeID = workbenchViewModel.activeDocumentId {
-            workbenchViewModel.closeTab(activeID)
+            workbenchViewModel.requestCloseTab(activeID)
             return
         }
         if surface == .workbench, let firstID = workbenchViewModel.openDocumentIds.first {
-            workbenchViewModel.closeTab(firstID)
+            workbenchViewModel.requestCloseTab(firstID)
             return
         }
         onRequestWindowClose?()
+    }
+
+    // MARK: - Domain 14 Workspace Transition State Machine
+
+    /// Begins opening a new workspace with bounded progress (`#805–806`),
+    /// leaving the current workspace and edits intact until completion succeeds.
+    @discardableResult
+    public func beginOpeningWorkspace(
+        name: String,
+        path: String,
+        kind: RecentWorkspace.Kind? = nil,
+        totalProjects: Int = 8,
+        completedProjects: Int = 0
+    ) -> UUID {
+        workspaceOpenFailure = nil
+        let session = WorkspaceOpeningSession(
+            targetName: name,
+            targetPath: path,
+            targetKind: kind,
+            completedProjects: completedProjects,
+            totalProjects: totalProjects
+        )
+        workspaceOpeningSession = session
+        return session.operationId
+    }
+
+    /// Updates bounded progress for the active workspace-opening operation.
+    /// Ignores updates belonging to cancelled or superseded operations.
+    public func updateOpeningProgress(
+        completedProjects: Int,
+        operationId: UUID? = nil
+    ) {
+        guard var session = workspaceOpeningSession else { return }
+        if let operationId, session.operationId != operationId { return }
+        session.completedProjects = max(0, min(completedProjects, session.totalProjects))
+        workspaceOpeningSession = session
+    }
+
+    /// Completes an in-flight workspace switch and replaces the active workspace
+    /// ONLY if the operation is still current (not cancelled or superseded).
+    @discardableResult
+    public func completeOpeningWorkspace(operationId: UUID? = nil) -> Bool {
+        guard let session = workspaceOpeningSession else { return false }
+        if let operationId, session.operationId != operationId { return false }
+        workspaceOpeningSession = nil
+        workspaceOpenFailure = nil
+        openWorkspace(at: session.targetPath, kind: session.targetKind)
+        return true
+    }
+
+    /// Cancels an in-flight workspace switch, keeping the current workspace,
+    /// active document, and pending edits completely intact (`#805–806`).
+    public func cancelOpeningWorkspace() {
+        workspaceOpeningSession = nil
+    }
+
+    /// Supersedes any in-flight workspace switch with a newer target so stale
+    /// progress or completion callbacks from the older operation are ignored.
+    @discardableResult
+    public func supersedeOpeningWorkspace(
+        name: String,
+        path: String,
+        kind: RecentWorkspace.Kind? = nil,
+        totalProjects: Int = 8,
+        completedProjects: Int = 0
+    ) -> UUID {
+        beginOpeningWorkspace(
+            name: name,
+            path: path,
+            kind: kind,
+            totalProjects: totalProjects,
+            completedProjects: completedProjects
+        )
+    }
+
+    /// Records a workspace-switch failure while preserving the current workspace
+    /// and all pending edits intact (`#807`, `#809`).
+    public func handleWorkspaceOpenFailure(
+        targetName: String,
+        targetPath: String,
+        targetKind: RecentWorkspace.Kind? = nil,
+        folderDescription: String? = nil,
+        operationId: UUID? = nil
+    ) {
+        if let operationId,
+           let session = workspaceOpeningSession,
+           session.operationId != operationId {
+            return
+        }
+        workspaceOpeningSession = nil
+        let rawTitle = workbenchViewModel.workspaceTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentName: String
+        if rawTitle.isEmpty {
+            currentName = "Current workspace"
+        } else if rawTitle.hasSuffix(".sln") || rawTitle.hasSuffix(".csproj") {
+            currentName = rawTitle
+        } else {
+            currentName = "\(rawTitle).sln"
+        }
+        workspaceOpenFailure = WorkspaceOpenFailure(
+            targetName: targetName,
+            targetPath: targetPath,
+            targetKind: targetKind,
+            currentWorkspaceName: currentName,
+            folderDescription: folderDescription
+        )
+    }
+
+    /// Dismisses a workspace-unavailable alert and stays in the current workspace.
+    public func stayInCurrentWorkspace() {
+        workspaceOpenFailure = nil
+    }
+
+    /// Retries opening the unavailable workspace.
+    public func retryFailedWorkspaceOpen() {
+        guard let failure = workspaceOpenFailure else { return }
+        workspaceOpenFailure = nil
+        if let onRetryWorkspaceOpen {
+            onRetryWorkspaceOpen(failure)
+        } else {
+            beginOpeningWorkspace(
+                name: failure.targetName,
+                path: failure.targetPath,
+                kind: failure.targetKind
+            )
+        }
+    }
+
+    /// Presents the native Locate picker for an unavailable workspace target.
+    /// Preserves the current workspace and failure alert if cancelled or mismatched.
+    public func locateFailedWorkspace() async {
+        guard let failure = workspaceOpenFailure else { return }
+        let expectedKind = failure.targetKind
+            ?? RecentWorkspace.Kind(fileExtension: (failure.targetName as NSString).pathExtension)
+            ?? .solution
+        let kind = WorkspacePickerKind.locate(expectedKind: expectedKind)
+        guard let url = await pickLocation(for: kind) else { return }
+        guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
+        workspaceOpenFailure = nil
+        openWorkspace(at: url.path, kind: expectedKind)
+    }
+
+    public func confirmCloseDirtyTab() {
+        workbenchViewModel.confirmSaveAndCloseTab()
+    }
+
+    public func discardDirtyTabAndClose() {
+        workbenchViewModel.confirmDontSaveAndCloseTab()
+    }
+
+    public func cancelDirtyTabClose() {
+        workbenchViewModel.cancelPendingTransition()
+    }
+
+    public func recoverInterruptedEdits(
+        documentId: String,
+        documentName: String? = nil,
+        timestamp: String = "10:42 AM"
+    ) {
+        workbenchViewModel.presentRecoverEdits(
+            documentId: documentId,
+            documentName: documentName,
+            timestamp: timestamp
+        )
+    }
+
+    @discardableResult
+    public func reviewRecoveredEditsCopy() -> String? {
+        workbenchViewModel.reviewRecoveredCopy()
+    }
+
+    public func deferRecoveredEdits() {
+        workbenchViewModel.deferRecoverEdits()
+    }
+
+    public func discardRecoveredEdits() {
+        workbenchViewModel.discardRecoveredEdits()
+    }
+
+    public func makeTransitionActions() -> WorkbenchTransitionActions {
+        WorkbenchTransitionActions(
+            onDontSave: { [weak self] in
+                self?.discardDirtyTabAndClose()
+            },
+            onCancelClose: { [weak self] in
+                self?.cancelDirtyTabClose()
+            },
+            onSaveAndClose: { [weak self] in
+                self?.confirmCloseDirtyTab()
+            },
+            onDiscardEdits: { [weak self] in
+                self?.discardRecoveredEdits()
+            },
+            onNotNow: { [weak self] in
+                self?.deferRecoveredEdits()
+            },
+            onReviewCopy: { [weak self] in
+                _ = self?.reviewRecoveredEditsCopy()
+            },
+            onCancelOpening: { [weak self] in
+                self?.cancelOpeningWorkspace()
+            },
+            onStayInWorkspace: { [weak self] in
+                self?.stayInCurrentWorkspace()
+            },
+            onLocateWorkspace: { [weak self] in
+                Task { @MainActor [weak self] in
+                    await self?.locateFailedWorkspace()
+                }
+            },
+            onTryAgainOpen: { [weak self] in
+                self?.retryFailedWorkspaceOpen()
+            }
+        )
     }
 
     private func resetWorkbenchState() {
         for documentID in Array(workbenchViewModel.openDocumentIds) {
             workbenchViewModel.closeTab(documentID)
         }
+        workbenchViewModel.windowMode = isFullScreen ? .fullScreen : .windowed
+        workbenchViewModel.isInspectorVisible = false
+        workbenchViewModel.isDocumentChooserOpen = false
+        workbenchViewModel.isOverflowMenuOpen = false
+        workbenchViewModel.pendingTransition = nil
         workbenchViewModel.workspaceTitle = ""
         workbenchViewModel.branchName = ""
         workbenchViewModel.targetName = ""
@@ -274,6 +680,25 @@ public final class DesktopShellState {
 
     public func setWindowActive(_ isActive: Bool) {
         isWindowActive = isActive
+    }
+
+    public func setFullScreen(_ fullScreen: Bool) {
+        isFullScreen = fullScreen
+        if surface == .workbench {
+            if fullScreen && workbenchViewModel.windowMode == .windowed {
+                workbenchViewModel.windowMode = .fullScreen
+            } else if !fullScreen && workbenchViewModel.windowMode == .fullScreen {
+                workbenchViewModel.windowMode = .windowed
+            }
+        }
+    }
+
+    public func exitFullScreen() {
+        if let onToggleFullScreen {
+            onToggleFullScreen()
+        } else {
+            attachedWindow?.toggleFullScreen(nil)
+        }
     }
 
     public func attachWindow(_ window: NSWindow?) {
@@ -332,6 +757,13 @@ public final class DesktopShellState {
         guard let url = await pickLocation(for: kind) else { return }
         guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
         openWorkspace(at: url.path, kind: .folder)
+    }
+
+    public func openFile() async {
+        let kind = WorkspacePickerKind.file
+        guard let url = await pickLocation(for: kind) else { return }
+        guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
+        openStandaloneDocument(at: url)
     }
 
     public func locateWorkspace(_ workspace: RecentWorkspace) async {

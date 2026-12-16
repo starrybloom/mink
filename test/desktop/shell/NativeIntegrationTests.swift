@@ -57,6 +57,10 @@ struct NativeIntegrationTests {
         #expect(WorkspacePickerValidator.isAllowed(url: directory, for: .locate(expectedKind: .folder)))
         #expect(!WorkspacePickerValidator.isAllowed(url: csproj, for: .locate(expectedKind: .folder)))
         #expect(!WorkspacePickerValidator.isAllowed(url: text, for: .locate(expectedKind: .folder)))
+
+        #expect(WorkspacePickerValidator.isAllowed(url: text, for: .file))
+        #expect(WorkspacePickerValidator.isAllowed(url: sln, for: .file))
+        #expect(!WorkspacePickerValidator.isAllowed(url: directory, for: .file))
     }
 
     @Test("Project and folder pickers open accepted selections")
@@ -567,5 +571,51 @@ struct NativeIntegrationTests {
             matches(topRightPixel, expectedRightPane),
             "Top safe-area band on right pane should render Home window fill, got \(topRightPixel.hexString()) vs \(expectedRightPane.hexString())"
         )
+    }
+
+    @Test("WindowChromeConfigurator tracks full-screen notifications and Exit Full Screen callback (#772, #777)")
+    func fullScreenNotificationsAndExitAction() throws {
+        _ = NSApplication.shared
+        let screen = try #require(NSScreen.main ?? NSScreen.screens.first)
+        let visibleFrame = screen.visibleFrame
+
+        let state = DesktopShellState(
+            pickerService: MockWorkspacePickerService(),
+            visibleFrameProvider: { visibleFrame }
+        )
+        state.openWorkspace(at: "/tmp/FullScreenTest.sln")
+        #expect(!state.isFullScreen)
+        #expect(state.workbenchViewModel.windowMode == .windowed)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: visibleFrame.minX + 20, y: visibleFrame.minY + 20, width: 1024, height: 700),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let coordinator = WindowChromeConfigurator.Coordinator()
+        coordinator.sync(
+            window: window,
+            shellState: state,
+            title: state.activeWindowTitle,
+            surface: .workbench,
+            desiredSize: state.desiredWindowSize
+        )
+
+        NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: window)
+        #expect(state.isFullScreen)
+        #expect(state.workbenchViewModel.windowMode == .fullScreen)
+
+        var exitCalls = 0
+        state.onToggleFullScreen = { exitCalls += 1 }
+        state.exitFullScreen()
+        #expect(exitCalls == 1)
+
+        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        #expect(!state.isFullScreen)
+        #expect(state.workbenchViewModel.windowMode == .windowed)
     }
 }

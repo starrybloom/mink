@@ -26,6 +26,8 @@ public struct WorkbenchDocumentsInspectorConfiguration: Sendable {
     public var reorderPreviewDocument: WorkbenchDocument?
     public var reorderInsertionX: CGFloat?
     public var reorderPreviewX: CGFloat?
+    public var isWindowActive: Bool
+    public var transition: WorkbenchTransitionState?
 
     public init(
         tabStripConfiguration: TabStripEnhancedConfiguration = TabStripEnhancedConfiguration(),
@@ -36,7 +38,9 @@ public struct WorkbenchDocumentsInspectorConfiguration: Sendable {
         selectedSidebarRowIndex: Int? = 8,
         reorderPreviewDocument: WorkbenchDocument? = nil,
         reorderInsertionX: CGFloat? = nil,
-        reorderPreviewX: CGFloat? = nil
+        reorderPreviewX: CGFloat? = nil,
+        isWindowActive: Bool = true,
+        transition: WorkbenchTransitionState? = nil
     ) {
         self.tabStripConfiguration = tabStripConfiguration
         self.showsPropertiesInspector = showsPropertiesInspector
@@ -47,6 +51,8 @@ public struct WorkbenchDocumentsInspectorConfiguration: Sendable {
         self.reorderPreviewDocument = reorderPreviewDocument
         self.reorderInsertionX = reorderInsertionX
         self.reorderPreviewX = reorderPreviewX
+        self.isWindowActive = isWindowActive
+        self.transition = transition
     }
 }
 
@@ -60,6 +66,7 @@ public struct WorkbenchDocumentsInspectorHostView: View {
     @Bindable private var chooserState: WorkbenchDocumentChooserState
     public let configuration: WorkbenchDocumentsInspectorConfiguration
     public let showsWindowChrome: Bool
+    public let transitionActions: WorkbenchTransitionActions
 
     @State private var isChooserOpen: Bool
     @State private var isInspectorOpen: Bool
@@ -69,13 +76,15 @@ public struct WorkbenchDocumentsInspectorHostView: View {
         propertiesModel: WorkbenchPropertiesModel,
         chooserState: WorkbenchDocumentChooserState,
         configuration: WorkbenchDocumentsInspectorConfiguration = WorkbenchDocumentsInspectorConfiguration(),
-        showsWindowChrome: Bool = true
+        showsWindowChrome: Bool = true,
+        transitionActions: WorkbenchTransitionActions = WorkbenchTransitionActions()
     ) {
         self.viewModel = viewModel
         self.propertiesModel = propertiesModel
         self.chooserState = chooserState
         self.configuration = configuration
         self.showsWindowChrome = showsWindowChrome
+        self.transitionActions = transitionActions
         _isChooserOpen = State(initialValue: configuration.showsDocumentChooser)
         _isInspectorOpen = State(initialValue: configuration.showsPropertiesInspector)
     }
@@ -103,6 +112,8 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                 ? WorkbenchBottomPanelView.collapsedStripHeight
                 : 0
             let editorHeight = max(0, contentBottom - editorTop - collapsedStripHeight)
+            let isWindowActive = configuration.isWindowActive
+            let chromeOpacity: Double = isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity
 
             let shell = ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -110,9 +121,12 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                     .frame(width: width, height: height)
 
                 if viewModel.isSidebarVisible {
-                    WorkbenchNavigatorSidebarView(viewModel: viewModel)
-                        .frame(width: sidebarWidth, height: height)
-                        .offset(x: MinkMetrics.toolRailWidth, y: 0)
+                    WorkbenchNavigatorSidebarView(
+                        viewModel: viewModel,
+                        isWindowActive: isWindowActive
+                    )
+                    .frame(width: sidebarWidth, height: height)
+                    .offset(x: MinkMetrics.toolRailWidth, y: 0)
 
                     if let rowIndex = configuration.selectedSidebarRowIndex,
                        let activeDocument = viewModel.activeDocument {
@@ -120,21 +134,25 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                             fileName: activeDocument.fileName,
                             sidebarX: MinkMetrics.toolRailWidth,
                             sidebarWidth: sidebarWidth,
-                            rowIndex: rowIndex
+                            rowIndex: rowIndex,
+                            isWindowActive: isWindowActive
                         )
                     }
                 }
 
                 WorkbenchLeftToolRailView(viewModel: viewModel)
+                    .opacity(chromeOpacity)
                     .frame(width: MinkMetrics.toolRailWidth, height: railHeight)
                     .offset(x: 0, y: toolbarHeight)
 
                 WorkbenchRightToolRailView(viewModel: viewModel)
+                    .opacity(chromeOpacity)
                     .frame(width: MinkMetrics.toolRailWidth, height: railHeight)
                     .offset(x: rightRailX, y: toolbarHeight)
 
                 if isInspectorOpen {
                     rightRailOpenPropertiesJoin(x: rightRailX, y: toolbarHeight + 6)
+                        .opacity(chromeOpacity)
                 }
 
                 // Toolbar composed with WorkbenchToolbarView (trailing 40pt reserved for overflow)
@@ -142,18 +160,22 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                     viewModel: viewModel,
                     leadingSafeInset: 0
                 )
+                .opacity(chromeOpacity)
                 .frame(width: max(0, toolbarWidth - 40), height: toolbarHeight)
                 .offset(x: centralX, y: 0)
 
                 domain13ToolbarTrailingOverflow(x: width - 40, y: 0)
+                    .opacity(chromeOpacity)
                 domain13LeadingSidebarToggleButton(x: 98, y: 17)
+                    .opacity(chromeOpacity)
 
                 if viewModel.hasOpenDocuments {
                     let activeTabConfig = TabStripEnhancedConfiguration(
                         parentHints: configuration.tabStripConfiguration.parentHints,
                         hoveredCloseTabId: configuration.tabStripConfiguration.hoveredCloseTabId,
                         draggedTabId: configuration.tabStripConfiguration.draggedTabId,
-                        isChooserOpen: isChooserOpen
+                        isChooserOpen: isChooserOpen,
+                        showsActiveCleanCloseButton: configuration.tabStripConfiguration.showsActiveCleanCloseButton
                     )
 
                     WorkbenchTabStripView(
@@ -163,12 +185,13 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                             isChooserOpen.toggle()
                         }
                     )
+                    .opacity(chromeOpacity)
                     .frame(width: editorColumnWidth, height: tabHeight)
                     .offset(x: centralX, y: toolbarHeight)
 
                     if let document = viewModel.activeDocument {
                         if configuration.showsOrderSourcePreview {
-                            domain13BreadcrumbBar(width: editorColumnWidth)
+                            domain13BreadcrumbBar(width: editorColumnWidth, isWindowActive: isWindowActive)
                                 .offset(x: centralX, y: toolbarHeight + tabHeight)
 
                             Domain13OrderSourceEditorView(width: editorColumnWidth, height: editorHeight)
@@ -252,6 +275,15 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                     )
                     .offset(x: chooserX, y: 85)
                 }
+
+                // Window-owned Domain 14 transition overlay (dialogs & progress)
+                if let transition = configuration.transition {
+                    WorkbenchTransitionDialogHost(
+                        transition: transition,
+                        actions: transitionActions
+                    )
+                    .frame(width: width, height: height)
+                }
             }
             .frame(width: width, height: height, alignment: .topLeading)
 
@@ -329,13 +361,14 @@ public struct WorkbenchDocumentsInspectorHostView: View {
         fileName: String,
         sidebarX: CGFloat,
         sidebarWidth: CGFloat,
-        rowIndex: Int
+        rowIndex: Int,
+        isWindowActive: Bool
     ) -> some View {
         let rowY: CGFloat = 124 + CGFloat(rowIndex) * 26
         let pillWidth = max(0, sidebarWidth - 18)
         return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(MinkPalette.selection.color)
+                .fill(isWindowActive ? MinkPalette.selection.color : WorkbenchColors.inactiveSelectionFill)
                 .frame(width: pillWidth, height: 26)
                 .offset(x: 9, y: 0)
 
@@ -397,10 +430,11 @@ public struct WorkbenchDocumentsInspectorHostView: View {
         .allowsHitTesting(false)
     }
 
-    private func domain13BreadcrumbBar(width: CGFloat) -> some View {
+    private func domain13BreadcrumbBar(width: CGFloat, isWindowActive: Bool) -> some View {
         ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(MinkPalette.rail.color)
+                .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                 .frame(width: width, height: 31)
 
             WorkbenchLabel(
@@ -691,6 +725,167 @@ public struct WorkbenchDocumentsInspectorHostView: View {
             // Handled above
             fatalError("Unreachable")
         }
+    }
+
+    // MARK: - Domain 14 scenario factory
+
+    /// Builds a ready-to-render `WorkbenchDocumentsInspectorHostView` for any
+    /// of the 5 Domain 14 window transition scenarios (`#791`, `#800`, `#802`,
+    /// `#805–807`, `#809`).
+    public static func makeDomain14ScenarioView(
+        _ scenario: Domain14WorkbenchScenario,
+        orderServiceDirty: Bool = false,
+        showsWindowChrome: Bool = true,
+        transitionActions: WorkbenchTransitionActions = WorkbenchTransitionActions()
+    ) -> WorkbenchDocumentsInspectorHostView {
+        let vm = WorkbenchViewModel()
+        vm.workspaceTitle = SampleHarborWorkspace.workspaceTitle
+        vm.branchName = SampleHarborWorkspace.branchName
+        vm.targetName = SampleHarborWorkspace.targetName
+        vm.destinationName = SampleHarborWorkspace.destinationName
+        vm.runState = .ready
+        vm.buildConfiguration = .debug
+        vm.explorerMode = .solutionView
+        vm.isSidebarVisible = true
+        vm.preferredSidebarWidth = 264
+        vm.bottomPanelVisible = false
+        vm.hoveredRightRailTab = nil
+
+        let isOrderDirty = scenario != .recoverUnsavedEdits
+        let docs = makeDomain14Documents(
+            isOrderDirty: isOrderDirty,
+            isOrderServiceDirty: orderServiceDirty
+        )
+        let docMap = Dictionary(uniqueKeysWithValues: docs.map { ($0.id, $0) })
+        vm.configureWorkspace(
+            solutionTree: SampleHarborWorkspace.solutionTree,
+            fileTree: SampleHarborWorkspace.fileTree,
+            documents: docMap
+        )
+        for doc in docs {
+            vm.openDocument(doc.id)
+        }
+        vm.activateDocument("Models/Order.cs")
+        vm.bottomPanelVisible = false
+
+        let parentHints: [String: String] = [
+            "Models/Order.cs": "Models",
+            "Contracts/Order.cs": "Contracts",
+            "Tests/Program.cs": "Tests",
+        ]
+        let tabConfig = TabStripEnhancedConfiguration(
+            parentHints: parentHints,
+            showsActiveCleanCloseButton: false
+        )
+
+        let transition: WorkbenchTransitionState?
+        let isWindowActive: Bool
+
+        switch scenario {
+        case .saveBeforeClosing:
+            isWindowActive = true
+            transition = .saveBeforeClosing(documentId: "Models/Order.cs", documentName: "Order.cs")
+        case .recoverUnsavedEdits:
+            isWindowActive = true
+            transition = .recoverUnsavedEdits(
+                documentId: "Models/Order.cs",
+                documentName: "Order.cs",
+                timestamp: "10:42 AM"
+            )
+        case .inactiveWindow:
+            isWindowActive = false
+            transition = nil
+        case .openingWorkspace:
+            isWindowActive = true
+            transition = .openingWorkspace(
+                operationId: UUID(),
+                targetName: "Atlas.sln",
+                completedProjects: 3,
+                totalProjects: 8
+            )
+        case .workspaceUnavailable:
+            isWindowActive = true
+            transition = .workspaceUnavailable(
+                targetName: "Atlas.sln",
+                targetPath: "~/Developer/Atlas/Atlas.sln",
+                currentWorkspaceName: "Harbor.sln"
+            )
+        }
+
+        let config = WorkbenchDocumentsInspectorConfiguration(
+            tabStripConfiguration: tabConfig,
+            showsPropertiesInspector: false,
+            showsDocumentChooser: false,
+            showsCollapsedBottomStrip: true,
+            showsOrderSourcePreview: true,
+            selectedSidebarRowIndex: 8,
+            isWindowActive: isWindowActive,
+            transition: transition
+        )
+
+        return WorkbenchDocumentsInspectorHostView(
+            viewModel: vm,
+            propertiesModel: WorkbenchPropertiesModel.makeOrderModel(),
+            chooserState: WorkbenchDocumentChooserState.makeHarborSampleState(),
+            configuration: config,
+            showsWindowChrome: showsWindowChrome,
+            transitionActions: transitionActions
+        )
+    }
+
+    private static func makeDomain14Documents(
+        isOrderDirty: Bool,
+        isOrderServiceDirty: Bool
+    ) -> [WorkbenchDocument] {
+        [
+            WorkbenchDocument(
+                id: "Program.cs",
+                fileName: "Program.cs",
+                iconKind: .csharp,
+                cursorLine: 1,
+                cursorColumn: 1
+            ),
+            WorkbenchDocument(
+                id: "Models/Order.cs",
+                fileName: "Order.cs",
+                iconKind: .csharp,
+                breadcrumbs: [
+                    BreadcrumbSegment(id: "p", icon: .project, title: "Harbor.Api"),
+                    BreadcrumbSegment(id: "f", icon: .folder, title: "Models"),
+                    BreadcrumbSegment(id: "d", icon: .fileCode, title: "Order.cs"),
+                    BreadcrumbSegment(id: "s", icon: .symbol, title: "Order", isCurrent: true),
+                ],
+                cursorLine: 8,
+                cursorColumn: 1,
+                isDirty: isOrderDirty
+            ),
+            WorkbenchDocument(
+                id: "Contracts/Order.cs",
+                fileName: "Order.cs",
+                iconKind: .csharp,
+                breadcrumbs: [
+                    BreadcrumbSegment(id: "p", icon: .project, title: "Harbor.Api"),
+                    BreadcrumbSegment(id: "f", icon: .folder, title: "Contracts"),
+                    BreadcrumbSegment(id: "d", icon: .fileCode, title: "Order.cs", isCurrent: true),
+                ]
+            ),
+            WorkbenchDocument(
+                id: "OrderService.cs",
+                fileName: "OrderService.cs",
+                iconKind: .csharp,
+                isDirty: isOrderServiceDirty
+            ),
+            WorkbenchDocument(
+                id: "Tests/Program.cs",
+                fileName: "Program.cs",
+                iconKind: .csharp,
+                breadcrumbs: [
+                    BreadcrumbSegment(id: "p", icon: .project, title: "Harbor.Tests"),
+                    BreadcrumbSegment(id: "f", icon: .folder, title: "Tests"),
+                    BreadcrumbSegment(id: "d", icon: .fileCode, title: "Program.cs", isCurrent: true),
+                ]
+            ),
+        ]
     }
 
     private static func makeDomain13Documents(

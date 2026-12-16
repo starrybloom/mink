@@ -312,7 +312,11 @@ public struct WorkbenchRightToolRailView: View {
         height: CGFloat,
         identifier: String
     ) -> some View {
-        Button {} label: {
+        Button {
+            if tab == .properties {
+                viewModel.toggleInspector()
+            }
+        } label: {
             Color.clear
                 .frame(width: 40, height: height)
                 .contentShape(Rectangle())

@@ -13,6 +13,7 @@ public struct WorkbenchStandaloneDocumentView: View {
     public let currentLineNumber: Int?
     public let showsWindowChrome: Bool
     public let isFullScreen: Bool
+    public let isWindowActive: Bool
     public let onDocumentMenuTapped: (() -> Void)?
     public let onSearch: (() -> Void)?
     public let onOverflowTapped: (() -> Void)?
@@ -25,6 +26,7 @@ public struct WorkbenchStandaloneDocumentView: View {
         currentLineNumber: Int? = 8,
         showsWindowChrome: Bool = true,
         isFullScreen: Bool = false,
+        isWindowActive: Bool = true,
         onDocumentMenuTapped: (() -> Void)? = nil,
         onSearch: (() -> Void)? = nil,
         onOverflowTapped: (() -> Void)? = nil,
@@ -34,6 +36,7 @@ public struct WorkbenchStandaloneDocumentView: View {
         self.currentLineNumber = currentLineNumber
         self.showsWindowChrome = showsWindowChrome
         self.isFullScreen = isFullScreen
+        self.isWindowActive = isWindowActive
         self.onDocumentMenuTapped = onDocumentMenuTapped
         self.onSearch = onSearch
         self.onOverflowTapped = onOverflowTapped
@@ -55,6 +58,7 @@ public struct WorkbenchStandaloneDocumentView: View {
                     .frame(width: width, height: height)
 
                 standaloneToolbar(width: width)
+                    .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: width, height: toolbarHeight)
 
                 WorkbenchShellSourceEditorCanvas(
@@ -120,7 +124,7 @@ public struct WorkbenchStandaloneDocumentView: View {
                 .frame(width: width, height: MinkMetrics.toolbarHeight)
 
             if showsWindowChrome && !isFullScreen {
-                WorkbenchWindowTrafficLights()
+                WorkbenchWindowTrafficLights(isWindowActive: isWindowActive)
             }
 
             if isFullScreen {

@@ -17,6 +17,12 @@ enum WorkbenchColors {
     static let rootBorder = adaptive("#A7AFBA", "#626872")
     static let emptyEditorSeparator = adaptive("#D8DDE4", "#31353D")
 
+    // Inactive window (#802, tn8ml / ApoPE)
+    static let inactiveSelectionFill = adaptive("#D6DAE1", "#40454D")
+    static let inactiveTrafficLight = adaptive("#CDD1D6", "#50555D")
+    static let inactiveChromeOpacity: Double = 0.54
+    static let inactiveNavigatorControlOpacity: Double = 0.58
+
     // Dividers / hairlines
     static let tabDivider = adaptive("#C8CFD7", "#15181D")
     static let railSeparator = adaptive("#C8CFD7", "#171A20")

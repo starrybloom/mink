@@ -24,6 +24,9 @@ public struct RootView: View {
         let _ = shellState.surface
         let _ = shellState.activeWindowTitle
         let _ = shellState.desiredWindowSize
+        let _ = shellState.isWindowActive
+        let _ = shellState.isFullScreen
+        let _ = shellState.activeTransition
 
         Group {
             switch shellState.surface {
@@ -35,7 +38,30 @@ public struct RootView: View {
             case .workbench:
                 WorkbenchView(
                     viewModel: shellState.workbenchViewModel,
-                    showsWindowChrome: false
+                    showsWindowChrome: false,
+                    isWindowActive: shellState.isWindowActive,
+                    isFullScreen: shellState.isFullScreen,
+                    showsShellToggles: true,
+                    showsCollapsedBottomStrip: true,
+                    usesLiveResponsiveLayout: true,
+                    transition: shellState.activeTransition,
+                    transitionActions: shellState.makeTransitionActions(),
+                    onExitFullScreen: {
+                        shellState.exitFullScreen()
+                    },
+                    onOpenProject: {
+                        Task { @MainActor in
+                            await shellState.openProjectOrSolution()
+                        }
+                    },
+                    onOpenFile: {
+                        Task { @MainActor in
+                            await shellState.openFile()
+                        }
+                    },
+                    onNewFile: {
+                        shellState.newFile()
+                    }
                 )
             }
         }

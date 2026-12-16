@@ -391,6 +391,112 @@ struct WorkbenchViewModelTests {
         #expect(noFile.runState == .ready)
     }
 
+    // MARK: - Domain 13 & 14 live state
+
+    @Test("Dirty tab close intercepts with Save before closing while clean tabs close immediately (#791, #800)")
+    func dirtyTabCloseInterceptionAndRecovery() throws {
+        let vm = SampleHarborWorkspace.makeViewModel(for: .debug)
+        #expect(vm.openDocumentIds.contains("Order.cs"))
+        #expect(vm.openDocumentIds.contains("Program.cs"))
+
+        // Clean tab closes immediately without prompting.
+        vm.requestCloseTab("Program.cs")
+        #expect(!vm.openDocumentIds.contains("Program.cs"))
+        #expect(vm.pendingTransition == nil)
+
+        // Dirty tab prompts Save before closing and stays open.
+        vm.markDocumentDirty(true, for: "Order.cs")
+        #expect(vm.documents["Order.cs"]?.isDirty == true)
+        vm.requestCloseTab("Order.cs")
+        #expect(vm.openDocumentIds.contains("Order.cs"))
+        #expect(
+            vm.pendingTransition
+                == .saveBeforeClosing(documentId: "Order.cs", documentName: "Order.cs")
+        )
+
+        // Cancel leaves tab open and dirty.
+        vm.cancelPendingTransition()
+        #expect(vm.pendingTransition == nil)
+        #expect(vm.openDocumentIds.contains("Order.cs"))
+        #expect(vm.documents["Order.cs"]?.isDirty == true)
+
+        // Save records save and closes tab.
+        vm.requestCloseTab("Order.cs")
+        vm.confirmSaveAndCloseTab()
+        #expect(vm.pendingTransition == nil)
+        #expect(!vm.openDocumentIds.contains("Order.cs"))
+        #expect(vm.savedDocumentIds.contains("Order.cs"))
+        #expect(vm.documents["Order.cs"]?.isDirty == false)
+
+        // Don't Save discards dirty state and closes tab without recording save.
+        vm.markDocumentDirty(true, for: "OrderService.cs")
+        vm.requestCloseTab("OrderService.cs")
+        vm.confirmDontSaveAndCloseTab()
+        #expect(!vm.openDocumentIds.contains("OrderService.cs"))
+        #expect(!vm.savedDocumentIds.contains("OrderService.cs"))
+        #expect(vm.documents["OrderService.cs"]?.isDirty == false)
+
+        // Recover interrupted edits opens a separate copy without overwriting original.
+        vm.openDocument("Order.cs")
+        vm.presentRecoverEdits(documentId: "Order.cs", timestamp: "10:42 AM")
+        #expect(
+            vm.pendingTransition
+                == .recoverUnsavedEdits(documentId: "Order.cs", documentName: "Order.cs", timestamp: "10:42 AM")
+        )
+        let copyID = try #require(vm.reviewRecoveredCopy())
+        #expect(copyID == "Order.cs.recovered")
+        #expect(vm.pendingTransition == nil)
+        #expect(vm.activeDocumentId == copyID)
+        #expect(vm.documents[copyID]?.fileName == "Order (Recovered).cs")
+        #expect(vm.documents[copyID]?.isDirty == true)
+        #expect(vm.documents["Order.cs"]?.isDirty == false)
+
+        // Not Now defers recovery; Discard records discard.
+        vm.presentRecoverEdits(documentId: "Order.cs")
+        vm.deferRecoverEdits()
+        #expect(vm.pendingTransition == nil)
+        #expect(!vm.discardedRecoveryDocumentIds.contains("Order.cs"))
+
+        vm.presentRecoverEdits(documentId: "Order.cs")
+        vm.discardRecoveredEdits()
+        #expect(vm.pendingTransition == nil)
+        #expect(vm.discardedRecoveryDocumentIds.contains("Order.cs"))
+    }
+
+    @Test("Inspector toggle, live resize clamping 220...420pt, and Open Documents chooser sync without closing tabs (#774, #793–795)")
+    func inspectorAndChooserLiveWiring() {
+        let vm = SampleHarborWorkspace.makeViewModel(for: .debug)
+        #expect(!vm.isInspectorVisible)
+        #expect(vm.inspectorWidth == 264)
+
+        vm.toggleInspector()
+        #expect(vm.isInspectorVisible)
+        #expect(vm.propertiesModel.documentFileName == "OrderService.cs")
+
+        // Clamps to 220...420pt
+        vm.setInspectorWidth(120)
+        #expect(vm.inspectorWidth == 220)
+        vm.setInspectorWidth(900)
+        #expect(vm.inspectorWidth == 420)
+        vm.setInspectorWidth(336)
+        #expect(vm.inspectorWidth == 336)
+
+        // Switching active document updates Properties Inspector
+        vm.activateDocument("Order.cs")
+        #expect(vm.propertiesModel.documentFileName == "Order.cs")
+
+        // Open Documents chooser filters without closing documents
+        let openCountBefore = vm.openDocumentIds.count
+        vm.toggleDocumentChooser()
+        #expect(vm.isDocumentChooserOpen)
+        #expect(vm.documentChooserState.items.count == openCountBefore)
+        vm.documentChooserState.filterQuery = "Program"
+        #expect(vm.documentChooserState.filteredItems.map(\.id) == ["Program.cs"])
+        #expect(vm.openDocumentIds.count == openCountBefore)
+        vm.dismissDocumentChooser()
+        #expect(!vm.isDocumentChooserOpen)
+    }
+
     // MARK: - Helpers
 
     private static func allNames(in nodes: [WorkspaceTreeNode]) -> [String] {

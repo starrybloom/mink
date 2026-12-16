@@ -13,6 +13,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
     public let windowTitle: String
     public let showsWindowChrome: Bool
     public let isFullScreen: Bool
+    public let isWindowActive: Bool
     public let onToggleSidebar: (() -> Void)?
     public let onSearch: (() -> Void)?
     public let onOverflowTapped: (() -> Void)?
@@ -28,6 +29,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
         windowTitle: String = "Mink",
         showsWindowChrome: Bool = true,
         isFullScreen: Bool = false,
+        isWindowActive: Bool = true,
         onToggleSidebar: (() -> Void)? = nil,
         onSearch: (() -> Void)? = nil,
         onOverflowTapped: (() -> Void)? = nil,
@@ -39,6 +41,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
         self.windowTitle = windowTitle
         self.showsWindowChrome = showsWindowChrome
         self.isFullScreen = isFullScreen
+        self.isWindowActive = isWindowActive
         self.onToggleSidebar = onToggleSidebar
         self.onSearch = onSearch
         self.onOverflowTapped = onOverflowTapped
@@ -67,6 +70,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
                     .frame(width: width, height: height)
 
                 emptyToolbar(width: width)
+                    .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: width, height: toolbarHeight)
 
                 if let silhouette = MinkAssets.silhouette {
@@ -200,7 +204,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
                 .frame(width: width, height: MinkMetrics.toolbarHeight)
 
             if showsWindowChrome && !isFullScreen {
-                WorkbenchWindowTrafficLights()
+                WorkbenchWindowTrafficLights(isWindowActive: isWindowActive)
             }
 
             if isFullScreen {
