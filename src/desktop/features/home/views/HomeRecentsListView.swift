@@ -16,12 +16,21 @@ public struct HomeRecentsListView: View {
 
     private let viewModel: HomeViewModel
     private let isCompact: Bool
+    private let isWindowActive: Bool
+    private let paneOriginX: CGFloat
     @FocusState private var isSearchFocused: Bool
     @State private var hoveredControl: HoverControl?
 
-    public init(viewModel: HomeViewModel, isCompact: Bool = false) {
+    public init(
+        viewModel: HomeViewModel,
+        isCompact: Bool = false,
+        isWindowActive: Bool = true,
+        paneOriginX: CGFloat = MinkMetrics.homeSidebarWidth
+    ) {
         self.viewModel = viewModel
         self.isCompact = isCompact
+        self.isWindowActive = isWindowActive
+        self.paneOriginX = paneOriginX
     }
 
     public var body: some View {
@@ -92,7 +101,7 @@ public struct HomeRecentsListView: View {
                                 paneHeight: paneHeight
                             )
 
-                            if layout.showsFooter {
+                            if layout.showsFooter && !viewModel.hasMissingWorkspaces {
                                 footer(paneWidth: paneWidth, paneHeight: paneHeight)
                             }
                         }
@@ -115,6 +124,22 @@ public struct HomeRecentsListView: View {
                             )
                             .homePlaced(x: popoverX, y: 94, width: 183, height: 102)
                             .zIndex(10)
+                        }
+
+                        if viewModel.showsFullPathTooltip,
+                           let tooltipWorkspace = focusedOrSelectedWorkspace {
+                            fullPathTooltip(
+                                for: tooltipWorkspace,
+                                layout: layout,
+                                paneWidth: paneWidth
+                            )
+                            .zIndex(11)
+                        }
+
+                        if let menuWorkspace = viewModel.activeContextMenuWorkspace,
+                           viewModel.activeContextMenuWorkspaceID != nil {
+                            contextMenuOverlay(for: menuWorkspace, layout: layout)
+                                .zIndex(12)
                         }
                     }
                 }
@@ -154,6 +179,7 @@ public struct HomeRecentsListView: View {
 
     private var searchFocusShortcut: some View {
         Button {
+            viewModel.isSearchFocused = true
             isSearchFocused = true
         } label: {
             EmptyView()
@@ -224,6 +250,10 @@ public struct HomeRecentsListView: View {
                             viewModel.removeMissingWorkspaces()
                         }
                     }
+                    Divider()
+                    Button("Clear Recent History…", role: .destructive) {
+                        viewModel.requestClearRecentHistory()
+                    }
                 }
             } label: {
                 Color.clear
@@ -257,7 +287,18 @@ public struct HomeRecentsListView: View {
             ),
             width: fieldWidth,
             isCompact: isCompact,
-            isFocused: $isSearchFocused
+            isFocused: $isSearchFocused,
+            isWindowActive: isWindowActive,
+            externalFocus: viewModel.isSearchFocused,
+            hasMarkedText: viewModel.hasMarkedSearchText,
+            selectedText: viewModel.selectedSearchText,
+            onFocusChange: { viewModel.isSearchFocused = $0 },
+            onClear: {
+                viewModel.selectedSearchText = nil
+                viewModel.hasMarkedSearchText = false
+                viewModel.markedSearchRange = nil
+                viewModel.searchQuery = ""
+            }
         )
         .homePlaced(x: fieldX, y: 60, width: fieldWidth, height: 30)
     }
@@ -391,8 +432,12 @@ public struct HomeRecentsListView: View {
                         HomeRecentRowView(
                             workspace: slot.workspace,
                             isSelected: viewModel.selectedWorkspaceID == slot.workspace.id,
+                            isFocused: viewModel.focusedWorkspaceID == slot.workspace.id,
                             isHighlighted: viewModel.highlightedWorkspaceID == slot.workspace.id,
                             isCompact: isCompact,
+                            isWindowActive: isWindowActive,
+                            showsMutedSelectedText: viewModel.usesMutedSelectedRowText,
+                            usesCenteredFocusRing: viewModel.usesCenteredRowFocusRing,
                             onOpen: { viewModel.openWorkspace(id: slot.workspace.id) },
                             onTogglePin: { viewModel.togglePin(for: slot.workspace.id) },
                             onShowInFinder: { viewModel.showInFinder(for: slot.workspace.id) },
@@ -479,6 +524,102 @@ public struct HomeRecentsListView: View {
         .frame(width: paneWidth, height: paneHeight, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.noMatchingProjects")
+    }
+
+    // MARK: - Focus tooltip & context menu overlays
+
+    private var focusedOrSelectedWorkspace: RecentWorkspace? {
+        if let focusedWorkspaceID = viewModel.focusedWorkspaceID,
+           let focused = viewModel.visibleWorkspaces.first(where: { $0.id == focusedWorkspaceID }) {
+            return focused
+        }
+        return viewModel.selectedWorkspace
+    }
+
+    private func fullPathTooltip(
+        for workspace: RecentWorkspace,
+        layout: HomeListLayout,
+        paneWidth: CGFloat
+    ) -> some View {
+        let slot = layout.slots.first { $0.workspace.id == workspace.id }
+        let originX = (slot?.x ?? 14) + 40
+        let originY = (slot?.y ?? 132) + 48
+        let tooltipX = min(max(originX, 8), max(paneWidth - 388 - 8, 8))
+
+        return ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 5, style: .circular)
+                .fill(MinkPalette.popoverSurface.color)
+            RoundedRectangle(cornerRadius: 5, style: .circular)
+                .stroke(MinkPalette.popoverBorder.color, lineWidth: 1)
+            MinkCrispText(
+                workspace.fullPath,
+                style: .meta,
+                color: MinkPalette.popoverTextPrimary.color
+            )
+            .homePlaced(x: 10, y: 6, width: 368, height: 15, alignment: .leading)
+        }
+        .frame(width: 388, height: 29, alignment: .topLeading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(workspace.fullPath))
+        .accessibilityIdentifier("home.fullPathTooltip")
+        .homePlaced(x: tooltipX, y: originY, width: 388, height: 29)
+    }
+
+    private func contextMenuOverlay(
+        for workspace: RecentWorkspace,
+        layout: HomeListLayout
+    ) -> some View {
+        let menuSize = HomeWorkspaceContextMenuView.size
+        let origin: CGPoint
+        if let explicit = viewModel.contextMenuOrigin {
+            origin = CGPoint(x: explicit.x - paneOriginX, y: explicit.y)
+        } else if let slot = layout.slots.first(where: { $0.workspace.id == workspace.id }) {
+            let rowWidth: CGFloat = isCompact ? 358 : 484
+            let rowHeight: CGFloat = slot.height
+            let verticalReveal: CGFloat = workspace.isPinned ? 8 : 2
+            origin = CGPoint(
+                x: slot.x + rowWidth - 12 - menuSize.width,
+                y: slot.y + rowHeight - verticalReveal
+            )
+        } else {
+            origin = CGPoint(x: 216, y: 173)
+        }
+
+        return HomeWorkspaceContextMenuView(
+            workspace: workspace,
+            highlightedAction: viewModel.contextMenuHighlightedAction,
+            onAction: { action in
+                performContextMenuAction(action, workspace: workspace)
+            }
+        )
+        .homePlaced(
+            x: origin.x,
+            y: origin.y,
+            width: menuSize.width,
+            height: menuSize.height
+        )
+    }
+
+    private func performContextMenuAction(
+        _ action: HomeViewModel.ContextMenuAction,
+        workspace: RecentWorkspace
+    ) {
+        switch action {
+        case .open:
+            viewModel.dismissContextMenu()
+            viewModel.openWorkspace(id: workspace.id)
+        case .togglePin:
+            viewModel.togglePin(for: workspace.id)
+            viewModel.dismissContextMenu()
+        case .showInFinder:
+            viewModel.showInFinder(for: workspace.id)
+            viewModel.dismissContextMenu()
+        case .copyPath:
+            viewModel.copyPath(for: workspace.id)
+        case .removeFromRecents:
+            viewModel.removeWorkspace(id: workspace.id)
+            viewModel.dismissContextMenu()
+        }
     }
 
     // MARK: - Footer
@@ -686,8 +827,13 @@ private struct HomeListLayout {
         var slots: [HomeRowSlot] = []
         var pinnedHeaderY: CGFloat?
         var recentHeaderY: CGFloat?
+        let pinnedContainsMissing = pinned.contains(where: \.isMissing)
 
-        func appendSection(_ items: [RecentWorkspace], headerY: inout CGFloat?) {
+        func appendSection(
+            _ items: [RecentWorkspace],
+            headerY: inout CGFloat?,
+            isPinnedSection: Bool
+        ) {
             guard !items.isEmpty else { return }
             headerY = cursor
             cursor += 15 + 7
@@ -696,7 +842,7 @@ private struct HomeListLayout {
                 slots.append(HomeRowSlot(workspace: workspace, x: 14, y: cursor, height: height))
                 cursor += height
                 if workspace.isMissing {
-                    cursor += 5
+                    cursor += isPinnedSection && pinnedContainsMissing ? 4 : 5
                 }
                 if index < items.count - 1 {
                     cursor += 2
@@ -704,11 +850,11 @@ private struct HomeListLayout {
             }
         }
 
-        appendSection(pinned, headerY: &pinnedHeaderY)
+        appendSection(pinned, headerY: &pinnedHeaderY, isPinnedSection: true)
         if pinnedHeaderY != nil && !recently.isEmpty {
-            cursor += 15
+            cursor += pinnedContainsMissing ? 19 : 15
         }
-        appendSection(recently, headerY: &recentHeaderY)
+        appendSection(recently, headerY: &recentHeaderY, isPinnedSection: false)
 
         let contentBottom = slots.map { $0.y + $0.height }.max() ?? 110
         return HomeListLayout(
@@ -773,6 +919,12 @@ private struct HomeSearchField: View {
     let width: CGFloat
     let isCompact: Bool
     let isFocused: FocusState<Bool>.Binding
+    let isWindowActive: Bool
+    let externalFocus: Bool
+    let hasMarkedText: Bool
+    let selectedText: String?
+    let onFocusChange: (Bool) -> Void
+    let onClear: () -> Void
     @State private var isClearHovered = false
 
     var body: some View {
@@ -786,17 +938,45 @@ private struct HomeSearchField: View {
             ? MinkPalette.sub.color
             : MinkPalette.homeTextSecondary.color
         let textWidth = max(width - (isCompact ? 66 : 79), 80)
+        let actualFocus = isFocused.wrappedValue
+        let showsFocusChrome = actualFocus || externalFocus
+        let showsForcedChrome = externalFocus && !actualFocus
+        let usesNewClearChrome = showsFocusChrome || selectedText != nil || hasMarkedText
+        let showsPlaceholder = query.isEmpty
 
         ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
                 .fill(fillColor)
                 .frame(width: width, height: 30)
 
+            if !isWindowActive && showsFocusChrome {
+                RoundedRectangle(cornerRadius: cornerRadius + 1, style: .circular)
+                    .strokeBorder(MinkPalette.popoverBorder.color, lineWidth: 1)
+                    .homePlaced(x: -1, y: -1, width: width + 2, height: 32)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+
+            if isWindowActive && showsFocusChrome {
+                if isCompact {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
+                        .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                        .homePlaced(x: 0, y: 0, width: width, height: 30)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                } else {
+                    HomeOuterFocusRing(cornerRadius: cornerRadius, color: MinkPalette.primaryFocusRing.color)
+                        .homePlaced(x: -2, y: -2, width: width + 4, height: 34)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+
             MinkIcon(.search, size: iconSize)
                 .foregroundStyle(iconColor)
                 .homePlaced(x: 10, y: iconY, width: iconSize, height: iconSize)
 
-            if query.isEmpty {
+            if showsPlaceholder {
                 MinkCrispText(
                     "Filter by name or path",
                     style: .body,
@@ -805,7 +985,9 @@ private struct HomeSearchField: View {
                 )
                 .homePlaced(x: 33, y: 7, width: textWidth, height: 16, alignment: .leading)
                 .allowsHitTesting(false)
-            } else if !isFocused.wrappedValue {
+            } else if showsForcedChrome {
+                searchChromeContent(textWidth: textWidth)
+            } else if !actualFocus {
                 MinkCrispText(
                     query,
                     style: .body,
@@ -819,7 +1001,7 @@ private struct HomeSearchField: View {
             TextField("", text: $query)
                 .textFieldStyle(.plain)
                 .font(MinkTypography.font(for: .body))
-                .foregroundStyle(isFocused.wrappedValue ? MinkPalette.homeTextPrimary.color : .clear)
+                .foregroundStyle(actualFocus ? MinkPalette.homeTextPrimary.color : .clear)
                 .focused(isFocused)
                 .frame(width: textWidth, height: 16)
                 .homePlaced(x: 33, y: 7, width: textWidth, height: 16, alignment: .leading)
@@ -838,25 +1020,103 @@ private struct HomeSearchField: View {
                     .allowsHitTesting(false)
                 }
             } else {
-                Button {
-                    query = ""
-                } label: {
-                    MinkIcon(.circleX, size: 15)
-                        .foregroundStyle(
-                            isClearHovered
-                                ? MinkPalette.ink.color
-                                : MinkPalette.sub.color
-                        )
-                        .frame(width: 21, height: 21)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { isClearHovered = $0 }
-                .accessibilityLabel(Text("Clear search"))
-                .accessibilityIdentifier("home.searchField.clear")
-                .homePlaced(x: width - 32, y: 5, width: 21, height: 21)
+                clearButton(
+                    usesNewChrome: usesNewClearChrome,
+                    isCompact: isCompact,
+                    width: width
+                )
             }
         }
         .frame(width: width, height: 30, alignment: .topLeading)
+        .onChange(of: isFocused.wrappedValue) { _, newValue in
+            onFocusChange(newValue)
+        }
+    }
+
+    @ViewBuilder
+    private func searchChromeContent(textWidth: CGFloat) -> some View {
+        let hasSelection = selectedText != nil && !(selectedText ?? "").isEmpty
+        let font = MinkTypography.nsFont(for: .body)
+        let measuredAdvance = HomeTextMetrics.advanceWidth(of: query, font: font)
+        let penAdvance = ceil(measuredAdvance) + 3
+
+        if hasSelection {
+            let selectionWidth = 2 + penAdvance
+            RoundedRectangle(cornerRadius: 2, style: .circular)
+                .fill(
+                    isWindowActive
+                        ? MinkPalette.checkpointAccent.color
+                        : MinkPalette.homeInactiveRow.color
+                )
+                .homePlaced(x: 31, y: 5, width: selectionWidth, height: 20)
+        }
+
+        MinkCrispText(
+            query,
+            style: .body,
+            color: isWindowActive && hasSelection
+                ? MinkPalette.onPrimary.color
+                : MinkPalette.popoverTextPrimary.color,
+            accessibilityHidden: true
+        )
+        .homePlaced(x: 33, y: 7, width: textWidth, height: 16, alignment: .leading)
+        .allowsHitTesting(false)
+
+        if hasMarkedText && isWindowActive {
+            Rectangle()
+                .fill(HomeColors.focusRing.color)
+                .homePlaced(x: 33 + penAdvance, y: 6, width: 1.5, height: 17)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private func clearButton(usesNewChrome: Bool, isCompact: Bool, width: CGFloat) -> some View {
+        if usesNewChrome {
+            let iconSize: CGFloat = isCompact ? 14 : 15
+            let iconX: CGFloat = isCompact ? width - 23 : width - 26
+            let iconY: CGFloat = 8
+            Button {
+                onClear()
+            } label: {
+                MinkIcon(.circleX, size: iconSize)
+                    .foregroundStyle(
+                        isClearHovered
+                            ? MinkPalette.popoverTextPrimary.color
+                            : MinkPalette.popoverTextSecondary.color
+                    )
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isClearHovered = $0 }
+            .accessibilityLabel(Text("Clear search"))
+            .accessibilityIdentifier("home.searchField.clear")
+            .homePlaced(
+                x: iconX - (20 - iconSize) / 2,
+                y: iconY - (20 - iconSize) / 2,
+                width: 20,
+                height: 20
+            )
+        } else {
+            Button {
+                onClear()
+            } label: {
+                MinkIcon(.circleX, size: 15)
+                    .foregroundStyle(
+                        isClearHovered
+                            ? MinkPalette.ink.color
+                            : MinkPalette.sub.color
+                    )
+                    .frame(width: 21, height: 21)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isClearHovered = $0 }
+            .accessibilityLabel(Text("Clear search"))
+            .accessibilityIdentifier("home.searchField.clear")
+            .homePlaced(x: width - 32, y: 5, width: 21, height: 21)
+        }
     }
 }

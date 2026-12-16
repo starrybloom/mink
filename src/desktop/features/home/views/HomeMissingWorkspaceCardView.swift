@@ -59,7 +59,7 @@ public struct HomeMissingWorkspaceCardView: View {
                 .homePlaced(x: 43, y: 31, width: bodyWidth, height: 15, alignment: .leading)
 
                 MinkCrispText(
-                    "Missing",
+                    workspace.availabilityBadgeTitle,
                     style: .label,
                     color: MinkPalette.homeMissingWarn.color,
                     horizontalAlignment: .trailing
@@ -82,6 +82,18 @@ public struct HomeMissingWorkspaceCardView: View {
                 removeButton
                 retryButton(x: retryX)
                 locateButton(x: locateX)
+
+                if workspace.isPinned {
+                    MinkIcon(.pin, size: 14)
+                        .foregroundStyle(HomeColors.missingPinnedIcon.color)
+                        .homePlaced(
+                            x: max(cardWidth - 29, 0),
+                            y: 33,
+                            width: 14,
+                            height: 14
+                        )
+                        .accessibilityHidden(true)
+                }
             }
             .frame(width: cardWidth, height: 132, alignment: .topLeading)
             .background(

@@ -11,27 +11,59 @@ public final class HomeViewModel {
         case workspace(UUID)
     }
 
+    /// Actions available in the custom row context menu.
+    public enum ContextMenuAction: String, CaseIterable, Hashable, Sendable {
+        case open
+        case togglePin
+        case showInFinder
+        case copyPath
+        case removeFromRecents
+    }
+
     public var recents: [RecentWorkspace]
     public var searchQuery: String {
         didSet {
-            if searchQuery != oldValue {
-                reconcileSelection()
-            }
+            guard searchQuery != oldValue else { return }
+            handleSearchQueryChange(from: oldValue, to: searchQuery)
         }
     }
     public var typeFilter: WorkspaceTypeFilter {
         didSet {
-            if typeFilter != oldValue {
-                reconcileSelection()
-            }
+            guard typeFilter != oldValue else { return }
+            handleTypeFilterChange(from: oldValue, to: typeFilter)
         }
     }
     public var isTypeSelectorOpen: Bool = false
     public var highlightedTypeFilter: WorkspaceTypeFilter?
     public var highlightedWorkspaceID: RecentWorkspace.ID?
     public var selectedWorkspaceID: RecentWorkspace.ID?
+    public var focusedWorkspaceID: RecentWorkspace.ID?
     public var historyState: HomeHistoryState
     public private(set) var recoveryError: String?
+
+    /// Selection captured when filtering starts so clearing search restores it
+    /// without opening a workspace.
+    public var preFilterSelectedWorkspaceID: RecentWorkspace.ID?
+
+    /// Section 21/22 keyboard focus and full-path disclosure state.
+    public var showsFullPathTooltip: Bool = false
+
+    /// Custom row context menu state.
+    public var activeContextMenuWorkspaceID: RecentWorkspace.ID?
+    public var contextMenuOrigin: CGPoint?
+    public var contextMenuHighlightedAction: ContextMenuAction? = .togglePin
+
+    /// Clear Recent History confirmation state.
+    public var isClearHistoryConfirmationOpen: Bool = false
+
+    /// Section 32 search field interaction state: IME marked text, active
+    /// selection, focus chrome, and design variant text styling.
+    public var isSearchFocused: Bool = false
+    public var hasMarkedSearchText: Bool = false
+    public var markedSearchRange: Range<Int>?
+    public var selectedSearchText: String?
+    public var usesMutedSelectedRowText: Bool = false
+    public var usesCenteredRowFocusRing: Bool = false
 
     // MARK: - Callbacks for shell/root wiring
 
@@ -45,9 +77,11 @@ public final class HomeViewModel {
     public var onOpenSettings: (() -> Void)?
     public var onLocateWorkspace: ((RecentWorkspace) -> Void)?
     public var onShowInFinder: ((RecentWorkspace) -> Void)?
+    public var onCopyPath: ((RecentWorkspace) -> Void)?
     public var onRetryHistory: (() -> Void)?
 
     @ObservationIgnored private let fileExists: @Sendable (String) -> Bool
+    @ObservationIgnored private let pinStore: (any HomePinStore)?
 
     public init(
         recents: [RecentWorkspace] = [],
@@ -55,6 +89,7 @@ public final class HomeViewModel {
         typeFilter: WorkspaceTypeFilter = .all,
         selectedWorkspaceID: RecentWorkspace.ID? = nil,
         historyState: HomeHistoryState = .loaded,
+        pinStore: (any HomePinStore)? = nil,
         fileExists: @escaping @Sendable (String) -> Bool = { path in
             FileManager.default.fileExists(atPath: path)
         }
@@ -64,7 +99,26 @@ public final class HomeViewModel {
         self.typeFilter = typeFilter
         self.selectedWorkspaceID = selectedWorkspaceID
         self.historyState = historyState
+        self.pinStore = pinStore
         self.fileExists = fileExists
+
+        if !Self.isBlank(searchQuery) || typeFilter != .all {
+            self.preFilterSelectedWorkspaceID = selectedWorkspaceID
+        }
+
+        if let pinStore {
+            let storedPaths = pinStore.loadPinnedPaths()
+            if storedPaths.isEmpty {
+                let currentPaths = Set(recents.filter(\.isPinned).map(\.fullPath))
+                if !currentPaths.isEmpty {
+                    pinStore.savePinnedPaths(currentPaths)
+                }
+            } else {
+                for index in self.recents.indices {
+                    self.recents[index].isPinned = storedPaths.contains(self.recents[index].fullPath)
+                }
+            }
+        }
     }
 
     // MARK: - Derived lists
@@ -100,6 +154,11 @@ public final class HomeViewModel {
     public var selectedWorkspace: RecentWorkspace? {
         guard let selectedWorkspaceID else { return nil }
         return visibleWorkspaces.first { $0.id == selectedWorkspaceID }
+    }
+
+    public var activeContextMenuWorkspace: RecentWorkspace? {
+        guard let activeContextMenuWorkspaceID else { return nil }
+        return recents.first { $0.id == activeContextMenuWorkspaceID }
     }
 
     public var initialFocusTarget: FocusTarget {
@@ -150,10 +209,25 @@ public final class HomeViewModel {
         return selectedWorkspaceID
     }
 
+    /// Handles the Return key: commits IME marked text when present instead of
+    /// opening the selected workspace.
+    @discardableResult
+    public func handleReturnKey() -> Bool {
+        if hasMarkedSearchText {
+            commitMarkedSearchText()
+            return true
+        }
+        return openSelectedWorkspace()
+    }
+
     /// Opens the currently highlighted entry once. Returns whether an entry
     /// was opened.
     @discardableResult
     public func openSelectedWorkspace() -> Bool {
+        if hasMarkedSearchText {
+            commitMarkedSearchText()
+            return false
+        }
         guard let workspace = selectedWorkspace else { return false }
         onOpenWorkspace?(workspace)
         return true
@@ -171,13 +245,21 @@ public final class HomeViewModel {
         }
     }
 
-    /// Escape closes the type selector popover first, then clears the search
-    /// query, then resets the type filter.
+    /// Escape dismisses the clear-history dialog, then the row context menu
+    /// (retaining selection and focus), then the type selector, then clears
+    /// the search query, then resets the type filter.
     @discardableResult
     public func handleEscape() -> Bool {
+        if isClearHistoryConfirmationOpen {
+            cancelClearRecentHistory()
+            return true
+        }
+        if activeContextMenuWorkspaceID != nil {
+            dismissContextMenu()
+            return true
+        }
         if isTypeSelectorOpen {
-            isTypeSelectorOpen = false
-            highlightedTypeFilter = nil
+            dismissTypeSelector()
             return true
         }
         if !searchQuery.isEmpty {
@@ -189,6 +271,15 @@ public final class HomeViewModel {
             return true
         }
         return false
+    }
+
+    // MARK: - IME marked text and search selection
+
+    /// Commits in-progress IME marked search text without changing the query or
+    /// opening any workspace.
+    public func commitMarkedSearchText() {
+        hasMarkedSearchText = false
+        markedSearchRange = nil
     }
 
     // MARK: - Type selector
@@ -213,10 +304,13 @@ public final class HomeViewModel {
     /// If the current type filter still yields no matches, also resets the
     /// type filter to `.all`.
     public func clearSearch() {
-        searchQuery = ""
+        if !searchQuery.isEmpty {
+            searchQuery = ""
+        }
         if filteredWorkspaces.isEmpty && typeFilter != .all {
             typeFilter = .all
         }
+        restorePreFilterSelection()
         dismissTypeSelector()
     }
 
@@ -224,6 +318,7 @@ public final class HomeViewModel {
     public func resetFilters() {
         searchQuery = ""
         typeFilter = .all
+        preFilterSelectedWorkspaceID = nil
         dismissTypeSelector()
     }
 
@@ -236,16 +331,72 @@ public final class HomeViewModel {
         onRetryHistory?()
     }
 
+    // MARK: - Row context menu
+
+    public func openContextMenu(for id: RecentWorkspace.ID) {
+        guard recents.contains(where: { $0.id == id }) else { return }
+        activeContextMenuWorkspaceID = id
+        if visibleWorkspaces.contains(where: { $0.id == id }) {
+            selectedWorkspaceID = id
+        }
+        contextMenuHighlightedAction = .togglePin
+    }
+
+    public func dismissContextMenu() {
+        activeContextMenuWorkspaceID = nil
+        contextMenuOrigin = nil
+        contextMenuHighlightedAction = nil
+    }
+
+    @discardableResult
+    public func copyPath(for id: RecentWorkspace.ID) -> Bool {
+        guard let workspace = recents.first(where: { $0.id == id }) else { return false }
+        onCopyPath?(workspace)
+        if activeContextMenuWorkspaceID == id {
+            dismissContextMenu()
+        }
+        return true
+    }
+
+    // MARK: - Clear Recent History confirmation
+
+    public func requestClearRecentHistory() {
+        activeContextMenuWorkspaceID = nil
+        contextMenuOrigin = nil
+        contextMenuHighlightedAction = nil
+        isClearHistoryConfirmationOpen = true
+    }
+
+    public func confirmClearRecentHistory() {
+        recents.removeAll()
+        selectedWorkspaceID = nil
+        highlightedWorkspaceID = nil
+        focusedWorkspaceID = nil
+        activeContextMenuWorkspaceID = nil
+        contextMenuOrigin = nil
+        contextMenuHighlightedAction = nil
+        preFilterSelectedWorkspaceID = nil
+        recoveryError = nil
+        isClearHistoryConfirmationOpen = false
+        persistPinnedPaths()
+    }
+
+    public func cancelClearRecentHistory() {
+        isClearHistoryConfirmationOpen = false
+    }
+
     // MARK: - Pinning
 
     public func togglePin(for id: RecentWorkspace.ID) {
         guard let index = recents.firstIndex(where: { $0.id == id }) else { return }
         recents[index].isPinned.toggle()
+        persistPinnedPaths()
     }
 
     public func setPinned(_ isPinned: Bool, for id: RecentWorkspace.ID) {
         guard let index = recents.firstIndex(where: { $0.id == id }) else { return }
         recents[index].isPinned = isPinned
+        persistPinnedPaths()
     }
 
     // MARK: - Missing workspace recovery
@@ -265,6 +416,7 @@ public final class HomeViewModel {
         recents[index].availability = .available
         recents[index].lastOpenedLabel = "Just now"
         recoveryError = nil
+        persistPinnedPaths()
         onOpenWorkspace?(recents[index])
         return true
     }
@@ -277,14 +429,24 @@ public final class HomeViewModel {
 
     /// Applies a user-selected replacement file/folder for a missing
     /// workspace. The replacement's kind must match the original workspace
-    /// kind, otherwise it is rejected without opening anything.
+    /// kind, otherwise it is rejected without opening anything while keeping
+    /// the original identity, path, and pin state intact.
     @discardableResult
     public func locateWorkspace(id: RecentWorkspace.ID, with url: URL) -> Bool {
         guard let index = recents.firstIndex(where: { $0.id == id }) else { return false }
         let workspace = recents[index]
         let replacementKind = Self.replacementKind(for: url)
         guard replacementKind == workspace.kind else {
-            recoveryError = "Choose a \(workspace.kind.displayName.lowercased()) matching \(workspace.name)."
+            let message = Self.wrongReplacementMessage(
+                expected: workspace.kind,
+                received: replacementKind,
+                originalName: workspace.name
+            )
+            var updated = workspace
+            updated.availability = .wrongReplacementType(reason: message)
+            recents[index] = updated
+            recoveryError = message
+            persistPinnedPaths()
             return false
         }
 
@@ -302,19 +464,44 @@ public final class HomeViewModel {
 
         recents[index] = updated
         recoveryError = nil
+        persistPinnedPaths()
         onOpenWorkspace?(updated)
         return true
     }
 
     public func removeWorkspace(id: RecentWorkspace.ID) {
         guard let index = recents.firstIndex(where: { $0.id == id }) else { return }
+        let visibleBefore = visibleWorkspaces
+        let removedVisibleIndex = visibleBefore.firstIndex { $0.id == id }
+        let wasSelected = selectedWorkspaceID == id
+        let wasFocused = focusedWorkspaceID == id
+
         recents.remove(at: index)
-        if selectedWorkspaceID == id {
-            selectedWorkspaceID = nil
+
+        if wasSelected {
+            let remainingVisible = visibleWorkspaces
+            if remainingVisible.isEmpty {
+                selectedWorkspaceID = nil
+            } else if let removedVisibleIndex {
+                let nextIndex = min(removedVisibleIndex, remainingVisible.count - 1)
+                selectedWorkspaceID = remainingVisible[nextIndex].id
+            } else {
+                selectedWorkspaceID = remainingVisible.first?.id
+            }
+        }
+        if wasFocused {
+            focusedWorkspaceID = selectedWorkspaceID
         }
         if highlightedWorkspaceID == id {
             highlightedWorkspaceID = nil
         }
+        if activeContextMenuWorkspaceID == id {
+            dismissContextMenu()
+        }
+        if preFilterSelectedWorkspaceID == id {
+            preFilterSelectedWorkspaceID = nil
+        }
+        persistPinnedPaths()
     }
 
     /// Removes every workspace currently marked missing from recents.
@@ -325,9 +512,19 @@ public final class HomeViewModel {
         if let selectedWorkspaceID, missingIDs.contains(selectedWorkspaceID) {
             self.selectedWorkspaceID = nil
         }
+        if let focusedWorkspaceID, missingIDs.contains(focusedWorkspaceID) {
+            self.focusedWorkspaceID = nil
+        }
         if let highlightedWorkspaceID, missingIDs.contains(highlightedWorkspaceID) {
             self.highlightedWorkspaceID = nil
         }
+        if let activeContextMenuWorkspaceID, missingIDs.contains(activeContextMenuWorkspaceID) {
+            dismissContextMenu()
+        }
+        if let preFilterSelectedWorkspaceID, missingIDs.contains(preFilterSelectedWorkspaceID) {
+            self.preFilterSelectedWorkspaceID = nil
+        }
+        persistPinnedPaths()
     }
 
     // MARK: - Single-request action intents
@@ -367,6 +564,57 @@ public final class HomeViewModel {
 
     // MARK: - Helpers
 
+    private func handleSearchQueryChange(from oldValue: String, to newValue: String) {
+        let wasSearching = !Self.isBlank(oldValue)
+        let isSearching = !Self.isBlank(newValue)
+        let wasFiltering = wasSearching || typeFilter != .all
+        let isFiltering = isSearching || typeFilter != .all
+
+        if !wasFiltering && isFiltering {
+            preFilterSelectedWorkspaceID = selectedWorkspaceID
+        }
+
+        reconcileSelection()
+
+        if wasSearching && !isSearching {
+            restorePreFilterSelection()
+        }
+    }
+
+    private func handleTypeFilterChange(
+        from oldValue: WorkspaceTypeFilter,
+        to newValue: WorkspaceTypeFilter
+    ) {
+        let isSearching = !Self.isBlank(searchQuery)
+        let wasFiltering = isSearching || oldValue != .all
+        let isFiltering = isSearching || newValue != .all
+
+        if !wasFiltering && isFiltering {
+            preFilterSelectedWorkspaceID = selectedWorkspaceID
+        }
+
+        reconcileSelection()
+
+        if wasFiltering && !isFiltering {
+            restorePreFilterSelection()
+        }
+    }
+
+    private func restorePreFilterSelection() {
+        let saved = preFilterSelectedWorkspaceID
+        if let saved, visibleWorkspaces.contains(where: { $0.id == saved }) {
+            selectedWorkspaceID = saved
+        }
+        let isFullyUnfiltered = Self.isBlank(searchQuery) && typeFilter == .all
+        if isFullyUnfiltered {
+            preFilterSelectedWorkspaceID = nil
+        }
+    }
+
+    private static func isBlank(_ value: String) -> Bool {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private func reconcileSelection() {
         if let selectedWorkspaceID,
            !visibleWorkspaces.contains(where: { $0.id == selectedWorkspaceID }) {
@@ -376,6 +624,19 @@ public final class HomeViewModel {
            !visibleWorkspaces.contains(where: { $0.id == highlightedWorkspaceID }) {
             self.highlightedWorkspaceID = nil
         }
+        if let focusedWorkspaceID,
+           !visibleWorkspaces.contains(where: { $0.id == focusedWorkspaceID }) {
+            self.focusedWorkspaceID = nil
+        }
+        if let activeContextMenuWorkspaceID,
+           !visibleWorkspaces.contains(where: { $0.id == activeContextMenuWorkspaceID }) {
+            dismissContextMenu()
+        }
+    }
+
+    private func persistPinnedPaths() {
+        guard let pinStore else { return }
+        pinStore.savePinnedPaths(Set(recents.filter(\.isPinned).map(\.fullPath)))
     }
 
     private static func expandedPath(_ path: String) -> String {
@@ -406,5 +667,33 @@ public final class HomeViewModel {
             return .folder
         }
         return .folder
+    }
+
+    private static func wrongReplacementMessage(
+        expected: RecentWorkspace.Kind,
+        received: RecentWorkspace.Kind,
+        originalName: String
+    ) -> String {
+        let baseName = (originalName as NSString).deletingPathExtension
+        let expectedNoun: String
+        switch expected {
+        case .solution:
+            expectedNoun = "a .sln file"
+        case .project:
+            expectedNoun = "a .csproj file"
+        case .folder:
+            expectedNoun = "a folder"
+        }
+        let receivedNoun: String
+        switch received {
+        case .solution:
+            receivedNoun = "a solution"
+        case .project:
+            receivedNoun = "a project"
+        case .folder:
+            receivedNoun = "a folder"
+        }
+        let displayName = baseName.isEmpty ? originalName : baseName
+        return "Choose \(expectedNoun) for \(displayName), not \(receivedNoun)."
     }
 }

@@ -12,15 +12,18 @@ public struct HomeView: View {
     @Bindable private var viewModel: HomeViewModel
     private let showsWindowChrome: Bool
     private let showsFileActions: Bool
+    private let isWindowActive: Bool
 
     public init(
         viewModel: HomeViewModel = HomeViewModel(),
         showsWindowChrome: Bool = true,
-        showsFileActions: Bool = true
+        showsFileActions: Bool = true,
+        isWindowActive: Bool = true
     ) {
         self.viewModel = viewModel
         self.showsWindowChrome = showsWindowChrome
         self.showsFileActions = showsFileActions
+        self.isWindowActive = isWindowActive
     }
 
     public var body: some View {
@@ -68,29 +71,53 @@ public struct HomeView: View {
 
     private func layoutBody(width: CGFloat, height: CGFloat) -> some View {
         let isCompact = width <= Self.compactWidthThreshold
-        let sidebarWidth = isCompact ? Self.compactSidebarWidth : MinkMetrics.homeSidebarWidth
+        let sidebarWidth = isCompact
+            ? Self.compactSidebarWidth
+            : min(MinkMetrics.homeSidebarWidth, max(328, width - 512))
         let recentsWidth = max(width - sidebarWidth, 320)
 
-        return HStack(spacing: 0) {
-            HomeLaunchSidebarView(
-                viewModel: viewModel,
-                showsTrafficLights: showsWindowChrome,
-                showsFileActions: showsFileActions,
-                isCompact: isCompact
-            )
-            .frame(width: sidebarWidth, height: height)
-
-            ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(MinkPalette.homeWindowBackground.color)
-                HomeRecentsListView(
+        return ZStack(alignment: .topLeading) {
+            HStack(spacing: 0) {
+                HomeLaunchSidebarView(
                     viewModel: viewModel,
-                    isCompact: isCompact
+                    showsTrafficLights: showsWindowChrome,
+                    showsFileActions: showsFileActions,
+                    isCompact: isCompact,
+                    isWindowActive: isWindowActive
+                )
+                .frame(width: sidebarWidth, height: height)
+
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .fill(MinkPalette.homeWindowBackground.color)
+                    HomeRecentsListView(
+                        viewModel: viewModel,
+                        isCompact: isCompact,
+                        isWindowActive: isWindowActive,
+                        paneOriginX: sidebarWidth
+                    )
+                }
+                .frame(width: recentsWidth, height: height)
+            }
+            .frame(width: sidebarWidth + recentsWidth, height: height, alignment: .topLeading)
+
+            if !isWindowActive {
+                Rectangle()
+                    .fill(MinkPalette.homeInactiveWindowTint.color)
+                    .frame(width: width, height: height)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+
+            if viewModel.isClearHistoryConfirmationOpen {
+                HomeClearHistoryDialogOverlay(
+                    windowSize: CGSize(width: width, height: height),
+                    onCancel: { viewModel.cancelClearRecentHistory() },
+                    onClearAll: { viewModel.confirmClearRecentHistory() }
                 )
             }
-            .frame(width: recentsWidth, height: height)
         }
-        .frame(width: sidebarWidth + recentsWidth, height: height, alignment: .topLeading)
+        .frame(width: width, height: height, alignment: .topLeading)
         .onKeyPress(.downArrow) {
             guard viewModel.historyState.isLoaded, !viewModel.visibleWorkspaces.isEmpty else {
                 return .ignored
@@ -107,7 +134,7 @@ public struct HomeView: View {
         }
         .onKeyPress(.return) {
             guard viewModel.historyState.isLoaded else { return .ignored }
-            return viewModel.openSelectedWorkspace() ? .handled : .ignored
+            return viewModel.handleReturnKey() ? .handled : .ignored
         }
         .onKeyPress(.escape) {
             viewModel.handleEscape() ? .handled : .ignored

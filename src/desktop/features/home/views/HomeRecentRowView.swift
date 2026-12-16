@@ -11,6 +11,9 @@ public struct HomeRecentRowView: View {
     private let isFocused: Bool
     private let isHighlighted: Bool
     private let isCompact: Bool
+    private let isWindowActive: Bool
+    private let showsMutedSelectedText: Bool
+    private let usesCenteredFocusRing: Bool
     private let onOpen: () -> Void
     private let onTogglePin: () -> Void
     private let onShowInFinder: () -> Void
@@ -24,6 +27,9 @@ public struct HomeRecentRowView: View {
         isFocused: Bool = false,
         isHighlighted: Bool = false,
         isCompact: Bool = false,
+        isWindowActive: Bool = true,
+        showsMutedSelectedText: Bool = false,
+        usesCenteredFocusRing: Bool = false,
         onOpen: @escaping () -> Void,
         onTogglePin: @escaping () -> Void,
         onShowInFinder: @escaping () -> Void,
@@ -34,6 +40,9 @@ public struct HomeRecentRowView: View {
         self.isFocused = isFocused
         self.isHighlighted = isHighlighted
         self.isCompact = isCompact
+        self.isWindowActive = isWindowActive
+        self.showsMutedSelectedText = showsMutedSelectedText
+        self.usesCenteredFocusRing = usesCenteredFocusRing
         self.onOpen = onOpen
         self.onTogglePin = onTogglePin
         self.onShowInFinder = onShowInFinder
@@ -58,11 +67,6 @@ public struct HomeRecentRowView: View {
                             .strokeBorder(MinkPalette.hoverHighlightBorder.color, lineWidth: 1)
                     }
 
-                    if isFocused {
-                        RoundedRectangle(cornerRadius: cornerRadius)
-                            .strokeBorder(HomeColors.focusRing.color, lineWidth: 2)
-                    }
-
                     if isCompact {
                         compactRowContent(rowWidth: rowWidth)
                     } else {
@@ -70,6 +74,22 @@ public struct HomeRecentRowView: View {
                     }
                 }
                 .frame(width: rowWidth, height: rowHeight, alignment: .topLeading)
+                .overlay(alignment: .topLeading) {
+                    if isFocused {
+                        if usesCenteredFocusRing {
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
+                                .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                                .homePlaced(x: 0, y: 0, width: rowWidth, height: rowHeight)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        } else {
+                            HomeOuterFocusRing(cornerRadius: cornerRadius, color: MinkPalette.primaryFocusRing.color)
+                                .homePlaced(x: -2, y: -2, width: rowWidth + 4, height: rowHeight + 4)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
                 .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
             }
             .buttonStyle(.plain)
@@ -173,6 +193,9 @@ public struct HomeRecentRowView: View {
 
     private func backgroundColor(isHovering: Bool) -> Color {
         if isSelected {
+            if !isWindowActive {
+                return MinkPalette.homeInactiveRow.color
+            }
             return isCompact
                 ? MinkPalette.selection.color
                 : MinkPalette.homeSelectedRow.color
@@ -195,6 +218,14 @@ public struct HomeRecentRowView: View {
     }
 
     private var iconColor: Color {
+        if let iconTint = workspace.iconTint {
+            switch iconTint {
+            case .solution:
+                return HomeColors.rowSolutionIcon.color
+            case .project, .folder:
+                return HomeColors.rowProjectIcon.color
+            }
+        }
         switch workspace.kind {
         case .solution:
             return HomeColors.rowSolutionIcon.color
@@ -210,8 +241,10 @@ public struct HomeRecentRowView: View {
     }
 
     private var secondaryTextColor: Color {
-        isSelected
-            ? MinkPalette.homeTextSelectedSecondary.color
-            : MinkPalette.homeTextSecondary.color
+        guard isSelected else { return MinkPalette.homeTextSecondary.color }
+        if showsMutedSelectedText || !isWindowActive {
+            return MinkPalette.homeTextSecondary.color
+        }
+        return MinkPalette.homeTextSelectedSecondary.color
     }
 }

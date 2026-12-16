@@ -43,15 +43,61 @@ public struct RecentWorkspace: Identifiable, Hashable, Sendable {
         }
     }
 
+    /// Optional per-row icon accent override used by design states where a
+    /// restored project keeps the solution accent while displaying its kind icon.
+    public enum IconTint: String, Hashable, Sendable {
+        case solution
+        case project
+        case folder
+    }
+
     public enum Availability: Hashable, Sendable {
         case available
         case missing(reason: String)
+        case volumeOffline(reason: String)
+        case permissionDenied(reason: String)
+        case wrongReplacementType(reason: String)
 
         public var isMissing: Bool {
-            if case .missing = self {
-                return true
+            isUnavailable
+        }
+
+        public var isUnavailable: Bool {
+            if case .available = self {
+                return false
             }
-            return false
+            return true
+        }
+
+        public var badgeTitle: String {
+            switch self {
+            case .available:
+                return ""
+            case .missing:
+                return "Missing"
+            case .volumeOffline:
+                return "Drive offline"
+            case .permissionDenied:
+                return "No access"
+            case .wrongReplacementType:
+                return "Wrong type"
+            }
+        }
+
+        public var availabilityBadgeTitle: String {
+            badgeTitle
+        }
+
+        public var reason: String? {
+            switch self {
+            case .available:
+                return nil
+            case let .missing(reason),
+                 let .volumeOffline(reason),
+                 let .permissionDenied(reason),
+                 let .wrongReplacementType(reason):
+                return reason
+            }
         }
     }
 
@@ -65,6 +111,7 @@ public struct RecentWorkspace: Identifiable, Hashable, Sendable {
     public var lastOpenedLabel: String
     public var isPinned: Bool
     public var availability: Availability
+    public var iconTint: IconTint?
 
     public init(
         id: UUID = UUID(),
@@ -74,7 +121,8 @@ public struct RecentWorkspace: Identifiable, Hashable, Sendable {
         kind: Kind,
         lastOpenedLabel: String,
         isPinned: Bool = false,
-        availability: Availability = .available
+        availability: Availability = .available,
+        iconTint: IconTint? = nil
     ) {
         self.id = id
         self.name = name
@@ -84,34 +132,37 @@ public struct RecentWorkspace: Identifiable, Hashable, Sendable {
         self.lastOpenedLabel = lastOpenedLabel
         self.isPinned = isPinned
         self.availability = availability
+        self.iconTint = iconTint
     }
 
     public var isMissing: Bool {
         availability.isMissing
     }
 
-    /// The explanatory message shown when the workspace cannot be found.
-    public var missingReason: String {
-        switch availability {
-        case .available:
-            return ""
-        case let .missing(reason):
-            return reason
-        }
+    public var isUnavailable: Bool {
+        availability.isUnavailable
     }
 
-    /// Distinct accessibility label including name, kind, distinguishing path,
-    /// and pinned/missing status.
+    public var availabilityBadgeTitle: String {
+        availability.badgeTitle
+    }
+
+    /// The explanatory message shown when the workspace cannot be found.
+    public var missingReason: String {
+        availability.reason ?? ""
+    }
+
+    /// Distinct accessibility label including name, kind, full distinguishing
+    /// path, pin state, and availability status.
     public var accessibilityLabel: String {
         var parts: [String] = [name, kind.displayName, fullPath]
         if isPinned {
             parts.append("Pinned")
         }
-        switch availability {
-        case .available:
+        if availability.isUnavailable {
+            parts.append(availabilityBadgeTitle)
+        } else {
             parts.append(lastOpenedLabel)
-        case .missing:
-            parts.append("Missing")
         }
         return parts.joined(separator: ", ")
     }

@@ -9,6 +9,7 @@ public struct HomeLaunchSidebarView: View {
     private let viewModel: HomeViewModel
     private let showsTrafficLights: Bool
     private let isCompact: Bool
+    private let isWindowActive: Bool
     @Environment(\.colorScheme) private var colorScheme
     @State private var hoveredAction: HomeLaunchAction?
 
@@ -16,15 +17,21 @@ public struct HomeLaunchSidebarView: View {
         viewModel: HomeViewModel,
         showsTrafficLights: Bool = true,
         showsFileActions: Bool = true,
-        isCompact: Bool = false
+        isCompact: Bool = false,
+        isWindowActive: Bool = true
     ) {
         self.viewModel = viewModel
         self.showsTrafficLights = showsTrafficLights
         self.isCompact = isCompact
+        self.isWindowActive = isWindowActive
     }
 
-    private var sidebarWidth: CGFloat {
-        isCompact ? HomeView.compactSidebarWidth : MinkMetrics.homeSidebarWidth
+    private func resolvedSidebarWidth(proxyWidth: CGFloat) -> CGFloat {
+        if isCompact { return HomeView.compactSidebarWidth }
+        if proxyWidth > 0 {
+            return min(MinkMetrics.homeSidebarWidth, max(328, proxyWidth))
+        }
+        return MinkMetrics.homeSidebarWidth
     }
 
     private var showsPrimaryFocusRing: Bool {
@@ -42,6 +49,7 @@ public struct HomeLaunchSidebarView: View {
 
     public var body: some View {
         GeometryReader { proxy in
+            let sidebarWidth = resolvedSidebarWidth(proxyWidth: proxy.size.width)
             let minHeight: CGFloat = isCompact ? HomeView.compactWindowSize.height : MinkMetrics.homeWindowSize.height
             let height = max(proxy.size.height, minHeight)
             let settingsY: CGFloat = max(height - 51, isCompact ? 418 : 468)
@@ -52,19 +60,18 @@ public struct HomeLaunchSidebarView: View {
                     .frame(width: sidebarWidth, height: height)
 
                 if showsTrafficLights {
-                    trafficLights
+                    trafficLights(width: sidebarWidth)
                 }
-                welcomeMark
+                welcomeMark(width: sidebarWidth)
 
                 ForEach(Array(Self.visibleActions.enumerated()), id: \.element.id) { index, action in
-                    launchButton(action, y: actionY(at: index))
+                    launchButton(action, y: actionY(at: index), sidebarWidth: sidebarWidth)
                 }
 
                 settingsButton(y: settingsY)
             }
             .frame(width: sidebarWidth, height: height, alignment: .topLeading)
         }
-        .frame(width: sidebarWidth)
     }
 
     // MARK: - Layout metrics
@@ -78,28 +85,37 @@ public struct HomeLaunchSidebarView: View {
 
     // MARK: - Welcome block
 
-    private var trafficLights: some View {
-        ZStack(alignment: .topLeading) {
+    private func trafficLights(width: CGFloat) -> some View {
+        let closeColor = isWindowActive
+            ? MinkPalette.windowControlClose.color
+            : HomeColors.inactiveTrafficLight.color
+        let minimizeColor = isWindowActive
+            ? MinkPalette.windowControlMinimize.color
+            : HomeColors.inactiveTrafficLight.color
+        let zoomColor = isWindowActive
+            ? MinkPalette.windowControlZoom.color
+            : HomeColors.inactiveTrafficLight.color
+        return ZStack(alignment: .topLeading) {
             Circle()
-                .fill(MinkPalette.windowControlClose.color)
+                .fill(closeColor)
                 .homePlaced(x: 16, y: 16, width: 12, height: 12)
             Circle()
-                .fill(MinkPalette.windowControlMinimize.color)
+                .fill(minimizeColor)
                 .homePlaced(x: 36, y: 16, width: 12, height: 12)
             Circle()
-                .fill(MinkPalette.windowControlZoom.color)
+                .fill(zoomColor)
                 .homePlaced(x: 56, y: 16, width: 12, height: 12)
         }
-        .frame(width: sidebarWidth, height: isCompact ? 150 : 229, alignment: .topLeading)
+        .frame(width: width, height: isCompact ? 150 : 229, alignment: .topLeading)
         .accessibilityHidden(true)
     }
 
-    private var welcomeMark: some View {
+    private func welcomeMark(width: CGFloat) -> some View {
         let frame: CGRect
         if isCompact {
             frame = CGRect(x: 51, y: 61, width: 136, height: 59)
         } else {
-            frame = CGRect(x: 90, y: 76, width: 174, height: 75)
+            frame = CGRect(x: floor((width - 174) / 2), y: 76, width: 174, height: 75)
         }
 
         return Group {
@@ -117,15 +133,15 @@ public struct HomeLaunchSidebarView: View {
 
     // MARK: - Launch actions
 
-    private func launchButton(_ action: HomeLaunchAction, y: CGFloat) -> some View {
-        domain11LaunchButton(action, y: y)
+    private func launchButton(_ action: HomeLaunchAction, y: CGFloat, sidebarWidth: CGFloat) -> some View {
+        domain11LaunchButton(action, y: y, sidebarWidth: sidebarWidth)
     }
 
-    private func domain11LaunchButton(_ action: HomeLaunchAction, y: CGFloat) -> some View {
+    private func domain11LaunchButton(_ action: HomeLaunchAction, y: CGFloat, sidebarWidth: CGFloat) -> some View {
         let isPrimary = action == .openProjectOrSolution
         let isHovered = hoveredAction == action
         let buttonX: CGFloat = isCompact ? 12 : 22
-        let buttonWidth: CGFloat = isCompact ? 214 : 310
+        let buttonWidth: CGFloat = isCompact ? 214 : max(246, sidebarWidth - 44)
         let buttonHeight: CGFloat = 36
         let fill = isPrimary
             ? MinkPalette.dialogPrimaryButtonFill.color
@@ -168,7 +184,7 @@ public struct HomeLaunchSidebarView: View {
                         accessibilityHidden: true
                     )
                     .homePlaced(
-                        x: 263,
+                        x: buttonWidth - 47,
                         y: 10,
                         width: 42,
                         height: 15,

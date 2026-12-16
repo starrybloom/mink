@@ -349,7 +349,7 @@ struct HomeViewModelTests {
         #expect(opened.first?.isMissing == false)
     }
 
-    @Test("Remove from Recents removes the workspace and clears its selection")
+    @Test("Remove from Recents removes the workspace and moves selection to the next surviving row")
     func removeFromRecents() throws {
         let recents = try missingAtlasRecents()
         let atlas = try #require(recents.first { $0.name == "Atlas.Api.csproj" })
@@ -362,7 +362,7 @@ struct HomeViewModelTests {
 
         #expect(viewModel.recents.count == 5)
         #expect(!viewModel.recents.contains { $0.id == atlas.id })
-        #expect(viewModel.selectedWorkspaceID == nil)
+        #expect(viewModel.selectedWorkspace?.name == "Ledger.sln")
         #expect(opened.isEmpty)
         #expect(viewModel.recents.map(\.name) == ["Harbor.sln", "Mink.sln", "Ledger.sln", "Northwind.Tests.csproj", "Meridian.sln"])
     }
@@ -770,5 +770,474 @@ struct HomeViewModelTests {
 
         let labels = Set(sample.map(\.accessibilityLabel))
         #expect(labels.count == sample.count)
+    }
+
+    // MARK: - Availability states (#785)
+
+    @Test("Availability badge titles, unavailable flags, and accessibility labels cover every state")
+    func availabilityStates() {
+        let cases: [(RecentWorkspace.Availability, String)] = [
+            (.missing(reason: "gone"), "Missing"),
+            (.volumeOffline(reason: "Connect the Work drive, then try again."), "Drive offline"),
+            (.permissionDenied(reason: "Allow Mink to read this project, then try again."), "No access"),
+            (.wrongReplacementType(reason: "Choose a .csproj file for Atlas.Api, not a solution."), "Wrong type"),
+        ]
+        for (availability, badge) in cases {
+            let workspace = RecentWorkspace(
+                name: "Atlas.Api.csproj",
+                displayPath: "~/Developer/Atlas/src/Atlas.Api",
+                fullPath: "/Volumes/Work/Atlas/src/Atlas.Api/Atlas.Api.csproj",
+                kind: .project,
+                lastOpenedLabel: "Yesterday",
+                isPinned: true,
+                availability: availability
+            )
+            #expect(workspace.isMissing)
+            #expect(workspace.isUnavailable)
+            #expect(workspace.availability.isMissing)
+            #expect(workspace.availability.isUnavailable)
+            #expect(workspace.availabilityBadgeTitle == badge)
+            #expect(workspace.accessibilityLabel.contains("Atlas.Api.csproj"))
+            #expect(workspace.accessibilityLabel.localizedCaseInsensitiveContains("project"))
+            #expect(workspace.accessibilityLabel.contains("/Volumes/Work/Atlas/src/Atlas.Api/Atlas.Api.csproj"))
+            #expect(workspace.accessibilityLabel.contains("Pinned"))
+            #expect(workspace.accessibilityLabel.contains(badge))
+        }
+
+        let available = RecentWorkspace(
+            name: "Harbor.sln",
+            displayPath: "~/Developer/Harbor",
+            fullPath: "~/Developer/Harbor/Harbor.sln",
+            kind: .solution,
+            lastOpenedLabel: "2 min ago"
+        )
+        #expect(!available.isMissing)
+        #expect(!available.isUnavailable)
+        #expect(available.availabilityBadgeTitle.isEmpty)
+        #expect(available.accessibilityLabel.contains("2 min ago"))
+    }
+
+    // MARK: - Pin persistence (#783)
+
+    @Test("Pin store persists and restores pinned paths across view models")
+    func pinStorePersistsAcrossViewModels() throws {
+        let recents = RecentWorkspace.sampleHarborSet
+        let harbor = try #require(recents.first { $0.name == "Harbor.sln" })
+        let mink = try #require(recents.first { $0.name == "Mink.sln" })
+        let atlas = try #require(recents.first { $0.name == "Atlas.Api.csproj" })
+        let store = InMemoryHomePinStore(pinnedPaths: [harbor.fullPath])
+
+        let viewModel = HomeViewModel(recents: recents, pinStore: store)
+        #expect(viewModel.pinnedWorkspaces.map(\.name) == ["Harbor.sln"])
+        #expect(store.loadPinnedPaths() == [harbor.fullPath])
+
+        viewModel.togglePin(for: mink.id)
+        #expect(store.loadPinnedPaths() == [harbor.fullPath, mink.fullPath])
+        #expect(viewModel.pinnedWorkspaces.map(\.name) == ["Harbor.sln", "Mink.sln"])
+
+        viewModel.setPinned(false, for: harbor.id)
+        #expect(store.loadPinnedPaths() == [mink.fullPath])
+
+        viewModel.togglePin(for: atlas.id)
+        #expect(store.loadPinnedPaths() == [mink.fullPath, atlas.fullPath])
+
+        let restored = HomeViewModel(recents: RecentWorkspace.sampleHarborSet, pinStore: store)
+        #expect(restored.pinnedWorkspaces.map(\.name) == ["Mink.sln", "Atlas.Api.csproj"])
+        #expect(restored.recentlyOpenedWorkspaces.map(\.name) == ["Harbor.sln", "Ledger.sln", "Northwind.Tests.csproj", "Meridian.sln"])
+    }
+
+    @Test("Fresh pin store seeds from initial pins and removing or clearing recents syncs it")
+    func pinStoreSeedsAndSyncsRemovals() throws {
+        let recents = RecentWorkspace.sampleHarborSet
+        let harbor = try #require(recents.first { $0.name == "Harbor.sln" })
+        let mink = try #require(recents.first { $0.name == "Mink.sln" })
+        let store = InMemoryHomePinStore()
+        let viewModel = HomeViewModel(recents: recents, pinStore: store)
+        #expect(store.loadPinnedPaths() == [harbor.fullPath, mink.fullPath])
+        #expect(viewModel.pinnedWorkspaces.map(\.name) == ["Harbor.sln", "Mink.sln"])
+
+        viewModel.removeWorkspace(id: mink.id)
+        #expect(store.loadPinnedPaths() == [harbor.fullPath])
+
+        viewModel.requestClearRecentHistory()
+        viewModel.confirmClearRecentHistory()
+        #expect(store.loadPinnedPaths().isEmpty)
+    }
+
+    @Test("UserDefaults pin store round-trips pinned paths")
+    func userDefaultsPinStoreRoundTrip() {
+        let suiteName = "MinkHomePinStoreTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = UserDefaultsHomePinStore(defaults: defaults)
+        #expect(store.loadPinnedPaths().isEmpty)
+
+        let paths: Set<String> = ["~/Developer/Harbor/Harbor.sln", "/Volumes/Work/Atlas/Atlas.Api.csproj"]
+        store.savePinnedPaths(paths)
+        #expect(store.loadPinnedPaths() == paths)
+        #expect(UserDefaultsHomePinStore(defaults: defaults).loadPinnedPaths() == paths)
+    }
+
+    // MARK: - Selection after remove & search clear (#784, #786)
+
+    @Test("Removing a selected workspace moves selection to next, previous, or nil appropriately")
+    func removeSelectionMovement() throws {
+        let recents = RecentWorkspace.sampleHarborSet
+        let harbor = try #require(recents.first { $0.name == "Harbor.sln" })
+        let mink = try #require(recents.first { $0.name == "Mink.sln" })
+        let meridian = try #require(recents.first { $0.name == "Meridian.sln" })
+        let atlas = try #require(recents.first { $0.name == "Atlas.Api.csproj" })
+
+        // Remove selected middle row -> next surviving row in visible order.
+        let middle = makeViewModel()
+        middle.selectedWorkspaceID = mink.id
+        middle.removeWorkspace(id: mink.id)
+        #expect(middle.selectedWorkspace?.name == "Atlas.Api.csproj")
+
+        // Remove selected last row -> previous surviving row.
+        let last = makeViewModel()
+        last.selectedWorkspaceID = meridian.id
+        last.removeWorkspace(id: meridian.id)
+        #expect(last.selectedWorkspace?.name == "Northwind.Tests.csproj")
+
+        // Remove only row -> nil.
+        let soleRecents = [harbor]
+        let sole = makeViewModel(recents: soleRecents)
+        sole.selectedWorkspaceID = harbor.id
+        sole.removeWorkspace(id: harbor.id)
+        #expect(sole.selectedWorkspaceID == nil)
+
+        // Removing a non-selected row keeps selection.
+        let other = makeViewModel()
+        other.selectedWorkspaceID = harbor.id
+        other.focusedWorkspaceID = harbor.id
+        other.removeWorkspace(id: atlas.id)
+        #expect(other.selectedWorkspaceID == harbor.id)
+        #expect(other.focusedWorkspaceID == harbor.id)
+    }
+
+    @Test("Clearing search restores the preselected workspace without opening it")
+    func clearSearchRestoresSelectionWithoutOpening() throws {
+        let recents = RecentWorkspace.sampleHarborSet
+        let harbor = try #require(recents.first { $0.name == "Harbor.sln" })
+        let atlas = try #require(recents.first { $0.name == "Atlas.Api.csproj" })
+        var opened: [RecentWorkspace] = []
+        let viewModel = HomeViewModel(recents: recents)
+        viewModel.onOpenWorkspace = { opened.append($0) }
+        viewModel.selectedWorkspaceID = harbor.id
+
+        viewModel.searchQuery = "Platform"
+        #expect(viewModel.preFilterSelectedWorkspaceID == harbor.id)
+        #expect(viewModel.selectedWorkspaceID == nil)
+
+        viewModel.selectedWorkspaceID = atlas.id
+        viewModel.clearSearch()
+        #expect(viewModel.searchQuery.isEmpty)
+        #expect(viewModel.selectedWorkspaceID == harbor.id)
+        #expect(opened.isEmpty)
+
+        // Clearing the query directly (binding edit) also restores the selection.
+        viewModel.selectedWorkspaceID = harbor.id
+        viewModel.searchQuery = "Platform"
+        viewModel.searchQuery = ""
+        #expect(viewModel.selectedWorkspaceID == harbor.id)
+        #expect(opened.isEmpty)
+
+        // Clearing search via Escape follows the same restore path.
+        viewModel.searchQuery = "Platform"
+        viewModel.searchQuery = ""
+        #expect(viewModel.selectedWorkspaceID == harbor.id)
+        #expect(opened.isEmpty)
+    }
+
+    @Test("Clearing search after removing the preselected row does not select a stale id")
+    func clearSearchSkipsRemovedPreselection() throws {
+        let recents = RecentWorkspace.sampleHarborSet
+        let harbor = try #require(recents.first { $0.name == "Harbor.sln" })
+        let viewModel = HomeViewModel(recents: recents)
+        viewModel.selectedWorkspaceID = harbor.id
+        viewModel.searchQuery = "Platform"
+        #expect(viewModel.preFilterSelectedWorkspaceID == harbor.id)
+        viewModel.removeWorkspace(id: harbor.id)
+        #expect(viewModel.preFilterSelectedWorkspaceID == nil)
+        viewModel.clearSearch()
+        #expect(viewModel.searchQuery.isEmpty)
+        #expect(viewModel.selectedWorkspaceID == nil)
+    }
+
+    // MARK: - Context menu (#786)
+
+    @Test("Context menu opens for a row, dismisses while retaining focus, and copies path once")
+    func contextMenuLifecycleAndCopyPath() throws {
+        let recents = RecentWorkspace.sampleHarborSet
+        let harbor = try #require(recents.first { $0.name == "Harbor.sln" })
+        let atlas = try #require(recents.first { $0.name == "Atlas.Api.csproj" })
+        var copied: [RecentWorkspace] = []
+        let viewModel = makeViewModel(recents: recents)
+        viewModel.onCopyPath = { copied.append($0) }
+        viewModel.focusedWorkspaceID = atlas.id
+
+        viewModel.openContextMenu(for: atlas.id)
+        #expect(viewModel.activeContextMenuWorkspaceID == atlas.id)
+        #expect(viewModel.selectedWorkspaceID == atlas.id)
+        #expect(viewModel.contextMenuHighlightedAction == .togglePin)
+
+        viewModel.dismissContextMenu()
+        #expect(viewModel.activeContextMenuWorkspaceID == nil)
+        #expect(viewModel.selectedWorkspaceID == atlas.id)
+        #expect(viewModel.focusedWorkspaceID == atlas.id)
+
+        #expect(viewModel.copyPath(for: atlas.id))
+        #expect(copied.map(\.id) == [atlas.id])
+        #expect(viewModel.activeContextMenuWorkspaceID == nil)
+        #expect(!viewModel.copyPath(for: UUID()))
+        #expect(copied.count == 1)
+
+        // copyPath from an open menu dismisses it.
+        viewModel.openContextMenu(for: harbor.id)
+        #expect(viewModel.activeContextMenuWorkspaceID == harbor.id)
+        _ = viewModel.copyPath(for: harbor.id)
+        #expect(viewModel.activeContextMenuWorkspaceID == nil)
+        #expect(copied.map(\.id) == [atlas.id, harbor.id])
+    }
+
+    @Test("Escape order handles dialog, context menu, type selector, search, then type filter")
+    func escapeDismissalOrder() throws {
+        let recents = RecentWorkspace.sampleHarborSet
+        let harbor = try #require(recents.first { $0.name == "Harbor.sln" })
+        let viewModel = makeViewModel(recents: recents)
+        viewModel.selectedWorkspaceID = harbor.id
+        viewModel.focusedWorkspaceID = harbor.id
+        viewModel.searchQuery = "harbor"
+        viewModel.typeFilter = .solutions
+        viewModel.isTypeSelectorOpen = true
+        viewModel.openContextMenu(for: harbor.id)
+        viewModel.isClearHistoryConfirmationOpen = true
+
+        #expect(viewModel.handleEscape())
+        #expect(!viewModel.isClearHistoryConfirmationOpen)
+        #expect(viewModel.activeContextMenuWorkspaceID == harbor.id)
+
+        #expect(viewModel.handleEscape())
+        #expect(viewModel.activeContextMenuWorkspaceID == nil)
+        #expect(viewModel.selectedWorkspaceID == harbor.id)
+        #expect(viewModel.focusedWorkspaceID == harbor.id)
+        #expect(viewModel.searchQuery == "harbor")
+
+        #expect(viewModel.handleEscape())
+        #expect(!viewModel.isTypeSelectorOpen)
+        #expect(viewModel.searchQuery == "harbor")
+
+        #expect(viewModel.handleEscape())
+        #expect(viewModel.searchQuery.isEmpty)
+        #expect(viewModel.typeFilter == .solutions)
+        #expect(viewModel.selectedWorkspaceID == harbor.id)
+
+        #expect(viewModel.handleEscape())
+        #expect(viewModel.typeFilter == .all)
+
+        #expect(!viewModel.handleEscape())
+    }
+
+    // MARK: - Clear Recent History (#6)
+
+    @Test("Clear Recent History confirmation preserves selection on cancel and clears on confirm")
+    func clearRecentHistoryConfirmation() throws {
+        let recents = RecentWorkspace.sampleHarborSet
+        let harbor = try #require(recents.first { $0.name == "Harbor.sln" })
+        var opened: [RecentWorkspace] = []
+        let viewModel = makeViewModel(recents: recents)
+        viewModel.onOpenWorkspace = { opened.append($0) }
+        viewModel.selectedWorkspaceID = harbor.id
+        viewModel.focusedWorkspaceID = harbor.id
+
+        viewModel.requestClearRecentHistory()
+        #expect(viewModel.isClearHistoryConfirmationOpen)
+        #expect(viewModel.handleEscape())
+        #expect(!viewModel.isClearHistoryConfirmationOpen)
+        #expect(viewModel.recents.count == 6)
+        #expect(viewModel.selectedWorkspaceID == harbor.id)
+        #expect(viewModel.focusedWorkspaceID == harbor.id)
+
+        viewModel.requestClearRecentHistory()
+        viewModel.cancelClearRecentHistory()
+        #expect(!viewModel.isClearHistoryConfirmationOpen)
+        #expect(viewModel.recents.count == 6)
+        #expect(viewModel.selectedWorkspaceID == harbor.id)
+
+        viewModel.requestClearRecentHistory()
+        viewModel.confirmClearRecentHistory()
+        #expect(!viewModel.isClearHistoryConfirmationOpen)
+        #expect(viewModel.recents.isEmpty)
+        #expect(viewModel.selectedWorkspaceID == nil)
+        #expect(viewModel.focusedWorkspaceID == nil)
+        #expect(viewModel.visibleWorkspaces.isEmpty)
+        #expect(viewModel.initialFocusTarget == .primaryAction)
+        #expect(opened.isEmpty)
+    }
+
+    // MARK: - Uncategorized replacement kinds (#785)
+
+    @Test("Wrong replacement type preserves identity, sets availability, and sends no open request")
+    func wrongReplacementTypePreservesOriginalIdentity() throws {
+        var recents = try missingAtlasRecents()
+        let atlasIndex = try #require(recents.firstIndex { $0.name == "Atlas.Api.csproj" })
+        recents[atlasIndex].isPinned = true
+        let atlas = recents[atlasIndex]
+        var opened: [RecentWorkspace] = []
+        let viewModel = makeViewModel(recents: recents)
+        viewModel.onOpenWorkspace = { opened.append($0) }
+
+        let wrong = viewModel.locateWorkspace(
+            id: atlas.id,
+            with: URL(fileURLWithPath: "/tmp/Moved/Atlas.sln")
+        )
+
+        #expect(!wrong)
+        #expect(opened.isEmpty)
+        let expectedReason = "Choose a .csproj file for Atlas.Api, not a solution."
+        #expect(viewModel.recoveryError == expectedReason)
+        let updated = try #require(viewModel.recents.first { $0.id == atlas.id })
+        #expect(updated.availability == .wrongReplacementType(reason: expectedReason))
+        #expect(updated.availabilityBadgeTitle == "Wrong type")
+        #expect(updated.isMissing)
+        #expect(updated.isUnavailable)
+        #expect(updated.missingReason == expectedReason)
+        #expect(updated.name == atlas.name)
+        #expect(updated.fullPath == atlas.fullPath)
+        #expect(updated.displayPath == atlas.displayPath)
+        #expect(updated.isPinned == atlas.isPinned)
+        #expect(updated.kind == .project)
+
+        // A folder replacement for a project produces the folder explanation.
+        _ = viewModel.locateWorkspace(
+            id: atlas.id,
+            with: URL(fileURLWithPath: "/tmp/Moved/AtlasFolder", isDirectory: true)
+        )
+        let afterFolder = try #require(viewModel.recents.first { $0.id == atlas.id })
+        #expect(afterFolder.availability == .wrongReplacementType(
+            reason: "Choose a .csproj file for Atlas.Api, not a folder."
+        ))
+        #expect(afterFolder.fullPath == atlas.fullPath)
+        #expect(opened.isEmpty)
+
+        // A matching replacement recovers the workspace and clears the error.
+        let located = viewModel.locateWorkspace(
+            id: atlas.id,
+            with: URL(fileURLWithPath: "/tmp/Moved/Atlas.Api.csproj")
+        )
+        #expect(located)
+        #expect(opened.count == 1)
+        let restored = try #require(viewModel.recents.first { $0.id == atlas.id })
+        #expect(restored.availability == .available)
+        #expect(restored.isPinned)
+        #expect(viewModel.recoveryError == nil)
+    }
+
+    @Test("Wrong replacement type for a missing solution reports the solution kind")
+    func wrongReplacementTypeForSolution() throws {
+        var recents = RecentWorkspace.sampleHarborSet
+        let harborIndex = try #require(recents.firstIndex { $0.name == "Harbor.sln" })
+        recents[harborIndex].availability = .missing(reason: RecentWorkspace.defaultMissingReason)
+        let harbor = recents[harborIndex]
+        let viewModel = makeViewModel(recents: recents)
+
+        let located = viewModel.locateWorkspace(
+            id: harbor.id,
+            with: URL(fileURLWithPath: "/tmp/Harbor.csproj")
+        )
+
+        #expect(!located)
+        let updated = try #require(viewModel.recents.first { $0.id == harbor.id })
+        #expect(updated.availability == .wrongReplacementType(
+            reason: "Choose a .sln file for Harbor, not a project."
+        ))
+        #expect(updated.fullPath == harbor.fullPath)
+        #expect(updated.isPinned == harbor.isPinned)
+    }
+
+    @Test("Retry recovers unavailable volume and permission states once the path exists")
+    func retryUnavailableStates() throws {
+        var recents = RecentWorkspace.sampleHarborSet
+        let atlasIndex = try #require(recents.firstIndex { $0.name == "Atlas.Api.csproj" })
+        recents[atlasIndex].availability = .volumeOffline(reason: "Connect the Work drive, then try again.")
+        let atlas = recents[atlasIndex]
+        var opened: [RecentWorkspace] = []
+        let viewModel = HomeViewModel(
+            recents: recents,
+            fileExists: { _ in true }
+        )
+        viewModel.onOpenWorkspace = { opened.append($0) }
+
+        #expect(viewModel.retryWorkspace(id: atlas.id))
+        #expect(opened.map(\.id) == [atlas.id])
+        let updated = try #require(viewModel.recents.first { $0.id == atlas.id })
+        #expect(updated.availability == .available)
+        #expect(updated.lastOpenedLabel == "Just now")
+        #expect(viewModel.recoveryError == nil)
+
+        recents[atlasIndex].availability = .permissionDenied(reason: "Allow Mink to read this project, then try again.")
+        let denied = recents[atlasIndex]
+        let deniedVM = HomeViewModel(recents: recents, fileExists: { _ in true })
+        #expect(deniedVM.retryWorkspace(id: denied.id))
+        let recovered = try #require(deniedVM.recents.first { $0.id == denied.id })
+        #expect(recovered.availability == .available)
+    }
+
+    // MARK: - IME, selection, focus, and tooltip state (#798)
+
+    @Test("Return commits marked search text instead of opening the selected workspace")
+    func markedTextCommitsOnReturn() throws {
+        let recents = RecentWorkspace.sampleHarborSet
+        let harbor = try #require(recents.first { $0.name == "Harbor.sln" })
+        let viewModel = makeViewModel(recents: recents)
+        viewModel.selectedWorkspaceID = harbor.id
+        var opened: [RecentWorkspace] = []
+        viewModel.onOpenWorkspace = { opened.append($0) }
+
+        viewModel.searchQuery = "Har"
+        viewModel.isSearchFocused = true
+        viewModel.selectedSearchText = "Har"
+        viewModel.hasMarkedSearchText = true
+        viewModel.markedSearchRange = 0..<3
+
+        #expect(viewModel.handleReturnKey())
+        #expect(opened.isEmpty)
+        #expect(!viewModel.hasMarkedSearchText)
+        #expect(viewModel.markedSearchRange == nil)
+        #expect(viewModel.searchQuery == "Har")
+        #expect(viewModel.selectedWorkspaceID == harbor.id)
+
+        // openSelectedWorkspace also guards marked text directly.
+        viewModel.hasMarkedSearchText = true
+        viewModel.markedSearchRange = 0..<3
+        #expect(!viewModel.openSelectedWorkspace())
+        #expect(opened.isEmpty)
+        #expect(!viewModel.hasMarkedSearchText)
+        #expect(viewModel.markedSearchRange == nil)
+
+        // Once marked text is committed, Return opens the selection.
+        #expect(viewModel.handleReturnKey())
+        #expect(opened.map(\.id) == [harbor.id])
+    }
+
+    @Test("Keyboard focus and full-path tooltip state are tracked independently of selection")
+    func focusAndTooltipState() throws {
+        let viewModel = makeViewModel()
+        let first = try #require(viewModel.visibleWorkspaces.first)
+        #expect(viewModel.focusedWorkspaceID == nil)
+        #expect(!viewModel.showsFullPathTooltip)
+
+        viewModel.selectedWorkspaceID = first.id
+        viewModel.focusedWorkspaceID = first.id
+        viewModel.showsFullPathTooltip = true
+        #expect(viewModel.focusedWorkspaceID == first.id)
+        #expect(viewModel.showsFullPathTooltip)
+        #expect(viewModel.selectedWorkspaceID == first.id)
+
+        // Filtering away the focused row clears focus but not the saved preselection.
+        viewModel.searchQuery = "Platform"
+        #expect(viewModel.focusedWorkspaceID == nil)
+        #expect(viewModel.selectedWorkspaceID == nil)
     }
 }
