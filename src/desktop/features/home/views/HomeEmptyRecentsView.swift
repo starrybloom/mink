@@ -29,31 +29,36 @@ public struct HomeEmptyRecentsView: View {
                     .foregroundStyle(MinkPalette.homeTextLink.color)
                     .homePlaced(x: iconX + 34, y: iconY + 32, width: 22, height: 22)
 
-                Text("No recent projects")
-                    .font(MinkTypography.font(for: .emptyTitle))
-                    .foregroundStyle(MinkPalette.homeEmptyTitle.color)
-                    .lineLimit(1)
-                    .homeTextPlaced(
-                        x: textX,
-                        y: iconY + 74,
-                        width: textWidth,
-                        height: 26,
-                        alignment: Alignment(horizontal: .center, vertical: .center)
-                    )
+                MinkCrispText(
+                    "No recent projects",
+                    style: .emptyTitle,
+                    color: MinkPalette.homeEmptyTitle.color,
+                    horizontalAlignment: .center
+                )
+                .homePlaced(
+                    x: textX,
+                    y: iconY + 74,
+                    width: textWidth,
+                    height: 26,
+                    alignment: Alignment(horizontal: .center, vertical: .center)
+                )
 
-                Text("Create a project or open a solution to get started.\nYour recent work will appear here.")
-                    .font(MinkTypography.font(for: .body))
-                    .foregroundStyle(MinkPalette.homeTextDescription.color)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .homeTextPlaced(
-                        x: textX,
-                        y: iconY + 110,
-                        width: textWidth,
-                        height: 44,
-                        alignment: Alignment(horizontal: .center, vertical: .top)
-                    )
+                MinkCrispText(
+                    "Create a project or open a solution to get started.\nYour recent work will appear here.",
+                    style: .body,
+                    color: MinkPalette.homeTextDescription.color,
+                    horizontalAlignment: .center,
+                    verticalAlignment: .top,
+                    lineLimit: 2,
+                    lineSpacing: 3
+                )
+                .homePlaced(
+                    x: textX,
+                    y: iconY + 110,
+                    width: textWidth,
+                    height: 44,
+                    alignment: Alignment(horizontal: .center, vertical: .top)
+                )
             }
             .frame(width: paneWidth, height: paneHeight, alignment: .topLeading)
         }

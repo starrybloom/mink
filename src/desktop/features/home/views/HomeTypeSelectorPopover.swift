@@ -79,15 +79,15 @@ public struct HomeTypeSelectorPopover: View {
                     .homePlaced(x: 7, y: 7, width: 14, height: 14)
             }
 
-            Text(filter.title)
-                .font(MinkTypography.font(for: .body))
-                .foregroundStyle(
-                    isHighlighted
-                        ? MinkPalette.homeTextOnPrimary.color
-                        : MinkPalette.homeTextPrimary.color
-                )
-                .lineLimit(1)
-                .homeTextPlaced(x: 28, y: 6, width: 140, height: 16, alignment: .leading)
+            MinkCrispText(
+                filter.title,
+                style: .body,
+                color: isHighlighted
+                    ? MinkPalette.homeTextOnPrimary.color
+                    : MinkPalette.homeTextPrimary.color,
+                accessibilityHidden: true
+            )
+            .homePlaced(x: 28, y: 6, width: 140, height: 16, alignment: .leading)
         }
         .frame(width: 173, height: 29, alignment: .topLeading)
         .contentShape(RoundedRectangle(cornerRadius: 5))

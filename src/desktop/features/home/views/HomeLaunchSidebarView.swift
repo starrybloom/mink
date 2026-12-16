@@ -104,24 +104,29 @@ public struct HomeLaunchSidebarView: View {
                     .foregroundStyle(isPrimary ? MinkPalette.homeTextOnPrimary.color : HomeColors.actionIcon.color)
                     .homePlaced(x: 12, y: 10, width: 18, height: 18)
 
-                Text(action.title)
-                    .font(MinkTypography.font(for: .control))
-                    .foregroundStyle(foreground)
-                    .lineLimit(1)
-                    .homeTextPlaced(x: 41, y: 11, width: 200, height: 16, alignment: .leading)
+                MinkCrispText(
+                    action.title,
+                    style: .control,
+                    color: foreground,
+                    accessibilityHidden: true
+                )
+                .homePlaced(x: 41, y: 11, width: 200, height: 16, alignment: .leading)
 
                 if let shortcut = action.shortcut {
-                    Text(shortcut)
-                        .font(MinkTypography.font(for: .label))
-                        .foregroundStyle(shortcutColor)
-                        .lineLimit(1)
-                        .homeTextPlaced(
-                            x: 248,
-                            y: 11,
-                            width: 49,
-                            height: 15,
-                            alignment: Alignment(horizontal: .trailing, vertical: .center)
-                        )
+                    MinkCrispText(
+                        shortcut,
+                        style: .label,
+                        color: shortcutColor,
+                        horizontalAlignment: .trailing,
+                        accessibilityHidden: true
+                    )
+                    .homePlaced(
+                        x: 248,
+                        y: 11,
+                        width: 49,
+                        height: 15,
+                        alignment: Alignment(horizontal: .trailing, vertical: .center)
+                    )
                 }
             }
             .frame(width: 310, height: 38, alignment: .topLeading)
@@ -145,6 +150,7 @@ public struct HomeLaunchSidebarView: View {
         .onHover { hovering in
             hoveredAction = hovering ? action : (hoveredAction == action ? nil : hoveredAction)
         }
+        .accessibilityLabel(Text(action.title))
         .accessibilityIdentifier(accessibilityIdentifier(for: action))
         .homePlaced(x: 22, y: y, width: 310, height: 38)
     }
@@ -164,11 +170,13 @@ public struct HomeLaunchSidebarView: View {
                     .foregroundStyle(textColor)
                     .homePlaced(x: 7, y: 9, width: 17, height: 17)
 
-                Text(HomeLaunchAction.settings.title)
-                    .font(MinkTypography.font(for: .body))
-                    .foregroundStyle(textColor)
-                    .lineLimit(1)
-                    .homeTextPlaced(x: 32, y: 9, width: 100, height: 16, alignment: .leading)
+                MinkCrispText(
+                    HomeLaunchAction.settings.title,
+                    style: .body,
+                    color: textColor,
+                    accessibilityHidden: true
+                )
+                .homePlaced(x: 32, y: 9, width: 100, height: 16, alignment: .leading)
             }
             .frame(width: 160, height: 38, alignment: .topLeading)
             .contentShape(RoundedRectangle(cornerRadius: 6))
@@ -183,6 +191,7 @@ public struct HomeLaunchSidebarView: View {
         .onHover { hovering in
             hoveredAction = hovering ? .settings : (hoveredAction == .settings ? nil : hoveredAction)
         }
+        .accessibilityLabel(Text(HomeLaunchAction.settings.title))
         .accessibilityIdentifier("home.settings")
         .homePlaced(x: 16, y: y, width: 160, height: 38)
     }

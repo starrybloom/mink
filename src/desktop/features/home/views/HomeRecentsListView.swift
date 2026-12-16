@@ -109,17 +109,18 @@ public struct HomeRecentsListView: View {
     }
 
     private func titleView(paneWidth: CGFloat) -> some View {
-        Text("Projects and Solutions")
-            .font(MinkTypography.font(for: .homeTitle))
-            .foregroundStyle(MinkPalette.homeTextPrimary.color)
-            .lineLimit(1)
-            .homeTextPlaced(
-                x: 24,
-                y: 21,
-                width: max(paneWidth - 88, 220),
-                height: 24,
-                alignment: .leading
-            )
+        MinkCrispText(
+            "Projects and Solutions",
+            style: .homeTitle,
+            color: MinkPalette.homeTextPrimary.color
+        )
+        .homePlaced(
+            x: 24,
+            y: 20,
+            width: max(paneWidth - 88, 220),
+            height: 24,
+            alignment: .leading
+        )
     }
 
     private func moreButton(paneWidth: CGFloat) -> some View {
@@ -196,12 +197,14 @@ public struct HomeRecentsListView: View {
                     .foregroundStyle(MinkPalette.homeTextSubtle.color)
                     .homePlaced(x: 10, y: 8, width: 15, height: 15)
 
-                Text(viewModel.typeFilter.title)
-                    .font(MinkTypography.font(for: .control))
-                    .foregroundStyle(MinkPalette.homeTextPrimary.color)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .homeTextPlaced(x: 34, y: 7, width: 72, height: 16, alignment: .leading)
+                MinkCrispText(
+                    viewModel.typeFilter.title,
+                    style: .control,
+                    color: MinkPalette.homeTextPrimary.color,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
+                )
+                .homePlaced(x: 34, y: 7, width: 72, height: 16, alignment: .leading)
 
                 MinkIcon(.chevronsUpDown, size: 14)
                     .foregroundStyle(MinkPalette.homeTextSubtle.color)
@@ -243,19 +246,21 @@ public struct HomeRecentsListView: View {
         return ScrollView(.vertical) {
             ZStack(alignment: .topLeading) {
                 if let y = layout.pinnedHeaderY {
-                    Text("Pinned")
-                        .font(MinkTypography.font(for: .sectionHeader))
-                        .foregroundStyle(MinkPalette.homeTextSecondary.color)
-                        .lineLimit(1)
-                        .homeTextPlaced(x: 24, y: y - listTop, width: 120, height: 15, alignment: .leading)
+                    MinkCrispText(
+                        "Pinned",
+                        style: .sectionHeader,
+                        color: MinkPalette.homeTextSecondary.color
+                    )
+                    .homePlaced(x: 24, y: y - listTop, width: 120, height: 15, alignment: .leading)
                 }
 
                 if let y = layout.recentHeaderY {
-                    Text("Recently Opened")
-                        .font(MinkTypography.font(for: .sectionHeader))
-                        .foregroundStyle(MinkPalette.homeTextSecondary.color)
-                        .lineLimit(1)
-                        .homeTextPlaced(x: 24, y: y - listTop, width: 160, height: 15, alignment: .leading)
+                    MinkCrispText(
+                        "Recently Opened",
+                        style: .sectionHeader,
+                        color: MinkPalette.homeTextSecondary.color
+                    )
+                    .homePlaced(x: 24, y: y - listTop, width: 160, height: 15, alignment: .leading)
                 }
 
                 ForEach(layout.slots) { slot in
@@ -300,29 +305,33 @@ public struct HomeRecentsListView: View {
                 .foregroundStyle(HomeColors.emptyFolderIcon.color)
                 .homePlaced(x: floor((paneWidth - 32) / 2), y: centerY, width: 32, height: 32)
 
-            Text("No matching projects")
-                .font(MinkTypography.font(for: .emptyTitle))
-                .foregroundStyle(MinkPalette.homeEmptyTitle.color)
-                .lineLimit(1)
-                .homeTextPlaced(
-                    x: textX,
-                    y: centerY + 44,
-                    width: textWidth,
-                    height: 24,
-                    alignment: .center
-                )
+            MinkCrispText(
+                "No matching projects",
+                style: .emptyTitle,
+                color: MinkPalette.homeEmptyTitle.color,
+                horizontalAlignment: .center
+            )
+            .homePlaced(
+                x: textX,
+                y: centerY + 44,
+                width: textWidth,
+                height: 24,
+                alignment: .center
+            )
 
-            Text("Try a different search query or type filter.")
-                .font(MinkTypography.font(for: .body))
-                .foregroundStyle(MinkPalette.homeTextDescription.color)
-                .lineLimit(1)
-                .homeTextPlaced(
-                    x: textX,
-                    y: centerY + 74,
-                    width: textWidth,
-                    height: 18,
-                    alignment: .center
-                )
+            MinkCrispText(
+                "Try a different search query or type filter.",
+                style: .body,
+                color: MinkPalette.homeTextDescription.color,
+                horizontalAlignment: .center
+            )
+            .homePlaced(
+                x: textX,
+                y: centerY + 74,
+                width: textWidth,
+                height: 18,
+                alignment: .center
+            )
 
             Button {
                 viewModel.resetFilters()
@@ -332,11 +341,14 @@ public struct HomeRecentsListView: View {
                         .fill(MinkPalette.homeTypeSelectorFill.color)
                     RoundedRectangle(cornerRadius: 6)
                         .strokeBorder(MinkPalette.homeTypeSelectorBorder.color, lineWidth: 1)
-                    Text("Clear Filter")
-                        .font(MinkTypography.font(for: .label))
-                        .foregroundStyle(MinkPalette.homeTextPrimary.color)
-                        .lineLimit(1)
-                        .homeTextPlaced(x: 0, y: 7, width: 108, height: 15, alignment: .center)
+                    MinkCrispText(
+                        "Clear Filter",
+                        style: .label,
+                        color: MinkPalette.homeTextPrimary.color,
+                        horizontalAlignment: .center,
+                        accessibilityHidden: true
+                    )
+                    .homePlaced(x: 0, y: 7, width: 108, height: 15, alignment: .center)
                 }
                 .frame(width: 108, height: 30, alignment: .topLeading)
                 .contentShape(RoundedRectangle(cornerRadius: 6))
@@ -345,6 +357,7 @@ public struct HomeRecentsListView: View {
             .onHover { hovering in
                 hoveredControl = hovering ? .clearFilter : (hoveredControl == .clearFilter ? nil : hoveredControl)
             }
+            .accessibilityLabel(Text("Clear Filter"))
             .accessibilityIdentifier("home.clearFilter")
             .homePlaced(x: floor((paneWidth - 108) / 2), y: centerY + 104, width: 108, height: 30)
         }
@@ -382,11 +395,13 @@ public struct HomeRecentsListView: View {
                         .foregroundStyle(openTextColor)
                         .homePlaced(x: 8, y: 10, width: 14, height: 14)
 
-                    Text("Open selected")
-                        .font(MinkTypography.font(for: .meta))
-                        .foregroundStyle(openTextColor)
-                        .lineLimit(1)
-                        .homeTextPlaced(x: 30, y: 8, width: 100, height: 15, alignment: .leading)
+                    MinkCrispText(
+                        "Open selected",
+                        style: .meta,
+                        color: openTextColor,
+                        accessibilityHidden: true
+                    )
+                    .homePlaced(x: 30, y: 8, width: 100, height: 15, alignment: .leading)
                 }
                 .frame(width: 150, height: 32, alignment: .topLeading)
                 .contentShape(RoundedRectangle(cornerRadius: 6))
@@ -395,6 +410,7 @@ public struct HomeRecentsListView: View {
             .onHover { hovering in
                 hoveredControl = hovering ? .openSelected : (hoveredControl == .openSelected ? nil : hoveredControl)
             }
+            .accessibilityLabel(Text("Open selected"))
             .accessibilityIdentifier("home.openSelected")
             .homePlaced(x: 16, y: buttonsY, width: 150, height: 32)
 
@@ -404,11 +420,13 @@ public struct HomeRecentsListView: View {
                 ZStack(alignment: .topLeading) {
                     Color.clear
 
-                    Text("Show in Finder")
-                        .font(MinkTypography.font(for: .meta))
-                        .foregroundStyle(finderTextColor)
-                        .lineLimit(1)
-                        .homeTextPlaced(x: 8, y: 8, width: 90, height: 15, alignment: .leading)
+                    MinkCrispText(
+                        "Show in Finder",
+                        style: .meta,
+                        color: finderTextColor,
+                        accessibilityHidden: true
+                    )
+                    .homePlaced(x: 8, y: 8, width: 90, height: 15, alignment: .leading)
 
                     MinkIcon(.chevronRight, size: 16)
                         .foregroundStyle(finderTextColor)
@@ -421,6 +439,7 @@ public struct HomeRecentsListView: View {
             .onHover { hovering in
                 hoveredControl = hovering ? .showInFinder : (hoveredControl == .showInFinder ? nil : hoveredControl)
             }
+            .accessibilityLabel(Text("Show in Finder"))
             .accessibilityIdentifier("home.showInFinder")
             .homePlaced(x: paneWidth - 147, y: buttonsY, width: 124, height: 32)
         }
@@ -515,13 +534,14 @@ private struct HomeSearchField: View {
                 .homePlaced(x: 10, y: 8, width: 15, height: 15)
 
             if query.isEmpty {
-                Text("Filter by name or path")
-                    .font(MinkTypography.font(for: .body))
-                    .foregroundStyle(MinkPalette.homeTextSecondary.color)
-                    .lineLimit(1)
-                    .homeTextPlaced(x: 33, y: 7, width: textWidth, height: 16, alignment: .leading)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                MinkCrispText(
+                    "Filter by name or path",
+                    style: .body,
+                    color: MinkPalette.homeTextSecondary.color,
+                    accessibilityHidden: true
+                )
+                .homePlaced(x: 33, y: 7, width: textWidth, height: 16, alignment: .leading)
+                .allowsHitTesting(false)
             }
 
             TextField("", text: $query)
@@ -535,13 +555,14 @@ private struct HomeSearchField: View {
                 .accessibilityIdentifier("home.searchField")
 
             if query.isEmpty {
-                Text("⌘F")
-                    .font(MinkTypography.font(for: .meta))
-                    .foregroundStyle(MinkPalette.homeTextSecondary.color)
-                    .lineLimit(1)
-                    .homeTextPlaced(x: width - 33, y: 8, width: 20, height: 15, alignment: .leading)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                MinkCrispText(
+                    "⌘F",
+                    style: .meta,
+                    color: MinkPalette.homeTextSecondary.color,
+                    accessibilityHidden: true
+                )
+                .homePlaced(x: width - 33, y: 8, width: 20, height: 15, alignment: .leading)
+                .allowsHitTesting(false)
             } else {
                 Button {
                     query = ""

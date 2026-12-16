@@ -64,31 +64,38 @@ public struct HomeRecentRowView: View {
                         .foregroundStyle(iconColor)
                         .homePlaced(x: 12, y: 15, width: 19, height: 19)
 
-                    Text(workspace.name)
-                        .font(MinkTypography.font(for: .rowTitle))
-                        .foregroundStyle(primaryTextColor)
-                        .lineLimit(1)
-                        .homeTextPlaced(x: 43, y: 6, width: textWidth, height: 17, alignment: .leading)
+                    MinkCrispText(
+                        workspace.name,
+                        style: .rowTitle,
+                        color: primaryTextColor,
+                        accessibilityHidden: true
+                    )
+                    .homePlaced(x: 43, y: 6, width: textWidth, height: 17, alignment: .leading)
 
-                    Text(workspace.displayPath)
-                        .font(MinkTypography.font(for: .meta))
-                        .foregroundStyle(secondaryTextColor)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .homeTextPlaced(x: 43, y: 26, width: textWidth, height: 15, alignment: .leading)
-                        .help(workspace.fullPath)
+                    MinkCrispText(
+                        workspace.displayPath,
+                        style: .meta,
+                        color: secondaryTextColor,
+                        truncationMode: .middle,
+                        accessibilityHidden: true
+                    )
+                    .homePlaced(x: 43, y: 26, width: textWidth, height: 15, alignment: .leading)
+                    .help(workspace.fullPath)
 
-                    Text(workspace.lastOpenedLabel)
-                        .font(MinkTypography.font(for: .meta))
-                        .foregroundStyle(secondaryTextColor)
-                        .lineLimit(1)
-                        .homeTextPlaced(
-                            x: timestampX,
-                            y: 17,
-                            width: 107,
-                            height: 15,
-                            alignment: Alignment(horizontal: .trailing, vertical: .center)
-                        )
+                    MinkCrispText(
+                        workspace.lastOpenedLabel,
+                        style: .meta,
+                        color: secondaryTextColor,
+                        horizontalAlignment: .trailing,
+                        accessibilityHidden: true
+                    )
+                    .homePlaced(
+                        x: timestampX,
+                        y: 17,
+                        width: 107,
+                        height: 15,
+                        alignment: Alignment(horizontal: .trailing, vertical: .center)
+                    )
 
                     if workspace.isPinned {
                         MinkIcon(.pin, size: 14)

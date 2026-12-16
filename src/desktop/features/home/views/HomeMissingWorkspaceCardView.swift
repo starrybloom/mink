@@ -43,36 +43,41 @@ public struct HomeMissingWorkspaceCardView: View {
                     .foregroundStyle(HomeColors.missingWarnIcon.color)
                     .homePlaced(x: 12, y: 11, width: 19, height: 19)
 
-                Text(workspace.name)
-                    .font(MinkTypography.font(for: .rowTitle))
-                    .foregroundStyle(MinkPalette.homeTextPrimary.color)
-                    .lineLimit(1)
-                    .homeTextPlaced(x: 43, y: 11, width: titleWidth, height: 17, alignment: .leading)
+                MinkCrispText(
+                    workspace.name,
+                    style: .rowTitle,
+                    color: MinkPalette.homeTextPrimary.color
+                )
+                .homePlaced(x: 43, y: 11, width: titleWidth, height: 17, alignment: .leading)
 
-                Text(workspace.fullPath)
-                    .font(MinkTypography.font(for: .meta))
-                    .foregroundStyle(MinkPalette.homeTextSubtle.color)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .homeTextPlaced(x: 43, y: 31, width: bodyWidth, height: 15, alignment: .leading)
+                MinkCrispText(
+                    workspace.fullPath,
+                    style: .meta,
+                    color: MinkPalette.homeTextSubtle.color,
+                    truncationMode: .middle
+                )
+                .homePlaced(x: 43, y: 31, width: bodyWidth, height: 15, alignment: .leading)
 
-                Text("Missing")
-                    .font(MinkTypography.font(for: .label))
-                    .foregroundStyle(MinkPalette.homeMissingWarn.color)
-                    .lineLimit(1)
-                    .homeTextPlaced(
-                        x: missingLabelX,
-                        y: 12,
-                        width: 107,
-                        height: 15,
-                        alignment: Alignment(horizontal: .trailing, vertical: .center)
-                    )
+                MinkCrispText(
+                    "Missing",
+                    style: .label,
+                    color: MinkPalette.homeMissingWarn.color,
+                    horizontalAlignment: .trailing
+                )
+                .homePlaced(
+                    x: missingLabelX,
+                    y: 12,
+                    width: 107,
+                    height: 15,
+                    alignment: Alignment(horizontal: .trailing, vertical: .center)
+                )
 
-                Text(workspace.missingReason)
-                    .font(MinkTypography.font(for: .body))
-                    .foregroundStyle(MinkPalette.homeTextDescription.color)
-                    .lineLimit(1)
-                    .homeTextPlaced(x: 43, y: 55, width: bodyWidth, height: 16, alignment: .leading)
+                MinkCrispText(
+                    workspace.missingReason,
+                    style: .body,
+                    color: MinkPalette.homeTextDescription.color
+                )
+                .homePlaced(x: 43, y: 55, width: bodyWidth, height: 16, alignment: .leading)
 
                 removeButton
                 retryButton(x: retryX)
@@ -99,12 +104,20 @@ public struct HomeMissingWorkspaceCardView: View {
         return Button(action: onRemove) {
             ZStack(alignment: .topLeading) {
                 Color.clear
-                Text("Remove from Recents")
-                    .font(MinkTypography.font(for: .label))
-                    .foregroundStyle(MinkPalette.homeTextLink.color)
-                    .underline(isHovered)
-                    .lineLimit(1)
-                    .homeTextPlaced(x: 8, y: 8, width: 140, height: 15, alignment: .leading)
+                MinkCrispText(
+                    "Remove from Recents",
+                    style: .label,
+                    color: MinkPalette.homeTextLink.color,
+                    accessibilityHidden: true
+                )
+                .overlay(alignment: .bottom) {
+                    if isHovered {
+                        Rectangle()
+                            .fill(MinkPalette.homeTextLink.color)
+                            .frame(height: 1)
+                    }
+                }
+                .homePlaced(x: 8, y: 8, width: 140, height: 15, alignment: .leading)
             }
             .frame(width: 160, height: 30, alignment: .topLeading)
             .contentShape(RoundedRectangle(cornerRadius: 6))
@@ -113,6 +126,7 @@ public struct HomeMissingWorkspaceCardView: View {
         .onHover { hovering in
             hoveredButton = hovering ? .remove : (hoveredButton == .remove ? nil : hoveredButton)
         }
+        .accessibilityLabel(Text("Remove from Recents"))
         .accessibilityIdentifier("home.removeFromRecents.\(workspace.id.uuidString)")
         .homePlaced(x: 35, y: 85, width: 160, height: 30)
     }
@@ -125,11 +139,13 @@ public struct HomeMissingWorkspaceCardView: View {
                     .fill(MinkPalette.homeMissingRetryFill.color)
                 RoundedRectangle(cornerRadius: 6)
                     .strokeBorder(MinkPalette.homeMissingRetryBorder.color, lineWidth: 1)
-                Text("Try Again")
-                    .font(MinkTypography.font(for: .label))
-                    .foregroundStyle(MinkPalette.homeEmptyTitle.color)
-                    .lineLimit(1)
-                    .homeTextPlaced(x: 15, y: 7, width: 58, height: 15, alignment: .leading)
+                MinkCrispText(
+                    "Try Again",
+                    style: .label,
+                    color: MinkPalette.homeEmptyTitle.color,
+                    accessibilityHidden: true
+                )
+                .homePlaced(x: 15, y: 7, width: 58, height: 15, alignment: .leading)
             }
             .frame(width: 86, height: 30, alignment: .topLeading)
             .contentShape(RoundedRectangle(cornerRadius: 6))
@@ -138,6 +154,7 @@ public struct HomeMissingWorkspaceCardView: View {
         .onHover { hovering in
             hoveredButton = hovering ? .retry : (hoveredButton == .retry ? nil : hoveredButton)
         }
+        .accessibilityLabel(Text("Try Again"))
         .accessibilityIdentifier("home.tryAgain.\(workspace.id.uuidString)")
         .homePlaced(x: x, y: 86, width: 86, height: 30)
     }
@@ -148,11 +165,13 @@ public struct HomeMissingWorkspaceCardView: View {
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(MinkPalette.homeMissingLocateFill.color)
-                Text("Locate…")
-                    .font(MinkTypography.font(for: .label))
-                    .foregroundStyle(MinkPalette.homeTextOnPrimary.color)
-                    .lineLimit(1)
-                    .homeTextPlaced(x: 26, y: 7, width: 54, height: 15, alignment: .leading)
+                MinkCrispText(
+                    "Locate…",
+                    style: .label,
+                    color: MinkPalette.homeTextOnPrimary.color,
+                    accessibilityHidden: true
+                )
+                .homePlaced(x: 26, y: 7, width: 54, height: 15, alignment: .leading)
             }
             .frame(width: 100, height: 30, alignment: .topLeading)
             .contentShape(RoundedRectangle(cornerRadius: 6))
@@ -161,6 +180,7 @@ public struct HomeMissingWorkspaceCardView: View {
         .onHover { hovering in
             hoveredButton = hovering ? .locate : (hoveredButton == .locate ? nil : hoveredButton)
         }
+        .accessibilityLabel(Text("Locate…"))
         .accessibilityIdentifier("home.locate.\(workspace.id.uuidString)")
         .homePlaced(x: x, y: 86, width: 100, height: 30)
     }

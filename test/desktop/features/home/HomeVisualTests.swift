@@ -79,8 +79,8 @@ extension DesktopAppKitTestSuite {
             maskedPointRects: [trafficLightMask],
             namedPointRegions: namedPointRegions,
             channelTolerance: 14,
-            minSSIM: 0.98,
-            maxMismatchPercent: 2.0,
+            minSSIM: 0.99,
+            maxMismatchPercent: 1.5,
             sourceLocation: sourceLocation
         )
         let regions = report.regionMetrics.keys.sorted().map { key in

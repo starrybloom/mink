@@ -100,20 +100,4 @@ extension View {
         frame(width: width, height: height, alignment: alignment)
             .position(x: x + width / 2, y: y + height / 2)
     }
-
-    /// Places a static `Text` view inside a bounded Metal layer so font
-    /// smoothing matches Pencil rendering without expanding the layer to the
-    /// parent container.
-    @MainActor
-    func homeTextPlaced(
-        x: CGFloat,
-        y: CGFloat,
-        width: CGFloat,
-        height: CGFloat,
-        alignment: Alignment = .topLeading
-    ) -> some View {
-        frame(width: width, height: height, alignment: alignment)
-            .drawingGroup()
-            .position(x: x + width / 2, y: y + height / 2)
-    }
 }
