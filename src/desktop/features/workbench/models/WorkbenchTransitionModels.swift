@@ -25,7 +25,8 @@ public enum WorkbenchTransitionState: Sendable, Equatable {
         currentWorkspaceName: String,
         folderDescription: String? = nil,
         recoveryMessage: String? = nil,
-        diagnosticDetail: String? = nil
+        diagnosticDetail: String? = nil,
+        locateTitle: String = "Locate…"
     )
 
     /// Whether this transition blocks interaction with the owning window behind

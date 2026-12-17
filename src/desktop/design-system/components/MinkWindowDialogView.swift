@@ -163,6 +163,7 @@ public struct MinkWindowDialogView: View {
         stayActionTitle: String? = nil,
         folderDescription: String? = nil,
         recoveryMessage: String? = nil,
+        locateTitle: String = "Locate…",
         onStay: @escaping @MainActor @Sendable () -> Void,
         onLocate: @escaping @MainActor @Sendable () -> Void,
         onTryAgain: @escaping @MainActor @Sendable () -> Void,
@@ -190,7 +191,7 @@ public struct MinkWindowDialogView: View {
                 action: onStay
             ),
             secondaryAction: MinkWindowDialogAction(
-                title: "Locate…",
+                title: locateTitle,
                 role: .secondary,
                 accessibilityIdentifier: "\(accessibilityIdentifierPrefix).locate",
                 action: onLocate

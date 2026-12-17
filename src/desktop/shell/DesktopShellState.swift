@@ -185,7 +185,8 @@ public final class DesktopShellState {
                 currentWorkspaceName: failure.currentWorkspaceName,
                 folderDescription: failure.folderDescription,
                 recoveryMessage: fileAccessFailure?.message,
-                diagnosticDetail: failure.diagnosticDetail
+                diagnosticDetail: failure.diagnosticDetail,
+                locateTitle: failure.reason == .permissionDenied ? "Choose Accessible Location…" : "Locate…"
             )
         }
         if let session = workspaceOpeningSession {
@@ -869,6 +870,7 @@ public final class DesktopShellState {
         resetWorkbenchState()
         savedDocumentIds.removeAll()
         if surface != .home {
+            homeViewModel.focusSearchOnAppearance = true
             surface = .home
         } else {
             refreshDesiredWindowSize()
@@ -884,7 +886,7 @@ public final class DesktopShellState {
             workbenchViewModel.requestCloseTab(firstID)
             return
         }
-        onRequestWindowClose?()
+        requestCloseWindow()
     }
 
     // MARK: - Sequential review flows (#800–#801, #809)
@@ -997,7 +999,7 @@ public final class DesktopShellState {
             if let onRequestWindowClose {
                 onRequestWindowClose()
             } else if let attachedWindow {
-                attachedWindow.performClose(nil)
+                attachedWindow.close()
             }
         case .closeWorkspace:
             closeWorkspace()

@@ -31,7 +31,7 @@ public extension WorkbenchTransitionState {
             return "recoverUnsavedEdits:\(documentId)"
         case let .openingWorkspace(operationId, _, _, _, _):
             return "openingWorkspace:\(operationId.uuidString)"
-        case let .workspaceUnavailable(targetName, targetPath, _, _, _, _):
+        case let .workspaceUnavailable(targetName, targetPath, _, _, _, _, _):
             return "workspaceUnavailable:\(targetPath)|\(targetName)"
         }
     }
@@ -178,6 +178,7 @@ public final class WorkbenchTransitionInvoker {
 
 @MainActor
 private final class WorkbenchTransitionSheetWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
     var onEscape: (() -> Void)?
     var onExternalClose: (() -> Void)?
     private var isProgrammaticClose = false

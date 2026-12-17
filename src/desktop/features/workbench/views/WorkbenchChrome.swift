@@ -1012,7 +1012,7 @@ struct WorkbenchPanelDivider: View {
             }
             .onDisappear { finish(cancel: true) }
             .accessibilityRepresentation {
-                Slider(value: Binding(get: { min(max(size, range.lowerBound), range.upperBound) }, set: { setSize($0) }),
+                Slider(value: Binding(get: { min(max(size, range.lowerBound), range.upperBound) }, set: { applySize($0) }),
                        in: range, step: 1) { Text(kind.accessibilityLabel) }
                     .accessibilityLabel(kind.accessibilityLabel)
                     .accessibilityValue(Text("\(Int(size.rounded())) points"))
@@ -1030,7 +1030,13 @@ struct WorkbenchPanelDivider: View {
     private func adjust(from start: CGFloat, by delta: CGFloat) {
         let proposed = start + (kind == .inspector ? -delta : delta)
         let aligned = (proposed * displayScale).rounded() / displayScale
-        let clamped = min(max(aligned, range.lowerBound), range.upperBound)
+        applySize(aligned)
+    }
+
+    func applySize(_ proposed: CGFloat) {
+        let clamped = min(max(proposed, range.lowerBound), range.upperBound)
+        // An adjustment that cannot move the constrained divider must preserve its preference.
+        if preferred > size && clamped >= size { return }
         guard preferred != clamped else { return }
         setSize(clamped)
         if session?.dragStart != nil { properties?.resizeState = .resizing(width: clamped) }

@@ -32,13 +32,6 @@ final class AppCoordinator: ObservableObject {
         )
         self.shellState = shellState
 
-        shellState.onRequestWindowClose = {
-            if let window = NSApp.keyWindow ?? NSApp.mainWindow {
-                window.performClose(nil)
-            } else if let window = NSApp.windows.first(where: { $0.isVisible }) {
-                window.performClose(nil)
-            }
-        }
         shellState.onQuitConfirmed = { [weak self] in
             guard let self else { return }
             self.isTerminating = true

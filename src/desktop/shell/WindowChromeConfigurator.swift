@@ -134,6 +134,11 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             let observer = WindowKeyObserver()
             observer.shellState = shellState
             keyObserver = observer
+            // Keep SwiftUI's window delegate while routing the traffic light through dirty review.
+            if let close = window.standardWindowButton(.closeButton) {
+                close.target = observer
+                close.action = #selector(WindowKeyObserver.requestClose(_:))
+            }
             shellState.setFullScreen(window.styleMask.contains(.fullScreen))
             if shellState.isFullScreen { window.toolbar?.isVisible = false }
             NotificationCenter.default.addObserver(
@@ -260,6 +265,10 @@ final class WindowTrackerView: NSView {
 @MainActor
 private final class WindowKeyObserver: NSObject {
     weak var shellState: DesktopShellState?
+
+    @objc func requestClose(_ sender: NSButton) {
+        shellState?.requestCloseWindow()
+    }
 
     @objc func windowDidBecomeKey(_ notification: Notification) {
         shellState?.setWindowActive(true)

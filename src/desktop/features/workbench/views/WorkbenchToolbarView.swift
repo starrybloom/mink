@@ -97,7 +97,7 @@ public struct WorkbenchToolbarView: View {
             let branchChevronX = branchTextX + clampedBranchWidth + 6
             return ToolbarLayout(
                 exitFullScreenX: isFullScreen ? 17 : nil,
-                sidebarToggleX: nil,
+                sidebarToggleX: showsShellToggles ? width - 156 : nil,
                 baseX: baseX,
                 titleX: titleX,
                 showsBranch: hasBranch,
@@ -110,7 +110,7 @@ public struct WorkbenchToolbarView: View {
                 segmentedX: pillX + 242,
                 runClusterX: pillX + 408,
                 searchX: max(pillX + pillWidth + 24, width - 80),
-                inspectorToggleX: nil,
+                inspectorToggleX: showsShellToggles ? width - 118 : nil,
                 overflowX: width - 40
             )
         }

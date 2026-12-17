@@ -138,12 +138,13 @@ public struct WorkbenchTransitionDialogContentView: View {
                 height: MinkMetrics.progressPanelReferenceSize.height
             )
 
-        case let .workspaceUnavailable(targetName, _, currentWorkspaceName, folderDescription, recoveryMessage, detail):
+        case let .workspaceUnavailable(targetName, _, currentWorkspaceName, folderDescription, recoveryMessage, detail, locateTitle):
             MinkWindowDialogView.openFailed(
                 targetName: targetName,
                 currentWorkspaceName: currentWorkspaceName,
                 folderDescription: folderDescription,
                 recoveryMessage: recoveryMessage,
+                locateTitle: locateTitle,
                 onStay: actions.onStayInWorkspace,
                 onLocate: actions.onLocateWorkspace,
                 onTryAgain: actions.onTryAgainOpen

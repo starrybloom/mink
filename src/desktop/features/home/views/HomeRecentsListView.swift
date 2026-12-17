@@ -145,6 +145,11 @@ public struct HomeRecentsListView: View {
             }
             .frame(width: paneWidth, height: paneHeight, alignment: .topLeading)
         }
+        .onAppear {
+            guard viewModel.focusSearchOnAppearance else { return }
+            viewModel.focusSearchOnAppearance = false
+            isSearchFocused = true
+        }
     }
 
     // MARK: - History feedback states (#782)

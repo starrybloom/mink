@@ -114,6 +114,8 @@ extension DesktopAppKitTestSuite {
         let collapsedIdentifiers = Set(collapsedElements.compactMap(\.identifier))
 
         #expect(!collapsedIdentifiers.contains("workbench.sidebar.toggle"))
+        #expect(collapsedIdentifiers.contains("workbench.toolbar.toggleSidebar"))
+        #expect(collapsedIdentifiers.contains("workbench.toolbar.toggleInspector"))
         #expect(!collapsedIdentifiers.contains("workbench.sidebar.filter"))
         #expect(!collapsedIdentifiers.contains("workbench.bottomPanel.tab.debugConsole"))
         #expect(!collapsedIdentifiers.contains("workbench.bottomPanel.close"))

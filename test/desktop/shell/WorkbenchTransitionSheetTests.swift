@@ -157,7 +157,7 @@ extension DesktopAppKitTestSuite {
         }
 
         @Test("Escape uses each dialog's safe route and falls back when the invoker is gone (#800)")
-        func escapeSafeRouteAndFallbackReplacement() {
+        func escapeSafeRouteAndFallbackReplacement() throws {
             let window = makeWindow()
             defer { window.close() }
             let control = SheetTestResponder(frame: NSRect(x: 0, y: 0, width: 120, height: 80))
@@ -188,7 +188,14 @@ extension DesktopAppKitTestSuite {
                 ),
                 actions: actions
             )
-            _ = presenter.activeSheetWindow?.cancelOperation(nil)
+            let sheet = try #require(presenter.activeSheetWindow)
+            #expect(sheet.canBecomeKey)
+            let escape = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: sheet.windowNumber, context: nil, characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+            ))
+            sheet.sendEvent(escape)
             #expect(recorder.recorded == ["notNow"])
             #expect(window.firstResponder === control)
             #expect(presenter.lastRestorationOutcome == .invokingControl)

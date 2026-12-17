@@ -59,7 +59,6 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
     }
     guard arguments == ["--demo-harbor"] else { return }
     func openHarbor() throws {
-        try key(3, .maskCommand) // Find
         try key(126) // Up to the first recent even after returning Home.
         try key(36) // Return
         try expect("Harbor editor") { find("workbench.tab.OrderService.cs", in: $0) != nil }
@@ -75,6 +74,7 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
         }
     }
 
+    try key(3, .maskCommand) // Focus search on the first launch.
     try openHarbor()
     try key(30, [.maskCommand, .maskShift]) // Next document
     try expect("Order.cs active") {
@@ -123,7 +123,10 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
             && find("workbench.tab.OrdersController.cs", in: $0) == nil
     }
     try closeWorkspace()
-    try key(3, .maskCommand) // Focus the search field before opening the picker.
+    try expect("search focus after closing the workspace") { _ in
+        guard let focus = read(app, "AXFocusedUIElement") else { return false }
+        return read(focus as! AXUIElement, "AXIdentifier") as? String == "home.searchField"
+    }
     try key(31, .maskCommand) // Open Solution or Project
     func sheet(_ window: AXUIElement) -> AXUIElement? {
         (read(window, "AXChildren") as? [AXUIElement] ?? []).first {

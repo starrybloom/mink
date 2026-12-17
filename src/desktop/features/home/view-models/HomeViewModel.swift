@@ -58,6 +58,7 @@ public final class HomeViewModel {
 
     /// Section 32 search field interaction state: IME marked text, active
     /// selection, focus chrome, and design variant text styling.
+    @ObservationIgnored public var focusSearchOnAppearance = false
     public var isSearchFocused: Bool = false
     public var hasMarkedSearchText: Bool = false
     public var markedSearchRange: Range<Int>?

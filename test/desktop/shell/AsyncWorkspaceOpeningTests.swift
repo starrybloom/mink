@@ -646,6 +646,11 @@ struct AsyncWorkspaceOpeningTests {
         _ = await deniedState.openWorkspaceAsync(at: "/tmp/MinkAsync/Secret.sln", kind: .solution)
         #expect(deniedState.workspaceOpenFailure?.reason == .permissionDenied)
         #expect(deniedState.workspaceOpenFailure?.diagnosticDetail == nil)
+        if case let .workspaceUnavailable(_, _, _, _, _, _, locate) = deniedState.activeTransition {
+            #expect(locate == "Choose Accessible Location…")
+        } else {
+            Issue.record("Missing recovery sheet for denied workspace")
+        }
 
         // Retry clears the failure, shows progress over the preserved workspace,
         // and opens the destination exactly once.

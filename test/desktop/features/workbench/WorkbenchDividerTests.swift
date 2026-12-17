@@ -1,13 +1,24 @@
 import AppKit
 import Foundation
 import MinkDesignSystem
-import MinkFeatures
+@testable import MinkFeatures
 import SwiftUI
 import Testing
 
 @Suite("Workbench divider resizing (#795)")
 @MainActor
 struct WorkbenchDividerResizeTests {
+    @Test("An adjustment blocked by the editor minimum preserves the preferred sidebar width")
+    func constrainedPreference() {
+        let model = SampleHarborWorkspace.makeViewModel(for: .debug)
+        model.setSidebarWidth(320)
+        let divider = WorkbenchPanelDivider.sidebar(model, width: 240)
+        divider.applySize(250)
+        #expect(model.sidebarWidth == 320)
+        divider.applySize(230)
+        #expect(model.sidebarWidth == 230)
+    }
+
     @Test("Divider coordinator allows one active adjustment and interrupts the previous one")
     func coordinatorSerializesSessions() {
         let coordinator = WorkbenchDividerCoordinator()
