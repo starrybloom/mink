@@ -16,7 +16,7 @@ struct WorkbenchTabNavigatorRailTests {
 
     // MARK: - #767 spacing and live metrics
 
-    @Test("Reference layout stays 52/36/26 and live metrics are opt-in at 40/28/24 (#767)")
+    @Test("Reference layout stays 52/36/26 and live chrome keeps compact 28/24 metrics (#767)")
     func referenceMetricsPreservedAndLiveMetricsOptIn() {
         #expect(MinkMetrics.toolbarHeight == 52)
         #expect(MinkMetrics.tabStripHeight == 36)
@@ -24,8 +24,8 @@ struct WorkbenchTabNavigatorRailTests {
         #expect(WorkbenchTabStripView.liveHeight == 28)
         #expect(WorkbenchTreeRowView.referenceRowHeight == 26)
         #expect(WorkbenchTreeRowView.liveRowHeight == 24)
-        #expect(WorkbenchEmptyWorkspaceView.liveToolbarHeight == 40)
-        #expect(WorkbenchNavigatorSidebarView.liveToolbarHeight == 40)
+        #expect(WorkbenchEmptyWorkspaceView.liveToolbarHeight == 52)
+        #expect(WorkbenchNavigatorSidebarView.liveToolbarHeight == 52)
 
         let vm = WorkbenchCheckpointFixtures.makeViewModel()
         #expect(WorkbenchTabStripView(viewModel: vm).stripHeight == 36)
@@ -44,7 +44,7 @@ struct WorkbenchTabNavigatorRailTests {
             toolbarHeight: WorkbenchNavigatorSidebarView.liveToolbarHeight,
             rowHeight: WorkbenchTreeRowView.liveRowHeight
         )
-        #expect(liveNavigator.toolbarHeight == 40)
+        #expect(liveNavigator.toolbarHeight == 52)
         #expect(liveNavigator.rowHeight == 24)
 
         let referenceEmpty = WorkbenchEmptyWorkspaceView()
@@ -54,7 +54,7 @@ struct WorkbenchTabNavigatorRailTests {
             sidebarWidth: 250,
             toolbarHeight: WorkbenchEmptyWorkspaceView.liveToolbarHeight
         )
-        #expect(liveEmpty.toolbarHeight == 40)
+        #expect(liveEmpty.toolbarHeight == 52)
         #expect(liveEmpty.sidebarWidth == 250)
     }
 

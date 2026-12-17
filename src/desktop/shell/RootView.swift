@@ -23,6 +23,11 @@ public struct RootView: View {
     public var body: some View {
         let transition = shellState.saveFailure == nil ? shellState.activeTransition : nil
         let actions = shellState.makeTransitionActions()
+        let usesCompactToolbar = shellState.surface == .workbench
+            && !shellState.isFullScreen
+            && shellState.workbenchViewModel.usesCompactToolbar
+            && shellState.workbenchViewModel.windowMode != .standalone
+            && shellState.workbenchViewModel.windowMode != .emptyWorkspace
 
         Group {
             switch shellState.surface {
@@ -94,7 +99,7 @@ public struct RootView: View {
         .environment(\.alignsTextToScreen, true)
         .ignoresSafeArea()
         .background(surfaceBackgroundColor.ignoresSafeArea())
-        .background(WindowChromeConfigurator(shellState: shellState))
+        .background(WindowChromeConfigurator(shellState: shellState, isCompactToolbar: usesCompactToolbar))
         .background(
             WorkbenchTransitionSheetHost(
                 transition: shellState.surface == .workbench ? transition : nil,

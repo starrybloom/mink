@@ -61,7 +61,7 @@ public enum WorkbenchOverflowAction: String, CaseIterable, Sendable, Hashable, I
 /// (`gXmi7` / `nf5ZN`) and Domain 12 (`k41uPq` / `G16VHO`, `yojXH` / `QLIcp`).
 @MainActor
 public struct WorkbenchCompactToolbarView: View {
-    /// Live compact toolbar height (`#775`) with a 28-point control group.
+    /// Live compact toolbar height matching the 40-point Pencil `Shell / Compact toolbar`.
     public static let liveToolbarHeight: CGFloat = 40
 
     public let workspaceTitle: String
@@ -632,14 +632,13 @@ public struct WorkbenchToolbarOverflowMenuView: View {
     public let onSelectAction: ((WorkbenchOverflowAction) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var hoveredAction: WorkbenchOverflowAction?
 
     public init(
         destinationName: String = SampleHarborWorkspace.destinationName,
         isNavigatorVisible: Bool = false,
         isInspectorVisible: Bool = false,
         isTerminalVisible: Bool = false,
-        highlightedAction: WorkbenchOverflowAction? = .runDestination,
+        highlightedAction: WorkbenchOverflowAction? = nil,
         style: WorkbenchOverflowMenuStyle = .standard,
         onSelectAction: ((WorkbenchOverflowAction) -> Void)? = nil
     ) {
@@ -657,7 +656,6 @@ public struct WorkbenchToolbarOverflowMenuView: View {
     }
 
     public var body: some View {
-        let activeHighlight = hoveredAction ?? highlightedAction
         let size = menuSize
 
         ZStack(alignment: .topLeading) {
@@ -665,85 +663,15 @@ public struct WorkbenchToolbarOverflowMenuView: View {
                 .fill(MinkPalette.controlFace.color)
                 .frame(width: size.width, height: size.height)
 
-            // Menu rows
-            menuRow(
-                action: .runDestination,
-                rowY: 9,
-                contentY: 17,
-                trailingText: destinationName,
-                showsChevron: true,
-                isHighlighted: activeHighlight == .runDestination
+            WorkbenchOverflowMenuRows(
+                style: style,
+                destinationName: destinationName,
+                isNavigatorVisible: isNavigatorVisible,
+                isInspectorVisible: isInspectorVisible,
+                isTerminalVisible: isTerminalVisible,
+                highlightedAction: highlightedAction,
+                onSelectAction: onSelectAction
             )
-
-            menuRow(
-                action: .switchBranch,
-                rowY: 45,
-                contentY: 53,
-                isHighlighted: activeHighlight == .switchBranch
-            )
-
-            Rectangle()
-                .fill(MinkPalette.line.color)
-                .frame(width: 240, height: 1)
-                .offset(x: 12, y: 83)
-
-            if style == .compactCheckpoint {
-                menuRow(
-                    action: .toggleInspector,
-                    rowY: 90,
-                    contentY: 98,
-                    isHighlighted: activeHighlight == .toggleInspector
-                )
-                menuRow(
-                    action: .toggleTerminal,
-                    rowY: 126,
-                    contentY: 134,
-                    isHighlighted: activeHighlight == .toggleTerminal
-                )
-                Rectangle()
-                    .fill(MinkPalette.line.color)
-                    .frame(width: 240, height: 1)
-                    .offset(x: 12, y: 164)
-                menuRow(
-                    action: .customizeToolbar,
-                    rowY: 171,
-                    contentY: 179,
-                    isHighlighted: activeHighlight == .customizeToolbar
-                )
-            } else {
-                menuRow(
-                    action: .toggleNavigator,
-                    rowY: 90,
-                    contentY: 98,
-                    isHighlighted: activeHighlight == .toggleNavigator
-                )
-
-                menuRow(
-                    action: .toggleInspector,
-                    rowY: 126,
-                    contentY: 134,
-                    isHighlighted: activeHighlight == .toggleInspector
-                )
-
-                menuRow(
-                    action: .toggleTerminal,
-                    rowY: 162,
-                    contentY: 170,
-                    isHighlighted: activeHighlight == .toggleTerminal
-                )
-
-                Rectangle()
-                    .fill(MinkPalette.line.color)
-                    .frame(width: 240, height: 1)
-                    .offset(x: 12, y: 200)
-
-                menuRow(
-                    action: .customizeToolbar,
-                    rowY: 207,
-                    contentY: 215,
-                    isHighlighted: activeHighlight == .customizeToolbar
-                )
-            }
 
             overflowLabelsCanvas()
 
@@ -770,68 +698,6 @@ public struct WorkbenchToolbarOverflowMenuView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Toolbar Overflow Menu")
         .accessibilityIdentifier("workbench.overflow.menu")
-    }
-
-    @ViewBuilder
-    private func menuRow(
-        action: WorkbenchOverflowAction,
-        rowY: CGFloat,
-        contentY: CGFloat,
-        trailingText: String? = nil,
-        showsChevron: Bool = false,
-        isHighlighted: Bool
-    ) -> some View {
-        let title = action.title(
-            isNavigatorVisible: isNavigatorVisible,
-            isInspectorVisible: isInspectorVisible,
-            isTerminalVisible: isTerminalVisible
-        )
-
-        if isHighlighted {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(MinkPalette.selection.color)
-                .frame(width: 252, height: 31)
-                .offset(x: 6, y: rowY)
-        }
-
-        WorkbenchIcon(
-            action.iconName,
-            x: 16,
-            y: contentY,
-            width: 16,
-            height: 16,
-            tint: MinkPalette.ink.color
-        )
-
-        if showsChevron {
-            WorkbenchIcon(
-                .chevronRight,
-                x: 234,
-                y: contentY,
-                width: 14,
-                height: 14,
-                tint: MinkPalette.sub.color
-            )
-        }
-
-        Button {
-            onSelectAction?(action)
-        } label: {
-            Color.clear
-                .frame(width: 252, height: 31)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .offset(x: 6, y: rowY)
-        .onHover { hovering in
-            if hovering {
-                hoveredAction = action
-            } else if hoveredAction == action {
-                hoveredAction = nil
-            }
-        }
-        .accessibilityLabel(trailingText.map { "\(title), \($0)" } ?? title)
-        .accessibilityIdentifier(action.accessibilityIdentifier)
     }
 
     private func overflowLabelsCanvas() -> some View {
@@ -1358,7 +1224,7 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                     }
                 }
                 WorkbenchToolbarHitButton(
-                    label: "Run status \(viewModel.runState.statusTitle)",
+                    label: "Run status \(available ? viewModel.runState.statusTitle : "Unavailable")",
                     identifier: "workbench.compactToolbar.status",
                     width: 76,
                     height: 28,
@@ -1494,5 +1360,175 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
             action: action
         )
         .offset(x: x, y: y)
+    }
+}
+
+/// Hover tracking and row hit targets are isolated in a child so hover updates
+/// only re-render the lightweight row icons and highlight shape, not the
+/// menu's text Canvas or blurred shadow.
+@MainActor
+private struct WorkbenchOverflowMenuRows: View {
+    let style: WorkbenchOverflowMenuStyle
+    let destinationName: String
+    let isNavigatorVisible: Bool
+    let isInspectorVisible: Bool
+    let isTerminalVisible: Bool
+    let highlightedAction: WorkbenchOverflowAction?
+    let onSelectAction: ((WorkbenchOverflowAction) -> Void)?
+
+    @State private var hoveredAction: WorkbenchOverflowAction?
+
+    private var menuSize: CGSize {
+        style == .compactCheckpoint
+            ? WorkbenchToolbarOverflowMenuView.compactCheckpointSize
+            : WorkbenchToolbarOverflowMenuView.referenceSize
+    }
+
+    var body: some View {
+        let activeHighlight = hoveredAction ?? highlightedAction
+
+        ZStack(alignment: .topLeading) {
+            menuRow(
+                action: .runDestination,
+                rowY: 9,
+                contentY: 17,
+                trailingText: destinationName,
+                showsChevron: true,
+                isHighlighted: activeHighlight == .runDestination
+            )
+
+            menuRow(
+                action: .switchBranch,
+                rowY: 45,
+                contentY: 53,
+                isHighlighted: activeHighlight == .switchBranch
+            )
+
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .frame(width: 240, height: 1)
+                .offset(x: 12, y: 83)
+
+            if style == .compactCheckpoint {
+                menuRow(
+                    action: .toggleInspector,
+                    rowY: 90,
+                    contentY: 98,
+                    isHighlighted: activeHighlight == .toggleInspector
+                )
+                menuRow(
+                    action: .toggleTerminal,
+                    rowY: 126,
+                    contentY: 134,
+                    isHighlighted: activeHighlight == .toggleTerminal
+                )
+                Rectangle()
+                    .fill(MinkPalette.line.color)
+                    .frame(width: 240, height: 1)
+                    .offset(x: 12, y: 164)
+                menuRow(
+                    action: .customizeToolbar,
+                    rowY: 171,
+                    contentY: 179,
+                    isHighlighted: activeHighlight == .customizeToolbar
+                )
+            } else {
+                menuRow(
+                    action: .toggleNavigator,
+                    rowY: 90,
+                    contentY: 98,
+                    isHighlighted: activeHighlight == .toggleNavigator
+                )
+
+                menuRow(
+                    action: .toggleInspector,
+                    rowY: 126,
+                    contentY: 134,
+                    isHighlighted: activeHighlight == .toggleInspector
+                )
+
+                menuRow(
+                    action: .toggleTerminal,
+                    rowY: 162,
+                    contentY: 170,
+                    isHighlighted: activeHighlight == .toggleTerminal
+                )
+
+                Rectangle()
+                    .fill(MinkPalette.line.color)
+                    .frame(width: 240, height: 1)
+                    .offset(x: 12, y: 200)
+
+                menuRow(
+                    action: .customizeToolbar,
+                    rowY: 207,
+                    contentY: 215,
+                    isHighlighted: activeHighlight == .customizeToolbar
+                )
+            }
+        }
+        .frame(width: menuSize.width, height: menuSize.height, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private func menuRow(
+        action: WorkbenchOverflowAction,
+        rowY: CGFloat,
+        contentY: CGFloat,
+        trailingText: String? = nil,
+        showsChevron: Bool = false,
+        isHighlighted: Bool
+    ) -> some View {
+        let title = action.title(
+            isNavigatorVisible: isNavigatorVisible,
+            isInspectorVisible: isInspectorVisible,
+            isTerminalVisible: isTerminalVisible
+        )
+
+        if isHighlighted {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(MinkPalette.selection.color)
+                .frame(width: 252, height: 31)
+                .offset(x: 6, y: rowY)
+        }
+
+        WorkbenchIcon(
+            action.iconName,
+            x: 16,
+            y: contentY,
+            width: 16,
+            height: 16,
+            tint: MinkPalette.ink.color
+        )
+
+        if showsChevron {
+            WorkbenchIcon(
+                .chevronRight,
+                x: 234,
+                y: contentY,
+                width: 14,
+                height: 14,
+                tint: MinkPalette.sub.color
+            )
+        }
+
+        Button {
+            onSelectAction?(action)
+        } label: {
+            Color.clear
+                .frame(width: 252, height: 31)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside {
+                hoveredAction = action
+            } else if hoveredAction == action {
+                hoveredAction = nil
+            }
+        }
+        .offset(x: 6, y: rowY)
+        .accessibilityLabel(trailingText.map { "\(title), \($0)" } ?? title)
+        .accessibilityIdentifier(action.accessibilityIdentifier)
     }
 }

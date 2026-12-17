@@ -5,8 +5,10 @@ import SwiftUI
 /// Unified Workbench toolbar matching `toolbar-{ready,running,paused}-{dark,light}`.
 @MainActor
 public struct WorkbenchToolbarView: View {
-    /// Live unified toolbar height (`#775`) with a 28-point control group.
-    public static let liveToolbarHeight: CGFloat = 40
+    /// Live unified toolbar height matching the 52-point Pencil shell and the
+    /// native macOS title bar so traffic lights and toolbar controls share the
+    /// same vertical center.
+    public static let liveToolbarHeight: CGFloat = MinkMetrics.toolbarHeight
 
     @Bindable private var viewModel: WorkbenchViewModel
     public let leadingSafeInset: CGFloat
@@ -17,7 +19,8 @@ public struct WorkbenchToolbarView: View {
     public let showsTrafficLights: Bool
     public let isWindowActive: Bool
     public let isCheckpointChrome: Bool
-    /// Reference fixtures keep the 52-point toolbar; live windows pass 40.
+    /// Unified toolbar height; reference fixtures and live windows both use
+    /// the 52-point Pencil shell unless a compact caller passes a smaller value.
     public let toolbarHeight: CGFloat
     public let onToggleSidebar: (() -> Void)?
     public let onToggleInspector: (() -> Void)?
@@ -93,7 +96,8 @@ public struct WorkbenchToolbarView: View {
             let hasTargetOrDestination = !viewModel.targetName.isEmpty || !viewModel.destinationName.isEmpty
             let fullPillWidth: CGFloat = viewModel.runState == .ready ? 576 : 712
             let compactPillWidth: CGFloat = viewModel.runState == .ready ? 336 : 472
-            let sidebarToggleX: CGFloat? = showsShellToggles ? width - 156 : nil
+            // The unified toolbar uses the rails instead of sidebar toggles.
+            let sidebarToggleX: CGFloat? = nil
             let trailingSearchX = max(0, width - 80)
             let pillX: CGFloat
             let pillWidth: CGFloat
@@ -112,20 +116,10 @@ public struct WorkbenchToolbarView: View {
                 searchX = max(pillX + pillWidth + 24, trailingSearchX)
             } else {
                 // Targetless workspace (`#778`): keep the compact configuration
-                // and run group together instead of offsetting it past the
-                // absent target and destination slots.
+                // and run group together and centered on the full window.
                 showsTargetAndDestination = false
-                let trailingControlLimit = sidebarToggleX.map { $0 - 12 } ?? trailingSearchX
-                let groupTrailingLimit = min(trailingSearchX - 16, trailingControlLimit)
-                let preferredPillX = titleX + 86
-                let availableFromPreferred = max(0, groupTrailingLimit - preferredPillX)
-                if availableFromPreferred >= compactPillWidth {
-                    pillX = preferredPillX
-                    pillWidth = compactPillWidth
-                } else {
-                    pillX = max(titleX + 48, groupTrailingLimit - compactPillWidth)
-                    pillWidth = max(0, min(compactPillWidth, groupTrailingLimit - pillX))
-                }
+                pillWidth = compactPillWidth
+                pillX = max(0, floor((width - compactPillWidth) / 2))
                 let minWidthForSegmented: CGFloat = viewModel.runState == .ready ? 316 : 452
                 showsSegmented = pillWidth >= minWidthForSegmented
                 segmentedX = pillX + 10
@@ -155,7 +149,7 @@ public struct WorkbenchToolbarView: View {
                 segmentedX: segmentedX,
                 runClusterX: runClusterX,
                 searchX: searchX,
-                inspectorToggleX: showsShellToggles ? width - 118 : nil,
+                inspectorToggleX: nil,
                 overflowX: width - 40
             )
         }
@@ -255,7 +249,7 @@ public struct WorkbenchToolbarView: View {
     private func toolbarContent(width: CGFloat) -> some View {
         let layout = computeLayout(width: width)
         let availableTitleWidth = max(24, layout.pillX - layout.titleX - 10)
-        let titleMaxWidth = (isWindowToolbar && isCheckpointChrome)
+        let titleMaxWidth = isWindowToolbar
             ? min(availableTitleWidth, 82)
             : availableTitleWidth
         let dy = (toolbarHeight - 52) / 2

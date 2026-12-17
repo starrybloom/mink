@@ -15,8 +15,9 @@ public enum WorkbenchNavigatorSidebarLayoutStyle: Sendable, Equatable {
 /// explorer tree, and bottom filter field.
 @MainActor
 public struct WorkbenchNavigatorSidebarView: View {
-    /// Live unified toolbar height (`#767`, was 52pt in the reference layout).
-    public static let liveToolbarHeight: CGFloat = 40
+    /// Live unified toolbar height matching the 52-point Pencil shell and
+    /// native title bar.
+    public static let liveToolbarHeight: CGFloat = MinkMetrics.toolbarHeight
 
     /// Vertical chrome offsets for the navigator contents. Reference layout
     /// (52pt toolbar) produces the Pencil positions; live layout (40pt toolbar)

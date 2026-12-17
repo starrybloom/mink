@@ -164,6 +164,7 @@ public struct WorkbenchView: View {
                         showsWindowChrome: showsWindowChrome && !isFullScreen,
                         isFullScreen: isFullScreen,
                         isWindowActive: isWindowActive,
+                        highlightedOverflowAction: nil,
                         onToggleSidebar: { viewModel.toggleSidebar() },
                         onSelectTab: { viewModel.activateDocument($0) },
                         onCloseTab: { viewModel.requestCloseTab($0) },
@@ -191,6 +192,8 @@ public struct WorkbenchView: View {
                 let logicalWidth = usesLiveResponsiveLayout ? max(720, width / scale) : width
                 let logicalHeight = usesLiveResponsiveLayout ? max(480, height / scale) : height
                 let compact = usesLiveResponsiveLayout && logicalWidth < Self.liveNarrowWidthThreshold
+                let compactToolbar = usesLiveResponsiveLayout
+                    && logicalWidth < (viewModel.runState == .ready ? 1080 : 1216)
                 let workspace = fullWorkbenchBody(width: logicalWidth, height: logicalHeight, compact: compact)
                     .coordinateSpace(name: "workbench")
                     .environment(\.displayScale, displayScale * scale)
@@ -206,6 +209,9 @@ public struct WorkbenchView: View {
                 }
                 .onChange(of: compact, initial: true) { _, value in
                     if usesLiveResponsiveLayout { viewModel.setCompactLayout(value) }
+                }
+                .onChange(of: compactToolbar, initial: true) { _, value in
+                    if usesLiveResponsiveLayout { viewModel.usesCompactToolbar = value }
                 }
             }
         }
@@ -236,7 +242,12 @@ public struct WorkbenchView: View {
         let centralX: CGFloat = railWidth + sidebarWidth
         let rightRailX = width - railWidth
         let centralWidth = max(0, rightRailX - centralX)
-        let toolbarHeight = usesLiveResponsiveLayout ? WorkbenchToolbarView.liveToolbarHeight : MinkMetrics.toolbarHeight
+        let showsCompactToolbar = usesLiveResponsiveLayout
+            && width < (viewModel.runState == .ready ? 1080 : 1216)
+        let liveToolbarHeight = showsCompactToolbar
+            ? WorkbenchCheckpointCompactToolbarView.height
+            : WorkbenchToolbarView.liveToolbarHeight
+        let toolbarHeight = usesLiveResponsiveLayout ? liveToolbarHeight : MinkMetrics.toolbarHeight
         let statusHeight = statusStripHeight
         let contentBottom = height - statusHeight
         let railHeight = max(0, contentBottom - toolbarHeight)
@@ -325,14 +336,12 @@ public struct WorkbenchView: View {
                 .offset(x: rightRailX, y: toolbarHeight)
             }
 
-            if usesLiveResponsiveLayout && width < (viewModel.runState == .ready ? 1080 : 1216) {
-                WorkbenchCompactToolbarView(
+            if showsCompactToolbar {
+                WorkbenchCheckpointCompactToolbarView(
                     viewModel: viewModel,
-                    isOverflowOpen: viewModel.isOverflowMenuOpen,
-                    showsTrafficLights: showsWindowChrome,
+                    showsTrafficLights: showsWindowChrome && !isFullScreen,
                     isFullScreen: isFullScreen,
                     isWindowActive: isWindowActive,
-                    toolbarHeight: toolbarHeight,
                     onToggleOverflow: { viewModel.toggleOverflowMenu() },
                     onExitFullScreen: onExitFullScreen
                 )
@@ -651,17 +660,22 @@ public struct WorkbenchView: View {
             }
 
             if viewModel.isOverflowMenuOpen {
-                let menuX = max(12, width - WorkbenchToolbarOverflowMenuView.referenceSize.width - 18)
+                let overflowStyle: WorkbenchOverflowMenuStyle = showsCompactToolbar ? .compactCheckpoint : .standard
+                let overflowSize = showsCompactToolbar
+                    ? WorkbenchToolbarOverflowMenuView.compactCheckpointSize
+                    : WorkbenchToolbarOverflowMenuView.referenceSize
+                let menuX = max(12, width - overflowSize.width - 18)
                 WorkbenchToolbarOverflowMenuView(
                     destinationName: viewModel.destinationName,
                     isNavigatorVisible: viewModel.isSidebarVisible,
                     isInspectorVisible: viewModel.isInspectorVisible,
                     isTerminalVisible: viewModel.bottomPanelVisible && viewModel.activeBottomPanelTab == .terminal,
+                    style: overflowStyle,
                     onSelectAction: { action in
                         handleOverflowAction(action)
                     }
                 )
-                .offset(x: menuX, y: toolbarHeight - 7)
+                .offset(x: menuX, y: showsCompactToolbar ? 38 : toolbarHeight - 7)
             }
 
             if let activeTransition {

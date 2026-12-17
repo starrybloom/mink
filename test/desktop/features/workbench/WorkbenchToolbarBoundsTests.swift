@@ -7,7 +7,7 @@ import SwiftUI
 import Testing
 
 extension DesktopAppKitTestSuite {
-    @Suite("Workbench toolbar bounds, targetless placement and live 40pt mode")
+    @Suite("Workbench toolbar bounds, targetless placement and live 52pt mode")
     @MainActor
     struct WorkbenchToolbarBoundsTests {
         private static let targetlessExplanation =
@@ -54,7 +54,8 @@ extension DesktopAppKitTestSuite {
         private func assertWithinToolbar(
             _ element: AccessibleElementSnapshot,
             in windowFrame: CGRect,
-            width: CGFloat
+            width: CGFloat,
+            toolbarHeight: CGFloat = 52
         ) {
             let frame = relativeFrame(element, in: windowFrame)
             #expect(frame.minX >= -1, "\(element.identifier ?? "") overflows leading edge")
@@ -62,7 +63,7 @@ extension DesktopAppKitTestSuite {
             #expect(frame.minY >= -1, "\(element.identifier ?? "") overflows bottom edge")
             #expect(frame.maxY <= windowFrame.height + 1, "\(element.identifier ?? "") overflows top edge")
             #expect(
-                abs(element.frame.midY - (windowFrame.maxY - 20)) <= 3,
+                abs(element.frame.midY - (windowFrame.maxY - toolbarHeight / 2)) <= 3,
                 "\(element.identifier ?? "") is not vertically centered in the toolbar"
             )
         }
@@ -78,7 +79,7 @@ extension DesktopAppKitTestSuite {
 
         // MARK: - #775 / #769: targetless and unavailable actions
 
-        @Test("Targetless live 40pt toolbar disables Build and Run, explains why, and keeps trailing controls reachable (#775, #769, #778)")
+        @Test("Targetless live 52pt toolbar disables Build and Run, explains why, and keeps trailing controls reachable (#775, #769, #778)")
         func targetlessWindowToolbarDisablesBuildAndRun() throws {
             let vm = targetlessViewModel()
             let width: CGFloat = 1080
@@ -89,19 +90,19 @@ extension DesktopAppKitTestSuite {
                     isWindowToolbar: true,
                     toolbarHeight: WorkbenchToolbarView.liveToolbarHeight
                 ),
-                size: CGSize(width: width, height: 40)
+                size: CGSize(width: width, height: WorkbenchToolbarView.liveToolbarHeight)
             )
             let elements = byIdentifier(result.elements)
             let build = try #require(elements["workbench.toolbar.build"])
             let run = try #require(elements["workbench.toolbar.run"])
             let search = try #require(elements["workbench.toolbar.search"])
-            let sidebar = try #require(elements["workbench.toolbar.toggleSidebar"])
-            let inspector = try #require(elements["workbench.toolbar.toggleInspector"])
             let overflow = try #require(elements["workbench.toolbar.overflow"])
 
             #expect(byIdentifier(result.elements)["workbench.toolbar.branch"] == nil)
             #expect(byIdentifier(result.elements)["workbench.toolbar.target"] == nil)
             #expect(byIdentifier(result.elements)["workbench.toolbar.destination"] == nil)
+            #expect(byIdentifier(result.elements)["workbench.toolbar.toggleSidebar"] == nil)
+            #expect(byIdentifier(result.elements)["workbench.toolbar.toggleInspector"] == nil)
 
             #expect(!build.isEnabled)
             #expect(!run.isEnabled)
@@ -110,23 +111,20 @@ extension DesktopAppKitTestSuite {
             #expect((run.value ?? "").contains(Self.targetlessExplanation))
 
             let runFrame = relativeFrame(run, in: result.windowFrame)
-            let sidebarFrame = relativeFrame(sidebar, in: result.windowFrame)
-            let inspectorFrame = relativeFrame(inspector, in: result.windowFrame)
             let searchFrame = relativeFrame(search, in: result.windowFrame)
             let overflowFrame = relativeFrame(overflow, in: result.windowFrame)
 
-            // Targetless placement keeps the run cluster in the compact group
-            // instead of pushing it by the full target offset (#778).
-            #expect(runFrame.maxX < width * 0.6)
-            #expect(runFrame.maxX <= sidebarFrame.minX)
-            #expect(sidebarFrame.maxX <= inspectorFrame.minX)
-            #expect(inspectorFrame.maxX <= searchFrame.minX + 1)
+            // Targetless placement centers the compact configuration and run
+            // group on the full window (#778).
+            let expectedRunCenter = width / 2 + 146
+            #expect(abs(runFrame.midX - expectedRunCenter) <= 4)
+            #expect(runFrame.maxX <= searchFrame.minX)
             #expect(searchFrame.maxX <= overflowFrame.minX)
 
-            for element in [build, run, search, sidebar, inspector, overflow] {
+            for element in [build, run, search, overflow] {
                 assertWithinToolbar(element, in: result.windowFrame, width: width)
             }
-            #expect(WorkbenchToolbarView.liveToolbarHeight == 40)
+            #expect(WorkbenchToolbarView.liveToolbarHeight == 52)
         }
 
         @Test("Unavailable live toolbar disables Build and Run but keeps target metadata (#775, #769)")
@@ -139,7 +137,7 @@ extension DesktopAppKitTestSuite {
                     isWindowToolbar: true,
                     toolbarHeight: WorkbenchToolbarView.liveToolbarHeight
                 ),
-                size: CGSize(width: 1136, height: 40)
+                size: CGSize(width: 1136, height: WorkbenchToolbarView.liveToolbarHeight)
             )
             let elements = byIdentifier(result.elements)
             let build = try #require(elements["workbench.toolbar.build"])
@@ -162,7 +160,7 @@ extension DesktopAppKitTestSuite {
             }
         }
 
-        @Test("Available 40pt live toolbar keeps Build and Run enabled and vertically centered (#775)")
+        @Test("Available 52pt live toolbar keeps Build and Run enabled and vertically centered (#775)")
         func live40PointToolbarKeepsActionsAvailable() throws {
             let vm = SampleHarborWorkspace.makeToolbarViewModel(runState: .ready)
             let result = auditRelative(
@@ -172,7 +170,7 @@ extension DesktopAppKitTestSuite {
                     isWindowToolbar: true,
                     toolbarHeight: WorkbenchToolbarView.liveToolbarHeight
                 ),
-                size: CGSize(width: 1280, height: 40)
+                size: CGSize(width: 1280, height: WorkbenchToolbarView.liveToolbarHeight)
             )
             let elements = byIdentifier(result.elements)
             let build = try #require(elements["workbench.toolbar.build"])
@@ -200,15 +198,15 @@ extension DesktopAppKitTestSuite {
         @Test("Compact live 40pt toolbar disables targetless Build and Run and centers its controls (#775, #778)")
         func compactTargetlessToolbarDisablesBuildAndRun() throws {
             let width: CGFloat = 720
-            let compact = WorkbenchCompactToolbarView(
-                workspaceTitle: "Scratch",
-                branchName: "",
-                targetName: "",
-                toolbarHeight: WorkbenchCompactToolbarView.liveToolbarHeight
+            let vm = targetlessViewModel()
+            vm.setRunAvailable(false, reason: Self.targetlessExplanation)
+            let compact = WorkbenchCheckpointCompactToolbarView(
+                viewModel: vm,
+                showsTrafficLights: false
             )
             let result = auditRelative(
                 compact,
-                size: CGSize(width: width, height: 40)
+                size: CGSize(width: width, height: WorkbenchCheckpointCompactToolbarView.height)
             )
             let elements = byIdentifier(result.elements)
             let build = try #require(elements["workbench.compactToolbar.build"])
@@ -231,10 +229,15 @@ extension DesktopAppKitTestSuite {
             let overflowFrame = relativeFrame(overflow, in: result.windowFrame)
             #expect(searchFrame.maxX <= overflowFrame.minX)
             for element in [build, run, search, toggle, overflow] {
-                assertWithinToolbar(element, in: result.windowFrame, width: width)
+                assertWithinToolbar(
+                    element,
+                    in: result.windowFrame,
+                    width: width,
+                    toolbarHeight: WorkbenchCheckpointCompactToolbarView.height
+                )
             }
-            #expect(WorkbenchCompactToolbarView.liveToolbarHeight == 40)
             #expect(WorkbenchCheckpointCompactToolbarView.height == 40)
+            #expect(WorkbenchCompactToolbarView.liveToolbarHeight == 40)
         }
 
         @Test("Checkpoint compact toolbar disables targetless and unavailable Build and Run with a reason (#775, #769)")
@@ -315,7 +318,7 @@ extension DesktopAppKitTestSuite {
             for element in [menu, search, overflow] {
                 assertWithinToolbar(element, in: result.windowFrame, width: width)
             }
-            #expect(WorkbenchStandaloneDocumentView.liveToolbarHeight == 40)
+            #expect(WorkbenchStandaloneDocumentView.liveToolbarHeight == 52)
         }
 
         @Test("Standalone full-screen long title clears Exit Full Screen and trailing controls (#773)")

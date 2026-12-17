@@ -287,6 +287,7 @@ extension DesktopAppKitTestSuite {
                 onSelectAction: { selectedActions.append($0) }
             )
 
+            #expect(menu.highlightedAction == nil)
             let elements = AccessibilityAuditHelper.audit(
                 menu,
                 size: WorkbenchToolbarOverflowMenuView.referenceSize

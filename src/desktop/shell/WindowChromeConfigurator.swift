@@ -12,6 +12,7 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
     private let title: String
     private let surface: DesktopSurface
     private let desiredWindowSize: CGSize
+    private let isCompactToolbar: Bool
 
     public static let homeMinimumWindowSize = CGSize(width: 620, height: 480)
     public static let workbenchMinimumWindowSize = CGSize(width: 720, height: 480)
@@ -37,11 +38,12 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
         }
     }
 
-    public init(shellState: DesktopShellState) {
+    public init(shellState: DesktopShellState, isCompactToolbar: Bool = false) {
         self.shellState = shellState
         self.title = shellState.activeWindowTitle
         self.surface = shellState.surface
         self.desiredWindowSize = shellState.desiredWindowSize
+        self.isCompactToolbar = isCompactToolbar
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -52,6 +54,7 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
         let view = WindowTrackerView()
         let state = shellState
         let coordinator = context.coordinator
+        let compact = isCompactToolbar
         view.onMoveToWindow = { [weak coordinator, weak state] window in
             guard let coordinator, let state else { return }
             coordinator.sync(
@@ -59,7 +62,8 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
                 shellState: state,
                 title: state.activeWindowTitle,
                 surface: state.surface,
-                desiredSize: state.desiredWindowSize
+                desiredSize: state.desiredWindowSize,
+                isCompactToolbar: compact
             )
         }
         return view
@@ -74,19 +78,24 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             Task { @MainActor [weak window, weak coordinator] in
                 guard let window, nsView.window === window, shellState.surface == surface else { return }
                 coordinator?.sync(window: window, shellState: shellState, title: shellState.activeWindowTitle,
-                                  surface: surface, desiredSize: shellState.desiredWindowSize)
+                                  surface: surface, desiredSize: shellState.desiredWindowSize,
+                                  isCompactToolbar: isCompactToolbar)
             }
         } else {
             coordinator.sync(window: window, shellState: shellState, title: title,
-                             surface: surface, desiredSize: desiredWindowSize)
+                             surface: surface, desiredSize: desiredWindowSize,
+                             isCompactToolbar: isCompactToolbar)
         }
     }
 
     @MainActor
     public final class Coordinator {
         private weak var configuredWindow: NSWindow?
+        private weak var shellState: DesktopShellState?
         private var keyObserver: WindowKeyObserver?
         fileprivate var lastSurface: DesktopSurface?
+        private var currentSurface: DesktopSurface = .home
+        private var usesCompactToolbar = false
 
         public init() {}
 
@@ -95,17 +104,42 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             shellState: DesktopShellState,
             title: String,
             surface: DesktopSurface,
-            desiredSize: CGSize
+            desiredSize: CGSize,
+            isCompactToolbar: Bool = false
         ) {
             guard let window else { return }
+            self.shellState = shellState
             configureIfNeeded(window: window, shellState: shellState)
             guard configuredWindow === window else { return }
+            currentSurface = surface
+            let compact = resolvedCompactToolbar(for: window, surface: surface, shellState: shellState)
+            usesCompactToolbar = compact
             apply(
                 surface: surface,
                 title: title,
                 desiredSize: desiredSize,
+                isCompactToolbar: compact,
                 to: window
             )
+        }
+
+        private func resolvedCompactToolbar(
+            for window: NSWindow,
+            surface: DesktopSurface,
+            shellState: DesktopShellState?
+        ) -> Bool {
+            guard surface == .workbench,
+                  let state = shellState ?? self.shellState,
+                  !state.isFullScreen else { return false }
+            let viewModel = state.workbenchViewModel
+            guard viewModel.usesCompactToolbar,
+                  viewModel.windowMode != .standalone,
+                  viewModel.windowMode != .emptyWorkspace else { return false }
+            let zoom = max(0.1, CGFloat(viewModel.appZoomPercent) / 100)
+            let contentWidth = window.contentView?.bounds.width ?? window.frame.width
+            let logicalWidth = max(720, contentWidth / zoom)
+            let threshold: CGFloat = viewModel.runState == .ready ? 1080 : 1216
+            return logicalWidth < threshold
         }
 
         private func configureIfNeeded(window: NSWindow, shellState: DesktopShellState) {
@@ -133,6 +167,9 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
 
             let observer = WindowKeyObserver()
             observer.shellState = shellState
+            observer.onWindowDidResize = { [weak self] window in
+                self?.reapplyWindowButtonPositions(in: window)
+            }
             keyObserver = observer
             // Keep SwiftUI's window delegate while routing the traffic light through dirty review.
             if let close = window.standardWindowButton(.closeButton) {
@@ -155,6 +192,12 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             )
             NotificationCenter.default.addObserver(
                 observer,
+                selector: #selector(WindowKeyObserver.windowDidResize(_:)),
+                name: NSWindow.didResizeNotification,
+                object: window
+            )
+            NotificationCenter.default.addObserver(
+                observer,
                 selector: #selector(WindowKeyObserver.windowDidEnterFullScreen(_:)),
                 name: NSWindow.didEnterFullScreenNotification,
                 object: window
@@ -171,8 +214,10 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             surface: DesktopSurface,
             title: String,
             desiredSize: CGSize,
+            isCompactToolbar: Bool,
             to window: NSWindow
         ) {
+            applyToolbarStyle(isCompactToolbar: isCompactToolbar, to: window)
             if window.title != title {
                 window.title = title
             }
@@ -232,6 +277,47 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             window.setFrame(targetFrame, display: true, animate: shouldAnimate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         }
 
+        private func applyToolbarStyle(isCompactToolbar: Bool, to window: NSWindow) {
+            let style: NSWindow.ToolbarStyle = isCompactToolbar ? .unifiedCompact : .unified
+            if window.toolbarStyle != style {
+                window.toolbarStyle = style
+                window.layoutIfNeeded()
+            }
+            positionWindowButtons(in: window, compact: isCompactToolbar)
+            DispatchQueue.main.async { [weak window] in
+                guard let window else { return }
+                self.positionWindowButtons(in: window, compact: self.usesCompactToolbar)
+            }
+        }
+
+        private func reapplyWindowButtonPositions(in window: NSWindow) {
+            guard configuredWindow === window else { return }
+            let compact = resolvedCompactToolbar(for: window, surface: currentSurface, shellState: shellState)
+            if compact != usesCompactToolbar {
+                usesCompactToolbar = compact
+                applyToolbarStyle(isCompactToolbar: compact, to: window)
+            } else {
+                positionWindowButtons(in: window, compact: compact)
+            }
+        }
+
+        private func positionWindowButtons(in window: NSWindow, compact: Bool) {
+            guard window.styleMask.contains(.titled) else { return }
+            let height = window.frame.height
+            let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+            for (index, kind) in kinds.enumerated() {
+                guard let button = window.standardWindowButton(kind), let superview = button.superview else { continue }
+                let size = button.frame.size
+                let targetInWindow = NSRect(
+                    x: (compact ? 18 : 19) + CGFloat(index) * 20,
+                    y: height - (compact ? 28 : 34),
+                    width: size.width,
+                    height: size.height
+                )
+                button.frame = superview.convert(targetInWindow, from: nil)
+            }
+        }
+
         private static func centeredFrame(size: CGSize, in visibleFrame: NSRect) -> NSRect {
             var origin = NSPoint(
                 x: visibleFrame.midX - size.width / 2,
@@ -265,6 +351,7 @@ final class WindowTrackerView: NSView {
 @MainActor
 private final class WindowKeyObserver: NSObject {
     weak var shellState: DesktopShellState?
+    var onWindowDidResize: ((NSWindow) -> Void)?
 
     @objc func requestClose(_ sender: NSButton) {
         shellState?.requestCloseWindow()
@@ -276,6 +363,11 @@ private final class WindowKeyObserver: NSObject {
 
     @objc func windowDidResignKey(_ notification: Notification) {
         shellState?.setWindowActive(false)
+    }
+
+    @objc func windowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        onWindowDidResize?(window)
     }
 
     @objc func windowDidEnterFullScreen(_ notification: Notification) {

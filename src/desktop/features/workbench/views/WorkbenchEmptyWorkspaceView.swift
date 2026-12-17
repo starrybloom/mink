@@ -10,8 +10,9 @@ import SwiftUI
 /// monochrome Mink silhouette.
 @MainActor
 public struct WorkbenchEmptyWorkspaceView: View {
-    /// Live unified toolbar height (`#767`, was 52pt in the reference layout).
-    public static let liveToolbarHeight: CGFloat = 40
+    /// Live unified toolbar height matching the 52-point Pencil shell and
+    /// native title bar.
+    public static let liveToolbarHeight: CGFloat = MinkMetrics.toolbarHeight
 
     /// Centered toolbar metrics. The default 52pt toolbar reproduces the
     /// reference snapshot exactly; a 40pt live toolbar centers every control

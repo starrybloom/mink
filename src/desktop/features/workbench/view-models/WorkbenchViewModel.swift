@@ -59,6 +59,10 @@ public final class WorkbenchViewModel {
     // MARK: - Window mode, inspector, chooser & transitions (Domains 12–14)
 
     public var windowMode: WorkbenchWindowMode = .windowed
+    /// True when the live workbench is rendering the 40-point compact toolbar
+    /// (Board 10 `Shell / Compact toolbar`) so the native title bar can adopt
+    /// matching compact chrome.
+    public var usesCompactToolbar: Bool = false
     public var isInspectorVisible: Bool = false
     public let propertiesModel: WorkbenchPropertiesModel
     public var isDocumentChooserOpen: Bool = false

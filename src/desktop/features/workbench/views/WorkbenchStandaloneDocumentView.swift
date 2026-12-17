@@ -9,8 +9,9 @@ import SwiftUI
 /// tree, branch selector, runtime indicator, or build/run controls.
 @MainActor
 public struct WorkbenchStandaloneDocumentView: View {
-    /// Live standalone toolbar height (`#775`) with a 28-point control group.
-    public static let liveToolbarHeight: CGFloat = 40
+    /// Live standalone toolbar height matching the 52-point Pencil shell and
+    /// native title bar.
+    public static let liveToolbarHeight: CGFloat = MinkMetrics.toolbarHeight
 
     public let document: WorkbenchDocument
     public let currentLineNumber: Int?
@@ -18,7 +19,8 @@ public struct WorkbenchStandaloneDocumentView: View {
     public let isFullScreen: Bool
     public let isWindowActive: Bool
     public let isSearchFocused: Bool
-    /// Reference fixtures keep the 52-point toolbar; live windows pass 40.
+    /// Standalone toolbar height; live windows and reference fixtures use the
+    /// same 52-point Pencil shell.
     public let toolbarHeight: CGFloat
     public let onDocumentMenuTapped: (() -> Void)?
     public let onSearch: (() -> Void)?
@@ -74,9 +76,9 @@ public struct WorkbenchStandaloneDocumentView: View {
 
                 WorkbenchShellSourceEditorCanvas(
                     document: document,
-                    codeFontSize: toolbarHeight == Self.liveToolbarHeight ? 14 : 15,
+                    codeFontSize: 15,
                     lineHeight: 22,
-                    characterAdvance: toolbarHeight == Self.liveToolbarHeight ? 8.4 : 9,
+                    characterAdvance: 9,
                     currentLineNumber: currentLineNumber,
                     showsCodeLens: true
                 )
