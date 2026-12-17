@@ -1,6 +1,6 @@
 # Desktop foundation walkthrough
 
-[Issue #811](https://github.com/starrybloom/mink/issues/811) remains open pending accessibility and interaction review. Tested local build `54bdf07` on 17 December 2026 with macOS 15.7.9 (24G830), Apple silicon and Swift 6.1.2. The native smoke test uses a debug executable. Zoom, full screen, hover and inactive-window checks were performed during development. The divider and keyboard checks were repeated on this build.
+[Issue #811](https://github.com/starrybloom/mink/issues/811) was accepted with spoken VoiceOver verification deferred to [#803](https://github.com/starrybloom/mink/issues/803). Tested build `54bdf07` on 17 December 2026 with macOS 15.7.9 (24G830), Apple silicon and Swift 6.1.2. The native smoke test uses a debug executable. Zoom, full screen, hover and inactive-window checks were performed during development. The divider and keyboard checks were repeated on this build.
 
 ## Reproduce the checks
 
@@ -28,6 +28,6 @@ Each AppKit drag delivered 24 steps of two points. Sidebar and inspector widths 
 
 The earlier release run on `2589fa3` used 720 offscreen resizes at 100% and 125% zoom. Resident memory settled near 103 MiB. The last four batches had median layout times of 17–18 ms. These timings do not establish a sustained frame rate or verify sharpness across physical displays.
 
-## Remaining sign-off
+## Deferred verification
 
 [Accessibility #803](https://github.com/starrybloom/mink/issues/803) needs a spoken VoiceOver pass. Repeat the keyboard path in a narrow window in both appearances. Confirm that duplicate names, pin state, the toolbar menu, sidebar toggle, active tab, divider value and focus return are understandable by ear. Check that hidden panels and decorative glyphs are skipped. VoiceOver remained off during the automated checks.
