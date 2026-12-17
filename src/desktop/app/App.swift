@@ -11,6 +11,7 @@ struct MinkApp: App {
         WindowGroup {
             RootView(shellState: coordinator.shellState)
                 .task {
+                    appDelegate.coordinator = coordinator
                     appDelegate.onRequestHomeWindow = { [weak coordinator] in
                         coordinator?.prepareHomeForReopen()
                     }

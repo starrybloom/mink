@@ -27,14 +27,34 @@ public struct RootView: View {
         let _ = shellState.isWindowActive
         let _ = shellState.isFullScreen
         let _ = shellState.activeTransition
+        let _ = shellState.fileAccessFailure
 
         Group {
             switch shellState.surface {
             case .home:
                 HomeView(
                     viewModel: shellState.homeViewModel,
-                    showsWindowChrome: false
+                    showsWindowChrome: false,
+                    isWindowActive: shellState.isWindowActive
                 )
+                .overlay {
+                    if let failure = shellState.fileAccessFailure {
+                        FileAccessRecoveryOverlay(
+                            failure: failure,
+                            onTryAgain: {
+                                shellState.retryFileAccessFailure()
+                            },
+                            onLocate: {
+                                Task { @MainActor in
+                                    await shellState.locateFileAccessFailure()
+                                }
+                            },
+                            onDismiss: {
+                                shellState.dismissFileAccessFailure()
+                            }
+                        )
+                    }
+                }
             case .workbench:
                 WorkbenchView(
                     viewModel: shellState.workbenchViewModel,
@@ -44,6 +64,7 @@ public struct RootView: View {
                     showsShellToggles: true,
                     showsCollapsedBottomStrip: true,
                     usesLiveResponsiveLayout: true,
+                    statusStripHeight: MinkMetrics.checkpointStatusStripHeight,
                     transition: shellState.activeTransition,
                     transitionActions: shellState.makeTransitionActions(),
                     onExitFullScreen: {
@@ -61,6 +82,10 @@ public struct RootView: View {
                     },
                     onNewFile: {
                         shellState.newFile()
+                    },
+                    showsWorkspaceActionsOnEmpty: true,
+                    onFocusNavigator: {
+                        shellState.workbenchViewModel.focusRegion(.sidebar)
                     }
                 )
             }

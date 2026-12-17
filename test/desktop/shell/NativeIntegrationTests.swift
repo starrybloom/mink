@@ -26,6 +26,14 @@ final class MockWorkspacePickerService: WorkspacePickerService {
     }
 }
 
+final class MutableFileAccessStatus: @unchecked Sendable {
+    var status: FileAccessStatus
+
+    init(_ status: FileAccessStatus) {
+        self.status = status
+    }
+}
+
 extension DesktopAppKitTestSuite {
     @Suite("Native desktop integration")
     @MainActor
@@ -69,7 +77,8 @@ extension DesktopAppKitTestSuite {
         let solutionPicker = MockWorkspacePickerService(result: URL(fileURLWithPath: "/tmp/Picked.sln"))
         let solutionState = DesktopShellState(
             pickerService: solutionPicker,
-            visibleFrameProvider: { CGRect(x: 0, y: 0, width: 2200, height: 1400) }
+            visibleFrameProvider: { CGRect(x: 0, y: 0, width: 2200, height: 1400) },
+            fileAccessChecker: { _ in .accessible }
         )
 
         await solutionState.openProjectOrSolution()
@@ -80,7 +89,10 @@ extension DesktopAppKitTestSuite {
         #expect(solutionState.workbenchViewModel.workspaceTitle == "Picked")
 
         let projectPicker = MockWorkspacePickerService(result: URL(fileURLWithPath: "/tmp/Picked.csproj"))
-        let projectState = DesktopShellState(pickerService: projectPicker)
+        let projectState = DesktopShellState(
+            pickerService: projectPicker,
+            fileAccessChecker: { _ in .accessible }
+        )
         await projectState.openProjectOrSolution()
         #expect(projectState.surface == .workbench)
         #expect(projectState.workbenchViewModel.workspaceTitle == "Picked")
@@ -170,7 +182,10 @@ extension DesktopAppKitTestSuite {
             availability: .missing(reason: RecentWorkspace.defaultMissingReason)
         )
         let mock = MockWorkspacePickerService(result: URL(fileURLWithPath: "/tmp/Moved/Other.sln"))
-        let state = DesktopShellState(pickerService: mock)
+        let state = DesktopShellState(
+            pickerService: mock,
+            fileAccessChecker: { _ in .accessible }
+        )
         state.homeViewModel.recents = [missing]
         state.homeViewModel.selectedWorkspaceID = missing.id
 
@@ -399,7 +414,7 @@ extension DesktopAppKitTestSuite {
         #expect(window.styleMask.contains(.fullSizeContentView))
         #expect(window.isMovableByWindowBackground)
         #expect(window.isOpaque)
-        #expect(window.minSize == CGSize(width: 866, height: 540))
+        #expect(window.minSize == CGSize(width: 620, height: 480))
         #expect(window.backgroundColor === WindowChromeConfigurator.backgroundColor(for: .home))
 
         // Simulate user resizing and moving the Home window; repeated syncs on
@@ -433,7 +448,7 @@ extension DesktopAppKitTestSuite {
         )
 
         #expect(window.title == "ResizeTest — Mink")
-        #expect(window.minSize == CGSize(width: 960, height: 640))
+        #expect(window.minSize == CGSize(width: 720, height: 480))
         #expect(window.backgroundColor === WindowChromeConfigurator.backgroundColor(for: .workbench))
         let expectedWorkbenchWidth = min(state.desiredWindowSize.width, visibleFrame.width)
         let expectedWorkbenchHeight = min(state.desiredWindowSize.height, visibleFrame.height)
@@ -461,7 +476,7 @@ extension DesktopAppKitTestSuite {
         #expect(window.frame == settledWorkbenchFrame)
 
         // Closing the workspace shrinks minSize back to Home BEFORE resizing so
-        // the window shrinks cleanly to 866×540 (clamped to visibleFrame).
+        // the window shrinks cleanly to the 620×480 minimum (clamped to visibleFrame).
         state.closeWorkspace()
         coordinator.sync(
             window: window,
@@ -470,7 +485,7 @@ extension DesktopAppKitTestSuite {
             surface: .home,
             desiredSize: state.desiredWindowSize
         )
-        #expect(window.minSize == CGSize(width: 866, height: 540))
+        #expect(window.minSize == CGSize(width: 620, height: 480))
         #expect(window.backgroundColor === WindowChromeConfigurator.backgroundColor(for: .home))
         let expectedHomeWidth = min(state.desiredWindowSize.width, visibleFrame.width)
         let expectedHomeHeight = min(state.desiredWindowSize.height, visibleFrame.height)
@@ -517,7 +532,7 @@ extension DesktopAppKitTestSuite {
         #expect(window.styleMask.contains(.fullSizeContentView))
         #expect(window.titlebarAppearsTransparent)
         #expect(window.titleVisibility == .hidden)
-        #expect(window.minSize == targetSize)
+        #expect(window.minSize == WindowChromeConfigurator.homeMinimumWindowSize)
         #expect(window.contentLayoutRect.height < targetSize.height)
         #expect(hostingView.safeAreaInsets.top > 0)
         #expect(hostingView.bounds.size == targetSize)
@@ -618,6 +633,260 @@ extension DesktopAppKitTestSuite {
         NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
         #expect(!state.isFullScreen)
         #expect(state.workbenchViewModel.windowMode == .windowed)
+    }
+
+    // MARK: - Post-picker revalidation & distinct recovery (#799, #807)
+
+    @Test("Post-picker revalidation rejects missing, offline, and permission-denied selections with distinct recovery")
+    func pickerRevalidationDistinctRecovery() async throws {
+        let statuses: [(FileAccessStatus, String)] = [
+            (.missing, "Missing"),
+            (.volumeOffline, "Drive offline"),
+            (.permissionDenied, "No access"),
+        ]
+        var titles: Set<String> = []
+        var messages: Set<String> = []
+
+        for (status, badge) in statuses {
+            let url = URL(fileURLWithPath: "/tmp/MinkRevalidate-\(UUID().uuidString).sln")
+            let recent = RecentWorkspace(
+                name: url.lastPathComponent,
+                displayPath: "/tmp",
+                fullPath: url.path,
+                kind: .solution,
+                lastOpenedLabel: "Today"
+            )
+            let picker = MockWorkspacePickerService(result: url)
+            let state = DesktopShellState(
+                pickerService: picker,
+                fileAccessChecker: { _ in status }
+            )
+            state.homeViewModel.recents = [recent]
+            state.homeViewModel.selectedWorkspaceID = recent.id
+            state.homeViewModel.searchQuery = "MinkRevalidate"
+
+            await state.openProjectOrSolution()
+
+            #expect(state.surface == .home)
+            #expect(state.workbenchViewModel.workspaceTitle.isEmpty)
+            #expect(state.workbenchViewModel.documents.isEmpty)
+            #expect(state.homeViewModel.selectedWorkspaceID == recent.id)
+            #expect(state.homeViewModel.searchQuery == "MinkRevalidate")
+            #expect(state.homeViewModel.recents.count == 1)
+            #expect(state.homeViewModel.recents.first?.availability.badgeTitle == badge)
+            let failure = try #require(state.fileAccessFailure)
+            #expect(failure.status == status)
+            #expect(failure.url == url)
+            #expect(failure.kind == .projectOrSolution)
+            titles.insert(failure.title)
+            messages.insert(failure.message)
+        }
+        #expect(titles.count == 3)
+        #expect(messages.count == 3)
+
+        // Directory and file pickers revalidate too without opening invalid content.
+        let folderURL = URL(fileURLWithPath: "/tmp/MinkOfflineFolder-\(UUID().uuidString)", isDirectory: true)
+        let folderPicker = MockWorkspacePickerService(result: folderURL)
+        let folderState = DesktopShellState(
+            pickerService: folderPicker,
+            fileAccessChecker: { _ in .volumeOffline }
+        )
+        await folderState.openFolder()
+        #expect(folderState.surface == .home)
+        #expect(folderState.fileAccessFailure?.status == .volumeOffline)
+        #expect(folderState.fileAccessFailure?.kind == WorkspacePickerKind.folder)
+
+        let fileURL = URL(fileURLWithPath: "/tmp/MinkDeniedFile-\(UUID().uuidString).cs")
+        let filePicker = MockWorkspacePickerService(result: fileURL)
+        let fileState = DesktopShellState(
+            pickerService: filePicker,
+            fileAccessChecker: { _ in .permissionDenied }
+        )
+        await fileState.openFile()
+        #expect(fileState.surface == .home)
+        #expect(fileState.fileAccessFailure?.status == .permissionDenied)
+        #expect(fileState.fileAccessFailure?.kind == WorkspacePickerKind.file)
+        #expect(fileState.workbenchViewModel.documents.isEmpty)
+
+        // Locate revalidation preserves the recent's identity, pin, and selection
+        // while surfacing the distinct offline recovery.
+        let pinned = RecentWorkspace(
+            name: "Atlas.Api.csproj",
+            displayPath: "/tmp/Missing",
+            fullPath: "/tmp/Missing/Atlas.Api.csproj",
+            kind: .project,
+            lastOpenedLabel: "Yesterday",
+            isPinned: true,
+            availability: .missing(reason: RecentWorkspace.defaultMissingReason)
+        )
+        let locatePicker = MockWorkspacePickerService(
+            result: URL(fileURLWithPath: "/Volumes/Offline/Moved/Atlas.Api.csproj")
+        )
+        let locateState = DesktopShellState(
+            pickerService: locatePicker,
+            fileAccessChecker: { _ in .volumeOffline }
+        )
+        locateState.homeViewModel.recents = [pinned]
+        locateState.homeViewModel.selectedWorkspaceID = pinned.id
+
+        await locateState.locateWorkspace(pinned)
+
+        #expect(locateState.surface == .home)
+        #expect(locateState.workbenchViewModel.workspaceTitle.isEmpty)
+        #expect(locateState.homeViewModel.selectedWorkspaceID == pinned.id)
+        let updated = try #require(locateState.homeViewModel.recents.first { $0.id == pinned.id })
+        #expect(updated.isPinned)
+        #expect(updated.fullPath == pinned.fullPath)
+        #expect(updated.availability.badgeTitle == "Drive offline")
+        #expect(locateState.fileAccessFailure?.workspaceID == pinned.id)
+
+        // Retry succeeds once the location becomes accessible again.
+        let retryURL = URL(fileURLWithPath: "/tmp/MinkRetry-\(UUID().uuidString).sln")
+        let statusBox = MutableFileAccessStatus(.missing)
+        let retryState = DesktopShellState(
+            pickerService: MockWorkspacePickerService(result: retryURL),
+            fileAccessChecker: { _ in statusBox.status }
+        )
+        await retryState.openProjectOrSolution()
+        #expect(retryState.fileAccessFailure?.status == .missing)
+        #expect(retryState.surface == .home)
+
+        statusBox.status = .accessible
+        retryState.retryFileAccessFailure()
+        #expect(retryState.fileAccessFailure == nil)
+        #expect(retryState.surface == .workbench)
+        #expect(retryState.workbenchViewModel.workspaceTitle.hasPrefix("MinkRetry-"))
+    }
+
+    @Test("Default file access checker distinguishes accessible, missing, offline volumes, and permission denied")
+    func defaultFileAccessCheckerDistinctions() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MinkAccess-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let file = root.appendingPathComponent("Sample.cs")
+        try "class Sample {}\n".write(to: file, atomically: true, encoding: .utf8)
+        #expect(FileAccessChecker.defaultStatus(for: file) == .accessible)
+        #expect(FileAccessChecker.defaultStatus(for: root.appendingPathComponent("Gone.cs")) == .missing)
+        #expect(
+            FileAccessChecker.defaultStatus(
+                for: URL(fileURLWithPath: "/Volumes/MinkOffline-\(UUID().uuidString)/Atlas.sln")
+            ) == .volumeOffline
+        )
+
+        let protected = root.appendingPathComponent("Protected", isDirectory: true)
+        try FileManager.default.createDirectory(at: protected, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: protected.path)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755],
+                ofItemAtPath: protected.path
+            )
+        }
+        #expect(
+            FileAccessChecker.defaultStatus(
+                for: protected.appendingPathComponent("Secret.sln")
+            ) == .permissionDenied
+        )
+    }
+
+    // MARK: - Menu command availability (#797, #801)
+
+    @Test("ShellCommandAvailability exposes no-window preset, save, view toggles, and full-screen titles")
+    func shellCommandAvailabilityNativeMenus() {
+        let noWindow = ShellCommandAvailability.noWindow
+        #expect(noWindow.canNewFile)
+        #expect(noWindow.canNewProject)
+        #expect(noWindow.canOpenProjectOrSolution)
+        #expect(noWindow.canOpenFolder)
+        #expect(noWindow.canOpenFile)
+        #expect(!noWindow.canCloseTab)
+        #expect(!noWindow.canCloseWindow)
+        #expect(!noWindow.canCloseWorkspace)
+        #expect(!noWindow.canSave)
+        #expect(!noWindow.canSaveAs)
+        #expect(!noWindow.canToggleSidebar)
+        #expect(!noWindow.canToggleInspector)
+        #expect(!noWindow.canShowOutput)
+        #expect(!noWindow.canShowTerminal)
+        #expect(!noWindow.canToggleFullScreen)
+        #expect(!noWindow.canBuild)
+        #expect(!noWindow.canRun)
+        #expect(!noWindow.canStop)
+
+        let state = DesktopShellState(pickerService: MockWorkspacePickerService())
+        var availability = state.commandAvailability
+        #expect(availability.canNewFile)
+        #expect(availability.canOpenFile)
+        #expect(!availability.canSave)
+        #expect(!availability.canSaveAs)
+        #expect(!availability.canToggleInspector)
+        #expect(!availability.canShowOutput)
+        #expect(!availability.canShowTerminal)
+        #expect(availability.canToggleFullScreen)
+        #expect(availability.toggleInspectorTitle == "Show Properties")
+        #expect(availability.toggleOutputTitle == "Show Output")
+        #expect(availability.toggleTerminalTitle == "Show Terminal")
+        #expect(availability.toggleFullScreenTitle == "Enter Full Screen")
+
+        state.openWorkspace(at: "/tmp/MenuWorkspace.sln")
+        availability = state.commandAvailability
+        #expect(!availability.canSave)
+        #expect(!availability.canSaveAs)
+        #expect(availability.canToggleInspector)
+        #expect(availability.canShowOutput)
+        #expect(availability.canShowTerminal)
+
+        state.newFile()
+        availability = state.commandAvailability
+        #expect(availability.canSave)
+        #expect(availability.canSaveAs)
+        #expect(availability.canCloseTab)
+
+        state.toggleInspector()
+        #expect(state.workbenchViewModel.isInspectorVisible)
+        #expect(state.commandAvailability.toggleInspectorTitle == "Hide Properties")
+        state.toggleInspector()
+        #expect(!state.workbenchViewModel.isInspectorVisible)
+        #expect(state.commandAvailability.toggleInspectorTitle == "Show Properties")
+
+        state.toggleOutputPanel()
+        #expect(state.workbenchViewModel.bottomPanelVisible)
+        #expect(state.workbenchViewModel.activeBottomPanelTab == .build)
+        #expect(state.commandAvailability.toggleOutputTitle == "Hide Output")
+        #expect(state.commandAvailability.toggleTerminalTitle == "Show Terminal")
+
+        state.toggleTerminalPanel()
+        #expect(state.workbenchViewModel.bottomPanelVisible)
+        #expect(state.workbenchViewModel.activeBottomPanelTab == .terminal)
+        #expect(state.commandAvailability.toggleTerminalTitle == "Hide Terminal")
+        #expect(state.commandAvailability.toggleOutputTitle == "Show Output")
+
+        state.toggleTerminalPanel()
+        #expect(!state.workbenchViewModel.bottomPanelVisible)
+
+        state.toggleFullScreen()
+        #expect(state.isFullScreen)
+        #expect(state.workbenchViewModel.windowMode == .fullScreen)
+        #expect(state.commandAvailability.toggleFullScreenTitle == "Exit Full Screen")
+        state.toggleFullScreen()
+        #expect(!state.isFullScreen)
+        #expect(state.commandAvailability.toggleFullScreenTitle == "Enter Full Screen")
+
+        var helpCalls = 0
+        state.onShowHelp = { helpCalls += 1 }
+        state.onShowKeyboardShortcuts = { helpCalls += 1 }
+        state.onReportIssue = { helpCalls += 1 }
+        state.showHelp()
+        state.showKeyboardShortcuts()
+        state.reportIssue()
+        #expect(helpCalls == 3)
+
+        var settingsCalls = 0
+        state.onShowSettings = { settingsCalls += 1 }
+        state.showSettings()
+        #expect(settingsCalls == 1)
     }
     }
 }

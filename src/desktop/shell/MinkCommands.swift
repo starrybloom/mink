@@ -12,7 +12,7 @@ public extension FocusedValues {
 }
 
 /// Native macOS menu bar commands wired through `DesktopShellState` and
-/// `ShellCommandAvailability`.
+/// `ShellCommandAvailability`, aligned with Board 12 (`#797`, `#801`).
 @MainActor
 public struct MinkCommands: Commands {
     @FocusedValue(\.desktopShellState) private var shellState
@@ -20,14 +20,32 @@ public struct MinkCommands: Commands {
     public init() {}
 
     public var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("About Mink") {
+                shellState?.showAbout()
+            }
+        }
+
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") {
+                shellState?.showSettings()
+            }
+            .keyboardShortcut(",", modifiers: .command)
+        }
+
         CommandGroup(replacing: .newItem) {
+            Button("New File") {
+                shellState?.newFile()
+            }
+            .disabled(!(shellState?.commandAvailability.canNewFile ?? false))
+
             Button("New Project…") {
                 shellState?.newProject()
             }
             .keyboardShortcut("n", modifiers: .command)
             .disabled(!(shellState?.commandAvailability.canNewProject ?? false))
 
-            Button("Open Project or Solution…") {
+            Button("Open Solution or Project…") {
                 requestOpenProjectOrSolution()
             }
             .keyboardShortcut("o", modifiers: .command)
@@ -39,25 +57,44 @@ public struct MinkCommands: Commands {
             .keyboardShortcut("o", modifiers: [.command, .shift])
             .disabled(!(shellState?.commandAvailability.canOpenFolder ?? false))
 
+            Button("Open File…") {
+                requestOpenFile()
+            }
+            .disabled(!(shellState?.commandAvailability.canOpenFile ?? false))
+
             Divider()
 
             Button("Close Tab") {
                 shellState?.closeActiveTabOrWindow()
             }
             .keyboardShortcut("w", modifiers: .command)
-            .disabled(!canCloseActiveOrWindow)
+            .disabled(!(shellState?.commandAvailability.canCloseTab ?? false))
 
-            Button("Close Workspace") {
-                shellState?.closeWorkspace()
+            Button("Close Window") {
+                shellState?.requestCloseWindow()
             }
             .keyboardShortcut("w", modifiers: [.command, .shift])
+            .disabled(!(shellState?.commandAvailability.canCloseWindow ?? false))
+
+            Button("Close Workspace") {
+                shellState?.requestCloseWorkspace()
+            }
+            .keyboardShortcut("w", modifiers: [.command, .option, .shift])
             .disabled(!(shellState?.commandAvailability.canCloseWorkspace ?? false))
         }
 
-        CommandGroup(replacing: .appInfo) {
-            Button("About Mink") {
-                shellState?.showAbout()
+        CommandGroup(replacing: .saveItem) {
+            Button("Save") {
+                shellState?.saveActiveDocument()
             }
+            .keyboardShortcut("s", modifiers: .command)
+            .disabled(!(shellState?.commandAvailability.canSave ?? false))
+
+            Button("Save As…") {
+                shellState?.saveActiveDocumentAs()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+            .disabled(!(shellState?.commandAvailability.canSaveAs ?? false))
         }
 
         CommandGroup(after: .sidebar) {
@@ -67,11 +104,21 @@ public struct MinkCommands: Commands {
             .keyboardShortcut("s", modifiers: [.command, .option])
             .disabled(!(shellState?.commandAvailability.canToggleSidebar ?? false))
 
-            Button(toggleBottomPanelTitle) {
-                shellState?.toggleBottomPanel()
+            Button(toggleInspectorTitle) {
+                shellState?.toggleInspector()
+            }
+            .disabled(!(shellState?.commandAvailability.canToggleInspector ?? false))
+
+            Button(toggleOutputTitle) {
+                shellState?.toggleOutputPanel()
             }
             .keyboardShortcut("j", modifiers: .command)
-            .disabled(!(shellState?.commandAvailability.canToggleBottomPanel ?? false))
+            .disabled(!(shellState?.commandAvailability.canShowOutput ?? false))
+
+            Button(toggleTerminalTitle) {
+                shellState?.toggleTerminalPanel()
+            }
+            .disabled(!(shellState?.commandAvailability.canShowTerminal ?? false))
 
             Divider()
 
@@ -84,6 +131,14 @@ public struct MinkCommands: Commands {
                 shellState?.showFileView()
             }
             .disabled(!(shellState?.commandAvailability.canShowFileView ?? false))
+
+            Divider()
+
+            Button(toggleFullScreenTitle) {
+                shellState?.toggleFullScreen()
+            }
+            .keyboardShortcut("f", modifiers: [.control, .command])
+            .disabled(!(shellState?.commandAvailability.canToggleFullScreen ?? false))
         }
 
         CommandMenu("Run") {
@@ -93,7 +148,7 @@ public struct MinkCommands: Commands {
             .keyboardShortcut("b", modifiers: .command)
             .disabled(!(shellState?.commandAvailability.canBuild ?? false))
 
-            Button("Run") {
+            Button(runTitle) {
                 shellState?.run()
             }
             .keyboardShortcut("r", modifiers: .command)
@@ -105,19 +160,44 @@ public struct MinkCommands: Commands {
             .keyboardShortcut(".", modifiers: .command)
             .disabled(!(shellState?.commandAvailability.canStop ?? false))
         }
-    }
 
-    private var canCloseActiveOrWindow: Bool {
-        guard let availability = shellState?.commandAvailability else { return false }
-        return availability.canCloseTab || availability.canCloseWindow
+        CommandGroup(replacing: .help) {
+            Button("Mink Help") {
+                shellState?.showHelp()
+            }
+
+            Button("Keyboard Shortcuts") {
+                shellState?.showKeyboardShortcuts()
+            }
+
+            Button("Report an Issue…") {
+                shellState?.reportIssue()
+            }
+        }
     }
 
     private var toggleSidebarTitle: String {
         shellState?.commandAvailability.toggleSidebarTitle ?? "Hide Navigation Sidebar"
     }
 
-    private var toggleBottomPanelTitle: String {
-        shellState?.commandAvailability.toggleBottomPanelTitle ?? "Show Bottom Panel"
+    private var toggleInspectorTitle: String {
+        shellState?.commandAvailability.toggleInspectorTitle ?? "Show Properties"
+    }
+
+    private var toggleOutputTitle: String {
+        shellState?.commandAvailability.toggleOutputTitle ?? "Show Output"
+    }
+
+    private var toggleTerminalTitle: String {
+        shellState?.commandAvailability.toggleTerminalTitle ?? "Show Terminal"
+    }
+
+    private var toggleFullScreenTitle: String {
+        shellState?.commandAvailability.toggleFullScreenTitle ?? "Enter Full Screen"
+    }
+
+    private var runTitle: String {
+        shellState?.commandAvailability.runTitle ?? "Run"
     }
 
     private func requestOpenProjectOrSolution() {
@@ -131,6 +211,13 @@ public struct MinkCommands: Commands {
         guard let shellState else { return }
         Task { @MainActor in
             await shellState.openFolder()
+        }
+    }
+
+    private func requestOpenFile() {
+        guard let shellState else { return }
+        Task { @MainActor in
+            await shellState.openFile()
         }
     }
 }

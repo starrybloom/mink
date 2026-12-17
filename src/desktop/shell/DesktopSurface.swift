@@ -9,6 +9,7 @@ public enum DesktopSurface: String, CaseIterable, Hashable, Sendable {
 /// The initial launch intent parsed from process arguments.
 public enum LaunchRequest: Equatable, Hashable, Sendable {
     case empty
+    case standaloneFile(path: String)
     case workspace(path: String)
     case demoHarbor
 
@@ -32,8 +33,26 @@ public enum LaunchRequest: Equatable, Hashable, Sendable {
         }
 
         if let workspacePath {
+            if isExistingStandaloneFile(atPath: workspacePath) {
+                return .standaloneFile(path: workspacePath)
+            }
             return .workspace(path: workspacePath)
         }
         return .empty
+    }
+
+    /// A positional argument opens directly as a standalone document only when
+    /// it names an existing non-directory file that is not a solution/project.
+    /// Solution/project paths, directories, and unknown or missing paths remain
+    /// workspace launch requests.
+    private static func isExistingStandaloneFile(atPath path: String) -> Bool {
+        let expandedPath = (path as NSString).expandingTildeInPath
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: expandedPath, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            return false
+        }
+        let fileExtension = (expandedPath as NSString).pathExtension.lowercased()
+        return fileExtension != "sln" && fileExtension != "csproj"
     }
 }

@@ -23,6 +23,57 @@ public struct ShellCommandAvailability: Equatable, Sendable {
     public var runTitle: String
     public var stopTitle: String
 
+    // MARK: - Native menu additions (#797, #801)
+
+    public var canNewFile: Bool
+    public var canOpenFile: Bool
+    public var canSave: Bool
+    public var canSaveAs: Bool
+    public var canToggleInspector: Bool
+    public var canShowOutput: Bool
+    public var canShowTerminal: Bool
+    public var canToggleFullScreen: Bool
+    public var toggleInspectorTitle: String
+    public var toggleOutputTitle: String
+    public var toggleTerminalTitle: String
+    public var toggleFullScreenTitle: String
+
+    /// Preset used when Mink has zero open windows: creation/opening commands
+    /// stay available from the menu bar while close, save, View, and Run
+    /// commands are disabled.
+    public static let noWindow = ShellCommandAvailability(
+        canNewProject: true,
+        canOpenProjectOrSolution: true,
+        canOpenFolder: true,
+        canCloseTab: false,
+        canCloseWindow: false,
+        canCloseWorkspace: false,
+        canToggleSidebar: false,
+        canToggleBottomPanel: false,
+        canSwitchExplorerMode: false,
+        canBuild: false,
+        canRun: false,
+        canStop: false,
+        canShowSolutionView: false,
+        canShowFileView: false,
+        toggleSidebarTitle: "Show Navigation Sidebar",
+        toggleBottomPanelTitle: "Show Bottom Panel",
+        runTitle: "Run",
+        stopTitle: "Stop",
+        canNewFile: true,
+        canOpenFile: true,
+        canSave: false,
+        canSaveAs: false,
+        canToggleInspector: false,
+        canShowOutput: false,
+        canShowTerminal: false,
+        canToggleFullScreen: false,
+        toggleInspectorTitle: "Show Properties",
+        toggleOutputTitle: "Show Output",
+        toggleTerminalTitle: "Show Terminal",
+        toggleFullScreenTitle: "Enter Full Screen"
+    )
+
     public init(
         canNewProject: Bool = true,
         canOpenProjectOrSolution: Bool = true,
@@ -41,7 +92,19 @@ public struct ShellCommandAvailability: Equatable, Sendable {
         toggleSidebarTitle: String = "Hide Navigation Sidebar",
         toggleBottomPanelTitle: String = "Show Bottom Panel",
         runTitle: String = "Run",
-        stopTitle: String = "Stop"
+        stopTitle: String = "Stop",
+        canNewFile: Bool = true,
+        canOpenFile: Bool = true,
+        canSave: Bool = false,
+        canSaveAs: Bool = false,
+        canToggleInspector: Bool = false,
+        canShowOutput: Bool? = nil,
+        canShowTerminal: Bool? = nil,
+        canToggleFullScreen: Bool = true,
+        toggleInspectorTitle: String = "Show Properties",
+        toggleOutputTitle: String = "Show Output",
+        toggleTerminalTitle: String = "Show Terminal",
+        toggleFullScreenTitle: String = "Enter Full Screen"
     ) {
         self.canNewProject = canNewProject
         self.canOpenProjectOrSolution = canOpenProjectOrSolution
@@ -61,14 +124,29 @@ public struct ShellCommandAvailability: Equatable, Sendable {
         self.toggleBottomPanelTitle = toggleBottomPanelTitle
         self.runTitle = runTitle
         self.stopTitle = stopTitle
+        self.canNewFile = canNewFile
+        self.canOpenFile = canOpenFile
+        self.canSave = canSave
+        self.canSaveAs = canSaveAs
+        self.canToggleInspector = canToggleInspector
+        self.canShowOutput = canShowOutput ?? canToggleBottomPanel
+        self.canShowTerminal = canShowTerminal ?? canToggleBottomPanel
+        self.canToggleFullScreen = canToggleFullScreen
+        self.toggleInspectorTitle = toggleInspectorTitle
+        self.toggleOutputTitle = toggleOutputTitle
+        self.toggleTerminalTitle = toggleTerminalTitle
+        self.toggleFullScreenTitle = toggleFullScreenTitle
     }
 
     @MainActor
     public static func make(
         surface: DesktopSurface,
-        workbench: WorkbenchViewModel
+        workbench: WorkbenchViewModel,
+        hasWindow: Bool = true,
+        isFullScreen: Bool = false
     ) -> ShellCommandAvailability {
         let isWorkbench = surface == .workbench
+        let hasActiveDocument = isWorkbench && workbench.activeDocument != nil
         let runTitle: String
         switch workbench.runState {
         case .ready:
@@ -79,13 +157,20 @@ public struct ShellCommandAvailability: Equatable, Sendable {
             runTitle = "Continue"
         }
 
+        let outputVisible = workbench.bottomPanelVisible
+            && workbench.activeBottomPanelTab == .build
+        let terminalVisible = workbench.bottomPanelVisible
+            && workbench.activeBottomPanelTab == .terminal
+        let fullScreenActive = isFullScreen
+            || (isWorkbench && workbench.windowMode == .fullScreen)
+
         return ShellCommandAvailability(
             canNewProject: true,
             canOpenProjectOrSolution: true,
             canOpenFolder: true,
             canCloseTab: isWorkbench && workbench.hasOpenDocuments,
-            canCloseWindow: true,
-            canCloseWorkspace: isWorkbench,
+            canCloseWindow: hasWindow,
+            canCloseWorkspace: isWorkbench && hasWindow,
             canToggleSidebar: isWorkbench,
             canToggleBottomPanel: isWorkbench,
             canSwitchExplorerMode: isWorkbench,
@@ -101,7 +186,23 @@ public struct ShellCommandAvailability: Equatable, Sendable {
                 ? "Hide Bottom Panel"
                 : "Show Bottom Panel",
             runTitle: runTitle,
-            stopTitle: "Stop"
+            stopTitle: "Stop",
+            canNewFile: true,
+            canOpenFile: true,
+            canSave: hasActiveDocument,
+            canSaveAs: hasActiveDocument,
+            canToggleInspector: isWorkbench,
+            canShowOutput: isWorkbench,
+            canShowTerminal: isWorkbench,
+            canToggleFullScreen: hasWindow,
+            toggleInspectorTitle: workbench.isInspectorVisible
+                ? "Hide Properties"
+                : "Show Properties",
+            toggleOutputTitle: outputVisible ? "Hide Output" : "Show Output",
+            toggleTerminalTitle: terminalVisible ? "Hide Terminal" : "Show Terminal",
+            toggleFullScreenTitle: fullScreenActive
+                ? "Exit Full Screen"
+                : "Enter Full Screen"
         )
     }
 }

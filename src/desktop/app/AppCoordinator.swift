@@ -14,6 +14,11 @@ final class AppCoordinator: ObservableObject {
     private let runtimeDiagnostic: String
     private var didStart = false
 
+    /// Set once termination has been approved so re-entering
+    /// `applicationShouldTerminate(_:)` while tearing down returns
+    /// `.terminateNow` and Dock reopen never redirects back to Home (`#801`).
+    private(set) var isTerminating = false
+
     init(
         dependencies: DependencyContainer = .live,
         arguments: [String] = CommandLine.arguments
@@ -33,6 +38,11 @@ final class AppCoordinator: ObservableObject {
                 window.performClose(nil)
             }
         }
+        shellState.onQuitConfirmed = { [weak self] in
+            guard let self else { return }
+            self.isTerminating = true
+            NSApp.terminate(nil)
+        }
         shellState.onShowAbout = {
             NSApp.orderFrontStandardAboutPanel(nil)
         }
@@ -46,10 +56,31 @@ final class AppCoordinator: ObservableObject {
         _ = runtimeDiagnostic
     }
 
+    /// Called by `AppDelegate.applicationShouldTerminate(_:)`. Runs the shell's
+    /// dirty-document review queue; returns `.terminateNow` only when no dirty
+    /// documents remain or a review was not already in progress (`#801`).
+    func applicationShouldTerminate() -> NSApplication.TerminateReply {
+        if isTerminating {
+            return .terminateNow
+        }
+        if shellState.requestQuit() {
+            isTerminating = true
+            return .terminateNow
+        }
+        return .terminateCancel
+    }
+
+    func markTerminating() {
+        isTerminating = true
+    }
+
     /// Called when the app is reopened from the Dock with no visible windows.
     func prepareHomeForReopen() {
+        guard !isTerminating else { return }
         if shellState.surface != .home {
             shellState.closeWorkspace()
+        } else {
+            shellState.refreshDesiredWindowSize()
         }
     }
 }

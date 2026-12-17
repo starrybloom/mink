@@ -13,8 +13,8 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
     private let surface: DesktopSurface
     private let desiredWindowSize: CGSize
 
-    public static let homeMinimumWindowSize = CGSize(width: 866, height: 540)
-    public static let workbenchMinimumWindowSize = CGSize(width: 960, height: 640)
+    public static let homeMinimumWindowSize = CGSize(width: 620, height: 480)
+    public static let workbenchMinimumWindowSize = CGSize(width: 720, height: 480)
 
     private static let homeBackgroundColor = MinkPalette.homeWindowBackground.dynamicNSColor
     private static let workbenchBackgroundColor = MinkPalette.canvas.dynamicNSColor

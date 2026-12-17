@@ -28,6 +28,15 @@ public final class DesktopShellState {
     public var isFullScreen: Bool = false
     public var desiredWindowSize: CGSize
 
+    /// Sequential review intent for quit, window close, workspace close, and
+    /// workspace switching (`#800–#801`, `#809`).
+    public enum ReviewIntent: Equatable, Sendable {
+        case quit
+        case closeWindow
+        case closeWorkspace
+        case switchWorkspace(targetPath: String, kind: RecentWorkspace.Kind?)
+    }
+
     // MARK: - Domain 14 Workspace Transitions
 
     /// Active in-flight workspace opening operation (`#805–806`).
@@ -37,7 +46,9 @@ public final class DesktopShellState {
         public let targetPath: String
         public let targetKind: RecentWorkspace.Kind?
         public var completedProjects: Int
-        public let totalProjects: Int
+        /// Known total project count. `nil` when the target's projects have not
+        /// been enumerated yet so no fabricated completion ratio is shown.
+        public let totalProjects: Int?
 
         public init(
             operationId: UUID = UUID(),
@@ -45,42 +56,81 @@ public final class DesktopShellState {
             targetPath: String,
             targetKind: RecentWorkspace.Kind? = nil,
             completedProjects: Int = 0,
-            totalProjects: Int = 8
+            totalProjects: Int? = nil
         ) {
             self.operationId = operationId
             self.targetName = targetName
             self.targetPath = targetPath
             self.targetKind = targetKind
-            self.completedProjects = max(0, min(completedProjects, max(0, totalProjects)))
-            self.totalProjects = max(0, totalProjects)
+            if let totalProjects {
+                let clampedTotal = max(0, totalProjects)
+                self.totalProjects = clampedTotal
+                self.completedProjects = max(0, min(completedProjects, clampedTotal))
+            } else {
+                self.totalProjects = nil
+                self.completedProjects = max(0, completedProjects)
+            }
+        }
+
+        /// Completion ratio when the total project count is known; `nil`
+        /// when it has not been discovered so no fabricated percentage is shown.
+        public var completionFraction: Double? {
+            guard let totalProjects, totalProjects > 0 else { return nil }
+            return min(1.0, max(0.0, Double(completedProjects) / Double(totalProjects)))
         }
     }
 
     /// Failed workspace switch preserving the current workspace and edits (`#807`, `#809`).
     public struct WorkspaceOpenFailure: Sendable, Equatable {
+        public enum FailureReason: String, Sendable, Equatable, Hashable {
+            case missing
+            case volumeOffline
+            case permissionDenied
+        }
+
         public let targetName: String
         public let targetPath: String
         public let targetKind: RecentWorkspace.Kind?
         public let currentWorkspaceName: String
         public let folderDescription: String?
+        public let reason: FailureReason
 
         public init(
             targetName: String,
             targetPath: String,
             targetKind: RecentWorkspace.Kind? = nil,
             currentWorkspaceName: String,
-            folderDescription: String? = nil
+            folderDescription: String? = nil,
+            reason: FailureReason = .missing
         ) {
             self.targetName = targetName
             self.targetPath = targetPath
             self.targetKind = targetKind
             self.currentWorkspaceName = currentWorkspaceName
             self.folderDescription = folderDescription
+            self.reason = reason
         }
     }
 
     public private(set) var workspaceOpeningSession: WorkspaceOpeningSession?
     public private(set) var workspaceOpenFailure: WorkspaceOpenFailure?
+
+    // MARK: - Sequential dirty-document review queue (#800–#801)
+
+    public private(set) var activeReviewIntent: ReviewIntent?
+    public private(set) var reviewQueueDocumentIds: [String] = []
+    /// Documents saved during the current or any earlier review in this window.
+    /// Cancelling a review preserves these saves while leaving later dirty
+    /// documents untouched (`NsTa1` / `h5fz1`, `#801`).
+    public private(set) var savedDocumentIds: Set<String> = []
+
+    public var isReviewActive: Bool { activeReviewIntent != nil }
+    public var reviewIntent: ReviewIntent? { activeReviewIntent }
+    public var pendingReviewDocumentId: String? { reviewQueueDocumentIds.first }
+    public var pendingReviewDocumentIds: [String] { reviewQueueDocumentIds }
+
+    /// Recovery payload for a picker selection rejected after revalidation.
+    public private(set) var fileAccessFailure: FileAccessFailure?
 
     /// Unified window-owned transition state rendered by `WorkbenchTransitionDialogHost`.
     public var activeTransition: WorkbenchTransitionState? {
@@ -97,10 +147,37 @@ public final class DesktopShellState {
                 operationId: session.operationId,
                 targetName: session.targetName,
                 completedProjects: session.completedProjects,
-                totalProjects: session.totalProjects
+                totalProjects: session.totalProjects ?? 0
             )
         }
+        if let review = reviewTransition {
+            return review
+        }
         return workbenchViewModel.pendingTransition
+    }
+
+    private var reviewTransition: WorkbenchTransitionState? {
+        guard let intent = activeReviewIntent,
+              let documentId = reviewQueueDocumentIds.first,
+              let document = workbenchViewModel.documents[documentId] else {
+            return nil
+        }
+        switch intent {
+        case .quit:
+            return .saveBeforeQuitting(
+                documentId: document.id,
+                documentName: document.fileName,
+                relativePath: Self.relativePath(for: document),
+                remainingDirtyCount: max(0, reviewQueueDocumentIds.count - 1),
+                workspaceName: workbenchViewModel.workspaceTitle
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        case .closeWindow, .closeWorkspace, .switchWorkspace:
+            return .saveBeforeClosing(
+                documentId: document.id,
+                documentName: document.fileName
+            )
+        }
     }
 
     public var activeWindowTitle: String {
@@ -118,24 +195,40 @@ public final class DesktopShellState {
     }
 
     public var commandAvailability: ShellCommandAvailability {
-        ShellCommandAvailability.make(surface: surface, workbench: workbenchViewModel)
+        ShellCommandAvailability.make(
+            surface: surface,
+            workbench: workbenchViewModel,
+            isFullScreen: isFullScreen
+        )
     }
 
     // MARK: - Injection
 
     public let pickerService: any WorkspacePickerService
     public var onRequestWindowClose: (() -> Void)?
+    public var onQuitConfirmed: (() -> Void)?
     public var onShowAbout: (() -> Void)?
+    public var onShowSettings: (() -> Void)?
+    public var onShowHelp: (() -> Void)?
+    public var onShowKeyboardShortcuts: (() -> Void)?
+    public var onReportIssue: (() -> Void)?
     public var onNewProject: (() -> Void)?
     public var onToggleFullScreen: (() -> Void)?
+    public var onSaveDocument: ((WorkbenchDocument) -> Void)?
+    public var onSaveDocumentAs: ((WorkbenchDocument) -> Void)?
+    public var onSaveActiveDocument: (() -> Void)?
+    public var onSaveActiveDocumentAs: (() -> Void)?
     public var onRetryHistoryLoad: (@MainActor () -> Void)?
     public var onRetryWorkspaceOpen: (@MainActor (WorkspaceOpenFailure) -> Void)?
     public var revealInFinder: @MainActor (URL) -> Void
 
     @ObservationIgnored private let visibleFrameProvider: @MainActor () -> CGRect
+    @ObservationIgnored private let fileAccessChecker: @Sendable (URL) -> FileAccessStatus
     @ObservationIgnored private weak var attachedWindow: NSWindow?
     @ObservationIgnored private var lastLaunchRequest: LaunchRequest?
     @ObservationIgnored private var isDemoHarborSession = false
+    @ObservationIgnored private var homeSnapshotBeforeOpening:
+        (searchQuery: String, selectedWorkspaceID: RecentWorkspace.ID?)?
 
     // MARK: - Init
 
@@ -150,7 +243,10 @@ public final class DesktopShellState {
             LiveWorkspacePickerService.revealInFinder(url: url)
         },
         onRequestWindowClose: (() -> Void)? = nil,
-        onShowAbout: (() -> Void)? = nil
+        onShowAbout: (() -> Void)? = nil,
+        fileAccessChecker: @escaping @Sendable (URL) -> FileAccessStatus = { url in
+            FileAccessChecker.defaultStatus(for: url)
+        }
     ) {
         self.pickerService = pickerService
         self.homeViewModel = homeViewModel
@@ -159,6 +255,7 @@ public final class DesktopShellState {
         self.revealInFinder = revealInFinder
         self.onRequestWindowClose = onRequestWindowClose
         self.onShowAbout = onShowAbout
+        self.fileAccessChecker = fileAccessChecker
         self.desiredWindowSize = Self.clampedWindowSize(
             for: .home,
             visibleFrame: visibleFrameProvider()
@@ -233,9 +330,129 @@ public final class DesktopShellState {
             } else {
                 refreshDesiredWindowSize()
             }
+        case let .standaloneFile(path):
+            isDemoHarborSession = false
+            let expandedPath = (path as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expandedPath)
+            let status = fileAccessChecker(url)
+            if status == .accessible {
+                fileAccessFailure = nil
+                openStandaloneDocument(at: url)
+                workbenchViewModel.focusedRegion = .editor
+            } else {
+                routeLaunchFailure(
+                    url: url,
+                    status: status,
+                    recentKind: nil,
+                    pickerKind: .file
+                )
+            }
         case let .workspace(path):
             isDemoHarborSession = false
-            openWorkspace(at: path, kind: nil)
+            let expandedPath = (path as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expandedPath)
+            let status = fileAccessChecker(url)
+            switch status {
+            case .accessible:
+                fileAccessFailure = nil
+                openWorkspace(at: path, kind: nil)
+            case .missing:
+                let ext = url.pathExtension.lowercased()
+                if ext == "sln" || ext == "csproj" {
+                    fileAccessFailure = nil
+                    openWorkspace(at: path, kind: nil)
+                } else {
+                    routeLaunchFailure(
+                        url: url,
+                        status: status,
+                        recentKind: .folder,
+                        pickerKind: .folder
+                    )
+                }
+            case .volumeOffline, .permissionDenied:
+                let ext = url.pathExtension.lowercased()
+                let launchKind: RecentWorkspace.Kind?
+                let launchPickerKind: WorkspacePickerKind
+                if ext == "sln" {
+                    launchKind = .solution
+                    launchPickerKind = .projectOrSolution
+                } else if ext == "csproj" {
+                    launchKind = .project
+                    launchPickerKind = .projectOrSolution
+                } else {
+                    launchKind = .folder
+                    launchPickerKind = .folder
+                }
+                routeLaunchFailure(
+                    url: url,
+                    status: status,
+                    recentKind: launchKind,
+                    pickerKind: launchPickerKind
+                )
+            }
+        }
+    }
+
+    private func routeLaunchFailure(
+        url: URL,
+        status: FileAccessStatus,
+        recentKind: RecentWorkspace.Kind?,
+        pickerKind: WorkspacePickerKind
+    ) {
+        workspaceOpeningSession = nil
+        workspaceOpenFailure = nil
+        activeReviewIntent = nil
+        reviewQueueDocumentIds.removeAll()
+        resetWorkbenchState()
+
+        let resolvedKind = recentKind
+            ?? Self.recentKind(for: url, pickerKind: pickerKind)
+        var failureWorkspaceID: RecentWorkspace.ID?
+        if let resolvedKind {
+            let name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+            let displayPath: String
+            if resolvedKind == .folder {
+                displayPath = Self.abbreviatedPath(url.path)
+            } else {
+                displayPath = Self.abbreviatedPath(url.deletingLastPathComponent().path)
+            }
+            let existingIndex = homeViewModel.recents.firstIndex {
+                Self.expandedPath($0.fullPath) == url.path
+            }
+            let availability = status.workspaceAvailability(for: url)
+                ?? .missing(reason: status.recoveryMessage(for: url))
+            if let existingIndex {
+                homeViewModel.recents[existingIndex].availability = availability
+                failureWorkspaceID = homeViewModel.recents[existingIndex].id
+            } else {
+                let previousSelection = homeViewModel.selectedWorkspaceID
+                let recent = RecentWorkspace(
+                    name: name,
+                    displayPath: displayPath,
+                    fullPath: Self.abbreviatedPath(url.path),
+                    kind: resolvedKind,
+                    lastOpenedLabel: "Just now",
+                    availability: availability
+                )
+                homeViewModel.recents.insert(recent, at: 0)
+                failureWorkspaceID = recent.id
+                if previousSelection == nil {
+                    homeViewModel.selectedWorkspaceID = recent.id
+                } else {
+                    homeViewModel.selectedWorkspaceID = previousSelection
+                }
+            }
+        }
+        fileAccessFailure = FileAccessFailure(
+            url: url,
+            status: status,
+            kind: pickerKind,
+            workspaceID: failureWorkspaceID
+        )
+        if surface != .home {
+            surface = .home
+        } else {
+            refreshDesiredWindowSize()
         }
     }
 
@@ -288,12 +505,19 @@ public final class DesktopShellState {
         workbenchViewModel.explorerMode = demo.explorerMode
         workbenchViewModel.bottomPanelVisible = demo.bottomPanelVisible
         workbenchViewModel.hoveredRightRailTab = nil
+        workbenchViewModel.focusedRegion = workbenchViewModel.hasOpenDocuments
+            ? .editor
+            : .sidebar
+        homeSnapshotBeforeOpening = nil
+        fileAccessFailure = nil
 
         // Commit the surface only after the workspace is fully configured.
         surface = .workbench
     }
 
     public func openWorkspace(at path: String, kind: RecentWorkspace.Kind? = nil) {
+        captureHomeSnapshotIfNeeded()
+        fileAccessFailure = nil
         let expandedPath = (path as NSString).expandingTildeInPath
         let url = URL(fileURLWithPath: expandedPath)
         let loaded = Self.loadWorkspace(at: url, kind: kind)
@@ -308,9 +532,21 @@ public final class DesktopShellState {
             fileTree: loaded.fileTree,
             documents: loaded.documents
         )
+        workbenchViewModel.focusedRegion = workbenchViewModel.hasOpenDocuments
+            ? .editor
+            : .sidebar
+        homeSnapshotBeforeOpening = nil
 
         // Commit the surface only after the workspace is fully configured.
         surface = .workbench
+    }
+
+    private func captureHomeSnapshotIfNeeded() {
+        guard surface == .home, homeSnapshotBeforeOpening == nil else { return }
+        homeSnapshotBeforeOpening = (
+            searchQuery: homeViewModel.searchQuery,
+            selectedWorkspaceID: homeViewModel.selectedWorkspaceID
+        )
     }
 
     /// Creates a new untitled standalone file (`#780`) or opens an empty
@@ -377,6 +613,7 @@ public final class DesktopShellState {
         )
 
         resetWorkbenchState()
+        fileAccessFailure = nil
         workbenchViewModel.windowMode = .standalone
         workbenchViewModel.configureWorkspace(
             solutionTree: [],
@@ -385,6 +622,7 @@ public final class DesktopShellState {
         )
         workbenchViewModel.openDocument(docID)
         workbenchViewModel.bottomPanelVisible = false
+        workbenchViewModel.focusedRegion = .editor
         surface = .workbench
     }
 
@@ -405,11 +643,16 @@ public final class DesktopShellState {
     }
 
     /// Returns to Home and clears all Workbench session state so reopening a
-    /// workspace starts clean.
+    /// workspace starts clean (`#810`).
     public func closeWorkspace() {
         workspaceOpeningSession = nil
         workspaceOpenFailure = nil
+        fileAccessFailure = nil
+        activeReviewIntent = nil
+        reviewQueueDocumentIds.removeAll()
+        homeSnapshotBeforeOpening = nil
         resetWorkbenchState()
+        savedDocumentIds.removeAll()
         if surface != .home {
             surface = .home
         } else {
@@ -429,6 +672,212 @@ public final class DesktopShellState {
         onRequestWindowClose?()
     }
 
+    // MARK: - Sequential review flows (#800–#801, #809)
+
+    /// Requests quitting. When no dirty documents block it, the pending quit
+    /// action executes immediately and returns `true`; otherwise a FIFO review
+    /// dialog is presented and `false` is returned until the review completes.
+    @discardableResult
+    public func requestQuit() -> Bool {
+        requestReview(intent: .quit)
+    }
+
+    /// Requests closing the owning window with the same dirty-document review
+    /// semantics as Quit (`B4sFoh`, `iz38g`, `NsTa1`, `#801`).
+    @discardableResult
+    public func requestCloseWindow() -> Bool {
+        requestReview(intent: .closeWindow)
+    }
+
+    /// Guards returning to Home when the current workspace has dirty tabs
+    /// (`#810`). Direct `closeWorkspace()` remains the immediate reset path.
+    @discardableResult
+    public func requestCloseWorkspace() -> Bool {
+        requestReview(intent: .closeWorkspace)
+    }
+
+    /// Guards switching workspaces when the current workspace has dirty tabs
+    /// (`#809`). Declined saves leave the original workspace and edits active;
+    /// confirmed saves proceed to the destination.
+    @discardableResult
+    public func requestSwitchWorkspace(
+        to path: String,
+        kind: RecentWorkspace.Kind? = nil
+    ) -> Bool {
+        requestReview(intent: .switchWorkspace(targetPath: path, kind: kind))
+    }
+
+    private func requestReview(intent: ReviewIntent) -> Bool {
+        guard !isReviewActive else { return false }
+        guard !hasBlockingTransitionForReview else { return false }
+        let dirtyIDs = dirtyDocumentIDsForReview()
+        if dirtyIDs.isEmpty {
+            executeReviewIntent(intent)
+            return true
+        }
+        activeReviewIntent = intent
+        reviewQueueDocumentIds = dirtyIDs
+        return false
+    }
+
+    private var hasBlockingTransitionForReview: Bool {
+        workspaceOpenFailure != nil
+            || workspaceOpeningSession != nil
+            || workbenchViewModel.pendingTransition != nil
+    }
+
+    private func dirtyDocumentIDsForReview() -> [String] {
+        let openIDs = workbenchViewModel.openDocumentIds
+        var ordered: [String] = []
+        if let activeID = workbenchViewModel.activeDocumentId,
+           openIDs.contains(activeID),
+           workbenchViewModel.documents[activeID]?.isDirty == true {
+            ordered.append(activeID)
+        }
+        for id in openIDs where !ordered.contains(id) {
+            if workbenchViewModel.documents[id]?.isDirty == true {
+                ordered.append(id)
+            }
+        }
+        return ordered
+    }
+
+    /// Saves the current document in the active review queue and advances to
+    /// the next dirty document or executes the pending action.
+    public func confirmReviewSave() {
+        guard isReviewActive else { return }
+        advanceReview(save: true)
+    }
+
+    /// Discards the current document's pending edits and advances the review.
+    public func confirmReviewDontSave() {
+        guard isReviewActive else { return }
+        advanceReview(save: false)
+    }
+
+    private func advanceReview(save: Bool) {
+        guard isReviewActive, let documentID = reviewQueueDocumentIds.first else { return }
+        let document = workbenchViewModel.documents[documentID]
+        workbenchViewModel.markDocumentDirty(false, for: documentID)
+        if save {
+            savedDocumentIds.insert(documentID)
+            if let document {
+                onSaveDocument?(document)
+            }
+        }
+        reviewQueueDocumentIds.removeFirst()
+        guard reviewQueueDocumentIds.isEmpty else { return }
+        let intent = activeReviewIntent
+        activeReviewIntent = nil
+        if let intent {
+            executeReviewIntent(intent)
+        }
+    }
+
+    private func executeReviewIntent(_ intent: ReviewIntent) {
+        switch intent {
+        case .quit:
+            onQuitConfirmed?()
+        case .closeWindow:
+            if let onRequestWindowClose {
+                onRequestWindowClose()
+            } else if let attachedWindow {
+                attachedWindow.performClose(nil)
+            }
+        case .closeWorkspace:
+            closeWorkspace()
+        case let .switchWorkspace(targetPath, kind):
+            openWorkspace(at: targetPath, kind: kind)
+        }
+    }
+
+    /// Aborts the active quit/close/switch review (`NsTa1` / `h5fz1`, `#801`).
+    /// Earlier saved documents remain saved; later dirty documents stay dirty.
+    public func cancelReview() {
+        activeReviewIntent = nil
+        reviewQueueDocumentIds.removeAll()
+        if workbenchViewModel.pendingTransition != nil {
+            workbenchViewModel.cancelPendingTransition()
+        }
+    }
+
+    /// Escape dismisses the active sheet/dialog first before clearing shell
+    /// recovery state or delegating to Home (`#801`).
+    @discardableResult
+    public func handleEscape() -> Bool {
+        if isReviewActive || workbenchViewModel.pendingTransition != nil {
+            cancelReview()
+            return true
+        }
+        if workspaceOpeningSession != nil {
+            cancelOpeningWorkspace()
+            return true
+        }
+        if workspaceOpenFailure != nil {
+            stayInCurrentWorkspace()
+            return true
+        }
+        if fileAccessFailure != nil {
+            dismissFileAccessFailure()
+            return true
+        }
+        if surface == .home {
+            return homeViewModel.handleEscape()
+        }
+        if workbenchViewModel.isOverflowMenuOpen {
+            workbenchViewModel.dismissOverflowMenu()
+            return true
+        }
+        if workbenchViewModel.isDocumentChooserOpen {
+            workbenchViewModel.dismissDocumentChooser()
+            return true
+        }
+        return false
+    }
+
+    private static func relativePath(for document: WorkbenchDocument) -> String? {
+        let titles = document.breadcrumbs.map(\.title)
+        if titles.count > 1 {
+            let path = titles.dropFirst().joined(separator: "/")
+            return path.isEmpty ? nil : path
+        }
+        return document.fileName
+    }
+
+    // MARK: - Save actions
+
+    /// Saves the active document (or the current review dialog's document) and
+    /// clears its dirty state (`#800–#801`).
+    @discardableResult
+    public func saveActiveDocument() -> Bool {
+        if isReviewActive {
+            advanceReview(save: true)
+            return true
+        }
+        guard let document = workbenchViewModel.activeDocument else { return false }
+        workbenchViewModel.markDocumentDirty(false, for: document.id)
+        savedDocumentIds.insert(document.id)
+        onSaveDocument?(document)
+        onSaveActiveDocument?()
+        return true
+    }
+
+    /// Presents/saves the active document as a new path and clears its dirty
+    /// state (`#800–#801`).
+    @discardableResult
+    public func saveActiveDocumentAs() -> Bool {
+        if isReviewActive {
+            advanceReview(save: true)
+            return true
+        }
+        guard let document = workbenchViewModel.activeDocument else { return false }
+        workbenchViewModel.markDocumentDirty(false, for: document.id)
+        savedDocumentIds.insert(document.id)
+        onSaveDocumentAs?(document)
+        onSaveActiveDocumentAs?()
+        return true
+    }
+
     // MARK: - Domain 14 Workspace Transition State Machine
 
     /// Begins opening a new workspace with bounded progress (`#805–806`),
@@ -438,10 +887,11 @@ public final class DesktopShellState {
         name: String,
         path: String,
         kind: RecentWorkspace.Kind? = nil,
-        totalProjects: Int = 8,
+        totalProjects: Int? = nil,
         completedProjects: Int = 0
     ) -> UUID {
         workspaceOpenFailure = nil
+        captureHomeSnapshotIfNeeded()
         let session = WorkspaceOpeningSession(
             targetName: name,
             targetPath: path,
@@ -461,7 +911,11 @@ public final class DesktopShellState {
     ) {
         guard var session = workspaceOpeningSession else { return }
         if let operationId, session.operationId != operationId { return }
-        session.completedProjects = max(0, min(completedProjects, session.totalProjects))
+        if let total = session.totalProjects {
+            session.completedProjects = max(0, min(completedProjects, total))
+        } else {
+            session.completedProjects = max(0, completedProjects)
+        }
         workspaceOpeningSession = session
     }
 
@@ -473,14 +927,28 @@ public final class DesktopShellState {
         if let operationId, session.operationId != operationId { return false }
         workspaceOpeningSession = nil
         workspaceOpenFailure = nil
+        homeSnapshotBeforeOpening = nil
         openWorkspace(at: session.targetPath, kind: session.targetKind)
         return true
     }
 
     /// Cancels an in-flight workspace switch, keeping the current workspace,
     /// active document, and pending edits completely intact (`#805–806`).
+    /// When cancelled from Home, restores the originating search query and
+    /// selected row (`#806`).
     public func cancelOpeningWorkspace() {
         workspaceOpeningSession = nil
+        if let snapshot = homeSnapshotBeforeOpening {
+            if surface == .home {
+                if homeViewModel.searchQuery != snapshot.searchQuery {
+                    homeViewModel.searchQuery = snapshot.searchQuery
+                }
+                if homeViewModel.selectedWorkspaceID != snapshot.selectedWorkspaceID {
+                    homeViewModel.selectedWorkspaceID = snapshot.selectedWorkspaceID
+                }
+            }
+            homeSnapshotBeforeOpening = nil
+        }
     }
 
     /// Supersedes any in-flight workspace switch with a newer target so stale
@@ -490,7 +958,7 @@ public final class DesktopShellState {
         name: String,
         path: String,
         kind: RecentWorkspace.Kind? = nil,
-        totalProjects: Int = 8,
+        totalProjects: Int? = nil,
         completedProjects: Int = 0
     ) -> UUID {
         beginOpeningWorkspace(
@@ -509,12 +977,14 @@ public final class DesktopShellState {
         targetPath: String,
         targetKind: RecentWorkspace.Kind? = nil,
         folderDescription: String? = nil,
+        reason: WorkspaceOpenFailure.FailureReason = .missing,
         operationId: UUID? = nil
     ) {
-        if let operationId,
-           let session = workspaceOpeningSession,
-           session.operationId != operationId {
-            return
+        if let operationId {
+            guard let session = workspaceOpeningSession,
+                  session.operationId == operationId else {
+                return
+            }
         }
         workspaceOpeningSession = nil
         let rawTitle = workbenchViewModel.workspaceTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -531,7 +1001,8 @@ public final class DesktopShellState {
             targetPath: targetPath,
             targetKind: targetKind,
             currentWorkspaceName: currentName,
-            folderDescription: folderDescription
+            folderDescription: folderDescription,
+            reason: reason
         )
     }
 
@@ -565,19 +1036,51 @@ public final class DesktopShellState {
         let kind = WorkspacePickerKind.locate(expectedKind: expectedKind)
         guard let url = await pickLocation(for: kind) else { return }
         guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
+        let status = fileAccessChecker(url)
+        guard status == .accessible else {
+            workspaceOpenFailure = WorkspaceOpenFailure(
+                targetName: url.lastPathComponent,
+                targetPath: url.path,
+                targetKind: expectedKind,
+                currentWorkspaceName: failure.currentWorkspaceName,
+                folderDescription: status.workspaceFailureReason == .missing
+                    ? nil
+                    : "\(url.lastPathComponent) \(status == .volumeOffline ? "volume" : "access")",
+                reason: status.workspaceFailureReason
+            )
+            return
+        }
         workspaceOpenFailure = nil
         openWorkspace(at: url.path, kind: expectedKind)
     }
 
     public func confirmCloseDirtyTab() {
+        if isReviewActive {
+            advanceReview(save: true)
+            return
+        }
+        if case let .saveBeforeClosing(documentId, _) = workbenchViewModel.pendingTransition {
+            savedDocumentIds.insert(documentId)
+            if let document = workbenchViewModel.documents[documentId] {
+                onSaveDocument?(document)
+            }
+        }
         workbenchViewModel.confirmSaveAndCloseTab()
     }
 
     public func discardDirtyTabAndClose() {
+        if isReviewActive {
+            advanceReview(save: false)
+            return
+        }
         workbenchViewModel.confirmDontSaveAndCloseTab()
     }
 
     public func cancelDirtyTabClose() {
+        if isReviewActive {
+            cancelReview()
+            return
+        }
         workbenchViewModel.cancelPendingTransition()
     }
 
@@ -647,6 +1150,12 @@ public final class DesktopShellState {
         for documentID in Array(workbenchViewModel.openDocumentIds) {
             workbenchViewModel.closeTab(documentID)
         }
+        workbenchViewModel.cancelPendingTransition()
+        workbenchViewModel.propertiesModel.cancelKeyboardResize()
+        workbenchViewModel.setInspectorWidth(WorkbenchPropertiesModel.defaultWidth)
+        workbenchViewModel.propertiesModel.filterQuery = ""
+        workbenchViewModel.propertiesModel.collapsedGroups = []
+        workbenchViewModel.propertiesModel.selectedEntryID = "build.action"
         workbenchViewModel.windowMode = isFullScreen ? .fullScreen : .windowed
         workbenchViewModel.isInspectorVisible = false
         workbenchViewModel.isDocumentChooserOpen = false
@@ -669,6 +1178,25 @@ public final class DesktopShellState {
         workbenchViewModel.bottomPanelHeight = WorkbenchViewModel.defaultBottomPanelHeight
         workbenchViewModel.activeBottomPanelTab = .debugConsole
         workbenchViewModel.clearConsoleLogs()
+        workbenchViewModel.outputLines = []
+        workbenchViewModel.issues = []
+        workbenchViewModel.selectedIssueId = nil
+        workbenchViewModel.appZoomPercent = 100
+        workbenchViewModel.editorZoomPercent = 100
+        workbenchViewModel.isZoomPopoverOpen = false
+        workbenchViewModel.isStatusDetailOpen = false
+        workbenchViewModel.statusDetailText =
+            "UTF-8 without byte order mark · Unix line endings (LF)"
+        workbenchViewModel.isWorkspaceTitleTooltipVisible = false
+        workbenchViewModel.isRunAvailable = true
+        workbenchViewModel.runUnavailableReason = nil
+        workbenchViewModel.isRunUnavailablePopoverOpen = false
+        workbenchViewModel.activeTabContextMenuDocumentId = nil
+        workbenchViewModel.focusedTabContextCommandIndex = 0
+        workbenchViewModel.keyboardFocusedCloseTabId = nil
+        workbenchViewModel.keyboardFocusedTabId = nil
+        workbenchViewModel.showsEditorCaret = false
+        workbenchViewModel.showsActiveCleanTabCloseButton = true
         workbenchViewModel.configureWorkspace(
             solutionTree: [],
             fileTree: [],
@@ -696,8 +1224,10 @@ public final class DesktopShellState {
     public func exitFullScreen() {
         if let onToggleFullScreen {
             onToggleFullScreen()
+        } else if let attachedWindow {
+            attachedWindow.toggleFullScreen(nil)
         } else {
-            attachedWindow?.toggleFullScreen(nil)
+            setFullScreen(false)
         }
     }
 
@@ -749,34 +1279,236 @@ public final class DesktopShellState {
         let kind = WorkspacePickerKind.projectOrSolution
         guard let url = await pickLocation(for: kind) else { return }
         guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
-        openWorkspace(at: url.path, kind: WorkspacePickerValidator.resolvedKind(for: url))
+        let status = fileAccessChecker(url)
+        guard status == .accessible else {
+            recordFileAccessFailure(status, url: url, kind: kind)
+            return
+        }
+        fileAccessFailure = nil
+        let resolvedKind = WorkspacePickerValidator.resolvedKind(for: url)
+        if surface == .workbench {
+            requestSwitchWorkspace(to: url.path, kind: resolvedKind)
+        } else {
+            openWorkspace(at: url.path, kind: resolvedKind)
+        }
     }
 
     public func openFolder() async {
         let kind = WorkspacePickerKind.folder
         guard let url = await pickLocation(for: kind) else { return }
         guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
-        openWorkspace(at: url.path, kind: .folder)
+        let status = fileAccessChecker(url)
+        guard status == .accessible else {
+            recordFileAccessFailure(status, url: url, kind: kind)
+            return
+        }
+        fileAccessFailure = nil
+        if surface == .workbench {
+            requestSwitchWorkspace(to: url.path, kind: .folder)
+        } else {
+            openWorkspace(at: url.path, kind: .folder)
+        }
     }
 
     public func openFile() async {
         let kind = WorkspacePickerKind.file
         guard let url = await pickLocation(for: kind) else { return }
         guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
+        let status = fileAccessChecker(url)
+        guard status == .accessible else {
+            recordFileAccessFailure(status, url: url, kind: kind)
+            return
+        }
+        fileAccessFailure = nil
         openStandaloneDocument(at: url)
+        workbenchViewModel.focusedRegion = .editor
     }
 
     public func locateWorkspace(_ workspace: RecentWorkspace) async {
         let kind = WorkspacePickerKind.locate(expectedKind: workspace.kind)
         guard let url = await pickLocation(for: kind) else { return }
-        // HomeViewModel validates the replacement kind and invokes
-        // onOpenWorkspace only when it matches.
+        // Wrong replacement kinds are reported by HomeViewModel's own
+        // validation so the original identity, path, and pin state persist.
+        if !WorkspacePickerValidator.isAllowed(url: url, for: workspace.kind) {
+            _ = homeViewModel.locateWorkspace(id: workspace.id, with: url)
+            return
+        }
+        let status = fileAccessChecker(url)
+        guard status == .accessible else {
+            recordFileAccessFailure(
+                status,
+                url: url,
+                kind: kind,
+                workspaceID: workspace.id
+            )
+            return
+        }
+        fileAccessFailure = nil
         _ = homeViewModel.locateWorkspace(id: workspace.id, with: url)
     }
 
     public func showInFinder(for workspace: RecentWorkspace) {
         let expandedPath = (workspace.fullPath as NSString).expandingTildeInPath
         revealInFinder(URL(fileURLWithPath: expandedPath))
+    }
+
+    // MARK: - Post-picker failure recovery
+
+    public func dismissFileAccessFailure() {
+        fileAccessFailure = nil
+    }
+
+    /// Re-checks the failed location and opens it when access has been
+    /// restored; otherwise refreshes the distinct recovery state.
+    public func retryFileAccessFailure() {
+        guard let failure = fileAccessFailure else { return }
+        let status = fileAccessChecker(failure.url)
+        guard status == .accessible else {
+            recordFileAccessFailure(
+                status,
+                url: failure.url,
+                kind: failure.kind,
+                workspaceID: failure.workspaceID
+            )
+            return
+        }
+        fileAccessFailure = nil
+        openRecoveredURL(
+            failure.url,
+            kind: failure.kind,
+            workspaceID: failure.workspaceID
+        )
+    }
+
+    /// Presents the native Locate picker from the Home recovery surface,
+    /// revalidating the replacement before opening it.
+    public func locateFileAccessFailure() async {
+        guard let failure = fileAccessFailure else { return }
+        let kind = failure.kind
+        guard let url = await pickLocation(for: kind) else { return }
+        guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
+        let status = fileAccessChecker(url)
+        guard status == .accessible else {
+            recordFileAccessFailure(
+                status,
+                url: url,
+                kind: kind,
+                workspaceID: failure.workspaceID
+            )
+            return
+        }
+        fileAccessFailure = nil
+        openRecoveredURL(url, kind: kind, workspaceID: failure.workspaceID)
+    }
+
+    private func openRecoveredURL(
+        _ url: URL,
+        kind: WorkspacePickerKind,
+        workspaceID: RecentWorkspace.ID?
+    ) {
+        switch kind {
+        case .projectOrSolution:
+            openWorkspace(
+                at: url.path,
+                kind: WorkspacePickerValidator.resolvedKind(for: url)
+            )
+        case .folder:
+            openWorkspace(at: url.path, kind: .folder)
+        case .file:
+            openStandaloneDocument(at: url)
+            workbenchViewModel.focusedRegion = .editor
+        case let .locate(expected):
+            if let workspaceID,
+               homeViewModel.recents.contains(where: { $0.id == workspaceID }) {
+                _ = homeViewModel.locateWorkspace(id: workspaceID, with: url)
+            } else {
+                openWorkspace(at: url.path, kind: expected)
+            }
+        }
+    }
+
+    private func recordFileAccessFailure(
+        _ status: FileAccessStatus,
+        url: URL,
+        kind: WorkspacePickerKind,
+        workspaceID: RecentWorkspace.ID? = nil
+    ) {
+        var resolvedWorkspaceID = workspaceID
+        if let recentKind = Self.recentKind(for: url, pickerKind: kind) {
+            resolvedWorkspaceID = updateRecentAvailability(
+                for: url,
+                status: status,
+                workspaceID: workspaceID
+            )
+            if surface == .home, resolvedWorkspaceID == nil {
+                let previousSelection = homeViewModel.selectedWorkspaceID
+                let availability = status.workspaceAvailability(for: url)
+                    ?? .missing(reason: status.recoveryMessage(for: url))
+                let name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+                let displayPath = recentKind == .folder
+                    ? Self.abbreviatedPath(url.path)
+                    : Self.abbreviatedPath(url.deletingLastPathComponent().path)
+                let recent = RecentWorkspace(
+                    name: name,
+                    displayPath: displayPath,
+                    fullPath: Self.abbreviatedPath(url.path),
+                    kind: recentKind,
+                    lastOpenedLabel: "Just now",
+                    availability: availability
+                )
+                homeViewModel.recents.insert(recent, at: 0)
+                homeViewModel.selectedWorkspaceID = previousSelection
+                resolvedWorkspaceID = recent.id
+            }
+            if surface == .workbench {
+                let folderDescription: String?
+                switch status {
+                case .missing, .accessible:
+                    folderDescription = nil
+                case .volumeOffline:
+                    folderDescription = "\(url.lastPathComponent) volume"
+                case .permissionDenied:
+                    folderDescription = "\(url.lastPathComponent) access"
+                }
+                handleWorkspaceOpenFailure(
+                    targetName: url.lastPathComponent,
+                    targetPath: url.path,
+                    targetKind: recentKind,
+                    folderDescription: folderDescription,
+                    reason: status.workspaceFailureReason
+                )
+            }
+        }
+        fileAccessFailure = FileAccessFailure(
+            url: url,
+            status: status,
+            kind: kind,
+            workspaceID: resolvedWorkspaceID
+        )
+    }
+
+    @discardableResult
+    private func updateRecentAvailability(
+        for url: URL,
+        status: FileAccessStatus,
+        workspaceID: RecentWorkspace.ID? = nil
+    ) -> RecentWorkspace.ID? {
+        guard let availability = status.workspaceAvailability(for: url) else {
+            return workspaceID
+        }
+        if let workspaceID,
+           let index = homeViewModel.recents.firstIndex(where: { $0.id == workspaceID }) {
+            homeViewModel.recents[index].availability = availability
+            return workspaceID
+        }
+        let expanded = Self.expandedPath(url.path)
+        if let index = homeViewModel.recents.firstIndex(where: {
+            Self.expandedPath($0.fullPath) == expanded
+        }) {
+            homeViewModel.recents[index].availability = availability
+            return homeViewModel.recents[index].id
+        }
+        return nil
     }
 
     // MARK: - Command actions
@@ -789,6 +1521,22 @@ public final class DesktopShellState {
         onShowAbout?()
     }
 
+    public func showSettings() {
+        onShowSettings?()
+    }
+
+    public func showHelp() {
+        onShowHelp?()
+    }
+
+    public func showKeyboardShortcuts() {
+        onShowKeyboardShortcuts?()
+    }
+
+    public func reportIssue() {
+        onReportIssue?()
+    }
+
     public func toggleSidebar() {
         guard commandAvailability.canToggleSidebar else { return }
         workbenchViewModel.toggleSidebar()
@@ -797,6 +1545,43 @@ public final class DesktopShellState {
     public func toggleBottomPanel() {
         guard commandAvailability.canToggleBottomPanel else { return }
         workbenchViewModel.toggleBottomPanel()
+    }
+
+    public func toggleInspector() {
+        guard commandAvailability.canToggleInspector else { return }
+        workbenchViewModel.toggleInspector()
+    }
+
+    public func toggleOutputPanel() {
+        guard commandAvailability.canShowOutput else { return }
+        workbenchViewModel.toggleOutputPanel()
+    }
+
+    public func toggleTerminalPanel() {
+        guard commandAvailability.canShowTerminal else { return }
+        if workbenchViewModel.bottomPanelVisible
+            && workbenchViewModel.activeBottomPanelTab == .terminal {
+            workbenchViewModel.bottomPanelVisible = false
+            if workbenchViewModel.focusedRegion == .bottomPanel {
+                workbenchViewModel.returnFocusToEditor()
+            }
+        } else {
+            workbenchViewModel.selectBottomPanelTab(.terminal)
+            workbenchViewModel.bottomPanelVisible = true
+        }
+    }
+
+    public func toggleFullScreen() {
+        guard commandAvailability.canToggleFullScreen else { return }
+        if isFullScreen {
+            exitFullScreen()
+        } else if let onToggleFullScreen {
+            onToggleFullScreen()
+        } else if let attachedWindow {
+            attachedWindow.toggleFullScreen(nil)
+        } else {
+            setFullScreen(true)
+        }
     }
 
     public func showSolutionView() {
@@ -1334,4 +2119,39 @@ public final class DesktopShellState {
             return ""
         }
     }
+
+    private static func recentKind(
+        for url: URL,
+        pickerKind: WorkspacePickerKind
+    ) -> RecentWorkspace.Kind? {
+        switch pickerKind {
+        case .file:
+            return nil
+        case .folder:
+            return .folder
+        case .projectOrSolution:
+            return RecentWorkspace.Kind(fileExtension: url.pathExtension) ?? .solution
+        case let .locate(expectedKind):
+            return expectedKind
+        }
+    }
+
+    private static func expandedPath(_ path: String) -> String {
+        (path as NSString).expandingTildeInPath
+    }
+
+    private static func abbreviatedPath(_ path: String) -> String {
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.path
+        if path == homePath {
+            return "~"
+        }
+        if path.hasPrefix(homePath + "/") {
+            return "~" + path.dropFirst(homePath.count)
+        }
+        return path
+    }
 }
+
+/// Convenience alias so callers can name the review intent either at the
+/// module level or nested under `DesktopShellState`.
+public typealias ReviewIntent = DesktopShellState.ReviewIntent
