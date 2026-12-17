@@ -25,6 +25,10 @@ IDs are **dark / light** throughout this document. Board numbers refer to **01 D
 
 **How the links work:** Board 10 owns the workspace and compact toolbars, global status and Output panel for sections 23–25. The [shell checkpoint](../design/screens.md#application-shell-checkpoint) links each state to both appearances and its next action. Board 11 adds six components per appearance for the [workbench checkpoint](../design/screens.md#workbench-checkpoint). Board 05’s Loading and Recoverable error components have live instances in the corresponding Home windows. The dark icon board references the light board’s theme-aware masters. The other screen-to-board mappings identify source examples, not automatic inheritance. Boards 06–08 extract ten reusable components per appearance without replacing the existing screen layers. Use a component instance for new work; check existing copies separately when changing a master.
 
+### macOS app icon
+
+[Mink / macOS app icon](./mink-desktop.pen#M95D64) uses the full [Mink silhouette](./assets/mink-silhouette.png) leaping across a vermilion sun. Keep the ivory ground, sun and ink silhouette as separate editable layers. Before the silhouette overlaps it, the centered sun occupies 61.8% of the rounded tile area. Split the silhouette frame’s horizontal clearance 38.2% left and 61.8% right. Export the transparent [1024 px master](./assets/macos/Mink.png) as a [multi-size ICNS](./assets/macos/Mink.icns). Keep the full-body Mink mark for in-app branding.
+
 ### Code documents
 
 [Document / Code](./mink-desktop.pen#i7jW2) owns the editor surface, clipping and active line. Swap its source instance for [regular C#](./mink-desktop.pen#NXTAm), [compact C#](./mink-desktop.pen#D09uU), [tests](./mink-desktop.pen#wfQvQ) or paused code. Keep the source fill transparent over the active line and match the highlight width to the editor. Paused code supplies its own execution highlight. Tabs and breadcrumbs stay outside the document. [Code / Test outcome](./mink-desktop.pen#LyaEz) pairs a green circled check or red circled X with the test count and outcome so color is never the only signal.
@@ -38,6 +42,8 @@ Use 12 pt popover text, 13 pt signatures and 22–23 pt list rows. Keep source t
 ### Agent workspace
 
 [Section 35](./mink-desktop.pen#C9aUqE) opens [Agent / Workspace chat](./mink-desktop.pen#P7ILA) from the right rail. The 444 pt inspector keeps the source visible and pins [Agent / Composer](./mink-desktop.pen#roOtC) below the conversation. Show attached lines, model, execution environment and approval mode before sending. Show the command and working directory before one-time approval. Keep the failed test result separate from the proposed diff: applying changes requires a second decision and does not imply the fix passed verification.
+
+New chats start without attached files. Recent chats are searchable only when history is enabled. Answering a scope question does not authorize execution. While a command runs, keep Stop above the composer. After cancellation retain partial output and offer Continue. If the model disconnects after a command finishes, retry the model request with the existing result rather than running the command again.
 
 ### Test Explorer
 
