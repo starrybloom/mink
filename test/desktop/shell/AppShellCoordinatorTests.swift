@@ -592,7 +592,7 @@ struct AppShellCoordinatorTests {
         workspaceState.openWorkspace(at: "/tmp/Harbor.sln", kind: .solution)
         workspaceState.workbenchViewModel.openDocument("Order.cs")
         workspaceState.workbenchViewModel.markDocumentDirty(true, for: "Order.cs")
-        #expect(workspaceState.requestCloseWorkspace() == false)
+        workspaceState.workbenchViewModel.requestCloseWorkspace()
         #expect(
             workspaceState.activeTransition
                 == .saveBeforeClosing(documentId: "Order.cs", documentName: "Order.cs")

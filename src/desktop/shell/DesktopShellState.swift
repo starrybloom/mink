@@ -361,7 +361,7 @@ public final class DesktopShellState {
             self?.retryHistoryLoad()
         }
         workbenchViewModel.onCloseWorkspace = { [weak self] in
-            self?.closeWorkspace()
+            self?.requestCloseWorkspace()
         }
     }
 

@@ -14,7 +14,10 @@ func read(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
 
 func find(_ id: String, in element: AXUIElement) -> AXUIElement? {
     // A locked session can return the application itself as its own window.
-    guard read(element, "AXRole") as? String != "AXApplication" else { return nil }
+    let role = read(element, "AXRole") as? String
+    guard role != "AXApplication" else { return nil }
+    // Skip file listings when locating the picker controls.
+    if id == "CancelButton", role == "AXList" || role == "AXOutline" || role == "AXTable" { return nil }
     if read(element, "AXIdentifier") as? String == id { return element }
     for child in read(element, "AXChildren") as? [AXUIElement] ?? [] {
         if let match = find(id, in: child) { return match }
@@ -55,10 +58,24 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
         read($0, "AXTitle") as? String == title && find(identifier, in: $0) != nil
     }
     guard arguments == ["--demo-harbor"] else { return }
-    try key(3, .maskCommand) // Find
-    try key(125) // Down
-    try key(36) // Return
-    try expect("Harbor editor") { find("workbench.tab.OrderService.cs", in: $0) != nil }
+    func openHarbor() throws {
+        try key(3, .maskCommand) // Find
+        try key(126) // Up to the first recent even after returning Home.
+        try key(36) // Return
+        try expect("Harbor editor") { find("workbench.tab.OrderService.cs", in: $0) != nil }
+    }
+
+    func closeWorkspace() throws {
+        try key(13, [.maskCommand, .maskAlternate, .maskShift])
+        try expect("Home without workspace controls") {
+            read($0, "AXTitle") as? String == "Mink"
+                && find("home.searchField", in: $0) != nil
+                && find("workbench.toolbar.branch", in: $0) == nil
+                && find("workbench.region.editor", in: $0) == nil
+        }
+    }
+
+    try openHarbor()
     try key(30, [.maskCommand, .maskShift]) // Next document
     try expect("Order.cs active") {
         guard let tab = find("workbench.tab.Order.cs", in: $0) else { return false }
@@ -81,8 +98,52 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
             return (read(divider, "AXValue") as? String)?.hasPrefix(String(width)) == true
         }
     }
-    try key(13, [.maskCommand, .maskAlternate, .maskShift]) // Close Workspace
-    try expect("Home") { find("home.searchField", in: $0) != nil }
+    try closeWorkspace()
+    try openHarbor()
+    guard let window = (read(app, "AXWindows") as? [AXUIElement])?.first else {
+        throw Failure("No workspace window")
+    }
+    var compact = CGSize(width: 720, height: 480)
+    guard let size = AXValueCreate(.cgSize, &compact),
+          AXUIElementSetAttributeValue(window, "AXSize" as CFString, size) == .success else {
+        throw Failure("Could not resize the workspace")
+    }
+    try expect("compact editor without hidden dividers") {
+        find("workbench.region.editor", in: $0) != nil
+            && find("workbench.sidebar.divider", in: $0) == nil
+            && find("workbench.properties.divider", in: $0) == nil
+    }
+    for _ in 0..<4 { try key(13, .maskCommand) } // Close each sample tab.
+    try expect("empty Harbor workspace") {
+        read($0, "AXTitle") as? String == "Harbor — Mink"
+            && find("workbench.compactToolbar.toggleSidebar", in: $0) != nil
+            && find("workbench.tab.OrderService.cs", in: $0) == nil
+            && find("workbench.tab.Program.cs", in: $0) == nil
+            && find("workbench.tab.Order.cs", in: $0) == nil
+            && find("workbench.tab.OrdersController.cs", in: $0) == nil
+    }
+    try closeWorkspace()
+    try key(3, .maskCommand) // Focus the search field before opening the picker.
+    try key(31, .maskCommand) // Open Solution or Project
+    func sheet(_ window: AXUIElement) -> AXUIElement? {
+        (read(window, "AXChildren") as? [AXUIElement] ?? []).first {
+            read($0, "AXRole") as? String == "AXSheet"
+        }
+    }
+    // The system picker handles cancellation in its own view service.
+    var cancelButton: AXUIElement?
+    try expect("system picker") { window in
+        guard let panel = sheet(window) else { return false }
+        cancelButton = find("CancelButton", in: panel)
+        return cancelButton != nil
+    }
+    guard let cancelButton, AXUIElementPerformAction(cancelButton, kAXPressAction as CFString) == .success else {
+        throw Failure("Could not cancel the system picker")
+    }
+    try expect("Home after picker cancellation") {
+        guard sheet($0) == nil, let focus = read(app, "AXFocusedUIElement") else { return false }
+        return read(focus as! AXUIElement, "AXIdentifier") as? String == "home.searchField"
+    }
 }
 
 do {
