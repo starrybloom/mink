@@ -170,34 +170,22 @@ public struct RecentWorkspace: Identifiable, Hashable, Sendable {
     /// Matches a search query against the workspace name and path segments,
     /// case-insensitively. Multiple whitespace-separated tokens must all match.
     public func matches(query: String) -> Bool {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return true }
+        matches(tokens: query.lowercased().split(whereSeparator: { $0.isWhitespace }))
+    }
 
-        let tokens = trimmed
-            .lowercased()
-            .split(whereSeparator: { $0.isWhitespace })
-            .map(String.init)
+    func matches(tokens: [Substring]) -> Bool {
+        guard !tokens.isEmpty else { return true }
         let nameLower = name.lowercased()
         let fullPathLower = fullPath.lowercased()
         let displayPathLower = displayPath.lowercased()
         let combinedPath = fullPathLower + " " + displayPathLower
-        let pathSegments = combinedPath
-            .split(whereSeparator: { $0 == "/" || $0.isWhitespace })
-            .map(String.init)
-
         return tokens.allSatisfy { token in
             if token.contains("/") {
                 let needle = token.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 return !needle.isEmpty
                     && (combinedPath.contains(needle) || nameLower.contains(needle))
             }
-            if nameLower.contains(token) {
-                return true
-            }
-            if pathSegments.contains(where: { $0.contains(token) }) {
-                return true
-            }
-            return combinedPath.contains(token)
+            return nameLower.contains(token) || combinedPath.contains(token)
         }
     }
 

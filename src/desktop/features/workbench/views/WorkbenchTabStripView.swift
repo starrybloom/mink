@@ -19,6 +19,8 @@ public struct TabStripEnhancedConfiguration: Sendable, Equatable {
     public var isChooserOpen: Bool
     /// Whether an active, clean, unpinned tab renders its close affordance at rest.
     public var showsActiveCleanCloseButton: Bool
+    /// Keep the active tab visible beside the trailing controls.
+    public var scrollsToActiveTab: Bool
     /// Whether the pinned boundary divider uses the 2pt outline style from the
     /// Application Shell checkpoint Document group component.
     public var showsCheckpointPinnedBoundary: Bool
@@ -29,6 +31,7 @@ public struct TabStripEnhancedConfiguration: Sendable, Equatable {
         draggedTabId: String? = nil,
         isChooserOpen: Bool = false,
         showsActiveCleanCloseButton: Bool = true,
+        scrollsToActiveTab: Bool = false,
         showsCheckpointPinnedBoundary: Bool = false
     ) {
         self.parentHints = parentHints
@@ -36,6 +39,7 @@ public struct TabStripEnhancedConfiguration: Sendable, Equatable {
         self.draggedTabId = draggedTabId
         self.isChooserOpen = isChooserOpen
         self.showsActiveCleanCloseButton = showsActiveCleanCloseButton
+        self.scrollsToActiveTab = scrollsToActiveTab
         self.showsCheckpointPinnedBoundary = showsCheckpointPinnedBoundary
     }
 }
@@ -145,6 +149,38 @@ public struct WorkbenchTabStripView: View {
     @State private var hoveredTabId: String?
     @State private var hoveredCloseTabId: String?
     @State private var hoveredAction: String?
+    @State private var tabDrag: TabDragState?
+    @State private var cancelledDragDocumentId: String?
+    @FocusState private var isDragCancelFocused: Bool
+
+    private static let dragPreviewWidth: CGFloat = 170
+    /// Live drag preview stays inside the 36pt strip so sibling breadcrumb and
+    /// editor layers cannot cover it; snapshot fixtures still pass 28 explicitly.
+    private static let dragPreviewY: CGFloat = 2
+
+    private struct TabDragState: Equatable {
+        let documentId: String
+        let document: WorkbenchDocument
+        let grabOffsetX: CGFloat
+        let previewY: CGFloat
+        var previewX: CGFloat
+        var pointerX: CGFloat
+        var pointerY: CGFloat
+        var target: WorkbenchTabReorder.Target?
+    }
+
+    private struct TabStripDragGeometry {
+        let layouts: [EnhancedTabLayout]
+        let contentOffsetX: CGFloat
+        let clipWidth: CGFloat
+        let stripWidth: CGFloat
+
+        func displayInsertionX(forContentX contentX: CGFloat) -> CGFloat {
+            let localX = contentX - contentOffsetX
+            let maximumX = max(0, clipWidth - 1)
+            return min(max(localX, 0), maximumX)
+        }
+    }
 
     public init(
         viewModel: WorkbenchViewModel,
@@ -223,12 +259,32 @@ public struct WorkbenchTabStripView: View {
         return result
     }
 
+    /// Horizontal scroll offset that keeps the active tab fully visible inside
+    /// `scrollWidth` without scrolling past the trailing tab (`#793`).
+    public static func computeActiveRevealOffset(
+        layouts: [EnhancedTabLayout],
+        scrollWidth: CGFloat
+    ) -> CGFloat {
+        guard scrollWidth > 0,
+              let active = layouts.first(where: \.isActive) else {
+            return 0
+        }
+        let totalWidth = layouts.last.map { $0.x + $0.width } ?? 0
+        let maximumStart = max(0, totalWidth - scrollWidth)
+        let minimumStart = max(0, active.x + active.width - scrollWidth)
+        return min(minimumStart, maximumStart)
+    }
+
     public var body: some View {
-        switch presentationState {
-        case .standard:
-            standardBody
-        case let .enhanced(configuration):
-            enhancedBody(configuration: configuration)
+        if viewModel.openDocuments.isEmpty {
+            EmptyView()
+        } else {
+            switch presentationState {
+            case .standard:
+                standardBody
+            case let .enhanced(configuration):
+                enhancedBody(configuration: configuration)
+            }
         }
     }
 
@@ -333,17 +389,55 @@ public struct WorkbenchTabStripView: View {
                 activeDocumentId: viewModel.activeDocumentId,
                 parentHints: configuration.parentHints
             )
-            let maxVisibleExtent = width - 161
-            let visibleLayouts = layouts.filter { $0.x + $0.width <= maxVisibleExtent + 0.5 }
-            let hasOverflow = layouts.count > visibleLayouts.count
+            let totalTabsWidth = layouts.last.map { $0.x + $0.width } ?? 0
+            let scrollWidth = max(0, width - trailingWidth)
+            let hasOverflow = !configuration.scrollsToActiveTab && totalTabsWidth > width
+            let visibleLayouts = hasOverflow ? layouts.filter { $0.x + $0.width <= width - 160.5 } : layouts
+            let scrollStart = configuration.scrollsToActiveTab
+                ? Self.computeActiveRevealOffset(layouts: layouts, scrollWidth: scrollWidth)
+                : 0
+            let visibleClipWidth = configuration.scrollsToActiveTab
+                ? scrollWidth
+                : (hasOverflow ? max(0, width - 160.5) : scrollWidth)
+            let dragGeometry = TabStripDragGeometry(
+                layouts: layouts,
+                contentOffsetX: scrollStart,
+                clipWidth: visibleClipWidth,
+                stripWidth: width
+            )
+            let activeDraggedTabId = tabDrag?.documentId ?? configuration.draggedTabId
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(MinkPalette.bar.color)
                     .frame(width: width, height: Self.height)
 
-                ForEach(visibleLayouts) { layout in
-                    enhancedTabView(layout, configuration: configuration)
+                if configuration.scrollsToActiveTab {
+                    ZStack(alignment: .topLeading) {
+                        ForEach(layouts) { layout in
+                            enhancedTabView(
+                                layout,
+                                configuration: configuration,
+                                draggedTabId: activeDraggedTabId,
+                                dragGeometry: dragGeometry
+                            )
+                            .offset(x: layout.x - scrollStart)
+                            .contextMenu { tabMenu(layout.document) }
+                        }
+                    }
+                    .frame(width: scrollWidth, height: Self.height, alignment: .topLeading)
+                    .clipped()
+                } else {
+                    ForEach(visibleLayouts) { layout in
+                        enhancedTabView(
+                            layout,
+                            configuration: configuration,
+                            draggedTabId: activeDraggedTabId,
+                            dragGeometry: dragGeometry
+                        )
+                        .offset(x: layout.x)
+                        .contextMenu { tabMenu(layout.document) }
+                    }
                 }
 
                 if hasOverflow {
@@ -355,6 +449,7 @@ public struct WorkbenchTabStripView: View {
                         height: 17,
                         tint: MinkPalette.sub.color
                     )
+                    .allowsHitTesting(false)
                     .accessibilityLabel("More open tabs")
 
                     WorkbenchLabel(
@@ -364,6 +459,7 @@ public struct WorkbenchTabStripView: View {
                         font: WorkbenchNSFonts.ui13Medium,
                         color: MinkPalette.link.color
                     )
+                    .allowsHitTesting(false)
                     .accessibilityLabel("\(viewModel.openDocuments.count) open documents")
                     .accessibilityIdentifier("workbench.tab.openCount")
                 }
@@ -373,12 +469,14 @@ public struct WorkbenchTabStripView: View {
                     .fill(MinkPalette.bar.color)
                     .frame(width: trailingWidth, height: Self.height)
                     .offset(x: max(0, width - trailingWidth), y: 0)
+                    .allowsHitTesting(false)
 
                 if hoveredAction == "new" {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
                         .frame(width: 26, height: 26)
                         .offset(x: width - 75, y: 5)
+                        .allowsHitTesting(false)
                 }
 
                 if configuration.isChooserOpen {
@@ -386,11 +484,13 @@ public struct WorkbenchTabStripView: View {
                         .fill(MinkPalette.selection.color)
                         .frame(width: 30, height: 26)
                         .offset(x: width - 38, y: 5)
+                        .allowsHitTesting(false)
                 } else if hoveredAction == "chooser" {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
                         .frame(width: 30, height: 26)
                         .offset(x: width - 38, y: 5)
+                        .allowsHitTesting(false)
                 }
 
                 WorkbenchIcon(
@@ -419,10 +519,10 @@ public struct WorkbenchTabStripView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .offset(x: width - 75, y: 5)
                 .onHover { hovering in
                     hoveredAction = hovering ? "new" : (hoveredAction == "new" ? nil : hoveredAction)
                 }
+                .offset(x: width - 75, y: 5)
                 .accessibilityLabel("New file")
                 .accessibilityIdentifier("workbench.tab.new")
 
@@ -434,98 +534,148 @@ public struct WorkbenchTabStripView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .offset(x: width - 38, y: 5)
                 .onHover { hovering in
                     hoveredAction = hovering ? "chooser" : (hoveredAction == "chooser" ? nil : hoveredAction)
                 }
+                .offset(x: width - 38, y: 5)
                 .accessibilityLabel("Open documents chooser")
                 .accessibilityValue(configuration.isChooserOpen ? "Expanded" : "Collapsed")
                 .accessibilityIdentifier("workbench.tab.chooser")
             }
             .frame(width: width, height: Self.height, alignment: .topLeading)
             .clipped()
+            .overlay(alignment: .topLeading) {
+                if let drag = tabDrag, let target = drag.target {
+                    WorkbenchTabReorderOverlayView(
+                        document: drag.document,
+                        insertionX: dragGeometry.displayInsertionX(forContentX: target.insertionX),
+                        previewX: drag.previewX,
+                        previewY: drag.previewY
+                    )
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if tabDrag != nil {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .focusable()
+                        .focused($isDragCancelFocused)
+                        .focusEffectDisabled()
+                        .onAppear { isDragCancelFocused = true }
+                        .onKeyPress(.escape) {
+                            cancelTabDrag()
+                            return .handled
+                        }
+                        .onExitCommand { cancelTabDrag() }
+                        .accessibilityHidden(true)
+                }
+            }
+            .onAppear {
+                viewModel.normalizePinnedTabGrouping()
+            }
+            .onChange(of: viewModel.openDocuments.map { "\($0.id):\($0.isPinned)" }) { _, _ in
+                viewModel.normalizePinnedTabGrouping()
+            }
+            .onChange(of: visibleLayouts.map(\.id)) { _, visibleIds in
+                if let hovered = hoveredTabId, !visibleIds.contains(hovered) {
+                    hoveredTabId = nil
+                }
+                if let hoveredClose = hoveredCloseTabId, !visibleIds.contains(hoveredClose) {
+                    hoveredCloseTabId = nil
+                }
+            }
         }
     }
 
     @ViewBuilder
     private func enhancedTabView(
         _ layout: EnhancedTabLayout,
-        configuration: TabStripEnhancedConfiguration
+        configuration: TabStripEnhancedConfiguration,
+        draggedTabId: String?,
+        dragGeometry: TabStripDragGeometry
     ) -> some View {
         let document = layout.document
         let isHovered = hoveredTabId == document.id
         let isCloseHovered = configuration.hoveredCloseTabId == document.id
             || hoveredCloseTabId == document.id
-        let isDragged = configuration.draggedTabId == document.id
+        let isDragged = draggedTabId == document.id
         let isKeyboardCloseFocused = viewModel.keyboardFocusedCloseTabId == document.id
         let isKeyboardMoveFocused = viewModel.keyboardFocusedTabId == document.id
-        let showsCloseButton = !isKeyboardCloseFocused && (isCloseHovered || (isHovered && !document.isPinned)
+        let showsCloseButton = !isKeyboardCloseFocused && (isCloseHovered || isHovered
             || (configuration.showsActiveCleanCloseButton && layout.isActive && !document.isDirty && !document.isPinned))
-        let showsDirtyDot = document.isDirty && !isKeyboardCloseFocused && !isCloseHovered && !isHovered
+        let showsDirtyDot = document.isDirty && !isKeyboardCloseFocused && !showsCloseButton
+        let tabWidth = max(0, layout.width)
 
         ZStack(alignment: .topLeading) {
             if layout.isActive {
                 Rectangle()
                     .fill(MinkPalette.canvas.color)
-                    .frame(width: layout.width, height: 35)
-                    .offset(x: layout.x, y: 1)
+                    .frame(width: tabWidth, height: 35)
+                    .offset(x: 0, y: 1)
+                    .allowsHitTesting(false)
             } else if isHovered && !isDragged {
                 Rectangle()
                     .fill(MinkPalette.hoverHighlightFill.color)
-                    .frame(width: layout.width, height: 35)
-                    .offset(x: layout.x, y: 1)
+                    .frame(width: tabWidth, height: 35)
+                    .offset(x: 0, y: 1)
+                    .allowsHitTesting(false)
             }
 
             // Leading pin or language/file icon
             if document.isPinned {
                 WorkbenchIcon(
                     .pin,
-                    x: layout.x + 11,
+                    x: 11,
                     y: 10,
                     width: 15,
                     height: 15,
                     tint: MinkPalette.link.color
                 )
+                .allowsHitTesting(false)
             } else if document.iconKind == .csharp {
                 WorkbenchLabel(
                     text: "C#",
-                    x: layout.x + 11,
+                    x: 11,
                     y: 11,
                     font: WorkbenchNSFonts.ui12Semibold,
                     color: MinkPalette.pass.color,
                     accessibilityHidden: true
                 )
+                .allowsHitTesting(false)
             } else {
                 WorkbenchIcon(
                     WorkbenchIconCatalog.iconName(for: document.iconKind),
-                    x: layout.x + 11,
+                    x: 11,
                     y: 10,
                     width: 16,
                     height: 16,
                     tint: WorkbenchIconCatalog.defaultTintColor(for: document.iconKind)
                 )
+                .allowsHitTesting(false)
             }
 
             // File name
             WorkbenchLabel(
                 text: document.fileName,
-                x: layout.x + 35,
+                x: 35,
                 y: 10,
                 font: layout.isActive ? WorkbenchNSFonts.ui13Medium : WorkbenchNSFonts.ui13Regular,
                 color: layout.isActive ? MinkPalette.ink.color : MinkPalette.sub.color,
                 accessibilityHidden: true
             )
+            .allowsHitTesting(false)
 
             // Duplicate-name parent folder hint
             if let hint = layout.parentHint, let hintOffsetX = layout.parentHintOffsetX {
                 WorkbenchLabel(
                     text: hint,
-                    x: layout.x + hintOffsetX,
+                    x: hintOffsetX,
                     y: 11,
                     font: WorkbenchNSFonts.ui12Regular,
                     color: MinkPalette.sub.color,
                     accessibilityHidden: true
                 )
+                .allowsHitTesting(false)
             }
 
             // Right-edge dirty dot / close affordance (swaps in-place without changing tab width)
@@ -534,46 +684,52 @@ public struct WorkbenchTabStripView: View {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(MinkPalette.line.color)
                         .frame(width: 20, height: 20)
-                        .offset(x: layout.closePillX, y: 8)
+                        .offset(x: tabWidth - 29, y: 8)
+                        .allowsHitTesting(false)
                 }
 
                 WorkbenchIcon(
                     .x,
-                    x: layout.closeIconX,
+                    x: tabWidth - 26,
                     y: 11,
                     width: 14,
                     height: 14,
                     tint: isCloseHovered ? MinkPalette.ink.color : MinkPalette.sub.color
                 )
+                .allowsHitTesting(false)
             } else if showsDirtyDot {
                 Circle()
                     .fill(MinkPalette.ink.color)
                     .frame(width: 8, height: 8)
-                    .offset(x: layout.dirtyDotX, y: 14)
+                    .offset(x: tabWidth - 23, y: 14)
+                    .allowsHitTesting(false)
             }
 
             if isKeyboardCloseFocused {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
                     .frame(width: 22, height: 23)
-                    .offset(x: layout.x + layout.width - 30, y: 6)
+                    .offset(x: tabWidth - 30, y: 6)
+                    .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
                 WorkbenchIcon(
                     .x,
-                    x: layout.closeIconX,
+                    x: tabWidth - 26,
                     y: 11,
                     width: 14,
                     height: 14,
                     tint: MinkPalette.ink.color
                 )
+                .allowsHitTesting(false)
             }
 
             if isKeyboardMoveFocused {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .strokeBorder(MinkPalette.primaryFocusRing.color, lineWidth: 2)
-                    .frame(width: max(0, layout.width - 3), height: 32)
-                    .offset(x: layout.x + 1, y: 2)
+                    .frame(width: max(0, tabWidth - 3), height: 32)
+                    .offset(x: 1, y: 2)
+                    .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
 
@@ -581,8 +737,9 @@ public struct WorkbenchTabStripView: View {
             if isDragged {
                 Rectangle()
                     .fill(Color(lightHex: "#FFFFFF8C", darkHex: "#20232996"))
-                    .frame(width: max(0, layout.width - 2), height: 35)
-                    .offset(x: layout.x + 1, y: 0)
+                    .frame(width: max(0, tabWidth - 2), height: 35)
+                    .offset(x: 1, y: 0)
+                    .allowsHitTesting(false)
             }
 
             // Trailing divider (stronger pinned boundary divider after pinned group)
@@ -590,71 +747,204 @@ public struct WorkbenchTabStripView: View {
                 Rectangle()
                     .fill(MinkPalette.popoverBorder.color)
                     .frame(width: 2, height: 26)
-                    .offset(x: layout.dividerX, y: 5)
+                    .offset(x: tabWidth - 1, y: 5)
+                    .allowsHitTesting(false)
             } else {
                 Rectangle()
                     .fill(layout.isPinnedBoundary ? MinkPalette.sub.color : MinkPalette.line.color)
                     .frame(width: 1, height: 26)
-                    .offset(x: layout.dividerX, y: 5)
+                    .offset(x: tabWidth - 1, y: 5)
+                    .allowsHitTesting(false)
             }
 
-            // Activate tab hit target
+            // Activate tab hit target (full tab; close target layers above it)
             Button {
                 viewModel.activateDocument(document.id)
             } label: {
                 Color.clear
-                    .frame(width: max(0, layout.width - 31), height: 35)
+                    .frame(width: tabWidth, height: Self.height)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .offset(x: layout.x + 1, y: 1)
-            .onHover { hovering in
-                if hovering {
-                    hoveredTabId = document.id
-                } else if hoveredTabId == document.id {
-                    hoveredTabId = nil
-                }
-            }
             .accessibilityLabel(enhancedAccessibilityLabel(for: layout))
             .accessibilityAddTraits(layout.isActive ? [.isSelected] : [])
+            .accessibilityAction(named: Text(document.isPinned ? "Unpin Tab" : "Pin Tab")) {
+                viewModel.togglePin(documentId: document.id)
+            }
+            .accessibilityAction(named: Text("Move Left")) {
+                viewModel.moveTabLeft(documentId: document.id)
+            }
+            .accessibilityAction(named: Text("Move Right")) {
+                viewModel.moveTabRight(documentId: document.id)
+            }
             .accessibilityIdentifier("workbench.tab.\(document.id)")
 
-            // Close tab hit target
-            if !document.isPinned {
-                Button {
-                    if let onCloseDocument {
-                        onCloseDocument(document)
-                    } else {
-                        viewModel.closeTab(document.id)
-                    }
-                } label: {
-                    Color.clear
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
+            // Close tab hit target (`#791`: works for active, background, and pinned tabs)
+            Button {
+                if let onCloseDocument {
+                    onCloseDocument(document)
+                } else {
+                    viewModel.requestCloseTab(document.id)
                 }
-                .buttonStyle(.plain)
-                .offset(x: layout.closePillX - 1, y: 7)
-                .onHover { hovering in
-                    if hovering {
-                        hoveredCloseTabId = document.id
-                        hoveredTabId = document.id
-                    } else {
-                        if hoveredCloseTabId == document.id {
-                            hoveredCloseTabId = nil
-                        }
-                        if hoveredTabId == document.id {
-                            hoveredTabId = nil
-                        }
-                    }
+            } label: {
+                Color.clear
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                if hovering {
+                    hoveredCloseTabId = document.id
+                    hoveredTabId = document.id
+                } else if hoveredCloseTabId == document.id {
+                    // Keep `hoveredTabId` while the pointer remains within
+                    // the tab; the tab-level hover handler clears it on exit.
+                    hoveredCloseTabId = nil
                 }
-                .accessibilityLabel(
-                    document.isDirty
-                        ? "Close \(document.fileName) (unsaved changes)"
-                        : "Close \(document.fileName)"
-                )
-                .accessibilityIdentifier("workbench.tab.close.\(document.id)")
+            }
+            .offset(x: tabWidth - 30, y: 7)
+            .accessibilityLabel(
+                document.isDirty
+                    ? "Close \(document.fileName) (unsaved changes)"
+                    : "Close \(document.fileName)"
+            )
+            .accessibilityIdentifier("workbench.tab.close.\(document.id)")
+        }
+        .frame(width: tabWidth, height: Self.height, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering {
+                hoveredTabId = document.id
+            } else if hoveredTabId == document.id {
+                hoveredTabId = nil
             }
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 5, coordinateSpace: .local)
+                .onChanged { value in
+                    handleTabDragChanged(
+                        layout: layout,
+                        value: value,
+                        geometry: dragGeometry
+                    )
+                }
+                .onEnded { value in
+                    handleTabDragEnded(
+                        layout: layout,
+                        value: value,
+                        geometry: dragGeometry
+                    )
+                }
+        )
+    }
+
+    // MARK: - Live tab drag reorder
+
+    private func handleTabDragChanged(
+        layout: EnhancedTabLayout,
+        value: DragGesture.Value,
+        geometry: TabStripDragGeometry
+    ) {
+        let document = layout.document
+        if let cancelledId = cancelledDragDocumentId, cancelledId != document.id {
+            cancelledDragDocumentId = nil
+        }
+        if cancelledDragDocumentId == document.id {
+            return
+        }
+        let displayOriginX = layout.x - geometry.contentOffsetX
+        if tabDrag == nil || tabDrag?.documentId != document.id {
+            tabDrag = TabDragState(
+                documentId: document.id,
+                document: document,
+                grabOffsetX: value.startLocation.x,
+                previewY: Self.dragPreviewY,
+                previewX: 0,
+                pointerX: displayOriginX + value.location.x,
+                pointerY: value.location.y,
+                target: nil
+            )
+        }
+        updateTabDrag(
+            pointerX: displayOriginX + value.location.x,
+            pointerY: value.location.y,
+            geometry: geometry
+        )
+    }
+
+    private func handleTabDragEnded(
+        layout: EnhancedTabLayout,
+        value: DragGesture.Value,
+        geometry: TabStripDragGeometry
+    ) {
+        let document = layout.document
+        if cancelledDragDocumentId == document.id {
+            cancelledDragDocumentId = nil
+            tabDrag = nil
+            isDragCancelFocused = false
+            return
+        }
+        guard tabDrag?.documentId == document.id else {
+            tabDrag = nil
+            isDragCancelFocused = false
+            return
+        }
+        let displayOriginX = layout.x - geometry.contentOffsetX
+        updateTabDrag(
+            pointerX: displayOriginX + value.location.x,
+            pointerY: value.location.y,
+            geometry: geometry
+        )
+        if let target = tabDrag?.target, target.changesOrder {
+            _ = viewModel.applyTabOrder(target.resultingOrder)
+        }
+        tabDrag = nil
+        isDragCancelFocused = false
+    }
+
+    private func updateTabDrag(
+        pointerX: CGFloat,
+        pointerY: CGFloat,
+        geometry: TabStripDragGeometry
+    ) {
+        guard var drag = tabDrag else { return }
+        drag.pointerX = pointerX
+        drag.pointerY = pointerY
+        drag.previewX = min(
+            max(0, pointerX - drag.grabOffsetX),
+            max(0, geometry.stripWidth - Self.dragPreviewWidth)
+        )
+        let isWithinStripVertically = pointerY >= -16 && pointerY <= Self.height + 16
+        if isWithinStripVertically {
+            drag.target = WorkbenchTabReorder.target(
+                pointerX: pointerX + geometry.contentOffsetX,
+                layouts: geometry.layouts,
+                draggedDocumentId: drag.documentId
+            )
+        } else {
+            drag.target = nil
+        }
+        tabDrag = drag
+    }
+
+    private func cancelTabDrag() {
+        guard let drag = tabDrag else { return }
+        cancelledDragDocumentId = drag.documentId
+        tabDrag = nil
+        isDragCancelFocused = false
+    }
+
+    @ViewBuilder
+    private func tabMenu(_ document: WorkbenchDocument) -> some View {
+        Button(document.isPinned ? "Unpin Tab" : "Pin Tab") { viewModel.togglePin(documentId: document.id) }
+        Button("Move Left") { viewModel.moveTabLeft(documentId: document.id) }
+            .disabled(!viewModel.canMoveTabLeft(documentId: document.id))
+        Button("Move Right") { viewModel.moveTabRight(documentId: document.id) }
+            .disabled(!viewModel.canMoveTabRight(documentId: document.id))
+        Divider()
+        Button("Close Tab") { viewModel.requestCloseTab(document.id) }
+        Button("Close Other Tabs") { viewModel.closeOtherTabs(keeping: document.id) }
+        Button("Close Tabs to the Right") { viewModel.closeTabsToRight(of: document.id) }
     }
 
     private func enhancedAccessibilityLabel(for layout: EnhancedTabLayout) -> String {
@@ -801,7 +1091,7 @@ public struct WorkbenchTabStripView: View {
                     if let onCloseDocument {
                         onCloseDocument(document)
                     } else {
-                        viewModel.closeTab(document.id)
+                        viewModel.requestCloseTab(document.id)
                     }
                 } label: {
                     Color.clear.frame(width: 22, height: 22)

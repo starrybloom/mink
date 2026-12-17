@@ -7,8 +7,10 @@ struct MinkApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var coordinator = AppCoordinator()
 
+    @Environment(\.openWindow) private var openWindow
+
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             RootView(shellState: coordinator.shellState)
                 .task {
                     appDelegate.coordinator = coordinator
@@ -17,6 +19,9 @@ struct MinkApp: App {
                     }
                     coordinator.start()
                 }
+        }
+        .onChange(of: appDelegate.needsLaunchWindow) { _, needed in
+            if needed { openWindow(id: "main") }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 866, height: 540)

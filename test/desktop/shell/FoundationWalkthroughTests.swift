@@ -185,6 +185,40 @@ extension DesktopAppKitTestSuite {
             #expect(offlineState.workbenchViewModel.documents.isEmpty)
         }
 
+        @Test("Live Workbench keeps tabs and zoom controls reachable when panels collapse")
+        func liveWorkbenchResizeAndZoom() throws {
+            let state = DesktopShellState()
+            state.launch(request: .demoHarbor)
+            state.openWorkspace(try #require(state.homeViewModel.recents.first { $0.name == "Harbor.sln" }))
+            let vm = state.workbenchViewModel
+            let active = try #require(vm.activeDocumentId)
+            vm.markDocumentDirty(true)
+            vm.setSidebarWidth(310)
+            vm.toggleInspector()
+            vm.setInspectorWidth(300)
+            vm.stepEditorZoom(delta: 10)
+            vm.toggleZoomPopover()
+
+            let narrow = audit(RootView(shellState: state), size: CGSize(width: 720, height: 480))
+            let ids = Set(narrow.compactMap(\.identifier))
+            #expect(ids.contains("workbench.compactToolbar.toggleSidebar"))
+            #expect(ids.contains("workbench.tab.\(active)"))
+            #expect(ids.contains("workbench.zoom.editor.reset"))
+            #expect(ids.contains("workbench.zoom.app.increase"))
+            #expect(!vm.isSidebarVisible && !vm.isInspectorVisible)
+            vm.dismissZoomPopover()
+            vm.toggleSidebar()
+            let reopened = audit(RootView(shellState: state), size: CGSize(width: 720, height: 480))
+            #expect(reopened.contains { $0.identifier == "workbench.explorer.fileView" })
+
+            let wide = audit(RootView(shellState: state), size: CGSize(width: 1280, height: 800))
+            #expect(wide.contains { $0.identifier == "workbench.properties.inspector" })
+            #expect(vm.isSidebarVisible && vm.isInspectorVisible)
+            #expect(vm.sidebarWidth == 310 && vm.inspectorWidth == 300)
+            #expect(vm.activeDocumentId == active && vm.activeDocument?.isDirty == true)
+            #expect(vm.displayedZoomPercent == 110 && vm.appZoomPercent == 100)
+        }
+
         @Test("Keyboard-only shell walkthrough covers tabs, properties, panels, full screen, narrow windows, and Home return (#811)")
         func keyboardOnlyShellWalkthrough() async throws {
             let root = try makeWorkspaceFixture()

@@ -1,3 +1,4 @@
+import os
 import CoreGraphics
 import SwiftUI
 
@@ -7,7 +8,10 @@ import SwiftUI
 /// in both absolute and relative forms, including implicit command repetition
 /// and compact number formatting such as `m5 0l11 7-11 7z`.
 public enum MinkSVGPathParser {
+    private static let paths = OSAllocatedUnfairLock(initialState: [String: Path]())
+
     public static func path(from d: String) -> Path {
+        if let cached = paths.withLock({ $0[d] }) { return cached }
         var scanner = SVGScanner(d)
         var path = Path()
         var current = CGPoint.zero
@@ -206,6 +210,10 @@ public enum MinkSVGPathParser {
             }
         }
 
+        paths.withLock { [path] in
+            if $0.count >= 512 { $0.removeAll(keepingCapacity: true) }
+            $0[d] = path
+        }
         return path
     }
 

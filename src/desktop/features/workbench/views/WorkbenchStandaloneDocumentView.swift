@@ -63,6 +63,7 @@ public struct WorkbenchStandaloneDocumentView: View {
                 standaloneToolbar(width: width)
                     .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: width, height: toolbarHeight)
+                    .workbenchRegion(.toolbar)
 
                 WorkbenchShellSourceEditorCanvas(
                     document: document,
@@ -73,6 +74,7 @@ public struct WorkbenchStandaloneDocumentView: View {
                     showsCodeLens: true
                 )
                 .frame(width: width, height: editorHeight)
+                .workbenchRegion(.editor)
                 .offset(x: 0, y: toolbarHeight)
 
                 standaloneStatusStrip(width: width)

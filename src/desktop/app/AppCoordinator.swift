@@ -27,7 +27,8 @@ final class AppCoordinator: ObservableObject {
         self.runtimeDiagnostic = MinkRuntime.runtimeInit()
 
         let shellState = DesktopShellState(
-            pickerService: dependencies.workspacePickerService
+            pickerService: dependencies.workspacePickerService,
+            openingMode: .asynchronous
         )
         self.shellState = shellState
 
@@ -47,6 +48,9 @@ final class AppCoordinator: ObservableObject {
             NSApp.orderFrontStandardAboutPanel(nil)
         }
 
+        // Live launches resolve the first visible surface synchronously via the
+        // shell's async opening engine and perform filesystem work off the
+        // main actor (`#804–#809`).
         shellState.launch(request: LaunchRequest.parse(arguments: arguments))
     }
 

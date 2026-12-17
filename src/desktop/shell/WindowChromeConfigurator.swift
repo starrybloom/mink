@@ -67,14 +67,18 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSView, context: Context) {
         guard let nsView = nsView as? WindowTrackerView else { return }
-        if let window = nsView.window {
-            context.coordinator.sync(
-                window: window,
-                shellState: shellState,
-                title: title,
-                surface: surface,
-                desiredSize: desiredWindowSize
-            )
+        guard let window = nsView.window else { return }
+        let coordinator = context.coordinator
+        // AppKit frame changes can synchronously re-enter SwiftUI during a surface switch.
+        if coordinator.lastSurface != surface {
+            Task { @MainActor [weak window, weak coordinator] in
+                guard let window, nsView.window === window, shellState.surface == surface else { return }
+                coordinator?.sync(window: window, shellState: shellState, title: shellState.activeWindowTitle,
+                                  surface: surface, desiredSize: shellState.desiredWindowSize)
+            }
+        } else {
+            coordinator.sync(window: window, shellState: shellState, title: title,
+                             surface: surface, desiredSize: desiredWindowSize)
         }
     }
 
@@ -82,7 +86,7 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
     public final class Coordinator {
         private weak var configuredWindow: NSWindow?
         private var keyObserver: WindowKeyObserver?
-        private var lastSurface: DesktopSurface?
+        fileprivate var lastSurface: DesktopSurface?
 
         public init() {}
 
@@ -125,13 +129,13 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             window.titlebarSeparatorStyle = .none
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
-            window.isMovableByWindowBackground = true
             window.isOpaque = true
 
             let observer = WindowKeyObserver()
             observer.shellState = shellState
             keyObserver = observer
             shellState.setFullScreen(window.styleMask.contains(.fullScreen))
+            if shellState.isFullScreen { window.toolbar?.isVisible = false }
             NotificationCenter.default.addObserver(
                 observer,
                 selector: #selector(WindowKeyObserver.windowDidBecomeKey(_:)),
@@ -198,6 +202,14 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             let needsFrameUpdate = isInitialAttachment || surfaceChanged
 
             guard needsFrameUpdate else { return }
+            // Background dragging lets AppKit take over panel divider drags.
+            window.isMovableByWindowBackground = surface == .home
+
+            // AppKit owns the frame in a full-screen Space and while zoomed.
+            if window.styleMask.contains(.fullScreen) || (surfaceChanged && window.isZoomed) {
+                lastSurface = surface
+                return
+            }
 
             guard let screen = window.screen ?? NSScreen.main else { return }
             let visibleFrame = screen.visibleFrame
@@ -211,9 +223,8 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             let shouldAnimate = surfaceChanged
                 && window.isVisible
                 && window.frame.size != size
-            window.setFrame(targetFrame, display: true, animate: shouldAnimate)
-
             lastSurface = surface
+            window.setFrame(targetFrame, display: true, animate: shouldAnimate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         }
 
         private static func centeredFrame(size: CGSize, in visibleFrame: NSRect) -> NSRect {
@@ -259,10 +270,13 @@ private final class WindowKeyObserver: NSObject {
     }
 
     @objc func windowDidEnterFullScreen(_ notification: Notification) {
+        // The empty AppKit toolbar otherwise masks the custom full-screen controls.
+        (notification.object as? NSWindow)?.toolbar?.isVisible = false
         shellState?.setFullScreen(true)
     }
 
     @objc func windowDidExitFullScreen(_ notification: Notification) {
+        (notification.object as? NSWindow)?.toolbar?.isVisible = true
         shellState?.setFullScreen(false)
     }
 }

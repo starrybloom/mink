@@ -16,13 +16,16 @@ public enum WorkbenchTransitionState: Sendable, Equatable {
         operationId: UUID,
         targetName: String,
         completedProjects: Int,
-        totalProjects: Int
+        totalProjects: Int,
+        statusText: String? = nil
     )
     case workspaceUnavailable(
         targetName: String,
         targetPath: String,
         currentWorkspaceName: String,
-        folderDescription: String? = nil
+        folderDescription: String? = nil,
+        recoveryMessage: String? = nil,
+        diagnosticDetail: String? = nil
     )
 
     /// Whether this transition blocks interaction with the owning window behind

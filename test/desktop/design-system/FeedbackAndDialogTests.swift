@@ -266,6 +266,7 @@ extension DesktopAppKitTestSuite {
 
             // Boundary clamping: zero total and overflow completed units.
             let zeroTotal = MinkProgressPanelView(title: "Empty", completedUnits: 0, totalUnits: 0)
+            #expect(zeroTotal.statusText == "Opening…")
             #expect(zeroTotal.progressFraction == 0.0)
             let overComplete = MinkProgressPanelView(title: "Done", completedUnits: 12, totalUnits: 8)
             #expect(overComplete.progressFraction == 1.0)

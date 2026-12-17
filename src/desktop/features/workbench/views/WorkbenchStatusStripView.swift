@@ -264,7 +264,7 @@ public struct WorkbenchStatusStripView: View {
             let zoomIcon: MinkIconName = hasDocument ? .lucideType : .lucideMonitor
             let zoomHighlighted = isZoomHighlighted || viewModel.isZoomPopoverOpen
             let outputActive = viewModel.bottomPanelVisible
-            let inspectorActive = viewModel.isInspectorVisible
+            let inspectorActive = viewModel.isInspectorVisible && viewModel.selectedRightRailTab == .properties
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -348,7 +348,7 @@ public struct WorkbenchStatusStripView: View {
                     label: "Properties",
                     identifier: "workbench.status.properties"
                 ) {
-                    viewModel.toggleInspector()
+                    viewModel.selectInspector(.properties)
                 }
 
                 // 84pt zoom control (Status / Zoom · L32jP)

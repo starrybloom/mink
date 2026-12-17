@@ -34,8 +34,7 @@ public struct HomeRecentsListView: View {
     }
 
     public var body: some View {
-        let pinned = viewModel.pinnedWorkspaces
-        let recently = viewModel.recentlyOpenedWorkspaces
+        let (pinned, recently) = viewModel.workspaceSections
 
         GeometryReader { proxy in
             let paneWidth = max(proxy.size.width, isCompact ? 320 : 512)
@@ -92,7 +91,7 @@ public struct HomeRecentsListView: View {
                         searchField(paneWidth: paneWidth)
                         typeSelectorButton(paneWidth: paneWidth)
 
-                        if viewModel.filteredWorkspaces.isEmpty {
+                        if pinned.isEmpty && recently.isEmpty {
                             noMatchingProjectsView(paneWidth: paneWidth, paneHeight: paneHeight)
                         } else {
                             scrollableList(

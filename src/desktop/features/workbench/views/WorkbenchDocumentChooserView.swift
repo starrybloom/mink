@@ -85,7 +85,8 @@ public final class WorkbenchDocumentChooserState {
             selectedDocumentId = visible[0].id
             return
         }
-        let nextIndex = (currentIndex + delta + visible.count) % visible.count
+        let wrapped = (currentIndex + delta) % visible.count
+        let nextIndex = (wrapped + visible.count) % visible.count
         selectedDocumentId = visible[nextIndex].id
     }
 
@@ -101,6 +102,39 @@ public final class WorkbenchDocumentChooserState {
         selectedDocumentId = fallback
         activeDocumentId = fallback
         return fallback
+    }
+
+    /// First index of the visible row window for a fixed-height chooser list.
+    /// Keeps the keyboard selection visible while every item remains reachable.
+    public func windowStart(capacity: Int) -> Int {
+        let visible = filteredItems
+        guard capacity > 0, visible.count > capacity else { return 0 }
+        let anchorIndex: Int
+        if let selectedDocumentId,
+           let index = visible.firstIndex(where: { $0.id == selectedDocumentId }) {
+            anchorIndex = index
+        } else {
+            anchorIndex = 0
+        }
+        return min(max(0, anchorIndex - capacity / 2), visible.count - capacity)
+    }
+
+    /// The slice of filtered items visible in a viewport of `capacity` rows.
+    public func visibleWindow(capacity: Int) -> [DocumentChooserItem] {
+        let visible = filteredItems
+        guard capacity > 0, visible.count > capacity else { return visible }
+        let start = windowStart(capacity: capacity)
+        return Array(visible[start..<(start + capacity)])
+    }
+
+    /// Restores the chooser highlight to the active document without switching
+    /// documents (used when Escape dismisses the chooser).
+    public func resetSelectionToActive() {
+        if let activeDocumentId, items.contains(where: { $0.id == activeDocumentId }) {
+            selectedDocumentId = activeDocumentId
+        } else {
+            selectedDocumentId = items.first?.id
+        }
     }
 
     /// Canonical 9-item Domain 13 Open Documents chooser fixture (`OD5jI`/`HcKpj`).
@@ -200,6 +234,8 @@ public struct WorkbenchDocumentChooserView: View {
     public var body: some View {
         let visibleItems = state.filteredItems
         let showsFocusRing = showsInitialFocusRing || isSearchFocused
+        let maximumVisibleRows = 9
+        let usesWindowedRows = visibleItems.count > maximumVisibleRows
 
         ZStack(alignment: .topLeading) {
             // Card surface
@@ -267,6 +303,11 @@ public struct WorkbenchDocumentChooserView: View {
                 .font(WorkbenchFonts.ui13Regular)
                 .foregroundStyle(MinkPalette.ink.color)
                 .focused($isSearchFocused)
+                .onAppear {
+                    if showsInitialFocusRing {
+                        isSearchFocused = true
+                    }
+                }
                 .onSubmit {
                     if let selectedId = state.commitSelection() {
                         onSelectDocument?(selectedId)
@@ -281,7 +322,7 @@ public struct WorkbenchDocumentChooserView: View {
                     return .handled
                 }
                 .onKeyPress(.escape) {
-                    onDismiss?()
+                    dismissChooser()
                     return .handled
                 }
                 .frame(width: 300, height: 18)
@@ -301,8 +342,25 @@ public struct WorkbenchDocumentChooserView: View {
                     alignment: .center
                 )
                 .accessibilityIdentifier("workbench.chooser.empty")
+            } else if usesWindowedRows {
+                let windowStart = state.windowStart(capacity: maximumVisibleRows)
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
+                        chooserRow(
+                            item: item,
+                            rowY: 7 + CGFloat(index - windowStart) * 34
+                        )
+                    }
+                }
+                .frame(
+                    width: Self.width,
+                    height: CGFloat(maximumVisibleRows) * 34 - 3,
+                    alignment: .topLeading
+                )
+                .clipped()
+                .offset(y: 89)
             } else {
-                ForEach(Array(visibleItems.prefix(9).enumerated()), id: \.element.id) { index, item in
+                ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
                     let rowY: CGFloat = 96 + CGFloat(index) * 34
                     chooserRow(item: item, rowY: rowY)
                 }
@@ -310,6 +368,9 @@ public struct WorkbenchDocumentChooserView: View {
         }
         .frame(width: Self.width, height: Self.height, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .onDisappear {
+            state.resetSelectionToActive()
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
@@ -385,6 +446,18 @@ public struct WorkbenchDocumentChooserView: View {
                 accessibilityHidden: true
             )
 
+            if item.isPinned {
+                WorkbenchIcon(
+                    .pin,
+                    x: 315,
+                    y: rowY,
+                    width: 14,
+                    height: 14,
+                    tint: MinkPalette.link.color
+                )
+                .accessibilityHidden(true)
+            }
+
             if item.isDirty {
                 Circle()
                     .fill(MinkPalette.ink.color)
@@ -419,13 +492,25 @@ public struct WorkbenchDocumentChooserView: View {
 
     private func rowAccessibilityLabel(for item: DocumentChooserItem, isSelected: Bool) -> String {
         var parts = [item.fileName, item.contextLabel]
+        if item.isPinned {
+            parts.append("pinned")
+        }
         if item.isDirty {
             parts.append("unsaved changes")
+        }
+        if state.activeDocumentId == item.id {
+            parts.append("active")
         }
         if isSelected {
             parts.append("selected")
         }
         return parts.joined(separator: ", ")
+    }
+
+    private func dismissChooser() {
+        state.resetSelectionToActive()
+        isSearchFocused = false
+        onDismiss?()
     }
 }
 

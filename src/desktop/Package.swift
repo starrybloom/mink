@@ -108,6 +108,12 @@ let appTargets: [Target] = [
         path: "app",
         linkerSettings: rustLinkerSettings
     ),
+    .target(
+        name: "SnapshotMetrics",
+        path: "Tests/MinkBackendTests/visual/metrics",
+        // Snapshot comparisons scan millions of pixels per frame, even in debug builds.
+        swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+    ),
     .testTarget(
         name: "MinkBackendTests",
         dependencies: domainDependencies + [
@@ -115,9 +121,10 @@ let appTargets: [Target] = [
             .target(name: "MinkShared"),
             .target(name: "MinkFeatures"),
             .target(name: "MinkShell"),
+            .target(name: "SnapshotMetrics"),
         ],
         path: "Tests/MinkBackendTests",
-        exclude: ["visual/references", "visual/artifacts", "visual/specs"],
+        exclude: ["visual/metrics", "visual/references", "visual/artifacts", "visual/specs"],
         linkerSettings: rustLinkerSettings
     ),
 ]

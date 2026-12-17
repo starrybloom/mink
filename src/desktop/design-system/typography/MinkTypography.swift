@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import SwiftUI
+import os
 
 /// Semantic typography scale using Inter for UI chrome and JetBrains Mono for
 /// source, gutters, and console output, with macOS system font fallbacks.
@@ -231,6 +232,7 @@ public enum MinkTypography {
                 registered += 1
             }
         }
+        if registered > 0 { familyNames.withLock { $0.removeAll() } }
         return registered
     }
 
@@ -274,6 +276,8 @@ public enum MinkTypography {
     private static let opticalSizeAxisTag = 1_869_640_570 // 'opsz'
     private static let weightAxisTag = 2_003_265_652 // 'wght'
 
+    private static let familyNames = OSAllocatedUnfairLock(initialState: [Set<String>: [String]]())
+
     private static func findFont(
         preferredNames: [String],
         allowedFamilies: Set<String>,
@@ -281,12 +285,15 @@ public enum MinkTypography {
         weight: Weight
     ) -> NSFont? {
         let manager = NSFontManager.shared
-        var seen: Set<String> = []
-        let familyCandidates = (
-            manager.availableFontFamilies.filter {
+        let familyCandidates = familyNames.withLock { cache in
+            if let names = cache[allowedFamilies] { return names }
+            var seen: Set<String> = []
+            let names = (NSFontManager.shared.availableFontFamilies.filter {
                 allowedFamilies.contains(normalizeFamilyName($0))
-            } + preferredNames
-        ).filter { seen.insert($0).inserted }
+            } + preferredNames).filter { seen.insert($0).inserted }
+            cache[allowedFamilies] = names
+            return names
+        }
 
         for candidate in familyCandidates {
             if let weighted = manager.font(

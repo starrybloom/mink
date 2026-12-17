@@ -1,7 +1,8 @@
 import AppKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+    @Published private(set) var needsLaunchWindow = false
     var onRequestHomeWindow: (() -> Void)?
     weak var coordinator: AppCoordinator?
     private(set) var isTerminating = false
@@ -11,7 +12,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // regular foreground app and activate it to show the window.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        NSApp.windows.first?.makeKeyAndOrderFront(nil)
+        if let window = NSApp.windows.first(where: \.canBecomeMain) {
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            needsLaunchWindow = true
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

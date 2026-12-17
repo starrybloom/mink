@@ -215,7 +215,7 @@ struct AppShellCoordinatorTests {
             at: root.appendingPathComponent("Docs", isDirectory: true),
             withIntermediateDirectories: true
         )
-        try "class Program {}\n".write(
+        try "class BeforeOpen {}\n".write(
             to: root.appendingPathComponent("Program.cs"),
             atomically: true,
             encoding: .utf8
@@ -233,6 +233,9 @@ struct AppShellCoordinatorTests {
 
         let programNode = try #require(rootNode.children.first { $0.name == "Program.cs" })
         let documentID = try #require(programNode.documentId)
+        try "class Program {}\n".write(
+            to: root.appendingPathComponent("Program.cs"), atomically: true, encoding: .utf8
+        )
         state.workbenchViewModel.selectNode(programNode.id)
         #expect(state.workbenchViewModel.activeDocumentId == documentID)
         #expect(state.workbenchViewModel.activeDocument?.fileName == "Program.cs")
@@ -316,9 +319,12 @@ struct AppShellCoordinatorTests {
         let deepNode = try #require(nestedNode.children.first { $0.name == "Deep.swift" })
         #expect(deepNode.id == "file.Docs/Nested/Deep.swift")
 
+        #expect(state.workbenchViewModel.documents.isEmpty)
+
         // Verify Program.cs tokenized content and breadcrumbs
         let programNode = try #require(rootNode.children.first { $0.name == "Program.cs" })
         let programDocID = try #require(programNode.documentId)
+        state.workbenchViewModel.openDocument(programDocID)
         let programDoc = try #require(state.workbenchViewModel.documents[programDocID])
         #expect(programDoc.language == "C#")
         #expect(programDoc.sdkLabel == ".NET 9.0")
@@ -334,6 +340,7 @@ struct AppShellCoordinatorTests {
 
         // Verify nested Docs/Guide.md content and breadcrumbs
         let guideDocID = try #require(guideNode.documentId)
+        state.workbenchViewModel.openDocument(guideDocID)
         let guideDoc = try #require(state.workbenchViewModel.documents[guideDocID])
         #expect(guideDoc.language == "Markdown")
         #expect(guideDoc.breadcrumbs.map(\.title) == [root.lastPathComponent, "Docs", "Guide.md"])
@@ -343,6 +350,7 @@ struct AppShellCoordinatorTests {
 
         // Verify JSON and nested Swift documents
         let deepDocID = try #require(deepNode.documentId)
+        state.workbenchViewModel.openDocument(deepDocID)
         let deepDoc = try #require(state.workbenchViewModel.documents[deepDocID])
         #expect(deepDoc.language == "Swift")
         #expect(deepDoc.breadcrumbs.map(\.title) == [root.lastPathComponent, "Docs", "Nested", "Deep.swift"])
@@ -350,6 +358,7 @@ struct AppShellCoordinatorTests {
 
         let jsonNode = try #require(rootNode.children.first { $0.name == "settings.json" })
         let jsonDocID = try #require(jsonNode.documentId)
+        state.workbenchViewModel.openDocument(jsonDocID)
         let jsonDoc = try #require(state.workbenchViewModel.documents[jsonDocID])
         #expect(jsonDoc.language == "JSON")
         let jsonTokens = jsonDoc.codeLines.flatMap(\.tokens)
@@ -846,7 +855,8 @@ struct AppShellCoordinatorTests {
                     operationId: firstOp,
                     targetName: "Atlas.sln",
                     completedProjects: 4,
-                    totalProjects: 0
+                    totalProjects: 0,
+                    statusText: "Checking access"
                 )
         )
 

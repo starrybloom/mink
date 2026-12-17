@@ -48,6 +48,36 @@ public struct WorkbenchTransitionDialogHost: View {
 
     @ViewBuilder
     private func overlayContent(for transition: WorkbenchTransitionState) -> some View {
+        WorkbenchTransitionDialogContentView(
+            transition: transition,
+            actions: actions,
+            backgroundActiveDocumentName: backgroundActiveDocumentName
+        )
+    }
+}
+
+/// Reusable transition dialog content without the inline window scrim.
+///
+/// Shared by the inline `WorkbenchTransitionDialogHost` reference fixture and
+/// the window-owned native sheet surface (`#800`).
+@MainActor
+public struct WorkbenchTransitionDialogContentView: View {
+    public let transition: WorkbenchTransitionState
+    public let actions: WorkbenchTransitionActions
+    public let backgroundActiveDocumentName: String?
+
+    public init(
+        transition: WorkbenchTransitionState,
+        actions: WorkbenchTransitionActions,
+        backgroundActiveDocumentName: String? = nil
+    ) {
+        self.transition = transition
+        self.actions = actions
+        self.backgroundActiveDocumentName = backgroundActiveDocumentName
+    }
+
+    @ViewBuilder
+    public var body: some View {
         switch transition {
         case let .saveBeforeClosing(_, documentName):
             if let activeName = backgroundActiveDocumentName, !activeName.isEmpty {
@@ -95,11 +125,12 @@ public struct WorkbenchTransitionDialogHost: View {
             .frame(width: MinkMetrics.dialogReferenceSize.width)
             .fixedSize(horizontal: false, vertical: true)
 
-        case let .openingWorkspace(_, targetName, completedProjects, totalProjects):
+        case let .openingWorkspace(_, targetName, completedProjects, totalProjects, statusText):
             MinkProgressPanelView.openingWorkspace(
                 name: targetName,
                 completedProjects: completedProjects,
                 totalProjects: totalProjects,
+                statusText: statusText,
                 onCancel: actions.onCancelOpening
             )
             .frame(
@@ -107,15 +138,17 @@ public struct WorkbenchTransitionDialogHost: View {
                 height: MinkMetrics.progressPanelReferenceSize.height
             )
 
-        case let .workspaceUnavailable(targetName, _, currentWorkspaceName, folderDescription):
+        case let .workspaceUnavailable(targetName, _, currentWorkspaceName, folderDescription, recoveryMessage, detail):
             MinkWindowDialogView.openFailed(
                 targetName: targetName,
                 currentWorkspaceName: currentWorkspaceName,
                 folderDescription: folderDescription,
+                recoveryMessage: recoveryMessage,
                 onStay: actions.onStayInWorkspace,
                 onLocate: actions.onLocateWorkspace,
                 onTryAgain: actions.onTryAgainOpen
             )
+            .accessibilityHint(detail ?? "")
             .frame(width: MinkMetrics.dialogReferenceSize.width)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -195,5 +228,41 @@ public struct WorkbenchTransitionDialogHost: View {
             ),
             accessibilityIdentifierPrefix: "dialog.saveBeforeQuitting"
         )
+    }
+}
+
+/// Window-owned native sheet surface for a consequential transition decision
+/// (`#800`). Escape cancels through `onCancel` without invoking destructive
+/// actions.
+@MainActor
+public struct WorkbenchTransitionSheetSurface: View {
+    public let transition: WorkbenchTransitionState
+    public let actions: WorkbenchTransitionActions
+    public let backgroundActiveDocumentName: String?
+    public let onCancel: @MainActor @Sendable () -> Void
+
+    public init(
+        transition: WorkbenchTransitionState,
+        actions: WorkbenchTransitionActions,
+        backgroundActiveDocumentName: String? = nil,
+        onCancel: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.transition = transition
+        self.actions = actions
+        self.backgroundActiveDocumentName = backgroundActiveDocumentName
+        self.onCancel = onCancel
+    }
+
+    public var body: some View {
+        WorkbenchTransitionDialogContentView(
+            transition: transition,
+            actions: actions,
+            backgroundActiveDocumentName: backgroundActiveDocumentName
+        )
+        .onExitCommand {
+            onCancel()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("workbench.transition.sheet")
     }
 }

@@ -106,7 +106,6 @@ public struct WorkbenchPropertiesResizeOverlayView: View {
 @MainActor
 public struct WorkbenchPropertiesInspectorView: View {
     @Bindable private var model: WorkbenchPropertiesModel
-    @State private var dragStartWidth: CGFloat?
     @State private var hoveredAction: String?
 
     private static let ui15Semibold = MinkTypography.nsFont(size: 15, weight: .semibold, family: .ui)
@@ -271,33 +270,9 @@ public struct WorkbenchPropertiesInspectorView: View {
                 // Contextual help footer pinned to the bottom edge
                 contextHelpFooter(width: width, y: footerY)
 
-                // Interactive leading resize edge
-                Color.clear
-                    .frame(width: 8, height: height)
-                    .contentShape(Rectangle())
-                    .offset(x: 0, y: 0)
-                    .workbenchResizeCursor(.resizeLeftRight)
-                    .onHover { hovering in
-                        if dragStartWidth == nil {
-                            model.resizeState = hovering ? .hoveringDivider : .idle
-                        }
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                            .onChanged { value in
-                                if dragStartWidth == nil {
-                                    dragStartWidth = model.inspectorWidth
-                                }
-                                let start = dragStartWidth ?? model.inspectorWidth
-                                let proposed = start - value.translation.width
-                                model.setInspectorWidth(proposed)
-                                model.resizeState = .resizing(width: model.inspectorWidth)
-                            }
-                            .onEnded { _ in
-                                dragStartWidth = nil
-                                model.resizeState = .idle
-                            }
-                    )
+                if width > 0 {
+                    WorkbenchPanelDivider.inspector(model, width: width)
+                }
             }
             .frame(width: width, height: height, alignment: .topLeading)
             .clipped()

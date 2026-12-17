@@ -37,6 +37,8 @@ public final class WorkbenchViewModel {
     public var explorerMode: WorkspaceExplorerMode = .solutionView
     public var isSidebarVisible: Bool = true
     public var preferredSidebarWidth: CGFloat = MinkMetrics.navigatorWidth
+    private var widePanels: (sidebar: Bool, inspector: Bool)?
+    public var selectedRightRailTab: ToolRailTab = .properties
     public var selectedLeftRailTab: ToolRailTab = .explorer
     public var hoveredRightRailTab: ToolRailTab?
     public var fileFilter: String = ""
@@ -46,6 +48,9 @@ public final class WorkbenchViewModel {
 
     public private(set) var solutionTree: [WorkspaceTreeNode] = []
     public private(set) var fileTree: [WorkspaceTreeNode] = []
+    @ObservationIgnored package var documentLoaders: [String: @Sendable () -> WorkbenchDocument] = [:]
+    @ObservationIgnored package var loadsDocumentsInBackground = false
+    @ObservationIgnored package private(set) var pendingDocumentLoad: Task<Void, Never>?
     public private(set) var documents: [String: WorkbenchDocument] = [:]
     public private(set) var openDocumentIds: [String] = []
     public var activeDocumentId: String?
@@ -234,6 +239,18 @@ public final class WorkbenchViewModel {
 
     // MARK: - Sidebar
 
+    func setCompactLayout(_ compact: Bool) {
+        if compact, widePanels == nil {
+            widePanels = (isSidebarVisible, isInspectorVisible)
+            isSidebarVisible = false
+            isInspectorVisible = false
+        } else if !compact, let widePanels {
+            (isSidebarVisible, isInspectorVisible) = widePanels
+            self.widePanels = nil
+        }
+        restoreFocusIfHidden()
+    }
+
     public func toggleSidebar() {
         isSidebarVisible.toggle()
         restoreFocusIfHidden()
@@ -249,6 +266,8 @@ public final class WorkbenchViewModel {
     // MARK: - Explorer
 
     public func setExplorerMode(_ mode: WorkspaceExplorerMode) {
+        selectedLeftRailTab = .explorer
+        isSidebarVisible = true
         explorerMode = mode
     }
 
@@ -291,6 +310,24 @@ public final class WorkbenchViewModel {
 
         walk(nodes)
         return result
+    }
+
+    func moveNavigatorSelection(by step: Int) {
+        let rows = visibleTreeNodes(for: explorerMode)
+        guard !rows.isEmpty else { return }
+        let current = rows.firstIndex { $0.id == selectedNodeIds[explorerMode] }
+        let next = current.map { min(rows.count - 1, max(0, $0 + step)) } ?? 0
+        selectedNodeIds[explorerMode] = rows[next].id
+    }
+
+    func openNavigatorSelection() {
+        guard let id = selectedNodeIds[explorerMode] ?? visibleTreeNodes(for: explorerMode).first?.id else { return }
+        selectNode(id)
+        if Self.findNode(id, in: tree(for: explorerMode))?.documentId != nil {
+            returnFocusToEditor()
+        } else {
+            toggleNodeExpansion(id)
+        }
     }
 
     public func selectNode(_ nodeId: String, in mode: WorkspaceExplorerMode? = nil) {
@@ -348,8 +385,22 @@ public final class WorkbenchViewModel {
     // MARK: - Documents and tabs
 
     public func openDocument(_ documentId: String) {
+        pendingDocumentLoad?.cancel()
+        pendingDocumentLoad = nil
+        if loadsDocumentsInBackground, documents[documentId] == nil, let load = documentLoaders[documentId] {
+            pendingDocumentLoad = Task { [weak self] in
+                let document = await Task.detached(priority: .userInitiated, operation: load).value
+                guard !Task.isCancelled, let self else { return }
+                self.pendingDocumentLoad = nil
+                self.documentLoaders.removeValue(forKey: documentId)
+                self.documents[documentId] = document
+                self.openDocument(documentId)
+            }
+            return
+        }
         if documents[documentId] == nil {
-            documents[documentId] = Self.makePlaceholderDocument(id: documentId)
+            documents[documentId] = documentLoaders.removeValue(forKey: documentId)?()
+                ?? Self.makePlaceholderDocument(id: documentId)
         }
         if !openDocumentIds.contains(documentId) {
             let wasEmpty = openDocumentIds.isEmpty
@@ -362,8 +413,18 @@ public final class WorkbenchViewModel {
         syncDocumentDerivedState()
     }
 
+    public func cycleDocument(backwards: Bool) {
+        guard openDocumentIds.count > 1, let activeDocumentId,
+              let index = openDocumentIds.firstIndex(of: activeDocumentId) else { return }
+        let count = openDocumentIds.count
+        activateDocument(openDocumentIds[(index + (backwards ? count - 1 : 1)) % count])
+        returnFocusToEditor()
+    }
+
     public func activateDocument(_ documentId: String) {
         guard openDocumentIds.contains(documentId) else { return }
+        pendingDocumentLoad?.cancel()
+        pendingDocumentLoad = nil
         activeDocumentId = documentId
         syncDocumentDerivedState()
     }
@@ -384,6 +445,7 @@ public final class WorkbenchViewModel {
         if openDocumentIds.isEmpty {
             activeDocumentId = nil
             bottomPanelVisible = false
+            restoreFocusIfHidden()
         }
         syncDocumentDerivedState()
     }
@@ -544,6 +606,16 @@ public final class WorkbenchViewModel {
 
     // MARK: - Inspector, Chooser & Overflow (Domains 12–13)
 
+    func selectInspector(_ tab: ToolRailTab) {
+        if isInspectorVisible && selectedRightRailTab == tab {
+            toggleInspector()
+        } else {
+            selectedRightRailTab = tab
+            isInspectorVisible = true
+            if tab == .properties { syncPropertiesInspector() }
+        }
+    }
+
     public func toggleInspector() {
         isInspectorVisible.toggle()
         if isInspectorVisible {
@@ -608,6 +680,14 @@ public final class WorkbenchViewModel {
             workspaceTitle: workspaceTitle,
             branchName: branchName
         )
+    }
+
+    @discardableResult
+    public func applyTabOrder(_ orderedIds: [String]) -> Bool {
+        guard orderedIds.count == openDocumentIds.count, Set(orderedIds) == Set(openDocumentIds) else { return false }
+        openDocumentIds = orderedIds
+        syncDocumentDerivedState()
+        return true
     }
 
     public func moveTab(fromIndex: Int, toIndex: Int) {
@@ -714,6 +794,7 @@ public final class WorkbenchViewModel {
     ) {
         guard let targetId = documentId ?? activeDocumentId,
               var document = documents[targetId] else { return }
+        guard document.cursorLine != line || document.cursorColumn != column else { return }
         document.cursorLine = line
         document.cursorColumn = column
         documents[targetId] = document
@@ -725,6 +806,7 @@ public final class WorkbenchViewModel {
     ) {
         guard let targetId = documentId ?? activeDocumentId,
               var document = documents[targetId] else { return }
+        guard document.scrollOffset != offset else { return }
         document.scrollOffset = offset
         documents[targetId] = document
     }
@@ -824,11 +906,15 @@ public final class WorkbenchViewModel {
     /// Opens the bottom panel on the Output (.build) tab, or collapses it when
     /// Output is already the visible panel.
     public func toggleOutputPanel() {
-        if bottomPanelVisible && activeBottomPanelTab == .build {
+        togglePanel(.build)
+    }
+
+    public func togglePanel(_ tab: BottomPanelTab) {
+        if bottomPanelVisible && activeBottomPanelTab == tab {
             bottomPanelVisible = false
             restoreFocusIfHidden()
         } else {
-            activeBottomPanelTab = .build
+            activeBottomPanelTab = tab
             bottomPanelVisible = true
         }
     }
@@ -1106,7 +1192,12 @@ public final class WorkbenchViewModel {
         }
     }
 
-    func clearDocumentState() {
+    package func clearDocumentState() {
+        widePanels = nil
+        selectedRightRailTab = .properties
+        pendingDocumentLoad?.cancel()
+        pendingDocumentLoad = nil
+        documentLoaders.removeAll()
         documents = [:]
         openDocumentIds = []
         activeDocumentId = nil

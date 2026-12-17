@@ -93,55 +93,38 @@ public struct WorkbenchLeftToolRailView: View {
                     height: Self.leadingTabs[0].length,
                     label: "Explorer",
                     identifier: "workbench.rail.explorer"
-                ) {
-                    if viewModel.selectedLeftRailTab == .explorer {
-                        viewModel.toggleSidebar()
-                    } else {
-                        viewModel.selectedLeftRailTab = .explorer
-                        if !viewModel.isSidebarVisible {
-                            viewModel.toggleSidebar()
-                        }
-                    }
-                }
+                )
                 railButton(
                     tab: .git,
                     y: Self.leadingTabs[1].yBase,
                     height: Self.leadingTabs[1].length,
                     label: "Git",
                     identifier: "workbench.rail.git"
-                ) {
-                    viewModel.selectedLeftRailTab = .git
-                }
+                )
                 railButton(
                     tab: .pullRequests,
                     y: Self.leadingTabs[2].yBase,
                     height: Self.leadingTabs[2].length,
                     label: "Pull Requests",
                     identifier: "workbench.rail.pullRequests"
-                ) {
-                    viewModel.selectedLeftRailTab = .pullRequests
-                }
+                )
                 railButton(
                     tab: .nuGetManager,
                     y: Self.leadingTabs[3].yBase,
                     height: Self.leadingTabs[3].length,
                     label: "NuGet Manager",
                     identifier: "workbench.rail.nuGetManager"
-                ) {
-                    viewModel.selectedLeftRailTab = .nuGetManager
-                }
+                )
                 railButton(
                     tab: .debug,
                     y: debugY,
                     height: Self.debugSpec.length,
                     label: "Debug",
                     identifier: "workbench.rail.debug"
-                ) {
-                    viewModel.selectedLeftRailTab = .debug
-                }
+                )
 
                 Button {} label: {
-                    Color.clear.frame(width: 24, height: 24)
+                    Color.clear.frame(width: 24, height: 24).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .offset(x: 8, y: max(0, utilityY - 4))
@@ -152,8 +135,19 @@ public struct WorkbenchLeftToolRailView: View {
         }
     }
 
+    private func activateTab(_ tab: ToolRailTab) {
+        if viewModel.isSidebarVisible && viewModel.selectedLeftRailTab == tab {
+            viewModel.toggleSidebar()
+        } else {
+            viewModel.selectedLeftRailTab = tab
+            if !viewModel.isSidebarVisible {
+                viewModel.toggleSidebar()
+            }
+        }
+    }
+
     private func state(for tab: ToolRailTab) -> WorkbenchRailTabState {
-        if viewModel.selectedLeftRailTab == tab {
+        if viewModel.isSidebarVisible && viewModel.selectedLeftRailTab == tab {
             return isWindowActive ? .selected : .inactive
         }
         if hoveredTab == tab {
@@ -180,25 +174,26 @@ public struct WorkbenchLeftToolRailView: View {
         y: CGFloat,
         height: CGFloat,
         label: String,
-        identifier: String,
-        action: @escaping () -> Void
+        identifier: String
     ) -> some View {
-        Button(action: action) {
+        Button {
+            activateTab(tab)
+        } label: {
             Color.clear
                 .frame(width: 40, height: height)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .offset(x: 0, y: y)
-        .onHover { hovering in
-            if hovering {
+        .onHover { inside in
+            if inside {
                 hoveredTab = tab
             } else if hoveredTab == tab {
                 hoveredTab = nil
             }
         }
+        .offset(x: 0, y: y)
         .accessibilityLabel(label)
-        .accessibilityAddTraits(viewModel.selectedLeftRailTab == tab ? .isSelected : [])
+        .accessibilityAddTraits(viewModel.isSidebarVisible && viewModel.selectedLeftRailTab == tab ? .isSelected : [])
         .accessibilityIdentifier(identifier)
     }
 }

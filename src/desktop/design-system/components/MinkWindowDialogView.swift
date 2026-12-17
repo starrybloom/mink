@@ -162,6 +162,7 @@ public struct MinkWindowDialogView: View {
         currentWorkspaceName: String,
         stayActionTitle: String? = nil,
         folderDescription: String? = nil,
+        recoveryMessage: String? = nil,
         onStay: @escaping @MainActor @Sendable () -> Void,
         onLocate: @escaping @MainActor @Sendable () -> Void,
         onTryAgain: @escaping @MainActor @Sendable () -> Void,
@@ -180,7 +181,8 @@ public struct MinkWindowDialogView: View {
             icon: .triangleAlert,
             iconTint: MinkPalette.warn,
             title: "Can’t open \(targetName)",
-            message: "The \(resolvedFolder) is unavailable. \(currentWorkspaceName) is\nstill open with your changes intact.",
+            message: (recoveryMessage ?? "The \(resolvedFolder) is unavailable.")
+                + " \(currentWorkspaceName) is\nstill open with your changes intact.",
             leadingAction: MinkWindowDialogAction(
                 title: resolvedStayTitle,
                 role: .secondary,
@@ -327,7 +329,9 @@ public struct MinkProgressPanelView: View {
         self.title = title
         self.completedUnits = max(0, completedUnits)
         self.totalUnits = max(0, totalUnits)
-        self.statusText = statusText ?? "Loading projects · \(max(0, completedUnits)) of \(max(0, totalUnits))"
+        self.statusText = statusText ?? (totalUnits > 0
+            ? "Loading projects · \(max(0, completedUnits)) of \(totalUnits)"
+            : "Opening…")
         self.cancelTitle = cancelTitle
         self.onCancel = onCancel
         self.accessibilityIdentifierPrefix = accessibilityIdentifierPrefix
@@ -338,6 +342,7 @@ public struct MinkProgressPanelView: View {
         name: String,
         completedProjects: Int,
         totalProjects: Int,
+        statusText: String? = nil,
         onCancel: @escaping @MainActor @Sendable () -> Void,
         accessibilityIdentifierPrefix: String = "progressPanel.openWorkspace"
     ) -> MinkProgressPanelView {
@@ -345,7 +350,7 @@ public struct MinkProgressPanelView: View {
             icon: .folderOpen,
             iconTint: MinkPalette.link,
             title: "Opening \(name)…",
-            statusText: "Loading projects · \(max(0, completedProjects)) of \(max(0, totalProjects))",
+            statusText: statusText,
             completedUnits: completedProjects,
             totalUnits: totalProjects,
             cancelTitle: "Cancel",
@@ -400,6 +405,7 @@ public struct MinkProgressPanelView: View {
                         isFocused: isCancelFocused
                     )
                     .focused($isCancelFocused)
+                    .keyboardShortcut(.cancelAction)
                     .padding(.top, 6)
                 }
             }
@@ -409,16 +415,22 @@ public struct MinkProgressPanelView: View {
 
             Spacer(minLength: 14)
 
-            GeometryReader { geometry in
-                let fillWidth = (geometry.size.width * progressFraction).rounded()
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: MinkMetrics.progressBarCornerRadius, style: .continuous)
-                        .fill(MinkPalette.line.color)
-                        .frame(width: geometry.size.width, height: MinkMetrics.progressBarHeight)
+            Group {
+                if totalUnits == 0 {
+                    ProgressView().progressViewStyle(.linear)
+                } else {
+                    GeometryReader { geometry in
+                        let fillWidth = (geometry.size.width * progressFraction).rounded()
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: MinkMetrics.progressBarCornerRadius, style: .continuous)
+                                .fill(MinkPalette.line.color)
+                                .frame(width: geometry.size.width, height: MinkMetrics.progressBarHeight)
 
-                    RoundedRectangle(cornerRadius: MinkMetrics.progressBarCornerRadius, style: .continuous)
-                        .fill(MinkPalette.link.color)
-                        .frame(width: fillWidth, height: MinkMetrics.progressBarHeight)
+                            RoundedRectangle(cornerRadius: MinkMetrics.progressBarCornerRadius, style: .continuous)
+                                .fill(MinkPalette.link.color)
+                                .frame(width: fillWidth, height: MinkMetrics.progressBarHeight)
+                        }
+                    }
                 }
             }
             .frame(height: MinkMetrics.progressBarHeight)
@@ -426,7 +438,7 @@ public struct MinkProgressPanelView: View {
             .padding(.bottom, 18)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(title))
-            .accessibilityValue(Text("\(completedUnits) of \(totalUnits)"))
+            .accessibilityValue(Text(totalUnits > 0 ? "\(completedUnits) of \(totalUnits)" : statusText))
             .accessibilityAddTraits(.updatesFrequently)
             .accessibilityIdentifier("\(accessibilityIdentifierPrefix).progress")
         }

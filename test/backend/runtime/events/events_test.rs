@@ -38,8 +38,12 @@ fn rust_listeners_receive_typed_events() {
     assert_eq!(received.lock().unwrap().len(), 1, "no extra delivery");
 }
 
+// The FFI listener records every event on the process-wide bus.
+static GLOBAL_BUS_TEST: Mutex<()> = Mutex::new(());
+
 #[test]
 fn global_rust_listener_can_match_typed_variants() {
+    let _guard = GLOBAL_BUS_TEST.lock().unwrap();
     let received = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&received);
 
@@ -71,6 +75,7 @@ impl EventListener for RecordingListener {
 
 #[test]
 fn foreign_listener_receives_typed_events_via_ffi() {
+    let _guard = GLOBAL_BUS_TEST.lock().unwrap();
     let listener = Arc::new(RecordingListener {
         events: Mutex::new(Vec::new()),
     });
@@ -94,6 +99,7 @@ fn foreign_listener_receives_typed_events_via_ffi() {
 
 #[test]
 fn scheduled_event_is_dispatched_from_background_thread() {
+    let _guard = GLOBAL_BUS_TEST.lock().unwrap();
     let (sender, receiver) = mpsc::channel();
     let id = mink_runtime::events::subscribe(move |event| {
         if let Event::PluginEvent(plugin_event) = event {

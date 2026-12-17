@@ -27,7 +27,6 @@ public struct WorkbenchBottomPanelView: View {
     public let presentationMode: BottomPanelPresentationMode
     public let issueCount: Int
     public let style: WorkbenchBottomPanelStyle
-    @State private var dragStartHeight: CGFloat?
     @State private var expression: String = ""
     @State private var hoveredAction: String?
     @FocusState private var isPromptFocused: Bool
@@ -69,11 +68,16 @@ public struct WorkbenchBottomPanelView: View {
             let height = proxy.size.height
             let activeTab = viewModel.activeBottomPanelTab
 
-            if activeTab == .issues {
-                checkpointIssuesBody(width: width, height: height)
-            } else {
-                checkpointBuildOutputBody(width: width, height: height)
+            ZStack(alignment: .topLeading) {
+                if activeTab == .issues {
+                    checkpointIssuesBody(width: width, height: height)
+                } else {
+                    checkpointBuildOutputBody(width: width, height: height)
+                }
+
+                bottomPanelResizeHandle(width: width, height: height)
             }
+            .frame(width: width, height: height, alignment: .topLeading)
         }
     }
 
@@ -582,8 +586,16 @@ public struct WorkbenchBottomPanelView: View {
                     .frame(width: width, height: 36)
                     .offset(x: 0, y: 0)
 
-                // Selected console tab background
-                if let rect = selectedTabRect() {
+                if width < 444 {
+                    Menu(viewModel.activeBottomPanelTab.title) {
+                        ForEach(BottomPanelTab.allCases) { tab in
+                            Button(tab.title) { viewModel.selectBottomPanelTab(tab) }
+                        }
+                    }
+                    .frame(width: max(0, width - 150))
+                    .offset(x: 10, y: 7)
+                    .accessibilityLabel("Bottom panel")
+                } else if let rect = selectedTabRect() {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(MinkPalette.selectedConsole.color)
                         .frame(width: rect.width, height: 23)
@@ -596,11 +608,13 @@ public struct WorkbenchBottomPanelView: View {
                     .frame(width: width, height: 1)
                     .offset(x: 0, y: 0)
 
-                // Tab labels
-                tabLabel(.debugConsole, x: 22)
-                tabLabel(.build, x: 139)
-                tabLabel(.issues, x: 190)
-                tabLabel(.terminal, x: 248)
+                if width >= 444 {
+                    // Tab labels
+                    tabLabel(.debugConsole, x: 22)
+                    tabLabel(.build, x: 139)
+                    tabLabel(.issues, x: 190)
+                    tabLabel(.terminal, x: 248)
+                }
 
                 // Subtle hover highlights for trailing actions
                 trailingHoverPill(id: "filter", x: width - 131)
@@ -672,11 +686,13 @@ public struct WorkbenchBottomPanelView: View {
                     )
                 }
 
-                // Tab hit targets
-                tabButton(.debugConsole, x: 10, width: 112, height: 23)
-                tabButton(.build, x: 127, width: 53, height: 23)
-                tabButton(.issues, x: 178, width: 61, height: 23)
-                tabButton(.terminal, x: 236, width: 73, height: 23)
+                if width >= 444 {
+                    // Tab hit targets
+                    tabButton(.debugConsole, x: 10, width: 112, height: 23)
+                    tabButton(.build, x: 127, width: 53, height: 23)
+                    tabButton(.issues, x: 178, width: 61, height: 23)
+                    tabButton(.terminal, x: 236, width: 73, height: 23)
+                }
 
                 // Trailing action hit targets
                 panelButton(
@@ -726,33 +742,34 @@ public struct WorkbenchBottomPanelView: View {
                 }
 
                 // Resize handle along the top edge
-                Color.clear
-                    .frame(width: width, height: 6)
-                    .contentShape(Rectangle())
-                    .offset(x: 0, y: -2)
-                    .workbenchResizeCursor(.resizeUpDown)
-                    .gesture(
-                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                            .onChanged { value in
-                                if dragStartHeight == nil {
-                                    dragStartHeight = viewModel.bottomPanelHeight
-                                }
-                                let start = dragStartHeight ?? viewModel.bottomPanelHeight
-                                let proposed = start - value.translation.height
-                                if let availableHeight {
-                                    viewModel.setBottomPanelHeight(proposed, availableHeight: availableHeight)
-                                } else {
-                                    viewModel.setBottomPanelHeight(proposed)
-                                }
-                            }
-                            .onEnded { _ in
-                                dragStartHeight = nil
-                            }
-                    )
+                bottomPanelResizeHandle(width: width, height: height)
             }
             .frame(width: width, height: height, alignment: .topLeading)
             .clipped()
         }
+    }
+
+    // MARK: - Divider resizing (#795)
+
+    @ViewBuilder
+    private func bottomPanelResizeHandle(width: CGFloat, height: CGFloat) -> some View {
+        if width > 0 && height > 0 {
+            WorkbenchPanelDivider(kind: .bottomPanel, size: height, preferred: viewModel.bottomPanelHeight,
+                                  range: bottomPanelAccessibilityRange, setSize: viewModel.setBottomPanelHeight)
+        }
+    }
+
+    private var bottomPanelAccessibilityRange: ClosedRange<CGFloat> {
+        let lower = WorkbenchViewModel.minimumBottomPanelHeight
+        let upper: CGFloat
+        if let availableHeight {
+            let minEditor = min(WorkbenchViewModel.minimumEditorHeight, max(0, availableHeight) * 0.45)
+            let maxPanel = max(0, availableHeight - minEditor)
+            upper = min(WorkbenchViewModel.maximumBottomPanelHeight, max(lower, maxPanel))
+        } else {
+            upper = WorkbenchViewModel.maximumBottomPanelHeight
+        }
+        return lower...max(lower, upper)
     }
 
     @ViewBuilder

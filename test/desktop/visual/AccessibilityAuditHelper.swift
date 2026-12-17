@@ -177,6 +177,9 @@ final class AccessibilityAuditHelper {
         if !didFinishLaunching {
             didFinishLaunching = true
             NSApp.finishLaunching()
+            // A self-query activates SwiftUI accessibility even without an external AX client.
+            var windows: CFTypeRef?
+            AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
         }
         for _ in 0..<10 {
             let until = Date(timeIntervalSinceNow: 0.005)

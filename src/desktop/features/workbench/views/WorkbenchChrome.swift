@@ -802,6 +802,235 @@ extension View {
     }
 }
 
+// MARK: - Shared divider resizing (#795)
+
+/// The three user-resizable Workbench dividers.
+public enum WorkbenchDividerKind: String, Sendable, Hashable {
+    case sidebar
+    case inspector
+    case bottomPanel
+
+    /// Points moved per keyboard arrow press.
+    public static let keyboardStep: CGFloat = 10
+
+    public var accessibilityIdentifier: String {
+        switch self {
+        case .sidebar:
+            return "workbench.sidebar.divider"
+        case .inspector:
+            return "workbench.properties.divider"
+        case .bottomPanel:
+            return "workbench.bottomPanel.divider"
+        }
+    }
+
+    public var accessibilityLabel: String {
+        switch self {
+        case .sidebar:
+            return "Navigation sidebar divider"
+        case .inspector:
+            return "Properties inspector divider"
+        case .bottomPanel:
+            return "Bottom panel divider"
+        }
+    }
+
+    public var accessibilityHint: String {
+        switch self {
+        case .sidebar, .inspector:
+            return "Use the left and right arrow keys to resize. Press Return to apply or Escape to cancel."
+        case .bottomPanel:
+            return "Use the up and down arrow keys to resize. Press Return to apply or Escape to cancel."
+        }
+    }
+}
+
+/// Serializes resize sessions so only one divider is adjusted at a time.
+/// Beginning a session on another divider synchronously cancels the active
+/// one (restoring its original size) before the new session captures its
+/// starting value.
+@MainActor
+public final class WorkbenchDividerCoordinator {
+    public typealias CancelHandler = @MainActor () -> Void
+
+    /// Shared across visible Workbench surfaces so composite hosts that build
+    /// sidebar, inspector, and bottom panel views from separate models still
+    /// enforce a single active divider session.
+    public static let shared = WorkbenchDividerCoordinator()
+
+    private var activeToken: UUID?
+    private var cancelClosure: CancelHandler?
+    public private(set) var activeKind: WorkbenchDividerKind?
+
+    public var hasActiveDivider: Bool { activeToken != nil }
+
+    public init() {}
+
+    /// Starts a divider session and returns the token that owns it.
+    @discardableResult
+    public func begin(
+        kind: WorkbenchDividerKind,
+        cancelActive: @escaping CancelHandler
+    ) -> UUID {
+        let previousCancel = cancelClosure
+        activeToken = nil
+        activeKind = nil
+        cancelClosure = nil
+        previousCancel?()
+
+        let token = UUID()
+        activeToken = token
+        activeKind = kind
+        cancelClosure = cancelActive
+        return token
+    }
+
+    /// Ends `kind`'s session when `token` still owns the coordinator. A stale
+    /// token from an interrupted session is ignored.
+    public func end(kind: WorkbenchDividerKind, token: UUID) {
+        guard activeToken == token, activeKind == kind else { return }
+        activeToken = nil
+        activeKind = nil
+        cancelClosure = nil
+    }
+
+    /// Cancels the active session, if any, restoring its original size.
+    public func cancelActive() {
+        let previousCancel = cancelClosure
+        activeToken = nil
+        activeKind = nil
+        cancelClosure = nil
+        previousCancel?()
+    }
+}
+
+/// A divider tracks the rendered start for pointer movement and the preferred size for cancellation.
+@MainActor
+struct WorkbenchPanelDivider: View {
+    let kind: WorkbenchDividerKind
+    let size: CGFloat
+    let preferred: CGFloat
+    let range: ClosedRange<CGFloat>
+    let setSize: (CGFloat) -> Void
+    var properties: WorkbenchPropertiesModel? = nil
+
+    private struct Session {
+        let token: UUID
+        let original: CGFloat
+        let dragStart: CGFloat?
+    }
+
+    @State private var session: Session?
+    @State private var cancelledDrag = false
+    @GestureState private var dragging = false
+    @FocusState private var focused: Bool
+    @Environment(\.controlActiveState) private var activity
+
+    private var vertical: Bool { kind == .bottomPanel }
+
+    static func sidebar(_ model: WorkbenchViewModel, width: CGFloat) -> Self {
+        Self(kind: .sidebar, size: width, preferred: model.sidebarWidth,
+             range: WorkbenchViewModel.sidebarMinimumWidth...WorkbenchViewModel.sidebarMaximumWidth,
+             setSize: model.setSidebarWidth)
+    }
+
+    static func inspector(_ model: WorkbenchPropertiesModel, width: CGFloat) -> Self {
+        Self(kind: .inspector, size: width, preferred: model.inspectorWidth,
+             range: WorkbenchPropertiesModel.minimumWidth...WorkbenchPropertiesModel.maximumWidth,
+             setSize: model.setInspectorWidth, properties: model)
+    }
+
+    var body: some View {
+        Rectangle()
+            .fill(focused && session?.dragStart == nil ? MinkPalette.primaryFocusRing.color : .clear)
+            .frame(width: vertical ? nil : (kind == .inspector ? 8 : 6), height: vertical ? 6 : nil)
+            .contentShape(Rectangle())
+            .workbenchResizeCursor(vertical ? .resizeUpDown : .resizeLeftRight)
+            .onHover { inside in
+                if session == nil { properties?.resizeState = inside ? .hoveringDivider : .idle }
+            }
+            .focusable()
+            .focused($focused)
+            .focusEffectDisabled()
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .named("workbench"))
+                    .updating($dragging) { _, active, _ in active = true }
+                    .onChanged { value in
+                        guard !cancelledDrag else { return }
+                        if session?.dragStart == nil {
+                            finish(cancel: false)
+                            begin(dragStart: size)
+                            focused = true
+                        }
+                        let delta = vertical ? -value.translation.height : value.translation.width
+                        adjust(from: session?.dragStart ?? size, by: delta)
+                    }
+                    .onEnded { _ in finish(cancel: false) }
+            )
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .escape]) { key in
+                if key.key == .escape || key.key == .return {
+                    guard session != nil else { return .ignored }
+                    finish(cancel: key.key == .escape)
+                    return .handled
+                }
+                let up = key.key == .upArrow
+                guard vertical == (up || key.key == .downArrow), session?.dragStart == nil else { return .ignored }
+                if session == nil { begin(dragStart: nil) }
+                let direction: CGFloat = up || key.key == .rightArrow ? 1 : -1
+                adjust(from: size, by: direction * WorkbenchDividerKind.keyboardStep)
+                return .handled
+            }
+            .onExitCommand { finish(cancel: true) }
+            .onChange(of: focused) { _, active in
+                if !active { finish(cancel: false) }
+            }
+            .onChange(of: dragging) { _, active in
+                if !active {
+                    if session?.dragStart != nil { finish(cancel: true) }
+                    cancelledDrag = false
+                }
+            }
+            .onChange(of: activity) { _, state in
+                if state != .key { finish(cancel: true) }
+            }
+            .onDisappear { finish(cancel: true) }
+            .accessibilityRepresentation {
+                Slider(value: Binding(get: { min(max(size, range.lowerBound), range.upperBound) }, set: { setSize($0) }),
+                       in: range, step: 1) { Text(kind.accessibilityLabel) }
+                    .accessibilityLabel(kind.accessibilityLabel)
+                    .accessibilityValue(Text("\(Int(size.rounded())) points"))
+                    .accessibilityHint(kind.accessibilityHint)
+                    .accessibilityIdentifier(kind.accessibilityIdentifier)
+            }
+    }
+
+    private func begin(dragStart: CGFloat?) {
+        let token = WorkbenchDividerCoordinator.shared.begin(kind: kind) { finish(cancel: true) }
+        session = Session(token: token, original: preferred, dragStart: dragStart)
+        if dragStart == nil { properties?.beginKeyboardResize() }
+    }
+
+    private func adjust(from start: CGFloat, by delta: CGFloat) {
+        let proposed = start + (kind == .inspector ? -delta : delta)
+        let clamped = min(max(proposed, range.lowerBound), range.upperBound)
+        guard preferred != clamped else { return }
+        setSize(clamped)
+        if session?.dragStart != nil { properties?.resizeState = .resizing(width: clamped) }
+    }
+
+    private func finish(cancel: Bool) {
+        guard let session else { return }
+        self.session = nil
+        WorkbenchDividerCoordinator.shared.end(kind: kind, token: session.token)
+        if cancel {
+            cancelledDrag = session.dragStart != nil
+            setSize(session.original)
+        }
+        if session.dragStart == nil { properties?.commitKeyboardResize() }
+        properties?.resizeState = .idle
+    }
+}
+
 /// Two-or-more option segmented pill with exact Workbench track/segment
 /// geometry (2pt inner padding, 5pt active radius, 6pt track radius).
 @MainActor

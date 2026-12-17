@@ -124,8 +124,9 @@ public final class HomeViewModel {
     // MARK: - Derived lists
 
     public var filteredWorkspaces: [RecentWorkspace] {
-        recents.filter { workspace in
-            typeFilter.includes(workspace.kind) && workspace.matches(query: searchQuery)
+        let tokens = searchQuery.lowercased().split(whereSeparator: { $0.isWhitespace })
+        return recents.filter { workspace in
+            typeFilter.includes(workspace.kind) && workspace.matches(tokens: tokens)
         }
     }
 
@@ -140,7 +141,13 @@ public final class HomeViewModel {
     /// Workspaces in the order they are displayed: pinned first, then recents,
     /// both preserving the recency order of `recents`.
     public var visibleWorkspaces: [RecentWorkspace] {
-        pinnedWorkspaces + recentlyOpenedWorkspaces
+        let sections = workspaceSections
+        return sections.pinned + sections.recent
+    }
+
+    var workspaceSections: (pinned: [RecentWorkspace], recent: [RecentWorkspace]) {
+        let filtered = filteredWorkspaces
+        return (filtered.filter(\.isPinned), filtered.filter { !$0.isPinned })
     }
 
     public var hasMissingWorkspaces: Bool {
@@ -616,20 +623,21 @@ public final class HomeViewModel {
     }
 
     private func reconcileSelection() {
+        let filtered = filteredWorkspaces
         if let selectedWorkspaceID,
-           !visibleWorkspaces.contains(where: { $0.id == selectedWorkspaceID }) {
+           !filtered.contains(where: { $0.id == selectedWorkspaceID }) {
             self.selectedWorkspaceID = nil
         }
         if let highlightedWorkspaceID,
-           !visibleWorkspaces.contains(where: { $0.id == highlightedWorkspaceID }) {
+           !filtered.contains(where: { $0.id == highlightedWorkspaceID }) {
             self.highlightedWorkspaceID = nil
         }
         if let focusedWorkspaceID,
-           !visibleWorkspaces.contains(where: { $0.id == focusedWorkspaceID }) {
+           !filtered.contains(where: { $0.id == focusedWorkspaceID }) {
             self.focusedWorkspaceID = nil
         }
         if let activeContextMenuWorkspaceID,
-           !visibleWorkspaces.contains(where: { $0.id == activeContextMenuWorkspaceID }) {
+           !filtered.contains(where: { $0.id == activeContextMenuWorkspaceID }) {
             dismissContextMenu()
         }
     }

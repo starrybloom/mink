@@ -46,7 +46,9 @@ just bindings     # build Rust workspace (build.rs regenerates UniFFI bindings)
 just backend      # same as `just bindings` (alias)
 just desktop      # builds Rust backend + bindings, then swift build
 just run          # builds Rust backend + bindings, then swift run Mink
-just test         # cargo test --workspace + swift test
+just test-fast    # Rust and Swift functional tests, skipping visual suites
+just test-native  # macOS GUI smoke test, requires terminal Accessibility access
+just test         # cargo test --workspace + swift test, including visual suites
 ```
 
 `cargo build` itself regenerates the UniFFI C headers and Swift bindings via the

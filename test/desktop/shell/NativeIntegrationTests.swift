@@ -447,6 +447,7 @@ extension DesktopAppKitTestSuite {
             desiredSize: state.desiredWindowSize
         )
 
+        #expect(!window.isMovableByWindowBackground)
         #expect(window.title == "ResizeTest — Mink")
         #expect(window.minSize == CGSize(width: 720, height: 480))
         #expect(window.backgroundColor === WindowChromeConfigurator.backgroundColor(for: .workbench))
@@ -485,6 +486,7 @@ extension DesktopAppKitTestSuite {
             surface: .home,
             desiredSize: state.desiredWindowSize
         )
+        #expect(window.isMovableByWindowBackground)
         #expect(window.minSize == CGSize(width: 620, height: 480))
         #expect(window.backgroundColor === WindowChromeConfigurator.backgroundColor(for: .home))
         let expectedHomeWidth = min(state.desiredWindowSize.width, visibleFrame.width)
@@ -622,6 +624,7 @@ extension DesktopAppKitTestSuite {
         )
 
         NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: window)
+        #expect(window.toolbar?.isVisible == false)
         #expect(state.isFullScreen)
         #expect(state.workbenchViewModel.windowMode == .fullScreen)
 
@@ -631,6 +634,7 @@ extension DesktopAppKitTestSuite {
         #expect(exitCalls == 1)
 
         NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        #expect(window.toolbar?.isVisible == true)
         #expect(!state.isFullScreen)
         #expect(state.workbenchViewModel.windowMode == .windowed)
     }

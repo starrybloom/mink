@@ -37,6 +37,15 @@ public final class DesktopShellState {
         case switchWorkspace(targetPath: String, kind: RecentWorkspace.Kind?)
     }
 
+    /// Selects how existing entry points open workspaces and documents.
+    /// `.synchronousFixture` preserves deterministic fixture/test behavior;
+    /// `.asynchronous` is used by the live application so filesystem work
+    /// never blocks the main actor (`#804–#809`).
+    public enum OpeningMode: Sendable, Equatable {
+        case synchronousFixture
+        case asynchronous
+    }
+
     // MARK: - Domain 14 Workspace Transitions
 
     /// Active in-flight workspace opening operation (`#805–806`).
@@ -49,6 +58,12 @@ public final class DesktopShellState {
         /// Known total project count. `nil` when the target's projects have not
         /// been enumerated yet so no fabricated completion ratio is shown.
         public let totalProjects: Int?
+        /// Current confirmed opening stage (`#805`). Never a fabricated
+        /// percentage; views may render indeterminate progress from this.
+        public var stage: WorkspaceOpeningStage
+        /// Whether this operation prepares a standalone document rather than
+        /// a workspace (`#804`).
+        public var isStandaloneDocument: Bool
 
         public init(
             operationId: UUID = UUID(),
@@ -56,12 +71,16 @@ public final class DesktopShellState {
             targetPath: String,
             targetKind: RecentWorkspace.Kind? = nil,
             completedProjects: Int = 0,
-            totalProjects: Int? = nil
+            totalProjects: Int? = nil,
+            stage: WorkspaceOpeningStage = .checkingAccess,
+            isStandaloneDocument: Bool = false
         ) {
             self.operationId = operationId
             self.targetName = targetName
             self.targetPath = targetPath
             self.targetKind = targetKind
+            self.stage = stage
+            self.isStandaloneDocument = isStandaloneDocument
             if let totalProjects {
                 let clampedTotal = max(0, totalProjects)
                 self.totalProjects = clampedTotal
@@ -78,6 +97,9 @@ public final class DesktopShellState {
             guard let totalProjects, totalProjects > 0 else { return nil }
             return min(1.0, max(0.0, Double(completedProjects) / Double(totalProjects)))
         }
+
+        /// Whether the progress surface must render indeterminate progress.
+        public var isIndeterminate: Bool { totalProjects == nil }
     }
 
     /// Failed workspace switch preserving the current workspace and edits (`#807`, `#809`).
@@ -86,6 +108,9 @@ public final class DesktopShellState {
             case missing
             case volumeOffline
             case permissionDenied
+            /// The path exists, but its workspace description could not be
+            /// read (`#807`). Kept distinct from missing and access failures.
+            case unreadable
         }
 
         public let targetName: String
@@ -94,6 +119,12 @@ public final class DesktopShellState {
         public let currentWorkspaceName: String
         public let folderDescription: String?
         public let reason: FailureReason
+        /// Secondary diagnostic detail kept out of the primary recovery copy
+        /// while remaining accessible (`#807`).
+        public let diagnosticDetail: String?
+        /// Distinguishes a failed standalone document switch from a workspace
+        /// switch when routing retry and locate actions (`#807`, `#809`).
+        public let isStandaloneDocument: Bool
 
         public init(
             targetName: String,
@@ -101,7 +132,9 @@ public final class DesktopShellState {
             targetKind: RecentWorkspace.Kind? = nil,
             currentWorkspaceName: String,
             folderDescription: String? = nil,
-            reason: FailureReason = .missing
+            reason: FailureReason = .missing,
+            diagnosticDetail: String? = nil,
+            isStandaloneDocument: Bool = false
         ) {
             self.targetName = targetName
             self.targetPath = targetPath
@@ -109,11 +142,22 @@ public final class DesktopShellState {
             self.currentWorkspaceName = currentWorkspaceName
             self.folderDescription = folderDescription
             self.reason = reason
+            self.diagnosticDetail = diagnosticDetail
+            self.isStandaloneDocument = isStandaloneDocument
         }
     }
 
     public private(set) var workspaceOpeningSession: WorkspaceOpeningSession?
     public private(set) var workspaceOpenFailure: WorkspaceOpenFailure?
+
+    /// Whether a workspace or standalone opening request currently owns the
+    /// progress surface (`#805–#806`).
+    public var isOpeningWorkspace: Bool { workspaceOpeningSession != nil }
+
+    /// Confirmed stage shown while opening, or `nil` when idle (`#805`).
+    public var workspaceOpeningStage: WorkspaceOpeningStage? {
+        workspaceOpeningSession?.stage
+    }
 
     // MARK: - Sequential dirty-document review queue (#800–#801)
 
@@ -139,7 +183,9 @@ public final class DesktopShellState {
                 targetName: failure.targetName,
                 targetPath: failure.targetPath,
                 currentWorkspaceName: failure.currentWorkspaceName,
-                folderDescription: failure.folderDescription
+                folderDescription: failure.folderDescription,
+                recoveryMessage: fileAccessFailure?.message,
+                diagnosticDetail: failure.diagnosticDetail
             )
         }
         if let session = workspaceOpeningSession {
@@ -147,7 +193,8 @@ public final class DesktopShellState {
                 operationId: session.operationId,
                 targetName: session.targetName,
                 completedProjects: session.completedProjects,
-                totalProjects: session.totalProjects ?? 0
+                totalProjects: session.totalProjects ?? 0,
+                statusText: session.isIndeterminate ? session.stage.displayName : nil
             )
         }
         if let review = reviewTransition {
@@ -224,11 +271,21 @@ public final class DesktopShellState {
 
     @ObservationIgnored private let visibleFrameProvider: @MainActor () -> CGRect
     @ObservationIgnored private let fileAccessChecker: @Sendable (URL) -> FileAccessStatus
+    @ObservationIgnored public let openingMode: OpeningMode
+    @ObservationIgnored private let workspaceLoader: any WorkspaceContentLoading
     @ObservationIgnored private weak var attachedWindow: NSWindow?
     @ObservationIgnored private var lastLaunchRequest: LaunchRequest?
     @ObservationIgnored private var isDemoHarborSession = false
     @ObservationIgnored private var homeSnapshotBeforeOpening:
         (searchQuery: String, selectedWorkspaceID: RecentWorkspace.ID?)?
+    @ObservationIgnored private var activeOpeningTask: Task<Bool, Never>?
+    @ObservationIgnored private var openingContext: OpeningContext?
+
+    private struct OpeningContext {
+        var sourceSurface: DesktopSurface
+        var snapshot: (searchQuery: String, selectedWorkspaceID: RecentWorkspace.ID?)?
+        var didPresentPlaceholder: Bool
+    }
 
     // MARK: - Init
 
@@ -246,7 +303,9 @@ public final class DesktopShellState {
         onShowAbout: (() -> Void)? = nil,
         fileAccessChecker: @escaping @Sendable (URL) -> FileAccessStatus = { url in
             FileAccessChecker.defaultStatus(for: url)
-        }
+        },
+        openingMode: OpeningMode = .synchronousFixture,
+        workspaceLoader: any WorkspaceContentLoading = FileSystemWorkspaceLoader()
     ) {
         self.pickerService = pickerService
         self.homeViewModel = homeViewModel
@@ -256,6 +315,8 @@ public final class DesktopShellState {
         self.onRequestWindowClose = onRequestWindowClose
         self.onShowAbout = onShowAbout
         self.fileAccessChecker = fileAccessChecker
+        self.openingMode = openingMode
+        self.workspaceLoader = workspaceLoader
         self.desiredWindowSize = Self.clampedWindowSize(
             for: .home,
             visibleFrame: visibleFrameProvider()
@@ -307,8 +368,99 @@ public final class DesktopShellState {
     // MARK: - Launch
 
     /// Applies the initial launch request. Repeated identical requests are
-    /// deduplicated so a workspace is opened once.
+    /// deduplicated so a workspace is opened once. In live `.asynchronous`
+    /// mode the first visible surface is resolved without showing Home first
+    /// and filesystem work happens off the main actor (`#804`).
     public func launch(request: LaunchRequest) {
+        if openingMode == .asynchronous {
+            startAsyncLaunchIfNeeded(request: request)
+            return
+        }
+        launchSynchronously(request: request)
+    }
+
+    /// Awaits the asynchronous launch path. Returns whether the request was
+    /// accepted (deduplicated repeats return `false`). Dedicated tests use
+    /// this to await controlled outcomes; live `launch(request:)` starts the
+    /// same work without blocking the caller.
+    @discardableResult
+    public func launchAsync(request: LaunchRequest) async -> Bool {
+        if lastLaunchRequest == request {
+            return false
+        }
+        lastLaunchRequest = request
+        if let task = prepareAsyncLaunch(request: request) {
+            return await task.value
+        }
+        return true
+    }
+
+    private func startAsyncLaunchIfNeeded(request: LaunchRequest) {
+        if lastLaunchRequest == request {
+            return
+        }
+        lastLaunchRequest = request
+        _ = prepareAsyncLaunch(request: request)
+    }
+
+    private func prepareAsyncLaunch(request: LaunchRequest) -> Task<Bool, Never>? {
+        switch request {
+        case .empty:
+            isDemoHarborSession = false
+            if surface != .home {
+                surface = .home
+            } else {
+                refreshDesiredWindowSize()
+            }
+            return nil
+        case .demoHarbor:
+            isDemoHarborSession = true
+            homeViewModel.recents = RecentWorkspace.sampleHarborSet
+            if surface != .home {
+                surface = .home
+            } else {
+                refreshDesiredWindowSize()
+            }
+            return nil
+        case let .standaloneFile(path):
+            isDemoHarborSession = false
+            let expandedPath = (path as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expandedPath)
+            return startAsyncStandaloneOpen(at: url, isLaunch: true)
+        case let .workspace(path):
+            isDemoHarborSession = false
+            let expandedPath = (path as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expandedPath)
+            let ext = url.pathExtension.lowercased()
+            let launchKind: RecentWorkspace.Kind?
+            let launchPickerKind: WorkspacePickerKind
+            let launchRecentKind: RecentWorkspace.Kind?
+            if ext == "sln" {
+                launchKind = .solution
+                launchPickerKind = .projectOrSolution
+                launchRecentKind = .solution
+            } else if ext == "csproj" {
+                launchKind = .project
+                launchPickerKind = .projectOrSolution
+                launchRecentKind = .project
+            } else {
+                launchKind = nil
+                launchPickerKind = .folder
+                launchRecentKind = .folder
+            }
+            let name = Self.openingDisplayName(for: url, kind: launchKind)
+            return startAsyncWorkspaceOpen(
+                name: name,
+                path: path,
+                kind: launchKind,
+                pickerKind: launchPickerKind,
+                recentKind: launchRecentKind,
+                isLaunch: true
+            )
+        }
+    }
+
+    private func launchSynchronously(request: LaunchRequest) {
         if lastLaunchRequest == request {
             return
         }
@@ -369,7 +521,7 @@ public final class DesktopShellState {
                         pickerKind: .folder
                     )
                 }
-            case .volumeOffline, .permissionDenied:
+            case .volumeOffline, .permissionDenied, .unreadable:
                 let ext = url.pathExtension.lowercased()
                 let launchKind: RecentWorkspace.Kind?
                 let launchPickerKind: WorkspacePickerKind
@@ -397,8 +549,12 @@ public final class DesktopShellState {
         url: URL,
         status: FileAccessStatus,
         recentKind: RecentWorkspace.Kind?,
-        pickerKind: WorkspacePickerKind
+        pickerKind: WorkspacePickerKind,
+        diagnosticDetail: String? = nil
     ) {
+        activeOpeningTask = nil
+        openingContext = nil
+        homeSnapshotBeforeOpening = nil
         workspaceOpeningSession = nil
         workspaceOpenFailure = nil
         activeReviewIntent = nil
@@ -447,7 +603,8 @@ public final class DesktopShellState {
             url: url,
             status: status,
             kind: pickerKind,
-            workspaceID: failureWorkspaceID
+            workspaceID: failureWorkspaceID,
+            diagnosticDetail: diagnosticDetail
         )
         if surface != .home {
             surface = .home
@@ -466,7 +623,56 @@ public final class DesktopShellState {
             openDemoHarborWorkspace()
             return
         }
+        if openingMode == .asynchronous {
+            let pickerKind: WorkspacePickerKind = workspace.kind == .folder
+                ? .folder
+                : .projectOrSolution
+            _ = startAsyncWorkspaceOpen(
+                name: workspace.name,
+                path: workspace.fullPath,
+                kind: workspace.kind,
+                pickerKind: pickerKind,
+                recentKind: workspace.kind,
+                isLaunch: false
+            )
+            return
+        }
         openWorkspace(at: workspace.fullPath, kind: workspace.kind)
+    }
+
+    /// Opens a workspace without blocking the main actor (`#805–#809`).
+    /// Returns `true` only when this operation becomes the active workspace;
+    /// cancelled, failed, or stale operations return `false`.
+    @discardableResult
+    public func openWorkspaceAsync(
+        at path: String,
+        kind: RecentWorkspace.Kind? = nil
+    ) async -> Bool {
+        let expandedPath = (path as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expandedPath)
+        let pickerKind = Self.pickerKind(for: url, kind: kind)
+        let recentKind = kind ?? Self.recentKind(for: url, pickerKind: pickerKind)
+        let name = Self.openingDisplayName(for: url, kind: kind)
+        let task = startAsyncWorkspaceOpen(
+            name: name,
+            path: path,
+            kind: kind,
+            pickerKind: pickerKind,
+            recentKind: recentKind,
+            isLaunch: false
+        )
+        return await task.value
+    }
+
+    /// Opens a standalone document without blocking the main actor (`#804`,
+    /// `#807–#809`). Returns `true` only when this operation commits the
+    /// document presentation.
+    @discardableResult
+    public func openStandaloneDocumentAsync(at url: URL) async -> Bool {
+        let expandedPath = (url.path as NSString).expandingTildeInPath
+        let resolvedURL = URL(fileURLWithPath: expandedPath)
+        let task = startAsyncStandaloneOpen(at: resolvedURL, isLaunch: false)
+        return await task.value
     }
 
     private func openDemoHarborWorkspace() {
@@ -516,29 +722,31 @@ public final class DesktopShellState {
     }
 
     public func openWorkspace(at path: String, kind: RecentWorkspace.Kind? = nil) {
+        if openingMode == .asynchronous {
+            let expandedPath = (path as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expandedPath)
+            let pickerKind = Self.pickerKind(for: url, kind: kind)
+            let recentKind = kind ?? Self.recentKind(for: url, pickerKind: pickerKind)
+            _ = startAsyncWorkspaceOpen(
+                name: Self.openingDisplayName(for: url, kind: kind),
+                path: path,
+                kind: kind,
+                pickerKind: pickerKind,
+                recentKind: recentKind,
+                isLaunch: false
+            )
+            return
+        }
         captureHomeSnapshotIfNeeded()
         fileAccessFailure = nil
         let expandedPath = (path as NSString).expandingTildeInPath
         let url = URL(fileURLWithPath: expandedPath)
-        let loaded = Self.loadWorkspace(at: url, kind: kind)
-
-        resetWorkbenchState()
-        workbenchViewModel.workspaceTitle = loaded.title
-        workbenchViewModel.branchName = loaded.branchName
-        workbenchViewModel.targetName = loaded.targetName
-        workbenchViewModel.destinationName = loaded.destinationName
-        workbenchViewModel.configureWorkspace(
-            solutionTree: loaded.solutionTree,
-            fileTree: loaded.fileTree,
-            documents: loaded.documents
-        )
-        workbenchViewModel.focusedRegion = workbenchViewModel.hasOpenDocuments
-            ? .editor
-            : .sidebar
+        guard let payload = try? FileSystemWorkspaceLoader.loadWorkspaceSync(at: url, kind: kind) else {
+            homeSnapshotBeforeOpening = nil
+            return
+        }
         homeSnapshotBeforeOpening = nil
-
-        // Commit the surface only after the workspace is fully configured.
-        surface = .workbench
+        installWorkspace(payload)
     }
 
     private func captureHomeSnapshotIfNeeded() {
@@ -602,15 +810,19 @@ public final class DesktopShellState {
 
     /// Opens a single file without a solution (`#772`, `#777`, `#780`, `#804`).
     public func openStandaloneDocument(at url: URL) {
-        let iconKind = Self.fileIconKind(for: url)
+        if openingMode == .asynchronous {
+            _ = startAsyncStandaloneOpen(at: url, isLaunch: false)
+            return
+        }
+        let iconKind = FileSystemWorkspaceLoader.fileIconKind(for: url)
         let docID = "standalone.\(url.path)"
-        let doc = Self.loadDocument(
+        guard let doc = try? FileSystemWorkspaceLoader.loadDocumentSync(
             at: url,
             id: docID,
             workspaceTitle: url.deletingLastPathComponent().lastPathComponent,
             folderPath: [],
             iconKind: iconKind
-        )
+        ) else { return }
 
         resetWorkbenchState()
         fileAccessFailure = nil
@@ -645,6 +857,9 @@ public final class DesktopShellState {
     /// Returns to Home and clears all Workbench session state so reopening a
     /// workspace starts clean (`#810`).
     public func closeWorkspace() {
+        activeOpeningTask?.cancel()
+        activeOpeningTask = nil
+        openingContext = nil
         workspaceOpeningSession = nil
         workspaceOpenFailure = nil
         fileAccessFailure = nil
@@ -787,7 +1002,22 @@ public final class DesktopShellState {
         case .closeWorkspace:
             closeWorkspace()
         case let .switchWorkspace(targetPath, kind):
-            openWorkspace(at: targetPath, kind: kind)
+            if openingMode == .asynchronous {
+                let expandedPath = (targetPath as NSString).expandingTildeInPath
+                let url = URL(fileURLWithPath: expandedPath)
+                let pickerKind = Self.pickerKind(for: url, kind: kind)
+                let recentKind = kind ?? Self.recentKind(for: url, pickerKind: pickerKind)
+                _ = startAsyncWorkspaceOpen(
+                    name: Self.openingDisplayName(for: url, kind: kind),
+                    path: targetPath,
+                    kind: kind,
+                    pickerKind: pickerKind,
+                    recentKind: recentKind,
+                    isLaunch: false
+                )
+            } else {
+                openWorkspace(at: targetPath, kind: kind)
+            }
         }
     }
 
@@ -890,8 +1120,20 @@ public final class DesktopShellState {
         totalProjects: Int? = nil,
         completedProjects: Int = 0
     ) -> UUID {
+        if activeOpeningTask != nil {
+            activeOpeningTask?.cancel()
+            activeOpeningTask = nil
+        }
         workspaceOpenFailure = nil
+        fileAccessFailure = nil
         captureHomeSnapshotIfNeeded()
+        if openingContext == nil {
+            openingContext = OpeningContext(
+                sourceSurface: surface,
+                snapshot: homeSnapshotBeforeOpening,
+                didPresentPlaceholder: false
+            )
+        }
         let session = WorkspaceOpeningSession(
             targetName: name,
             targetPath: path,
@@ -919,13 +1161,32 @@ public final class DesktopShellState {
         workspaceOpeningSession = session
     }
 
+    /// Advances the confirmed opening stage while preserving bounded completion
+    /// counts. Updates from cancelled or superseded operations are ignored
+    /// (`#805–#806`).
+    public func updateOpeningStage(
+        _ stage: WorkspaceOpeningStage,
+        operationId: UUID? = nil
+    ) {
+        guard var session = workspaceOpeningSession else { return }
+        if let operationId, session.operationId != operationId { return }
+        guard session.stage != stage else { return }
+        session.stage = stage
+        workspaceOpeningSession = session
+    }
+
     /// Completes an in-flight workspace switch and replaces the active workspace
     /// ONLY if the operation is still current (not cancelled or superseded).
     @discardableResult
     public func completeOpeningWorkspace(operationId: UUID? = nil) -> Bool {
         guard let session = workspaceOpeningSession else { return false }
         if let operationId, session.operationId != operationId { return false }
+        if activeOpeningTask != nil {
+            activeOpeningTask?.cancel()
+            activeOpeningTask = nil
+        }
         workspaceOpeningSession = nil
+        openingContext = nil
         workspaceOpenFailure = nil
         homeSnapshotBeforeOpening = nil
         openWorkspace(at: session.targetPath, kind: session.targetKind)
@@ -937,17 +1198,57 @@ public final class DesktopShellState {
     /// When cancelled from Home, restores the originating search query and
     /// selected row (`#806`).
     public func cancelOpeningWorkspace() {
+        activeOpeningTask?.cancel()
+        activeOpeningTask = nil
         workspaceOpeningSession = nil
+        let context = openingContext
+        openingContext = nil
         if let snapshot = homeSnapshotBeforeOpening {
-            if surface == .home {
-                if homeViewModel.searchQuery != snapshot.searchQuery {
-                    homeViewModel.searchQuery = snapshot.searchQuery
-                }
-                if homeViewModel.selectedWorkspaceID != snapshot.selectedWorkspaceID {
-                    homeViewModel.selectedWorkspaceID = snapshot.selectedWorkspaceID
+            if context?.didPresentPlaceholder == true {
+                resetWorkbenchState()
+                if surface != .home {
+                    surface = .home
+                } else {
+                    refreshDesiredWindowSize()
                 }
             }
+            if surface == .home {
+                restoreHomeSnapshot(snapshot)
+            }
             homeSnapshotBeforeOpening = nil
+        } else if context?.didPresentPlaceholder == true {
+            resetWorkbenchState()
+            if surface != .home {
+                surface = .home
+            } else {
+                refreshDesiredWindowSize()
+            }
+        }
+    }
+
+    private func restoreHomeSnapshot(
+        _ snapshot: (searchQuery: String, selectedWorkspaceID: RecentWorkspace.ID?)
+    ) {
+        if homeViewModel.searchQuery != snapshot.searchQuery {
+            homeViewModel.searchQuery = snapshot.searchQuery
+        }
+        let visible = homeViewModel.visibleWorkspaces
+        if let desired = snapshot.selectedWorkspaceID,
+           visible.contains(where: { $0.id == desired }) {
+            if homeViewModel.selectedWorkspaceID != desired {
+                homeViewModel.selectedWorkspaceID = desired
+            }
+        } else if snapshot.selectedWorkspaceID == nil {
+            if homeViewModel.selectedWorkspaceID != nil {
+                homeViewModel.selectedWorkspaceID = nil
+            }
+        } else if let current = homeViewModel.selectedWorkspaceID,
+                  visible.contains(where: { $0.id == current }) {
+            // The snapshot row was removed while opening; resolve selection
+            // against the current list so focus never strands (`#810`).
+            homeViewModel.selectedWorkspaceID = visible.first?.id
+        } else {
+            homeViewModel.selectedWorkspaceID = visible.first?.id
         }
     }
 
@@ -978,32 +1279,43 @@ public final class DesktopShellState {
         targetKind: RecentWorkspace.Kind? = nil,
         folderDescription: String? = nil,
         reason: WorkspaceOpenFailure.FailureReason = .missing,
-        operationId: UUID? = nil
+        operationId: UUID? = nil,
+        diagnosticDetail: String? = nil,
+        isStandaloneDocument: Bool = false
     ) {
         if let operationId {
             guard let session = workspaceOpeningSession,
                   session.operationId == operationId else {
                 return
             }
+            activeOpeningTask?.cancel()
+            activeOpeningTask = nil
         }
         workspaceOpeningSession = nil
-        let rawTitle = workbenchViewModel.workspaceTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let currentName: String
-        if rawTitle.isEmpty {
-            currentName = "Current workspace"
-        } else if rawTitle.hasSuffix(".sln") || rawTitle.hasSuffix(".csproj") {
-            currentName = rawTitle
-        } else {
-            currentName = "\(rawTitle).sln"
-        }
+        openingContext = nil
+        homeSnapshotBeforeOpening = nil
         workspaceOpenFailure = WorkspaceOpenFailure(
             targetName: targetName,
             targetPath: targetPath,
             targetKind: targetKind,
-            currentWorkspaceName: currentName,
+            currentWorkspaceName: currentWorkspaceIdentity,
             folderDescription: folderDescription,
-            reason: reason
+            reason: reason,
+            diagnosticDetail: diagnosticDetail,
+            isStandaloneDocument: isStandaloneDocument
         )
+    }
+
+    private var currentWorkspaceIdentity: String {
+        let rawTitle = workbenchViewModel.workspaceTitle
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawTitle.isEmpty {
+            return "Current workspace"
+        } else if rawTitle.hasSuffix(".sln") || rawTitle.hasSuffix(".csproj") {
+            return rawTitle
+        } else {
+            return "\(rawTitle).sln"
+        }
     }
 
     /// Dismisses a workspace-unavailable alert and stays in the current workspace.
@@ -1015,6 +1327,25 @@ public final class DesktopShellState {
     public func retryFailedWorkspaceOpen() {
         guard let failure = workspaceOpenFailure else { return }
         workspaceOpenFailure = nil
+        fileAccessFailure = nil
+        if openingMode == .asynchronous {
+            let expandedPath = (failure.targetPath as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expandedPath)
+            if failure.isStandaloneDocument {
+                _ = startAsyncStandaloneOpen(at: url, isLaunch: false)
+            } else {
+                let pickerKind = Self.pickerKind(for: url, kind: failure.targetKind)
+                _ = startAsyncWorkspaceOpen(
+                    name: failure.targetName,
+                    path: failure.targetPath,
+                    kind: failure.targetKind,
+                    pickerKind: pickerKind,
+                    recentKind: failure.targetKind ?? Self.recentKind(for: url, pickerKind: pickerKind),
+                    isLaunch: false
+                )
+            }
+            return
+        }
         if let onRetryWorkspaceOpen {
             onRetryWorkspaceOpen(failure)
         } else {
@@ -1026,17 +1357,75 @@ public final class DesktopShellState {
         }
     }
 
+    /// Async retry counterpart used by tests/integrators that need to await the
+    /// retried opening. Clears the prior failure and opens the destination once
+    /// when the retry succeeds (`#807`).
+    @discardableResult
+    public func retryFailedWorkspaceOpenAsync() async -> Bool {
+        guard let failure = workspaceOpenFailure else { return false }
+        workspaceOpenFailure = nil
+        fileAccessFailure = nil
+        let expandedPath = (failure.targetPath as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expandedPath)
+        let task: Task<Bool, Never>
+        if failure.isStandaloneDocument {
+            task = startAsyncStandaloneOpen(at: url, isLaunch: false)
+        } else {
+            let pickerKind = Self.pickerKind(for: url, kind: failure.targetKind)
+            task = startAsyncWorkspaceOpen(
+                name: failure.targetName,
+                path: failure.targetPath,
+                kind: failure.targetKind,
+                pickerKind: pickerKind,
+                recentKind: failure.targetKind ?? Self.recentKind(for: url, pickerKind: pickerKind),
+                isLaunch: false
+            )
+        }
+        return await task.value
+    }
+
     /// Presents the native Locate picker for an unavailable workspace target.
     /// Preserves the current workspace and failure alert if cancelled or mismatched.
     public func locateFailedWorkspace() async {
         guard let failure = workspaceOpenFailure else { return }
+        if failure.isStandaloneDocument {
+            let kind = WorkspacePickerKind.file
+            guard let url = await pickLocation(for: kind) else { return }
+            guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
+            let status = await asyncAccessStatus(for: url)
+            guard status == .accessible else {
+                recordSwitchFailure(
+                    url: url,
+                    status: status,
+                    targetName: url.lastPathComponent,
+                    targetPath: url.path,
+                    targetKind: nil,
+                    pickerKind: kind,
+                    recentKind: nil,
+                    diagnosticDetail: nil,
+                    isStandalone: true
+                )
+                return
+            }
+            workspaceOpenFailure = nil
+            fileAccessFailure = nil
+            if openingMode == .asynchronous {
+                _ = await openStandaloneDocumentAsync(at: url)
+            } else {
+                openStandaloneDocument(at: url)
+                workbenchViewModel.focusedRegion = .editor
+            }
+            return
+        }
         let expectedKind = failure.targetKind
             ?? RecentWorkspace.Kind(fileExtension: (failure.targetName as NSString).pathExtension)
             ?? .solution
         let kind = WorkspacePickerKind.locate(expectedKind: expectedKind)
         guard let url = await pickLocation(for: kind) else { return }
         guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
-        let status = fileAccessChecker(url)
+        let status = openingMode == .asynchronous
+            ? await asyncAccessStatus(for: url)
+            : fileAccessChecker(url)
         guard status == .accessible else {
             workspaceOpenFailure = WorkspaceOpenFailure(
                 targetName: url.lastPathComponent,
@@ -1051,7 +1440,522 @@ public final class DesktopShellState {
             return
         }
         workspaceOpenFailure = nil
-        openWorkspace(at: url.path, kind: expectedKind)
+        if openingMode == .asynchronous {
+            _ = await openWorkspaceAsync(at: url.path, kind: expectedKind)
+        } else {
+            openWorkspace(at: url.path, kind: expectedKind)
+        }
+    }
+
+    // MARK: - Asynchronous opening engine (#804–#809)
+
+    private static func pickerKind(
+        for url: URL,
+        kind: RecentWorkspace.Kind?
+    ) -> WorkspacePickerKind {
+        switch kind {
+        case .folder:
+            return .folder
+        case .solution, .project:
+            return .projectOrSolution
+        case nil:
+            let ext = url.pathExtension.lowercased()
+            if ext == "sln" || ext == "csproj" {
+                return .projectOrSolution
+            }
+            return .folder
+        }
+    }
+
+    private static func openingDisplayName(for url: URL, kind: RecentWorkspace.Kind?) -> String {
+        let name = url.lastPathComponent
+        if !name.isEmpty {
+            return name
+        }
+        return url.path.isEmpty ? "Workspace" : url.path
+    }
+
+    private func asyncAccessStatus(for url: URL) async -> FileAccessStatus {
+        let checker = fileAccessChecker
+        return await Task.detached(priority: .userInitiated) {
+            checker(url)
+        }.value
+    }
+
+    private func isCurrentOpening(_ operationId: UUID) -> Bool {
+        workspaceOpeningSession?.operationId == operationId
+    }
+
+    private func cancelActiveOpeningTask() {
+        activeOpeningTask?.cancel()
+        activeOpeningTask = nil
+    }
+
+    private func startAsyncWorkspaceOpen(
+        name: String,
+        path: String,
+        kind: RecentWorkspace.Kind?,
+        pickerKind: WorkspacePickerKind,
+        recentKind: RecentWorkspace.Kind?,
+        isLaunch: Bool
+    ) -> Task<Bool, Never> {
+        let inheritedContext = workspaceOpeningSession != nil ? openingContext : nil
+        cancelActiveOpeningTask()
+        let expandedPath = (path as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expandedPath)
+        let source = inheritedContext?.sourceSurface ?? surface
+        workspaceOpenFailure = nil
+        fileAccessFailure = nil
+        if source == .home, inheritedContext == nil {
+            captureHomeSnapshotIfNeeded()
+        }
+        let snapshot = inheritedContext?.snapshot ?? homeSnapshotBeforeOpening
+        var didPresentPlaceholder = false
+        if source == .home {
+            // Present the workspace progress surface directly so a cold launch
+            // never draws Home first and Home-origin opens retain a visible
+            // cancel affordance (`#804–#806`).
+            resetWorkbenchState()
+            surface = .workbench
+            didPresentPlaceholder = true
+        }
+        workspaceOpenFailure = nil
+        fileAccessFailure = nil
+        let session = WorkspaceOpeningSession(
+            targetName: name,
+            targetPath: path,
+            targetKind: kind,
+            stage: .checkingAccess
+        )
+        workspaceOpeningSession = session
+        openingContext = OpeningContext(
+            sourceSurface: source,
+            snapshot: snapshot,
+            didPresentPlaceholder: didPresentPlaceholder
+        )
+        let operationId = session.operationId
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return false }
+            return await self.runAsyncWorkspaceOpen(
+                operationId: operationId,
+                url: url,
+                targetName: name,
+                targetPath: path,
+                kind: kind,
+                pickerKind: pickerKind,
+                recentKind: recentKind,
+                isLaunch: isLaunch
+            )
+        }
+        activeOpeningTask = task
+        return task
+    }
+
+    private func runAsyncWorkspaceOpen(
+        operationId: UUID,
+        url: URL,
+        targetName: String,
+        targetPath: String,
+        kind: RecentWorkspace.Kind?,
+        pickerKind: WorkspacePickerKind,
+        recentKind: RecentWorkspace.Kind?,
+        isLaunch: Bool
+    ) async -> Bool {
+        guard !Task.isCancelled, isCurrentOpening(operationId) else { return false }
+        let status = await asyncAccessStatus(for: url)
+        guard !Task.isCancelled, isCurrentOpening(operationId) else { return false }
+        guard status == .accessible else {
+            failAsyncOpening(
+                operationId: operationId,
+                url: url,
+                targetName: targetName,
+                targetPath: targetPath,
+                targetKind: kind,
+                pickerKind: pickerKind,
+                recentKind: recentKind,
+                status: status,
+                diagnosticDetail: nil,
+                isStandalone: false,
+                isLaunch: isLaunch
+            )
+            return false
+        }
+
+        let progress: WorkspaceOpeningProgressHandler = { [weak self] stage in
+            self?.updateOpeningStage(stage, operationId: operationId)
+        }
+        do {
+            let payload = try await workspaceLoader.loadWorkspace(
+                at: url,
+                kind: kind,
+                progress: progress
+            )
+            guard !Task.isCancelled, isCurrentOpening(operationId) else { return false }
+            commitAsyncWorkspaceOpen(operationId: operationId, payload: payload)
+            return true
+        } catch is CancellationError {
+            return false
+        } catch let error as WorkspaceOpeningError {
+            guard isCurrentOpening(operationId) else { return false }
+            if case .cancelled = error { return false }
+            failAsyncOpening(
+                operationId: operationId,
+                url: url,
+                targetName: targetName,
+                targetPath: targetPath,
+                targetKind: kind,
+                pickerKind: pickerKind,
+                recentKind: recentKind,
+                status: error.accessStatus,
+                diagnosticDetail: error.diagnosticDetail,
+                isStandalone: false,
+                isLaunch: isLaunch
+            )
+            return false
+        } catch {
+            guard !Task.isCancelled, isCurrentOpening(operationId) else { return false }
+            failAsyncOpening(
+                operationId: operationId,
+                url: url,
+                targetName: targetName,
+                targetPath: targetPath,
+                targetKind: kind,
+                pickerKind: pickerKind,
+                recentKind: recentKind,
+                status: .unreadable,
+                diagnosticDetail: error.localizedDescription,
+                isStandalone: false,
+                isLaunch: isLaunch
+            )
+            return false
+        }
+    }
+
+    private func commitAsyncWorkspaceOpen(
+        operationId: UUID,
+        payload: WorkspaceLoadPayload
+    ) {
+        guard isCurrentOpening(operationId) else { return }
+        // Clear the operation before committing so completion callbacks can
+        // never leave a progress overlay behind or commit twice (`#805`).
+        workspaceOpeningSession = nil
+        openingContext = nil
+        activeOpeningTask = nil
+        workspaceOpenFailure = nil
+        fileAccessFailure = nil
+        homeSnapshotBeforeOpening = nil
+
+        installWorkspace(payload)
+    }
+
+    private func installWorkspace(_ payload: WorkspaceLoadPayload) {
+        resetWorkbenchState()
+        workbenchViewModel.workspaceTitle = payload.title
+        workbenchViewModel.branchName = payload.branchName
+        workbenchViewModel.targetName = payload.targetName
+        workbenchViewModel.destinationName = payload.destinationName
+        workbenchViewModel.configureWorkspace(
+            solutionTree: payload.solutionTree,
+            fileTree: payload.fileTree,
+            documents: [:]
+        )
+        var loaders: [String: @Sendable () -> WorkbenchDocument] = [:]
+        for (id, source) in payload.documentSources {
+            loaders[id] = {
+                if let document = try? FileSystemWorkspaceLoader.loadDocumentSync(
+                    at: source.url,
+                    id: source.documentID,
+                    workspaceTitle: source.workspaceTitle,
+                    folderPath: source.folderPath,
+                    iconKind: source.iconKind
+                ) {
+                    return document
+                }
+                return FileSystemWorkspaceLoader.makePlaceholderDocument(
+                    at: source.url,
+                    id: source.documentID
+                )
+            }
+        }
+        workbenchViewModel.loadsDocumentsInBackground = openingMode == .asynchronous
+        workbenchViewModel.documentLoaders = loaders
+        workbenchViewModel.focusedRegion = workbenchViewModel.hasOpenDocuments
+            ? .editor
+            : .sidebar
+        surface = .workbench
+    }
+
+    private func failAsyncOpening(
+        operationId: UUID,
+        url: URL,
+        targetName: String,
+        targetPath: String,
+        targetKind: RecentWorkspace.Kind?,
+        pickerKind: WorkspacePickerKind,
+        recentKind: RecentWorkspace.Kind?,
+        status: FileAccessStatus,
+        diagnosticDetail: String?,
+        isStandalone: Bool,
+        isLaunch: Bool
+    ) {
+        guard isCurrentOpening(operationId) else { return }
+        let context = openingContext
+        workspaceOpeningSession = nil
+        openingContext = nil
+        activeOpeningTask = nil
+        if context?.sourceSurface == .home {
+            routeLaunchFailure(
+                url: url,
+                status: status,
+                recentKind: isStandalone ? nil : recentKind,
+                pickerKind: pickerKind,
+                diagnosticDetail: diagnosticDetail
+            )
+        } else {
+            homeSnapshotBeforeOpening = nil
+            recordSwitchFailure(
+                url: url,
+                status: status,
+                targetName: targetName,
+                targetPath: targetPath,
+                targetKind: targetKind,
+                pickerKind: pickerKind,
+                recentKind: recentKind,
+                diagnosticDetail: diagnosticDetail,
+                isStandalone: isStandalone
+            )
+        }
+    }
+
+    private func recordSwitchFailure(
+        url: URL,
+        status: FileAccessStatus,
+        targetName: String,
+        targetPath: String,
+        targetKind: RecentWorkspace.Kind?,
+        pickerKind: WorkspacePickerKind,
+        recentKind: RecentWorkspace.Kind?,
+        diagnosticDetail: String?,
+        isStandalone: Bool
+    ) {
+        var workspaceID = recentKind != nil
+            ? updateRecentAvailability(for: url, status: status)
+            : nil
+        if recentKind != nil, workspaceID == nil {
+            if let existing = homeViewModel.recents.first(where: {
+                Self.expandedPath($0.fullPath) == Self.expandedPath(url.path)
+            }) {
+                workspaceID = existing.id
+            }
+        }
+        let folderDescription: String?
+        switch status {
+        case .missing, .accessible, .unreadable:
+            folderDescription = nil
+        case .volumeOffline:
+            folderDescription = "\(url.lastPathComponent) volume"
+        case .permissionDenied:
+            folderDescription = "\(url.lastPathComponent) access"
+        }
+        workspaceOpenFailure = WorkspaceOpenFailure(
+            targetName: targetName,
+            targetPath: targetPath,
+            targetKind: targetKind,
+            currentWorkspaceName: currentWorkspaceIdentity,
+            folderDescription: folderDescription,
+            reason: status.workspaceFailureReason,
+            diagnosticDetail: diagnosticDetail,
+            isStandaloneDocument: isStandalone
+        )
+        fileAccessFailure = FileAccessFailure(
+            url: url,
+            status: status,
+            kind: pickerKind,
+            workspaceID: workspaceID,
+            diagnosticDetail: diagnosticDetail
+        )
+    }
+
+    private func startAsyncStandaloneOpen(
+        at url: URL,
+        isLaunch: Bool
+    ) -> Task<Bool, Never> {
+        let inheritedContext = workspaceOpeningSession != nil ? openingContext : nil
+        cancelActiveOpeningTask()
+        let source = inheritedContext?.sourceSurface ?? surface
+        workspaceOpenFailure = nil
+        fileAccessFailure = nil
+        if source == .home, inheritedContext == nil {
+            captureHomeSnapshotIfNeeded()
+        }
+        let snapshot = inheritedContext?.snapshot ?? homeSnapshotBeforeOpening
+        var didPresentPlaceholder = false
+        let documentID = "standalone.\(url.path)"
+        if source == .home {
+            resetWorkbenchState()
+            let placeholder = FileSystemWorkspaceLoader.makePlaceholderDocument(
+                at: url,
+                id: documentID
+            )
+            workbenchViewModel.windowMode = .standalone
+            workbenchViewModel.configureWorkspace(
+                solutionTree: [],
+                fileTree: [],
+                documents: [documentID: placeholder]
+            )
+            workbenchViewModel.openDocument(documentID)
+            workbenchViewModel.bottomPanelVisible = false
+            workbenchViewModel.focusedRegion = .editor
+            surface = .workbench
+            didPresentPlaceholder = true
+        }
+        workspaceOpenFailure = nil
+        fileAccessFailure = nil
+        let session = WorkspaceOpeningSession(
+            targetName: url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent,
+            targetPath: url.path,
+            targetKind: nil,
+            stage: .checkingAccess,
+            isStandaloneDocument: true
+        )
+        workspaceOpeningSession = session
+        openingContext = OpeningContext(
+            sourceSurface: source,
+            snapshot: snapshot,
+            didPresentPlaceholder: didPresentPlaceholder
+        )
+        let operationId = session.operationId
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return false }
+            return await self.runAsyncStandaloneOpen(
+                operationId: operationId,
+                url: url,
+                documentID: documentID,
+                isLaunch: isLaunch
+            )
+        }
+        activeOpeningTask = task
+        return task
+    }
+
+    private func runAsyncStandaloneOpen(
+        operationId: UUID,
+        url: URL,
+        documentID: String,
+        isLaunch: Bool
+    ) async -> Bool {
+        guard !Task.isCancelled, isCurrentOpening(operationId) else { return false }
+        let status = await asyncAccessStatus(for: url)
+        guard !Task.isCancelled, isCurrentOpening(operationId) else { return false }
+        guard status == .accessible else {
+            failAsyncStandalone(
+                operationId: operationId,
+                url: url,
+                status: status,
+                diagnosticDetail: nil,
+                isLaunch: isLaunch
+            )
+            return false
+        }
+        let progress: WorkspaceOpeningProgressHandler = { [weak self] stage in
+            self?.updateOpeningStage(stage, operationId: operationId)
+        }
+        do {
+            let document = try await workspaceLoader.loadStandaloneDocument(
+                at: url,
+                id: documentID,
+                progress: progress
+            )
+            guard !Task.isCancelled, isCurrentOpening(operationId) else { return false }
+            commitAsyncStandaloneOpen(operationId: operationId, document: document)
+            return true
+        } catch is CancellationError {
+            return false
+        } catch let error as WorkspaceOpeningError {
+            guard isCurrentOpening(operationId) else { return false }
+            if case .cancelled = error { return false }
+            failAsyncStandalone(
+                operationId: operationId,
+                url: url,
+                status: error.accessStatus,
+                diagnosticDetail: error.diagnosticDetail,
+                isLaunch: isLaunch
+            )
+            return false
+        } catch {
+            guard !Task.isCancelled, isCurrentOpening(operationId) else { return false }
+            failAsyncStandalone(
+                operationId: operationId,
+                url: url,
+                status: .unreadable,
+                diagnosticDetail: error.localizedDescription,
+                isLaunch: isLaunch
+            )
+            return false
+        }
+    }
+
+    private func commitAsyncStandaloneOpen(
+        operationId: UUID,
+        document: WorkbenchDocument
+    ) {
+        guard isCurrentOpening(operationId) else { return }
+        workspaceOpeningSession = nil
+        openingContext = nil
+        activeOpeningTask = nil
+        workspaceOpenFailure = nil
+        fileAccessFailure = nil
+        homeSnapshotBeforeOpening = nil
+
+        resetWorkbenchState()
+        workbenchViewModel.windowMode = .standalone
+        workbenchViewModel.configureWorkspace(
+            solutionTree: [],
+            fileTree: [],
+            documents: [document.id: document]
+        )
+        workbenchViewModel.openDocument(document.id)
+        workbenchViewModel.bottomPanelVisible = false
+        workbenchViewModel.focusedRegion = .editor
+        surface = .workbench
+    }
+
+    private func failAsyncStandalone(
+        operationId: UUID,
+        url: URL,
+        status: FileAccessStatus,
+        diagnosticDetail: String?,
+        isLaunch: Bool
+    ) {
+        guard isCurrentOpening(operationId) else { return }
+        let context = openingContext
+        let targetName = workspaceOpeningSession?.targetName
+            ?? (url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent)
+        workspaceOpeningSession = nil
+        openingContext = nil
+        activeOpeningTask = nil
+        if context?.sourceSurface == .home {
+            routeLaunchFailure(
+                url: url,
+                status: status,
+                recentKind: nil,
+                pickerKind: .file,
+                diagnosticDetail: diagnosticDetail
+            )
+        } else {
+            homeSnapshotBeforeOpening = nil
+            recordSwitchFailure(
+                url: url,
+                status: status,
+                targetName: targetName,
+                targetPath: url.path,
+                targetKind: nil,
+                pickerKind: .file,
+                recentKind: nil,
+                diagnosticDetail: diagnosticDetail,
+                isStandalone: true
+            )
+        }
     }
 
     public func confirmCloseDirtyTab() {
@@ -1147,10 +2051,7 @@ public final class DesktopShellState {
     }
 
     private func resetWorkbenchState() {
-        for documentID in Array(workbenchViewModel.openDocumentIds) {
-            workbenchViewModel.closeTab(documentID)
-        }
-        workbenchViewModel.cancelPendingTransition()
+        workbenchViewModel.clearDocumentState()
         workbenchViewModel.propertiesModel.cancelKeyboardResize()
         workbenchViewModel.setInspectorWidth(WorkbenchPropertiesModel.defaultWidth)
         workbenchViewModel.propertiesModel.filterQuery = ""
@@ -1158,9 +2059,6 @@ public final class DesktopShellState {
         workbenchViewModel.propertiesModel.selectedEntryID = "build.action"
         workbenchViewModel.windowMode = isFullScreen ? .fullScreen : .windowed
         workbenchViewModel.isInspectorVisible = false
-        workbenchViewModel.isDocumentChooserOpen = false
-        workbenchViewModel.isOverflowMenuOpen = false
-        workbenchViewModel.pendingTransition = nil
         workbenchViewModel.workspaceTitle = ""
         workbenchViewModel.branchName = ""
         workbenchViewModel.targetName = ""
@@ -1177,25 +2075,14 @@ public final class DesktopShellState {
         workbenchViewModel.bottomPanelVisible = false
         workbenchViewModel.bottomPanelHeight = WorkbenchViewModel.defaultBottomPanelHeight
         workbenchViewModel.activeBottomPanelTab = .debugConsole
-        workbenchViewModel.clearConsoleLogs()
         workbenchViewModel.outputLines = []
         workbenchViewModel.issues = []
-        workbenchViewModel.selectedIssueId = nil
         workbenchViewModel.appZoomPercent = 100
         workbenchViewModel.editorZoomPercent = 100
-        workbenchViewModel.isZoomPopoverOpen = false
-        workbenchViewModel.isStatusDetailOpen = false
         workbenchViewModel.statusDetailText =
             "UTF-8 without byte order mark · Unix line endings (LF)"
-        workbenchViewModel.isWorkspaceTitleTooltipVisible = false
         workbenchViewModel.isRunAvailable = true
         workbenchViewModel.runUnavailableReason = nil
-        workbenchViewModel.isRunUnavailablePopoverOpen = false
-        workbenchViewModel.activeTabContextMenuDocumentId = nil
-        workbenchViewModel.focusedTabContextCommandIndex = 0
-        workbenchViewModel.keyboardFocusedCloseTabId = nil
-        workbenchViewModel.keyboardFocusedTabId = nil
-        workbenchViewModel.showsEditorCaret = false
         workbenchViewModel.showsActiveCleanTabCloseButton = true
         workbenchViewModel.configureWorkspace(
             solutionTree: [],
@@ -1230,6 +2117,8 @@ public final class DesktopShellState {
             setFullScreen(false)
         }
     }
+
+    var hasNativeSheetHost: Bool { attachedWindow?.styleMask.contains(.titled) == true }
 
     public func attachWindow(_ window: NSWindow?) {
         attachedWindow = window
@@ -1271,6 +2160,14 @@ public final class DesktopShellState {
 
     // MARK: - Picker flows
 
+    /// True when a live Workbench can switch immediately (including replacing
+    /// an in-progress opening) without a dirty-document or pending-sheet review.
+    private var canStartCleanAsyncSwitch: Bool {
+        !isReviewActive
+            && workbenchViewModel.pendingTransition == nil
+            && dirtyDocumentIDsForReview().isEmpty
+    }
+
     public func pickLocation(for kind: WorkspacePickerKind) async -> URL? {
         await pickerService.pickLocation(for: kind, hostWindow: attachedWindow)
     }
@@ -1279,7 +2176,9 @@ public final class DesktopShellState {
         let kind = WorkspacePickerKind.projectOrSolution
         guard let url = await pickLocation(for: kind) else { return }
         guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
-        let status = fileAccessChecker(url)
+        let status = openingMode == .asynchronous
+            ? await asyncAccessStatus(for: url)
+            : fileAccessChecker(url)
         guard status == .accessible else {
             recordFileAccessFailure(status, url: url, kind: kind)
             return
@@ -1287,7 +2186,17 @@ public final class DesktopShellState {
         fileAccessFailure = nil
         let resolvedKind = WorkspacePickerValidator.resolvedKind(for: url)
         if surface == .workbench {
-            requestSwitchWorkspace(to: url.path, kind: resolvedKind)
+            if openingMode == .asynchronous, canStartCleanAsyncSwitch {
+                _ = await openWorkspaceAsync(at: url.path, kind: resolvedKind)
+            } else {
+                let requested = requestSwitchWorkspace(to: url.path, kind: resolvedKind)
+                if openingMode == .asynchronous, requested,
+                   let task = activeOpeningTask {
+                    _ = await task.value
+                }
+            }
+        } else if openingMode == .asynchronous {
+            _ = await openWorkspaceAsync(at: url.path, kind: resolvedKind)
         } else {
             openWorkspace(at: url.path, kind: resolvedKind)
         }
@@ -1297,14 +2206,26 @@ public final class DesktopShellState {
         let kind = WorkspacePickerKind.folder
         guard let url = await pickLocation(for: kind) else { return }
         guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
-        let status = fileAccessChecker(url)
+        let status = openingMode == .asynchronous
+            ? await asyncAccessStatus(for: url)
+            : fileAccessChecker(url)
         guard status == .accessible else {
             recordFileAccessFailure(status, url: url, kind: kind)
             return
         }
         fileAccessFailure = nil
         if surface == .workbench {
-            requestSwitchWorkspace(to: url.path, kind: .folder)
+            if openingMode == .asynchronous, canStartCleanAsyncSwitch {
+                _ = await openWorkspaceAsync(at: url.path, kind: .folder)
+            } else {
+                let requested = requestSwitchWorkspace(to: url.path, kind: .folder)
+                if openingMode == .asynchronous, requested,
+                   let task = activeOpeningTask {
+                    _ = await task.value
+                }
+            }
+        } else if openingMode == .asynchronous {
+            _ = await openWorkspaceAsync(at: url.path, kind: .folder)
         } else {
             openWorkspace(at: url.path, kind: .folder)
         }
@@ -1314,14 +2235,20 @@ public final class DesktopShellState {
         let kind = WorkspacePickerKind.file
         guard let url = await pickLocation(for: kind) else { return }
         guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
-        let status = fileAccessChecker(url)
+        let status = openingMode == .asynchronous
+            ? await asyncAccessStatus(for: url)
+            : fileAccessChecker(url)
         guard status == .accessible else {
             recordFileAccessFailure(status, url: url, kind: kind)
             return
         }
         fileAccessFailure = nil
-        openStandaloneDocument(at: url)
-        workbenchViewModel.focusedRegion = .editor
+        if openingMode == .asynchronous {
+            _ = await openStandaloneDocumentAsync(at: url)
+        } else {
+            openStandaloneDocument(at: url)
+            workbenchViewModel.focusedRegion = .editor
+        }
     }
 
     public func locateWorkspace(_ workspace: RecentWorkspace) async {
@@ -1333,7 +2260,9 @@ public final class DesktopShellState {
             _ = homeViewModel.locateWorkspace(id: workspace.id, with: url)
             return
         }
-        let status = fileAccessChecker(url)
+        let status = openingMode == .asynchronous
+            ? await asyncAccessStatus(for: url)
+            : fileAccessChecker(url)
         guard status == .accessible else {
             recordFileAccessFailure(
                 status,
@@ -1362,6 +2291,14 @@ public final class DesktopShellState {
     /// restored; otherwise refreshes the distinct recovery state.
     public func retryFileAccessFailure() {
         guard let failure = fileAccessFailure else { return }
+        if openingMode == .asynchronous {
+            fileAccessFailure = nil
+            workspaceOpenFailure = nil
+            Task { @MainActor [weak self] in
+                await self?.retryFileAccessFailureAsync(failure)
+            }
+            return
+        }
         let status = fileAccessChecker(failure.url)
         guard status == .accessible else {
             recordFileAccessFailure(
@@ -1380,6 +2317,47 @@ public final class DesktopShellState {
         )
     }
 
+    /// Async retry for a failed picker selection. Revalidates off the main
+    /// actor and opens only after success (`#807`).
+    @discardableResult
+    public func retryFileAccessFailureAsync() async -> Bool {
+        guard let failure = fileAccessFailure else { return false }
+        fileAccessFailure = nil
+        workspaceOpenFailure = nil
+        return await retryFileAccessFailureAsync(failure)
+    }
+
+    @discardableResult
+    private func retryFileAccessFailureAsync(_ failure: FileAccessFailure) async -> Bool {
+        let status = await asyncAccessStatus(for: failure.url)
+        guard status == .accessible else {
+            recordFileAccessFailure(
+                status,
+                url: failure.url,
+                kind: failure.kind,
+                workspaceID: failure.workspaceID
+            )
+            return false
+        }
+        fileAccessFailure = nil
+        switch failure.kind {
+        case .projectOrSolution:
+            let resolved = WorkspacePickerValidator.resolvedKind(for: failure.url)
+            return await openWorkspaceAsync(at: failure.url.path, kind: resolved)
+        case .folder:
+            return await openWorkspaceAsync(at: failure.url.path, kind: .folder)
+        case .file:
+            return await openStandaloneDocumentAsync(at: failure.url)
+        case let .locate(expected):
+            if let workspaceID = failure.workspaceID,
+               homeViewModel.recents.contains(where: { $0.id == workspaceID }) {
+                _ = homeViewModel.locateWorkspace(id: workspaceID, with: failure.url)
+                return true
+            }
+            return await openWorkspaceAsync(at: failure.url.path, kind: expected)
+        }
+    }
+
     /// Presents the native Locate picker from the Home recovery surface,
     /// revalidating the replacement before opening it.
     public func locateFileAccessFailure() async {
@@ -1387,7 +2365,9 @@ public final class DesktopShellState {
         let kind = failure.kind
         guard let url = await pickLocation(for: kind) else { return }
         guard WorkspacePickerValidator.isAllowed(url: url, for: kind) else { return }
-        let status = fileAccessChecker(url)
+        let status = openingMode == .asynchronous
+            ? await asyncAccessStatus(for: url)
+            : fileAccessChecker(url)
         guard status == .accessible else {
             recordFileAccessFailure(
                 status,
@@ -1398,7 +2378,28 @@ public final class DesktopShellState {
             return
         }
         fileAccessFailure = nil
-        openRecoveredURL(url, kind: kind, workspaceID: failure.workspaceID)
+        if openingMode == .asynchronous {
+            switch kind {
+            case .projectOrSolution:
+                _ = await openWorkspaceAsync(
+                    at: url.path,
+                    kind: WorkspacePickerValidator.resolvedKind(for: url)
+                )
+            case .folder:
+                _ = await openWorkspaceAsync(at: url.path, kind: .folder)
+            case .file:
+                _ = await openStandaloneDocumentAsync(at: url)
+            case let .locate(expected):
+                if let workspaceID = failure.workspaceID,
+                   homeViewModel.recents.contains(where: { $0.id == workspaceID }) {
+                    _ = homeViewModel.locateWorkspace(id: workspaceID, with: url)
+                } else {
+                    _ = await openWorkspaceAsync(at: url.path, kind: expected)
+                }
+            }
+        } else {
+            openRecoveredURL(url, kind: kind, workspaceID: failure.workspaceID)
+        }
     }
 
     private func openRecoveredURL(
@@ -1463,7 +2464,7 @@ public final class DesktopShellState {
             if surface == .workbench {
                 let folderDescription: String?
                 switch status {
-                case .missing, .accessible:
+                case .missing, .accessible, .unreadable:
                     folderDescription = nil
                 case .volumeOffline:
                     folderDescription = "\(url.lastPathComponent) volume"
@@ -1559,16 +2560,7 @@ public final class DesktopShellState {
 
     public func toggleTerminalPanel() {
         guard commandAvailability.canShowTerminal else { return }
-        if workbenchViewModel.bottomPanelVisible
-            && workbenchViewModel.activeBottomPanelTab == .terminal {
-            workbenchViewModel.bottomPanelVisible = false
-            if workbenchViewModel.focusedRegion == .bottomPanel {
-                workbenchViewModel.returnFocusToEditor()
-            }
-        } else {
-            workbenchViewModel.selectBottomPanelTab(.terminal)
-            workbenchViewModel.bottomPanelVisible = true
-        }
+        workbenchViewModel.togglePanel(.terminal)
     }
 
     public func toggleFullScreen() {
@@ -1617,508 +2609,6 @@ public final class DesktopShellState {
     }
 
     // MARK: - Workspace loading
-
-    private struct LoadedWorkspace {
-        let title: String
-        let branchName: String
-        let targetName: String
-        let destinationName: String
-        let solutionTree: [WorkspaceTreeNode]
-        let fileTree: [WorkspaceTreeNode]
-        let documents: [String: WorkbenchDocument]
-    }
-
-    private static let maximumDirectoryEntries = 200
-    private static let maximumDirectoryDepth = 3
-    private static let maximumDocumentByteCount = 256 * 1024
-    private static let skippedEntryNames: Set<String> = [
-        ".git",
-        ".build",
-        "bin",
-        "obj",
-        "node_modules",
-        ".DS_Store",
-    ]
-    private static let allowedDotfiles: Set<String> = [
-        ".gitignore",
-        ".editorconfig",
-    ]
-
-    private static func loadWorkspace(
-        at url: URL,
-        kind: RecentWorkspace.Kind?
-    ) -> LoadedWorkspace {
-        var isDirectoryFlag: ObjCBool = false
-        let existsOnDisk = FileManager.default.fileExists(
-            atPath: url.path,
-            isDirectory: &isDirectoryFlag
-        )
-        let isDirectory = (existsOnDisk && isDirectoryFlag.boolValue)
-            || (!existsOnDisk && url.hasDirectoryPath)
-
-        let resolvedKind: RecentWorkspace.Kind
-        if isDirectory {
-            resolvedKind = .folder
-        } else if let kind {
-            resolvedKind = kind
-        } else if let inferred = WorkspacePickerValidator.resolvedKind(for: url) {
-            resolvedKind = inferred
-        } else {
-            resolvedKind = .folder
-        }
-
-        let title = workspaceTitle(for: url, kind: resolvedKind)
-        let enumerationRoot: URL?
-        if existsOnDisk {
-            enumerationRoot = isDirectoryFlag.boolValue
-                ? url
-                : url.deletingLastPathComponent()
-        } else {
-            enumerationRoot = nil
-        }
-
-        let branch = enumerationRoot.map { gitBranch(startingAt: $0) } ?? ""
-        let rootIconKind: WorkspaceTreeIconKind
-        let rootTint: WorkspaceTreeTint
-        switch resolvedKind {
-        case .solution:
-            rootIconKind = .solution
-            rootTint = .solution
-        case .project:
-            rootIconKind = .project
-            rootTint = .project
-        case .folder:
-            rootIconKind = isDirectory ? .folderOpen : .folder
-            rootTint = .project
-        }
-
-        var documents: [String: WorkbenchDocument] = [:]
-        var children: [WorkspaceTreeNode] = []
-
-        if let enumerationRoot {
-            var remainingEntries = maximumDirectoryEntries
-            children = enumerateDirectory(
-                at: enumerationRoot,
-                workspaceTitle: title,
-                folderPath: [],
-                depth: 1,
-                remainingEntries: &remainingEntries,
-                documents: &documents
-            )
-        }
-
-        let root = WorkspaceTreeNode(
-            id: "workspace.root",
-            name: title,
-            iconKind: rootIconKind,
-            tint: rootTint,
-            depth: 0,
-            isExpanded: true,
-            isBold: true,
-            children: children
-        )
-        let tree = [root]
-
-        return LoadedWorkspace(
-            title: title,
-            branchName: branch,
-            targetName: "",
-            destinationName: "",
-            solutionTree: tree,
-            fileTree: tree,
-            documents: documents
-        )
-    }
-
-    private static func enumerateDirectory(
-        at directoryURL: URL,
-        workspaceTitle: String,
-        folderPath: [String],
-        depth: Int,
-        remainingEntries: inout Int,
-        documents: inout [String: WorkbenchDocument]
-    ) -> [WorkspaceTreeNode] {
-        guard depth <= maximumDirectoryDepth, remainingEntries > 0 else { return [] }
-
-        let entries = directoryEntries(at: directoryURL, limit: remainingEntries)
-        guard !entries.isEmpty else { return [] }
-        remainingEntries -= entries.count
-
-        var nodes: [WorkspaceTreeNode] = []
-        nodes.reserveCapacity(entries.count)
-
-        for entry in entries {
-            let name = entry.url.lastPathComponent
-            let relativeComponents = folderPath + [name]
-            let relativePath = relativeComponents.joined(separator: "/")
-            let identifier = "file.\(relativePath)"
-
-            if entry.isDirectory {
-                let nestedChildren: [WorkspaceTreeNode]
-                if !entry.isSymbolicLink && depth < maximumDirectoryDepth && remainingEntries > 0 {
-                    nestedChildren = enumerateDirectory(
-                        at: entry.url,
-                        workspaceTitle: workspaceTitle,
-                        folderPath: relativeComponents,
-                        depth: depth + 1,
-                        remainingEntries: &remainingEntries,
-                        documents: &documents
-                    )
-                } else {
-                    nestedChildren = []
-                }
-                nodes.append(
-                    WorkspaceTreeNode(
-                        id: identifier,
-                        name: name,
-                        iconKind: .folder,
-                        tint: .project,
-                        depth: depth,
-                        children: nestedChildren
-                    )
-                )
-            } else {
-                let iconKind = fileIconKind(for: entry.url)
-                let tint = fileTint(for: entry.url)
-                let documentID = identifier
-                documents[documentID] = loadDocument(
-                    at: entry.url,
-                    id: documentID,
-                    workspaceTitle: workspaceTitle,
-                    folderPath: folderPath,
-                    iconKind: iconKind
-                )
-                nodes.append(
-                    WorkspaceTreeNode(
-                        id: identifier,
-                        name: name,
-                        iconKind: iconKind,
-                        tint: tint,
-                        depth: depth,
-                        documentId: documentID
-                    )
-                )
-            }
-        }
-
-        return nodes
-    }
-
-    private struct DirectoryEntry {
-        let url: URL
-        let isDirectory: Bool
-        let isSymbolicLink: Bool
-    }
-
-    private static func directoryEntries(at url: URL, limit: Int) -> [DirectoryEntry] {
-        guard limit > 0 else { return [] }
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
-        guard let rawEntries = try? FileManager.default.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: keys,
-            options: []
-        ) else {
-            return []
-        }
-
-        let filtered: [DirectoryEntry] = rawEntries.compactMap { entryURL in
-            let name = entryURL.lastPathComponent
-            if skippedEntryNames.contains(name) {
-                return nil
-            }
-            if name.hasPrefix("."), !allowedDotfiles.contains(name) {
-                return nil
-            }
-            let values = try? entryURL.resourceValues(forKeys: Set(keys))
-            let isDirectory = values?.isDirectory ?? WorkspacePickerValidator.isDirectory(entryURL)
-            let isSymbolicLink = values?.isSymbolicLink ?? false
-            return DirectoryEntry(
-                url: entryURL,
-                isDirectory: isDirectory,
-                isSymbolicLink: isSymbolicLink
-            )
-        }
-
-        let sorted = filtered.sorted { lhs, rhs in
-            if lhs.isDirectory != rhs.isDirectory {
-                return lhs.isDirectory && !rhs.isDirectory
-            }
-            let comparison = lhs.url.lastPathComponent.localizedCaseInsensitiveCompare(
-                rhs.url.lastPathComponent
-            )
-            if comparison == .orderedSame {
-                return lhs.url.lastPathComponent < rhs.url.lastPathComponent
-            }
-            return comparison == .orderedAscending
-        }
-        return Array(sorted.prefix(limit))
-    }
-
-    private static func loadDocument(
-        at url: URL,
-        id: String,
-        workspaceTitle: String,
-        folderPath: [String],
-        iconKind: WorkspaceTreeIconKind
-    ) -> WorkbenchDocument {
-        let fileName = url.lastPathComponent
-        let breadcrumbs = makeBreadcrumbs(
-            documentID: id,
-            workspaceTitle: workspaceTitle,
-            folderPath: folderPath,
-            fileName: fileName,
-            fileURL: url
-        )
-
-        var codeLines: [CodeLine] = []
-        var lineEnding = "LF"
-
-        let resourceValues = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        let isRegularFile = resourceValues?.isRegularFile ?? false
-        let fileSize = resourceValues?.fileSize ?? (maximumDocumentByteCount + 1)
-
-        if isRegularFile,
-           fileSize <= maximumDocumentByteCount,
-           let data = try? Data(contentsOf: url),
-           data.count <= maximumDocumentByteCount,
-           !data.contains(0),
-           let text = String(data: data, encoding: .utf8) {
-            if text.contains("\r\n") {
-                lineEnding = "CRLF"
-            }
-            codeLines = SourceSyntaxTokenizer.tokenize(
-                text: text,
-                fileExtension: url.pathExtension
-            )
-        }
-
-        return WorkbenchDocument(
-            id: id,
-            fileName: fileName,
-            iconKind: iconKind,
-            breadcrumbs: breadcrumbs,
-            codeLines: codeLines,
-            lineEnding: lineEnding,
-            language: language(for: url),
-            sdkLabel: sdkLabel(for: url)
-        )
-    }
-
-    private static func makeBreadcrumbs(
-        documentID: String,
-        workspaceTitle: String,
-        folderPath: [String],
-        fileName: String,
-        fileURL: URL
-    ) -> [BreadcrumbSegment] {
-        var segments: [BreadcrumbSegment] = [
-            BreadcrumbSegment(
-                id: "\(documentID)-bc-root",
-                icon: .project,
-                title: workspaceTitle,
-                isCurrent: false
-            ),
-        ]
-
-        for (index, folder) in folderPath.enumerated() {
-            segments.append(
-                BreadcrumbSegment(
-                    id: "\(documentID)-bc-folder-\(index)",
-                    icon: .folder,
-                    title: folder,
-                    isCurrent: false
-                )
-            )
-        }
-
-        let fileIcon: BreadcrumbSegment.Icon = fileURL.pathExtension.lowercased() == "json"
-            ? .braces
-            : .fileCode
-        segments.append(
-            BreadcrumbSegment(
-                id: "\(documentID)-bc-file",
-                icon: fileIcon,
-                title: fileName,
-                isCurrent: true
-            )
-        )
-        return segments
-    }
-
-    private static func workspaceTitle(
-        for url: URL,
-        kind: RecentWorkspace.Kind
-    ) -> String {
-        if kind == .folder {
-            let name = url.lastPathComponent
-            return name.isEmpty ? "Workspace" : name
-        }
-        let base = url.deletingPathExtension().lastPathComponent
-        if !base.isEmpty {
-            return base
-        }
-        let fallback = url.lastPathComponent
-        return fallback.isEmpty ? "Workspace" : fallback
-    }
-
-    private static func gitBranch(startingAt directory: URL) -> String {
-        var current = directory.standardizedFileURL
-        while true {
-            if let headURL = gitHeadURL(in: current),
-               let data = try? Data(contentsOf: headURL),
-               let contents = String(data: data, encoding: .utf8) {
-                let trimmed = contents.trimmingCharacters(in: .whitespacesAndNewlines)
-                let prefix = "ref: refs/heads/"
-                if trimmed.hasPrefix(prefix) {
-                    return String(trimmed.dropFirst(prefix.count))
-                }
-                if trimmed.count >= 7 {
-                    return String(trimmed.prefix(7))
-                }
-            }
-
-            if current.path == "/" || current.path.isEmpty {
-                break
-            }
-            let parent = current.deletingLastPathComponent().standardizedFileURL
-            if parent.path == current.path {
-                break
-            }
-            current = parent
-        }
-        return ""
-    }
-
-    private static func gitHeadURL(in directory: URL) -> URL? {
-        let dotGitURL = directory.appendingPathComponent(".git")
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: dotGitURL.path, isDirectory: &isDirectory) else {
-            return nil
-        }
-        if isDirectory.boolValue {
-            return dotGitURL.appendingPathComponent("HEAD")
-        }
-        // Worktree / submodule `.git` file containing `gitdir: <path>`.
-        guard let data = try? Data(contentsOf: dotGitURL),
-              let content = String(data: data, encoding: .utf8)
-        else {
-            return nil
-        }
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = "gitdir:"
-        guard trimmed.hasPrefix(prefix) else { return nil }
-        let rawPath = trimmed.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawPath.isEmpty else { return nil }
-        let gitDirURL = rawPath.hasPrefix("/")
-            ? URL(fileURLWithPath: rawPath, isDirectory: true)
-            : directory.appendingPathComponent(rawPath, isDirectory: true).standardizedFileURL
-        return gitDirURL.appendingPathComponent("HEAD")
-    }
-
-    private static func fileIconKind(for url: URL) -> WorkspaceTreeIconKind {
-        let name = url.lastPathComponent.lowercased()
-        if name == ".gitignore" || name == ".gitattributes" {
-            return .gitBranch
-        }
-        if name == ".editorconfig" {
-            return .sliders
-        }
-        switch url.pathExtension.lowercased() {
-        case "sln":
-            return .solution
-        case "csproj":
-            return .project
-        case "cs":
-            return .csharp
-        case "swift", "rs":
-            return .fileCode
-        case "json":
-            return .braces
-        case "md", "markdown":
-            return .fileText
-        case "yml", "yaml":
-            return .fileCode
-        case "props", "targets", "config", "xml":
-            return .fileCog
-        default:
-            return .fileText
-        }
-    }
-
-    private static func fileTint(for url: URL) -> WorkspaceTreeTint {
-        let name = url.lastPathComponent.lowercased()
-        if name == ".gitignore" || name == ".gitattributes" {
-            return .git
-        }
-        if name == ".editorconfig" {
-            return .config
-        }
-        switch url.pathExtension.lowercased() {
-        case "sln", "csproj":
-            return .solutionAccent
-        case "cs":
-            return .csharp
-        case "swift":
-            return .project
-        case "rs":
-            return .git
-        case "json":
-            return .json
-        case "md", "markdown":
-            return .readme
-        case "yml", "yaml":
-            return .git
-        case "props", "targets", "config", "xml":
-            return .config
-        default:
-            return .project
-        }
-    }
-
-    private static func language(for url: URL) -> String {
-        let name = url.lastPathComponent.lowercased()
-        if name == ".gitignore" || name == ".gitattributes" {
-            return "Git"
-        }
-        if name == ".editorconfig" {
-            return "EditorConfig"
-        }
-        switch url.pathExtension.lowercased() {
-        case "cs":
-            return "C#"
-        case "swift":
-            return "Swift"
-        case "rs":
-            return "Rust"
-        case "json":
-            return "JSON"
-        case "md", "markdown":
-            return "Markdown"
-        case "yml", "yaml":
-            return "YAML"
-        case "sln":
-            return "Solution"
-        case "csproj":
-            return "MSBuild"
-        case "props", "targets", "config", "xml":
-            return "XML"
-        default:
-            return "Plain Text"
-        }
-    }
-
-    private static func sdkLabel(for url: URL) -> String {
-        switch url.pathExtension.lowercased() {
-        case "cs", "sln", "csproj", "props", "targets":
-            return ".NET 9.0"
-        case "swift":
-            return "Swift"
-        case "rs":
-            return "Rust"
-        default:
-            return ""
-        }
-    }
 
     private static func recentKind(
         for url: URL,

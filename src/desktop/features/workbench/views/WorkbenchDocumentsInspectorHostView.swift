@@ -223,7 +223,8 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                         resizeState: propertiesModel.resizeState,
                         boundaryX: inspectorX,
                         topY: toolbarHeight,
-                        height: max(0, contentBottom - toolbarHeight)
+                        height: max(0, contentBottom - toolbarHeight),
+                        keyboardResizeWidth: propertiesModel.isKeyboardResizing ? propertiesModel.inspectorWidth : nil
                     )
                 }
 
@@ -272,6 +273,7 @@ public struct WorkbenchDocumentsInspectorHostView: View {
                 }
             }
             .frame(width: width, height: height, alignment: .topLeading)
+            .coordinateSpace(name: "workbench")
 
             if showsWindowChrome {
                 shell

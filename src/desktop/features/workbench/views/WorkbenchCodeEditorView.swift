@@ -8,37 +8,115 @@ import SwiftUI
 @MainActor
 public struct WorkbenchCodeEditorView: View {
     public let document: WorkbenchDocument
+    public let showsCaret: Bool
+    /// Reports caret moves so the shell can persist per-document selection
+    /// state (`#789`). The first argument is the document identifier.
+    public let onCaretChange: ((String, Int, Int) -> Void)?
+    /// Reports vertical scroll changes for per-document scroll restoration
+    /// (`#789`). The first argument is the document identifier.
+    public let onScrollChange: ((String, CGFloat) -> Void)?
 
-    public init(document: WorkbenchDocument) {
+    public init(
+        document: WorkbenchDocument,
+        showsCaret: Bool = false,
+        onCaretChange: ((String, Int, Int) -> Void)? = nil,
+        onScrollChange: ((String, CGFloat) -> Void)? = nil
+    ) {
         self.document = document
+        self.showsCaret = showsCaret
+        self.onCaretChange = onCaretChange
+        self.onScrollChange = onScrollChange
+        let initialState = EditorDocumentState(document: document)
+        var initialStore = EditorDocumentStateStore()
+        initialStore.register(document)
+        _documentStateStore = State(initialValue: initialStore)
+        _selection = State(initialValue: initialState.selection)
+        _liveScrollOffset = State(initialValue: initialState.scrollOffset)
+        _scrollTarget = State(initialValue: initialState.scrollOffset)
+        _activeDocumentId = State(initialValue: document.id)
+        _lastObservedDocumentState = State(initialValue: initialState)
     }
 
     private static let lineHeight: CGFloat = 20
     private static let codeLensSpacing: CGFloat = 30
     private static let codeLeading: CGFloat = 80
     private static let characterAdvance: CGFloat = 9
+    private static let cullingOverscan: CGFloat = 80
+
+    @State private var documentStateStore: EditorDocumentStateStore
+    @State private var selection: EditorSelection
+    @State private var liveScrollOffset: CGPoint
+    @State private var scrollTarget: CGPoint
+    @State private var scrollRequestToken: Int = 0
+    @State private var activeDocumentId: String?
+    @State private var lastObservedDocumentState: EditorDocumentState
+    @State private var dragAnchor: EditorCaret?
 
     public var body: some View {
+        let tops = Self.lineTops(for: document)
+        let lineNumbers = document.codeLines.map(\.number)
+        let lineTops = lineNumbers.map { tops[$0] ?? 0 }
+        let lineLengths = document.codeLines.map { line in
+            line.tokens.reduce(0) { $0 + $1.characterCount }
+        }
+        let maxLineBottom = (document.codeLines.last.flatMap { tops[$0.number] } ?? 0)
+            + Self.lineHeight + 11
+        let maxCodeChars = lineLengths.max() ?? 0
+        let maxCodeEndX = Self.codeLeading + CGFloat(maxCodeChars) * Self.characterAdvance + 40
+        let maxHintEndX = document.inlineDebugHints
+            .map { $0.xOffset + CGFloat($0.text.count) * 8.0 + 40 }
+            .max() ?? 0
+        // Panel drags change the viewport, but the source glyphs stay in document coordinates.
+        let textWidth = max(maxCodeEndX, maxHintEndX)
+
         GeometryReader { proxy in
             let width = proxy.size.width
             let height = proxy.size.height
-            let tops = Self.lineTops(for: document)
-            let maxLineBottom = (document.codeLines.last.flatMap { tops[$0.number] } ?? 0)
-                + Self.lineHeight + 11
-            let maxCodeChars = document.codeLines.map { $0.text.count }.max() ?? 0
-            let maxCodeEndX = Self.codeLeading + CGFloat(maxCodeChars) * Self.characterAdvance + 40
-            let maxHintEndX = document.inlineDebugHints
-                .map { $0.xOffset + CGFloat($0.text.count) * 8.0 + 40 }
-                .max() ?? 0
+            let effectiveState: EditorDocumentState = activeDocumentId == document.id
+                ? EditorDocumentState(selection: selection, scrollOffset: liveScrollOffset)
+                : EditorDocumentState(document: document)
+            let effectiveSelection = effectiveState.selection
+            let effectiveScroll = effectiveState.scrollOffset
             let pausedPillRight: CGFloat = {
                 guard let pausedLine = document.pausedLine else { return 0 }
                 let pillX = Self.pausedPillX(for: document, pausedLine: pausedLine, viewportWidth: width)
                 return pillX + 230
             }()
-            let contentWidth = max(width, max(maxCodeEndX, max(maxHintEndX, pausedPillRight)))
+            let contentWidth = max(width, max(textWidth, pausedPillRight))
             let contentHeight = max(height, maxLineBottom)
             let showsScrollThumb = !document.codeLines.isEmpty
                 && (document.codeLines.count >= 20 || maxLineBottom > height)
+            let visibleRange = EditorViewportGeometry.visibleLineIndices(
+                lineTops: lineTops,
+                lineHeight: Self.lineHeight,
+                scrollY: effectiveScroll.y,
+                viewportHeight: height,
+                overscan: Self.cullingOverscan
+            )
+            let visibleTop = effectiveScroll.y - Self.cullingOverscan
+            let visibleBottom = effectiveScroll.y + height + Self.cullingOverscan
+            let visibleLines = document.codeLines[visibleRange]
+            let gutterLines = visibleLines.filter {
+                $0.isFoldable
+                    || $0.number == document.breakpointLine
+                    || $0.number == document.pausedLine
+            }
+            let visibleGuides = document.editorGuides.filter {
+                $0.y + $0.height >= visibleTop && $0.y <= visibleBottom
+            }
+            let visibleLenses = document.codeLensLines.filter { lens in
+                guard let anchorTop = tops[lens.anchorAfterLine] else { return false }
+                return anchorTop + Self.codeLensSpacing >= visibleTop
+                    && anchorTop <= visibleBottom
+            }
+            let pausedLineIsVisible: Bool = {
+                guard let pausedLine = document.pausedLine, let pausedTop = tops[pausedLine] else {
+                    return false
+                }
+                return pausedTop + Self.lineHeight >= visibleTop && pausedTop <= visibleBottom
+            }()
+            let canvasTop = visibleLines.first.flatMap { tops[$0.number] } ?? 0
+            let canvasBottom = (visibleLines.last.flatMap { tops[$0.number] } ?? 0) + Self.lineHeight + 11
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -48,7 +126,7 @@ public struct WorkbenchCodeEditorView: View {
                 ScrollView([.vertical, .horizontal], showsIndicators: false) {
                     ZStack(alignment: .topLeading) {
                         // Indentation guides
-                        ForEach(document.editorGuides) { guide in
+                        ForEach(visibleGuides) { guide in
                             Rectangle()
                                 .fill(
                                     guide.kind == .scope
@@ -60,18 +138,28 @@ public struct WorkbenchCodeEditorView: View {
                         }
 
                         // Paused statement wash + execution edge
-                        if let pausedLine = document.pausedLine, let pausedTop = tops[pausedLine] {
+                        if pausedLineIsVisible,
+                           let pausedLine = document.pausedLine,
+                           let pausedTop = tops[pausedLine] {
                             pausedWash(width: contentWidth, y: pausedTop)
                         }
 
                         // Lines (gutter, fold chevrons, breakpoints, tokens, hints)
-                        editorTextCanvas(
-                            tops: tops,
-                            contentWidth: contentWidth,
-                            contentHeight: contentHeight
+                        SourceCanvas(
+                            lines: visibleLines,
+                            lineTops: lineTops[visibleRange],
+                            hints: document.inlineDebugHints,
+                            pausedLine: document.pausedLine,
+                            selection: effectiveSelection,
+                            showsCaret: showsCaret,
+                            scheme: colorScheme
                         )
+                        .equatable()
+                        .frame(width: textWidth, height: canvasBottom - canvasTop, alignment: .topLeading)
+                        .offset(y: canvasTop)
+                        .allowsHitTesting(false)
 
-                        ForEach(document.codeLines) { line in
+                        ForEach(gutterLines) { line in
                             let top = tops[line.number] ?? 0
                             foldChevronView(line: line, top: top)
                             breakpointView(line: line, top: top)
@@ -79,12 +167,14 @@ public struct WorkbenchCodeEditorView: View {
                         }
 
                         // CodeLens rows
-                        ForEach(document.codeLensLines) { lens in
+                        ForEach(visibleLenses) { lens in
                             codeLensView(lens: lens, tops: tops)
                         }
 
                         // Paused context pill
-                        if let pausedLine = document.pausedLine, let pausedTop = tops[pausedLine] {
+                        if pausedLineIsVisible,
+                           let pausedLine = document.pausedLine,
+                           let pausedTop = tops[pausedLine] {
                             let pillX = Self.pausedPillX(
                                 for: document,
                                 pausedLine: pausedLine,
@@ -94,6 +184,25 @@ public struct WorkbenchCodeEditorView: View {
                         }
                     }
                     .frame(width: contentWidth, height: contentHeight, alignment: .topLeading)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        editorSelectionGesture(
+                            lineNumbers: lineNumbers,
+                            lineTops: lineTops,
+                            lineLengths: lineLengths
+                        )
+                    )
+                    .background(
+                        EditorScrollViewportProbe(
+                            targetOffset: scrollTarget,
+                            requestToken: scrollRequestToken,
+                            contentSize: CGSize(width: contentWidth, height: contentHeight),
+                            viewportSize: CGSize(width: width, height: height),
+                            onScroll: handleScroll
+                        )
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                    )
                 }
                 .frame(width: width, height: height, alignment: .topLeading)
 
@@ -112,7 +221,198 @@ public struct WorkbenchCodeEditorView: View {
             }
             .frame(width: width, height: height, alignment: .topLeading)
             .clipped()
+            .onChange(of: proxy.size) { oldSize, newSize in
+                handleViewportResize(
+                    from: oldSize,
+                    to: newSize,
+                    textWidth: textWidth,
+                    maxLineBottom: maxLineBottom,
+                    tops: tops
+                )
+            }
         }
+        .onChange(of: document.id, initial: true) { _, _ in
+            activateDocumentIfNeeded()
+        }
+        .onChange(of: document.cursorLine) { _, _ in
+            adoptDocumentPropsIfNeeded()
+        }
+        .onChange(of: document.cursorColumn) { _, _ in
+            adoptDocumentPropsIfNeeded()
+        }
+        .onChange(of: document.scrollOffset) { _, _ in
+            adoptDocumentPropsIfNeeded()
+        }
+    }
+
+    // MARK: - Per-document presentation state
+
+    private var currentSelection: EditorSelection {
+        activeDocumentId == document.id
+            ? selection
+            : EditorDocumentState(document: document).selection
+    }
+
+    private func activateDocumentIfNeeded() {
+        guard activeDocumentId != document.id else { return }
+        activeDocumentId = document.id
+        let state = documentStateStore.register(document)
+        selection = state.selection
+        liveScrollOffset = state.scrollOffset
+        scrollTarget = state.scrollOffset
+        scrollRequestToken += 1
+        lastObservedDocumentState = EditorDocumentState(document: document)
+        dragAnchor = nil
+    }
+
+    private func adoptDocumentPropsIfNeeded() {
+        let incoming = EditorDocumentState(document: document)
+        guard incoming != lastObservedDocumentState else { return }
+        lastObservedDocumentState = incoming
+        guard activeDocumentId == document.id else { return }
+
+        var state = documentStateStore.state(for: document.id) ?? incoming
+        var changed = false
+
+        if incoming.selection.head != state.selection.head {
+            selection = incoming.selection
+            state.selection = incoming.selection
+            changed = true
+        }
+
+        if abs(incoming.scrollOffset.y - liveScrollOffset.y) > 0.5 {
+            let targetOffset = CGPoint(x: liveScrollOffset.x, y: incoming.scrollOffset.y)
+            liveScrollOffset = targetOffset
+            scrollTarget = targetOffset
+            scrollRequestToken += 1
+            state.scrollOffset = targetOffset
+            changed = true
+        }
+
+        if changed {
+            documentStateStore.save(state, for: document.id)
+        }
+    }
+
+    private func updateSelection(_ newSelection: EditorSelection) {
+        let previousHead = currentSelection.head
+        if activeDocumentId != document.id {
+            activateDocumentIfNeeded()
+        }
+        selection = newSelection
+        var state = documentStateStore.state(for: document.id)
+            ?? EditorDocumentState(document: document)
+        state.selection = newSelection
+        state.scrollOffset = liveScrollOffset
+        documentStateStore.save(state, for: document.id)
+        if newSelection.head != previousHead {
+            onCaretChange?(document.id, newSelection.head.line, newSelection.head.column)
+        }
+    }
+
+    private func handleScroll(_ offset: CGPoint) {
+        guard activeDocumentId == document.id else { return }
+        if abs(offset.x - liveScrollOffset.x) < 0.5,
+           abs(offset.y - liveScrollOffset.y) < 0.5 {
+            return
+        }
+        liveScrollOffset = offset
+        var state = documentStateStore.state(for: document.id)
+            ?? EditorDocumentState(document: document)
+        state.scrollOffset = offset
+        documentStateStore.save(state, for: document.id)
+        onScrollChange?(document.id, offset.y)
+    }
+
+    private func handleViewportResize(
+        from oldSize: CGSize,
+        to newSize: CGSize,
+        textWidth: CGFloat,
+        maxLineBottom: CGFloat,
+        tops: [Int: CGFloat]
+    ) {
+        guard activeDocumentId == document.id else { return }
+        let newContentSize = contentSize(
+            forViewportSize: newSize,
+            textWidth: textWidth,
+            maxLineBottom: maxLineBottom
+        )
+        let activeSelection = currentSelection
+        let caretRect = tops[activeSelection.head.line].map {
+            EditorViewportGeometry.caretRect(
+                lineTop: $0,
+                column: activeSelection.head.column,
+                codeLeading: Self.codeLeading,
+                characterAdvance: Self.characterAdvance
+            )
+        }
+        // Only keep a caret that was visible before the resize visible; if the
+        // reader scrolled elsewhere, preserve their location and just clamp.
+        let oldViewport = CGRect(origin: liveScrollOffset, size: oldSize)
+        let caretWasVisible = caretRect.map { oldViewport.intersects($0) } ?? false
+        let adjusted = EditorViewportGeometry.adjustedScrollOffset(
+            current: liveScrollOffset,
+            viewportSize: newSize,
+            contentSize: newContentSize,
+            caretRect: caretWasVisible ? caretRect : nil
+        )
+        scrollTarget = adjusted
+        if abs(adjusted.x - liveScrollOffset.x) > 0.5
+            || abs(adjusted.y - liveScrollOffset.y) > 0.5 {
+            scrollRequestToken += 1
+        }
+    }
+
+    private func contentSize(
+        forViewportSize size: CGSize,
+        textWidth: CGFloat,
+        maxLineBottom: CGFloat
+    ) -> CGSize {
+        let pausedPillRight: CGFloat = {
+            guard let pausedLine = document.pausedLine else { return 0 }
+            let pillX = Self.pausedPillX(for: document, pausedLine: pausedLine, viewportWidth: size.width)
+            return pillX + 230
+        }()
+        return CGSize(
+            width: max(size.width, max(textWidth, pausedPillRight)),
+            height: max(size.height, maxLineBottom)
+        )
+    }
+
+    private func editorSelectionGesture(
+        lineNumbers: [Int],
+        lineTops: [CGFloat],
+        lineLengths: [Int]
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard let caret = EditorViewportGeometry.hitTestCaret(
+                    at: value.location,
+                    lineNumbers: lineNumbers,
+                    lineTops: lineTops,
+                    lineLengths: lineLengths,
+                    lineHeight: Self.lineHeight,
+                    codeLeading: Self.codeLeading,
+                    characterAdvance: Self.characterAdvance
+                ) else {
+                    return
+                }
+                let anchor: EditorCaret
+                if let existingAnchor = dragAnchor {
+                    anchor = existingAnchor
+                } else {
+                    let base = currentSelection
+                    anchor = NSEvent.modifierFlags.contains(.shift) ? base.anchor : caret
+                    dragAnchor = anchor
+                }
+                let newSelection = EditorSelection(anchor: anchor, head: caret)
+                if newSelection != currentSelection {
+                    updateSelection(newSelection)
+                }
+            }
+            .onEnded { _ in
+                dragAnchor = nil
+            }
     }
 
     private static func pausedPillX(
@@ -227,139 +527,198 @@ public struct WorkbenchCodeEditorView: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private func editorTextCanvas(
-        tops: [Int: CGFloat],
-        contentWidth: CGFloat,
-        contentHeight: CGFloat
-    ) -> some View {
-        let pausedLine = document.pausedLine
-        let hintsByLine = Dictionary(grouping: document.inlineDebugHints, by: \.lineNumber)
-        let lines = document.codeLines
-        let scheme = colorScheme
-        let mono15 = MinkTypography.nsFont(size: 15, weight: .regular, family: .monospaced)
-        let mono13 = MinkTypography.nsFont(size: 13, weight: .regular, family: .monospaced)
-        let mono13Semibold = MinkTypography.nsFont(size: 13, weight: .semibold, family: .monospaced)
-        let mono15Ascent = CTFontGetAscent(mono15)
-        let mono13Ascent = CTFontGetAscent(mono13)
-        let mono13SemiAscent = CTFontGetAscent(mono13Semibold)
+    // Keep the backing canvas bounded by the visible rows even for very long files.
+    private struct SourceCanvas: View, Equatable {
+        let lines: ArraySlice<CodeLine>
+        let lineTops: ArraySlice<CGFloat>
+        let hints: [InlineDebugHint]
+        let pausedLine: Int?
+        let selection: EditorSelection
+        let showsCaret: Bool
+        let scheme: ColorScheme
 
-        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-        let resolveCGColor: (Color) -> CGColor = { color in
-            var result = NSColor.white.cgColor
-            appearance?.performAsCurrentDrawingAppearance {
-                result = NSColor(color).cgColor
-            }
-            return result
-        }
+        var body: some View {
+            let hintsByLine = Dictionary(grouping: hints, by: \.lineNumber)
+            let normalizedSelection = selection.normalized
+            let hasSelection = !selection.isCollapsed
+            let mono15 = MinkTypography.nsFont(size: 15, weight: .regular, family: .monospaced)
+            let mono13 = MinkTypography.nsFont(size: 13, weight: .regular, family: .monospaced)
+            let mono13Semibold = MinkTypography.nsFont(size: 13, weight: .semibold, family: .monospaced)
+            let mono15Ascent = CTFontGetAscent(mono15)
+            let mono13Ascent = CTFontGetAscent(mono13)
+            let mono13SemiAscent = CTFontGetAscent(mono13Semibold)
 
-        let pausedCG = resolveCGColor(MinkPalette.paused.color)
-        let gutterCG = resolveCGColor(MinkPalette.gutter.color)
-        let hintCG = resolveCGColor(MinkPalette.inlineDebug.color)
-        let tokenColors: [SyntaxToken.Kind: CGColor] = [
-            .plain: resolveCGColor(MinkPalette.code.color),
-            .keyword: resolveCGColor(MinkPalette.keyword.color),
-            .activeKeyword: resolveCGColor(WorkbenchColors.activeKeyword),
-            .type: resolveCGColor(MinkPalette.type.color),
-            .symbol: resolveCGColor(MinkPalette.symbol.color),
-            .interface: resolveCGColor(MinkPalette.interface.color),
-            .method: resolveCGColor(MinkPalette.method.color),
-            .flow: resolveCGColor(MinkPalette.flow.color),
-            .number: resolveCGColor(MinkPalette.number.color),
-            .string: resolveCGColor(MinkPalette.string.color),
-            .comment: resolveCGColor(MinkPalette.comment.color),
-        ]
-
-        return Canvas { context, size in
-            context.withCGContext { cgContext in
-                cgContext.saveGState()
-                cgContext.setAllowsAntialiasing(true)
-                cgContext.setShouldAntialias(true)
-                cgContext.setAllowsFontSmoothing(false)
-                cgContext.setShouldSmoothFonts(false)
-                cgContext.setAllowsFontSubpixelPositioning(true)
-                cgContext.setShouldSubpixelPositionFonts(true)
-
-                // Flip into standard CoreText Y-up coordinates within the canvas
-                cgContext.translateBy(x: 0, y: size.height)
-                cgContext.scaleBy(x: 1, y: -1)
-                cgContext.textMatrix = .identity
-
-                func drawText(
-                    _ string: String,
-                    font: NSFont,
-                    ascent: CGFloat,
-                    color: CGColor,
-                    x: CGFloat,
-                    topY: CGFloat,
-                    rightAlign: Bool = false
-                ) {
-                    let attrs: [NSAttributedString.Key: Any] = [
-                        .font: font,
-                        .foregroundColor: color,
-                    ]
-                    let line = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attrs))
-                    let drawX: CGFloat
-                    if rightAlign {
-                        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-                        drawX = x - width
-                    } else {
-                        drawX = x
-                    }
-                    let baselineY = size.height - (topY + ascent - 0.5)
-                    cgContext.textPosition = CGPoint(x: drawX, y: baselineY)
-                    CTLineDraw(line, cgContext)
+            let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            let resolveCGColor: (Color) -> CGColor = { color in
+                var result = NSColor.white.cgColor
+                appearance?.performAsCurrentDrawingAppearance {
+                    result = NSColor(color).cgColor
                 }
+                return result
+            }
 
-                for line in lines {
-                    let top = tops[line.number] ?? 0
-                    let isPaused = pausedLine == line.number
+            let pausedCG = resolveCGColor(MinkPalette.paused.color)
+            let gutterCG = resolveCGColor(MinkPalette.gutter.color)
+            let hintCG = resolveCGColor(MinkPalette.inlineDebug.color)
+            let selectionCG = resolveCGColor(MinkPalette.selection.color)
+            let caretCG = resolveCGColor(MinkPalette.link.color)
+            let tokenColors: [SyntaxToken.Kind: CGColor] = [
+                .plain: resolveCGColor(MinkPalette.code.color),
+                .keyword: resolveCGColor(MinkPalette.keyword.color),
+                .activeKeyword: resolveCGColor(WorkbenchColors.activeKeyword),
+                .type: resolveCGColor(MinkPalette.type.color),
+                .symbol: resolveCGColor(MinkPalette.symbol.color),
+                .interface: resolveCGColor(MinkPalette.interface.color),
+                .method: resolveCGColor(MinkPalette.method.color),
+                .flow: resolveCGColor(MinkPalette.flow.color),
+                .number: resolveCGColor(MinkPalette.number.color),
+                .string: resolveCGColor(MinkPalette.string.color),
+                .comment: resolveCGColor(MinkPalette.comment.color),
+            ]
 
-                    drawText(
-                        "\(line.number)",
-                        font: isPaused ? mono13Semibold : mono13,
-                        ascent: isPaused ? mono13SemiAscent : mono13Ascent,
-                        color: isPaused ? pausedCG : gutterCG,
-                        x: 55,
-                        topY: top + 1,
-                        rightAlign: true
-                    )
+            return Canvas { context, size in
+                context.withCGContext { cgContext in
+                    cgContext.saveGState()
+                    cgContext.setAllowsAntialiasing(true)
+                    cgContext.setShouldAntialias(true)
+                    cgContext.setAllowsFontSmoothing(false)
+                    cgContext.setShouldSmoothFonts(false)
+                    cgContext.setAllowsFontSubpixelPositioning(true)
+                    cgContext.setShouldSubpixelPositionFonts(true)
 
-                    var column = 0
-                    for token in line.tokens {
-                        if !token.text.isEmpty {
-                            let x = Self.codeLeading + CGFloat(column) * Self.characterAdvance
-                            let color = tokenColors[token.kind] ?? gutterCG
-                            drawText(
-                                token.text,
-                                font: mono15,
-                                ascent: mono15Ascent,
-                                color: color,
-                                x: x,
-                                topY: top
+                    // Flip into standard CoreText Y-up coordinates within the canvas
+                    cgContext.translateBy(x: 0, y: size.height)
+                    cgContext.scaleBy(x: 1, y: -1)
+                    cgContext.textMatrix = .identity
+
+                    var tokenLines: [SyntaxToken: CTLine] = [:]
+                    func drawText(
+                        _ string: String,
+                        font: NSFont,
+                        ascent: CGFloat,
+                        color: CGColor,
+                        x: CGFloat,
+                        topY: CGFloat,
+                        rightAlign: Bool = false,
+                        token: SyntaxToken? = nil
+                    ) {
+                        let line: CTLine
+                        if let token, let cached = tokenLines[token] {
+                            line = cached
+                        } else {
+                            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+                            line = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attrs))
+                            if let token, tokenLines.count < 1024 { tokenLines[token] = line }
+                        }
+                        let drawX: CGFloat
+                        if rightAlign {
+                            let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+                            drawX = x - width
+                        } else {
+                            drawX = x
+                        }
+                        let baselineY = size.height - (topY + ascent - 0.5)
+                        cgContext.textPosition = CGPoint(x: drawX, y: baselineY)
+                        CTLineDraw(line, cgContext)
+                    }
+
+                    for index in lines.indices {
+                        let line = lines[index]
+                        let top = lineTops[index] - (lineTops.first ?? 0)
+                        let isPaused = pausedLine == line.number
+
+                        if hasSelection,
+                           line.number >= normalizedSelection.start.line,
+                           line.number <= normalizedSelection.end.line {
+                            let lineLength = line.text.count
+                            let rawStart = line.number == normalizedSelection.start.line
+                                ? normalizedSelection.start.column
+                                : 1
+                            let rawEnd = line.number == normalizedSelection.end.line
+                                ? normalizedSelection.end.column
+                                : lineLength + 1
+                            let startColumn = min(max(1, rawStart), lineLength + 1)
+                            let endColumn = min(max(startColumn, rawEnd), lineLength + 1)
+                            let selectionWidth = CGFloat(endColumn - startColumn) * WorkbenchCodeEditorView.characterAdvance
+                            if selectionWidth > 0 {
+                                let selectionX = WorkbenchCodeEditorView.codeLeading
+                                    + CGFloat(startColumn - 1) * WorkbenchCodeEditorView.characterAdvance
+                                cgContext.setFillColor(selectionCG)
+                                cgContext.fill(
+                                    CGRect(
+                                        x: selectionX,
+                                        y: size.height - top - WorkbenchCodeEditorView.lineHeight,
+                                        width: selectionWidth,
+                                        height: WorkbenchCodeEditorView.lineHeight
+                                    )
+                                )
+                            }
+                        }
+
+                        drawText(
+                            "\(line.number)",
+                            font: isPaused ? mono13Semibold : mono13,
+                            ascent: isPaused ? mono13SemiAscent : mono13Ascent,
+                            color: isPaused ? pausedCG : gutterCG,
+                            x: 55,
+                            topY: top + 1,
+                            rightAlign: true
+                        )
+
+                        var column = 0
+                        for token in line.tokens {
+                            if !token.text.isEmpty {
+                                let x = WorkbenchCodeEditorView.codeLeading + CGFloat(column) * WorkbenchCodeEditorView.characterAdvance
+                                let color = tokenColors[token.kind] ?? gutterCG
+                                drawText(
+                                    token.text,
+                                    font: mono15,
+                                    ascent: mono15Ascent,
+                                    color: color,
+                                    x: x,
+                                    topY: top,
+                                    token: token
+                                )
+                            }
+                            column += token.text.count
+                        }
+
+                        if let hints = hintsByLine[line.number] {
+                            for hint in hints {
+                                drawText(
+                                    hint.text,
+                                    font: mono13,
+                                    ascent: mono13Ascent,
+                                    color: hintCG,
+                                    x: hint.xOffset,
+                                    topY: top + 1
+                                )
+                            }
+                        }
+
+                        if showsCaret, selection.head.line == line.number {
+                            let caretRect = EditorViewportGeometry.caretRect(
+                                lineTop: top,
+                                column: selection.head.column,
+                                codeLeading: WorkbenchCodeEditorView.codeLeading,
+                                characterAdvance: WorkbenchCodeEditorView.characterAdvance
+                            )
+                            cgContext.setFillColor(caretCG)
+                            cgContext.fill(
+                                CGRect(
+                                    x: caretRect.minX,
+                                    y: size.height - caretRect.maxY,
+                                    width: caretRect.width,
+                                    height: caretRect.height
+                                )
                             )
                         }
-                        column += token.text.count
                     }
 
-                    if let hints = hintsByLine[line.number] {
-                        for hint in hints {
-                            drawText(
-                                hint.text,
-                                font: mono13,
-                                ascent: mono13Ascent,
-                                color: hintCG,
-                                x: hint.xOffset,
-                                topY: top + 1
-                            )
-                        }
-                    }
+                    cgContext.restoreGState()
                 }
-
-                cgContext.restoreGState()
             }
         }
-        .frame(width: contentWidth, height: contentHeight, alignment: .topLeading)
-        .allowsHitTesting(false)
     }
 
     // MARK: - Gutter

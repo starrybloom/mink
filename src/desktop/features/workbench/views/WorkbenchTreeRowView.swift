@@ -56,113 +56,124 @@ public struct WorkbenchTreeRowView: View {
         )
 
         ZStack(alignment: .topLeading) {
-            if isSelected {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(
-                        isWindowActive
-                            ? (style == .checkpoint
-                                ? MinkPalette.selection.color
-                                : MinkPalette.sidebarSelectedDocument.color)
-                            : WorkbenchColors.inactiveSelectionFill
-                    )
-                    .frame(width: geometry.selectionWidth, height: 26)
-                    .offset(x: geometry.selectionX, y: 0)
-            } else if isHovered {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(MinkPalette.hoverHighlightFill.color)
-                    .frame(width: geometry.selectionWidth, height: 26)
-                    .offset(x: geometry.selectionX, y: 0)
-            }
+            // Decorative row content must never intercept row or chevron clicks.
+            ZStack(alignment: .topLeading) {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            isWindowActive
+                                ? (style == .checkpoint
+                                    ? MinkPalette.selection.color
+                                    : MinkPalette.sidebarSelectedDocument.color)
+                                : WorkbenchColors.inactiveSelectionFill
+                        )
+                        .frame(width: geometry.selectionWidth, height: 26)
+                        .offset(x: geometry.selectionX, y: 0)
+                } else if isHovered {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MinkPalette.hoverHighlightFill.color)
+                        .frame(width: geometry.selectionWidth, height: 26)
+                        .offset(x: geometry.selectionX, y: 0)
+                }
 
-            if isKeyboardFocused && isSelected {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
-                    .frame(width: geometry.selectionWidth, height: 26)
-                    .offset(x: geometry.selectionX, y: 0)
-                    .accessibilityHidden(true)
+                if isKeyboardFocused && isSelected {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                        .frame(width: geometry.selectionWidth, height: 26)
+                        .offset(x: geometry.selectionX, y: 0)
+                        .accessibilityHidden(true)
+                }
+
+                if node.showsDisclosure {
+                    WorkbenchIcon(
+                        node.isExpanded ? .chevronDown : .chevronRight,
+                        x: geometry.chevronX,
+                        y: geometry.chevronY,
+                        width: 13,
+                        height: 13,
+                        tint: WorkbenchColors.sidebarHeaderText
+                    )
+                }
+
+                if node.iconKind == .csharp && showsCSharpGlyph {
+                    WorkbenchLabel(
+                        text: "C#",
+                        x: geometry.iconX,
+                        y: geometry.csharpY,
+                        font: WorkbenchNSFonts.ui12Bold,
+                        color: WorkbenchIconCatalog.tintColor(.csharp),
+                        width: 17,
+                        height: 15,
+                        alignment: .center,
+                        accessibilityHidden: true
+                    )
+                } else if node.iconKind != .csharp {
+                    WorkbenchIcon(
+                        WorkbenchIconCatalog.iconName(for: node.iconKind),
+                        x: geometry.iconX,
+                        y: 5,
+                        width: 16,
+                        height: 16,
+                        tint: WorkbenchIconCatalog.tintColor(node.tint)
+                    )
+                }
+
+                if let badge = node.badge {
+                    WorkbenchLabel(
+                        text: badge,
+                        x: geometry.badgeX,
+                        y: geometry.badgeY,
+                        font: WorkbenchNSFonts.ui11Semibold,
+                        color: WorkbenchIconCatalog.tintColor(.json),
+                        width: 11,
+                        alignment: .topLeading,
+                        accessibilityHidden: true
+                    )
+                }
+
+                WorkbenchLabel(
+                    text: node.name,
+                    x: geometry.textX,
+                    y: 5,
+                    font: node.isBold ? WorkbenchNSFonts.ui13Semibold : WorkbenchNSFonts.ui13Regular,
+                    color: rowTextColor,
+                    width: labelMaxWidth,
+                    alignment: .leading,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
+                )
             }
+            .allowsHitTesting(false)
+
+            // Full-row selection target. The disclosure button below is a
+            // sibling above this layer, so chevron clicks never also select.
+            Color.clear
+                .frame(width: rowWidth, height: 26)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onSelect)
+                .accessibilityHidden(true)
 
             if node.showsDisclosure {
-                WorkbenchIcon(
-                    node.isExpanded ? .chevronDown : .chevronRight,
-                    x: geometry.chevronX,
-                    y: geometry.chevronY,
-                    width: 13,
-                    height: 13,
-                    tint: WorkbenchColors.sidebarHeaderText
-                )
+                Button(action: onToggleExpansion) {
+                    Color.clear
+                        .frame(width: 22, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: geometry.chevronX - 5, y: 0)
+                .accessibilityLabel(node.isExpanded ? "Collapse \(node.name)" : "Expand \(node.name)")
+                .accessibilityIdentifier("workbench.tree.toggle.\(node.id)")
             }
-
-            if node.iconKind == .csharp && showsCSharpGlyph {
-                WorkbenchLabel(
-                    text: "C#",
-                    x: geometry.iconX,
-                    y: geometry.csharpY,
-                    font: WorkbenchNSFonts.ui12Bold,
-                    color: WorkbenchIconCatalog.tintColor(.csharp),
-                    width: 17,
-                    height: 15,
-                    alignment: .center,
-                    accessibilityHidden: true
-                )
-            } else if node.iconKind != .csharp {
-                WorkbenchIcon(
-                    WorkbenchIconCatalog.iconName(for: node.iconKind),
-                    x: geometry.iconX,
-                    y: 5,
-                    width: 16,
-                    height: 16,
-                    tint: WorkbenchIconCatalog.tintColor(node.tint)
-                )
-            }
-
-            if let badge = node.badge {
-                WorkbenchLabel(
-                    text: badge,
-                    x: geometry.badgeX,
-                    y: geometry.badgeY,
-                    font: WorkbenchNSFonts.ui11Semibold,
-                    color: WorkbenchIconCatalog.tintColor(.json),
-                    width: 11,
-                    alignment: .topLeading,
-                    accessibilityHidden: true
-                )
-            }
-
-            WorkbenchLabel(
-                text: node.name,
-                x: geometry.textX,
-                y: 5,
-                font: node.isBold ? WorkbenchNSFonts.ui13Semibold : WorkbenchNSFonts.ui13Regular,
-                color: rowTextColor,
-                width: labelMaxWidth,
-                alignment: .leading,
-                truncationMode: .tail,
-                accessibilityHidden: true
-            )
         }
         .frame(width: rowWidth, height: 26, alignment: .topLeading)
         .contentShape(Rectangle())
         .onHover { hovering in
             isHovered = hovering
         }
-        .onTapGesture(perform: onSelect)
-        .overlay(alignment: .topLeading) {
-            if node.showsDisclosure {
-                Button(action: onToggleExpansion) {
-                    Color.clear
-                        .frame(width: 22, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .offset(x: geometry.chevronX - 5, y: 1)
-                .accessibilityLabel(node.isExpanded ? "Collapse \(node.name)" : "Expand \(node.name)")
-                .accessibilityIdentifier("workbench.tree.toggle.\(node.id)")
-            }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { onSelect() }
         .accessibilityIdentifier("workbench.tree.node.\(node.id)")
     }
 

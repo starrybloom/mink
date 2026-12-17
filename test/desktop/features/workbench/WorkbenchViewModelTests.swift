@@ -6,6 +6,26 @@ import Testing
 @Suite("Workbench view model")
 @MainActor
 struct WorkbenchViewModelTests {
+    @Test("Keyboard document navigation wraps and keeps tab identity and order (#790, #796)")
+    func keyboardDocumentCycle() throws {
+        let vm = SampleHarborWorkspace.makeViewModel(for: .debug)
+        let order = vm.openDocumentIds
+        let first = try #require(order.first)
+        vm.activateDocument(first)
+        vm.focusRegion(.sidebar)
+        vm.cycleDocument(backwards: true)
+        #expect(vm.activeDocumentId == order.last)
+        #expect(vm.focusedRegion == .editor)
+        vm.cycleDocument(backwards: false)
+        #expect(vm.activeDocumentId == first)
+        #expect(vm.openDocumentIds == order)
+
+        vm.focusRegion(.bottomPanel)
+        for id in order { vm.closeTab(id) }
+        #expect(vm.focusedRegion == .editor)
+        #expect(!vm.bottomPanelVisible)
+    }
+
     // MARK: - Sidebar
 
     @Test("Sidebar toggle preserves preferred width and tree selection (#776)")

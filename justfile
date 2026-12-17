@@ -23,6 +23,14 @@ test-rust:
 test-swift: backend
     cd src/desktop && swift test
 
+# Run functional checks without rendering visual references
+test-fast: test-rust backend
+    cd src/desktop && swift test --skip 'VisualTests|VisualHarnessTests'
+
+# Run a keyboard walkthrough in disposable app windows on macOS
+test-native: desktop
+    swift scripts/desktop-smoke.swift "$PWD/src/desktop/.build/debug/Mink"
+
 # Run all Rust and Swift tests
 test: test-rust test-swift
 

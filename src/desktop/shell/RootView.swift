@@ -21,13 +21,8 @@ public struct RootView: View {
     }
 
     public var body: some View {
-        let _ = shellState.surface
-        let _ = shellState.activeWindowTitle
-        let _ = shellState.desiredWindowSize
-        let _ = shellState.isWindowActive
-        let _ = shellState.isFullScreen
-        let _ = shellState.activeTransition
-        let _ = shellState.fileAccessFailure
+        let transition = shellState.activeTransition
+        let actions = shellState.makeTransitionActions()
 
         Group {
             switch shellState.surface {
@@ -38,7 +33,9 @@ public struct RootView: View {
                     isWindowActive: shellState.isWindowActive
                 )
                 .overlay {
-                    if let failure = shellState.fileAccessFailure {
+                    if case .openingWorkspace = transition {
+                        WorkbenchTransitionDialogHost(transition: transition, actions: actions)
+                    } else if let failure = shellState.fileAccessFailure {
                         FileAccessRecoveryOverlay(
                             failure: failure,
                             onTryAgain: {
@@ -65,8 +62,9 @@ public struct RootView: View {
                     showsCollapsedBottomStrip: true,
                     usesLiveResponsiveLayout: true,
                     statusStripHeight: MinkMetrics.checkpointStatusStripHeight,
-                    transition: shellState.activeTransition,
-                    transitionActions: shellState.makeTransitionActions(),
+                    transition: shellState.hasNativeSheetHost && transition?.requiresDecisionSheet == true
+                        ? nil : transition,
+                    transitionActions: actions,
                     onExitFullScreen: {
                         shellState.exitFullScreen()
                     },
@@ -94,6 +92,19 @@ public struct RootView: View {
         .ignoresSafeArea()
         .background(surfaceBackgroundColor.ignoresSafeArea())
         .background(WindowChromeConfigurator(shellState: shellState))
+        .background(
+            WorkbenchTransitionSheetHost(
+                transition: shellState.surface == .workbench ? transition : nil,
+                actions: actions,
+                backgroundActiveDocumentName: shellState.isReviewActive
+                    ? nil
+                    : shellState.workbenchViewModel.pendingCloseActiveDocumentName,
+                restoreFallback: {
+                    guard shellState.surface == .workbench else { return }
+                    shellState.workbenchViewModel.returnFocusToEditor()
+                }
+            )
+        )
         .focusedSceneValue(\.desktopShellState, shellState)
     }
 }

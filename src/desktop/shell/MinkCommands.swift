@@ -134,6 +134,47 @@ public struct MinkCommands: Commands {
 
             Divider()
 
+            Group {
+                Button("Focus Next Region") { shellState?.workbenchViewModel.focusNextRegion() }
+                    .keyboardShortcut(KeyEquivalent("\u{F709}"), modifiers: [])
+                Button("Focus Previous Region") { shellState?.workbenchViewModel.focusPreviousRegion() }
+                    .keyboardShortcut(KeyEquivalent("\u{F709}"), modifiers: .shift)
+                Button("Focus Editor") { shellState?.workbenchViewModel.returnFocusToEditor() }
+                    .keyboardShortcut("1", modifiers: .command)
+                Button("Previous Document") { shellState?.workbenchViewModel.cycleDocument(backwards: true) }
+                    .keyboardShortcut("[", modifiers: [.command, .shift])
+                    .disabled((shellState?.workbenchViewModel.openDocumentIds.count ?? 0) < 2)
+                Button("Next Document") { shellState?.workbenchViewModel.cycleDocument(backwards: false) }
+                    .keyboardShortcut("]", modifiers: [.command, .shift])
+                    .disabled((shellState?.workbenchViewModel.openDocumentIds.count ?? 0) < 2)
+            }
+            .disabled(shellState?.surface != .workbench || shellState?.activeTransition != nil)
+
+            Divider()
+
+            let model = shellState?.workbenchViewModel
+            let activeID = model?.activeDocumentId
+            Group {
+                Button(model?.activeDocument?.isPinned == true ? "Unpin Tab" : "Pin Tab") {
+                    if let activeID { model?.togglePin(documentId: activeID) }
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                Button("Move Tab Left") {
+                    if let activeID { model?.moveTabLeft(documentId: activeID) }
+                }
+                .keyboardShortcut("[", modifiers: [.command, .option, .shift])
+                .disabled(model?.canMoveTabLeft(documentId: activeID ?? "") != true)
+                Button("Move Tab Right") {
+                    if let activeID { model?.moveTabRight(documentId: activeID) }
+                }
+                .keyboardShortcut("]", modifiers: [.command, .option, .shift])
+                .disabled(model?.canMoveTabRight(documentId: activeID ?? "") != true)
+                Button("Open Documents…") { model?.toggleDocumentChooser() }
+                    .keyboardShortcut("o", modifiers: [.control, .command])
+            }
+            .disabled(activeID == nil || model?.windowMode == .standalone || shellState?.activeTransition != nil)
+            Divider()
+
             Button(toggleFullScreenTitle) {
                 shellState?.toggleFullScreen()
             }

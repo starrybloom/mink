@@ -44,6 +44,7 @@ public struct FileAccessRecoveryOverlay: View {
                     .foregroundStyle(MinkPalette.homeTextSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home.fileAccessRecovery.message")
+                    .accessibilityHint(failure.diagnosticDetail ?? "")
 
                 HStack(spacing: 8) {
                     Spacer()

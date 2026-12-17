@@ -72,6 +72,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
                 emptyToolbar(width: width)
                     .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: width, height: toolbarHeight)
+                    .workbenchRegion(.toolbar)
 
                 if let silhouette = MinkAssets.silhouette {
                     silhouette
@@ -109,6 +110,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .workbenchRegion(.editor)
                 .offset(x: openProjectX, y: buttonsY)
                 .accessibilityLabel("Open Project…")
                 .accessibilityIdentifier("workbench.emptyWorkspace.openProject")

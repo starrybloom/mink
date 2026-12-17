@@ -11,6 +11,7 @@ public struct WorkbenchRightToolRailView: View {
     public let isWindowActive: Bool
     public let selectedTab: ToolRailTab?
     public let isFullScreen: Bool
+    @State private var hoveredTab: ToolRailTab?
 
     public init(
         viewModel: WorkbenchViewModel,
@@ -45,7 +46,7 @@ public struct WorkbenchRightToolRailView: View {
         GeometryReader { proxy in
             let height = proxy.size.height
             // Lower tools stay bottom-anchored for the 28pt full-screen gain.
-            let testsY = max(512, height - 258)
+            let testsY = max(130, height - 258)
             let extensionsY = testsY + 86
             let extensionsLength = min(110, max(60, (height - 50) - extensionsY))
             let utilityY = height - 33
@@ -63,13 +64,21 @@ public struct WorkbenchRightToolRailView: View {
                     .frame(width: 1, height: height)
                     .offset(x: 0, y: 0)
 
-                ForEach(Array(Self.topTabs.enumerated()), id: \.element.tab) { _, spec in
-                    tabContent(for: spec)
+                ScrollView(.vertical, showsIndicators: false) {
+                    ZStack(alignment: .topLeading) {
+                        ForEach(Self.topTabs, id: \.tab) { spec in
+                            tabContent(for: spec)
+                            railButton(spec)
+                        }
+                        divider(y: 118)
+                    }
+                    .frame(width: 40, height: 588, alignment: .topLeading)
                 }
+                .frame(width: 40, height: testsY - 10)
+
                 tabContent(for: testsSpec)
                 tabContent(for: extensionsSpec)
 
-                divider(y: 118)
                 divider(y: testsY - 10)
                 divider(y: height - 50)
 
@@ -82,17 +91,13 @@ public struct WorkbenchRightToolRailView: View {
                     tint: MinkPalette.sub.color
                 )
 
-                ForEach(Array(Self.topTabs.enumerated()), id: \.element.tab) { _, spec in
-                    railButton(spec)
-                }
                 railButton(testsSpec)
                 railButton(extensionsSpec)
 
                 Button {
                     viewModel.toggleInspector()
-                    viewModel.hoveredRightRailTab = .properties
                 } label: {
-                    Color.clear.frame(width: 24, height: 24)
+                    Color.clear.frame(width: 24, height: 24).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .offset(x: 8, y: max(0, utilityY - 4))
@@ -107,7 +112,7 @@ public struct WorkbenchRightToolRailView: View {
         if selectedTab == tab {
             return isWindowActive ? .selected : .inactive
         }
-        if viewModel.hoveredRightRailTab == tab {
+        if (hoveredTab ?? viewModel.hoveredRightRailTab) == tab {
             return .hover
         }
         return .rest
@@ -135,23 +140,21 @@ public struct WorkbenchRightToolRailView: View {
 
     private func railButton(_ spec: TabSpec) -> some View {
         Button {
-            if spec.tab == .properties {
-                viewModel.toggleInspector()
-            }
+            viewModel.selectInspector(spec.tab)
         } label: {
             Color.clear
                 .frame(width: 40, height: spec.length)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .offset(x: 0, y: spec.y)
-        .onHover { hovering in
-            if hovering {
-                viewModel.hoveredRightRailTab = spec.tab
-            } else if viewModel.hoveredRightRailTab == spec.tab {
-                viewModel.hoveredRightRailTab = nil
+        .onHover { inside in
+            if inside {
+                hoveredTab = spec.tab
+            } else if hoveredTab == spec.tab {
+                hoveredTab = nil
             }
         }
+        .offset(x: 0, y: spec.y)
         .accessibilityLabel(spec.tab.title)
         .accessibilityAddTraits(selectedTab == spec.tab ? .isSelected : [])
         .accessibilityIdentifier(spec.identifier)

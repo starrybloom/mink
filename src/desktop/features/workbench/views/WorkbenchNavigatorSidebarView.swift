@@ -17,19 +17,21 @@ public enum WorkbenchNavigatorSidebarLayoutStyle: Sendable, Equatable {
 public struct WorkbenchNavigatorSidebarView: View {
     @Bindable private var viewModel: WorkbenchViewModel
     public let isWindowActive: Bool
+    private let onNewFile: (() -> Void)?
     public let layoutStyle: WorkbenchNavigatorSidebarLayoutStyle
     @Environment(\.colorScheme) private var colorScheme
-    @State private var dragStartWidth: CGFloat?
     @State private var hoveredHeaderAction: String?
 
     public init(
         viewModel: WorkbenchViewModel,
         isWindowActive: Bool = true,
-        layoutStyle: WorkbenchNavigatorSidebarLayoutStyle = .standard
+        layoutStyle: WorkbenchNavigatorSidebarLayoutStyle = .standard,
+        onNewFile: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.isWindowActive = isWindowActive
         self.layoutStyle = layoutStyle
+        self.onNewFile = onNewFile
     }
 
     private var segmentActiveTextColor: Color {
@@ -157,8 +159,8 @@ public struct WorkbenchNavigatorSidebarView: View {
                     height: 15,
                     tint: WorkbenchColors.sidebarHeaderText
                 )
-                Button {} label: {
-                    Color.clear.frame(width: 22, height: 22)
+                Button { onNewFile?() } label: {
+                    Color.clear.frame(width: 22, height: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .offset(x: plusX - 4, y: headerY - 4)
@@ -171,7 +173,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                 Button {
                     collapseAll()
                 } label: {
-                    Color.clear.frame(width: 22, height: 22)
+                    Color.clear.frame(width: 22, height: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .offset(x: foldX - 4, y: headerY - 4)
@@ -186,28 +188,33 @@ public struct WorkbenchNavigatorSidebarView: View {
                 let selectedID = viewModel.selectedNodeId(for: viewModel.explorerMode)
                 let treeContentHeight = CGFloat(visibleNodes.count) * 26
 
-                ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(visibleNodes) { node in
-                            WorkbenchTreeRowView(
-                                node: node,
-                                mode: viewModel.explorerMode,
-                                isSelected: selectedID == node.id,
-                                isWindowActive: isWindowActive,
-                                rowWidth: rowWidth,
-                                style: rowStyle,
-                                showsCSharpGlyph: !(isCompact && node.name == "IOrderService.cs"),
-                                isKeyboardFocused: viewModel.focusedRegion == .sidebar
-                                    && selectedID == node.id
-                                    && isWindowActive
-                                    && rowStyle == .checkpoint,
-                                onSelect: { viewModel.selectNode(node.id) },
-                                onToggleExpansion: { viewModel.toggleNodeExpansion(node.id) }
-                            )
+                ScrollViewReader { reader in
+                    ScrollView(.vertical) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(visibleNodes) { node in
+                                WorkbenchTreeRowView(
+                                    node: node,
+                                    mode: viewModel.explorerMode,
+                                    isSelected: selectedID == node.id,
+                                    isWindowActive: isWindowActive,
+                                    rowWidth: rowWidth,
+                                    style: rowStyle,
+                                    showsCSharpGlyph: !(isCompact && node.name == "IOrderService.cs"),
+                                    isKeyboardFocused: viewModel.focusedRegion == .sidebar
+                                        && selectedID == node.id
+                                        && isWindowActive
+                                        && rowStyle == .checkpoint,
+                                    onSelect: { viewModel.selectNode(node.id) },
+                                    onToggleExpansion: { viewModel.toggleNodeExpansion(node.id) }
+                                )
+                            }
                         }
+                        .padding(.leading, 8)
+                        .frame(width: width, alignment: .topLeading)
                     }
-                    .padding(.leading, 8)
-                    .frame(width: width, alignment: .topLeading)
+                    .onChange(of: selectedID) { _, id in
+                        if let id, viewModel.focusedRegion == .sidebar { reader.scrollTo(id) }
+                    }
                 }
                 .scrollIndicators(isCompact ? .never : (treeContentHeight > treeHeight ? .automatic : .never))
                 .frame(width: width, height: treeHeight, alignment: .topLeading)
@@ -293,25 +300,10 @@ public struct WorkbenchNavigatorSidebarView: View {
                     .frame(width: 1, height: height)
                     .offset(x: width - 1, y: 0)
 
-                // Interactive drag-to-resize splitter along trailing edge
-                Color.clear
-                    .frame(width: 6, height: height)
-                    .contentShape(Rectangle())
-                    .offset(x: width - 3, y: 0)
-                    .workbenchResizeCursor(.resizeLeftRight)
-                    .gesture(
-                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                            .onChanged { value in
-                                if dragStartWidth == nil {
-                                    dragStartWidth = viewModel.preferredSidebarWidth
-                                }
-                                let start = dragStartWidth ?? viewModel.preferredSidebarWidth
-                                viewModel.setSidebarWidth(start + value.translation.width)
-                            }
-                            .onEnded { _ in
-                                dragStartWidth = nil
-                            }
-                    )
+                if width > 0 && !isCompact {
+                    WorkbenchPanelDivider.sidebar(viewModel, width: width)
+                        .offset(x: width - 6)
+                }
 
                 // Invisible sidebar toggle so VoiceOver can toggle visibility
                 Button {
