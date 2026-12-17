@@ -9,6 +9,7 @@ import SwiftUI
 @MainActor
 public struct WorkbenchView: View {
     @Bindable private var viewModel: WorkbenchViewModel
+    @Environment(\.displayScale) private var displayScale
     @FocusState private var keyboardRegion: WorkbenchRegionFocus?
     public let showsWindowChrome: Bool
     public let isWindowActive: Bool
@@ -178,6 +179,7 @@ public struct WorkbenchView: View {
                 let compact = usesLiveResponsiveLayout && logicalWidth < Self.liveNarrowWidthThreshold
                 let workspace = fullWorkbenchBody(width: logicalWidth, height: logicalHeight, compact: compact)
                     .coordinateSpace(name: "workbench")
+                    .environment(\.displayScale, displayScale * scale)
                     .scaleEffect(scale, anchor: .topLeading)
                     .frame(width: logicalWidth * scale, height: logicalHeight * scale, alignment: .topLeading)
 
@@ -213,6 +215,7 @@ public struct WorkbenchView: View {
         let railWidth = compact ? 0 : MinkMetrics.toolRailWidth
         let reservedInspector = viewModel.isInspectorVisible ? WorkbenchPropertiesModel.minimumWidth : 0
         let editorScale = usesLiveResponsiveLayout ? CGFloat(viewModel.editorZoomPercent) / 100 : 1
+        let appScale = usesLiveResponsiveLayout ? CGFloat(viewModel.appZoomPercent) / 100 : 1
         let sidebarWidth = viewModel.effectiveSidebarWidth(
             forAvailableWidth: max(0, width - 2 * railWidth - 280 - reservedInspector)
         )
@@ -395,6 +398,7 @@ public struct WorkbenchView: View {
 
                         WorkbenchCodeEditorView(
                             document: document,
+                            openDocumentIds: viewModel.openDocumentIds,
                             showsCaret: keyboardRegion == .editor && isWindowActive,
                             onCaretChange: { id, line, column in
                                 keyboardRegion = .editor
@@ -403,6 +407,7 @@ public struct WorkbenchView: View {
                             onScrollChange: { id, offset in viewModel.updateScrollOffset(offset, for: id) }
                         )
                             .frame(width: editorColumnWidth / editorScale, height: editorHeight / editorScale)
+                            .environment(\.displayScale, displayScale * editorScale * appScale)
                             .scaleEffect(editorScale, anchor: .topLeading)
                             .frame(width: editorColumnWidth, height: editorHeight, alignment: .topLeading)
                             .clipped()
@@ -805,6 +810,7 @@ private struct WorkbenchRegionModifier: ViewModifier {
             content
                 .focusable()
                 .focused(focus, equals: region)
+                .focusEffectDisabled()
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(region == .bottomPanel ? "Bottom panel" : region.rawValue.capitalized)
                 .accessibilityIdentifier(region == .inspector ? "workbench.properties.inspector" : "workbench.region.\(region.rawValue)")

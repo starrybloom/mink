@@ -3,6 +3,36 @@ import CoreGraphics
 import CoreText
 import SwiftUI
 
+private struct ScreenTextAlignmentKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Live windows align text to their backing pixels. Fixed artwork retains its design coordinates.
+    public var alignsTextToScreen: Bool {
+        get { self[ScreenTextAlignmentKey.self] }
+        set { self[ScreenTextAlignmentKey.self] = newValue }
+    }
+}
+
+extension CGContext {
+    public func alignedBaseline(_ y: CGFloat) -> CGFloat {
+        let transform = userSpaceToDeviceSpaceTransform
+        // The tool rails rotate their labels by a quarter turn.
+        let scale: CGFloat
+        let origin: CGFloat
+        if abs(transform.b) < 0.000001 {
+            (scale, origin) = (transform.d, transform.ty)
+        } else if abs(transform.a) < 0.000001 {
+            (scale, origin) = (transform.c, transform.tx)
+        } else {
+            return y
+        }
+        guard scale != 0 else { return y }
+        return ((y * scale + origin).rounded() - origin) / scale
+    }
+}
+
 /// CoreText-backed Retina text view that disables macOS font-smoothing stem
 /// bloat (`CGContext.setShouldSmoothFonts(false)`) while preserving sharp
 /// subpixel antialiasing, single-line truncation, multi-line wrapping, and
@@ -19,6 +49,7 @@ public struct MinkCrispText: View {
     public let lineSpacing: CGFloat
     public let accessibilityHidden: Bool
 
+    @Environment(\.alignsTextToScreen) private var alignsText
     @Environment(\.colorScheme) private var colorScheme
 
     public init(
@@ -109,6 +140,7 @@ public struct MinkCrispText: View {
     }
 
     public var body: some View {
+        let snap = alignsText
         let resolvedColor = Self.resolveCGColor(color, colorScheme: colorScheme)
         let currentText = text
         let currentFont = font
@@ -181,7 +213,7 @@ public struct MinkCrispText: View {
                             : (renderedLine.lineHeight - (renderedLine.ascent + renderedLine.descent)) / 2
                         let baselineY = size.height - (lineTopY + verticalOffset + renderedLine.ascent)
 
-                        cgContext.textPosition = CGPoint(x: drawX, y: baselineY)
+                        cgContext.textPosition = CGPoint(x: drawX, y: snap ? cgContext.alignedBaseline(baselineY) : baselineY)
                         CTLineDraw(renderedLine.ctLine, cgContext)
 
                         lineTopY += renderedLine.lineHeight + currentLineSpacing
@@ -269,12 +301,12 @@ public struct MinkCrispText: View {
             return max(0, maxWidth)
         }()
 
-        let paragraphs = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let truncationType = ctTruncationType(for: truncationMode)
 
         if effectiveLimit == 1 {
-            let firstParagraph = paragraphs.first ?? ""
-            let hasMoreParagraphs = paragraphs.count > 1
+            let newline = text.firstIndex(of: "\n")
+            let firstParagraph = newline.map { String(text[..<$0]) } ?? text
+            let hasMoreParagraphs = newline != nil
             let rawString = hasMoreParagraphs ? firstParagraph + "…" : firstParagraph
             let rawLine = CTLineCreateWithAttributedString(
                 NSAttributedString(string: rawString, attributes: attributes)
@@ -340,6 +372,7 @@ public struct MinkCrispText: View {
         }
 
         // Multi-line layout: split explicit newlines and wrap words when constrained.
+        let paragraphs = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var renderedLines: [RenderedLine] = []
         let tokenLine = CTLineCreateWithAttributedString(
             NSAttributedString(string: "…", attributes: attributes)
@@ -528,22 +561,31 @@ public struct MinkCrispText: View {
     }
 }
 
-private struct CrispTextLayout: Layout {
+private struct CrispTextLayout: Layout, Equatable {
     let text: String
     let font: NSFont
     let lineLimit: Int?
     let truncationMode: Text.TruncationMode
     let lineSpacing: CGFloat
 
+    struct Cache {
+        var measurement: (layout: CrispTextLayout, width: CGFloat?, size: CGSize)?
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
     func sizeThatFits(
         proposal: ProposedViewSize,
         subviews: Subviews,
-        cache: inout ()
+        cache: inout Cache
     ) -> CGSize {
         let maxWidth: CGFloat? = {
             guard let width = proposal.width, width.isFinite else { return nil }
             return max(0, width)
         }()
+        if let previous = cache.measurement, previous.width == maxWidth, previous.layout == self {
+            return previous.size
+        }
         let measured = MinkCrispText.buildLayout(
             text: text,
             font: font,
@@ -553,6 +595,7 @@ private struct CrispTextLayout: Layout {
             truncationMode: truncationMode,
             lineSpacing: lineSpacing
         )
+        cache.measurement = (self, maxWidth, measured.size)
         return measured.size
     }
 
@@ -560,7 +603,7 @@ private struct CrispTextLayout: Layout {
         in bounds: CGRect,
         proposal: ProposedViewSize,
         subviews: Subviews,
-        cache: inout ()
+        cache: inout Cache
     ) {
         let subviewProposal = ProposedViewSize(width: bounds.width, height: bounds.height)
         for subview in subviews {

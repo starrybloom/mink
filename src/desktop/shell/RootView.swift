@@ -89,6 +89,7 @@ public struct RootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.alignsTextToScreen, true)
         .ignoresSafeArea()
         .background(surfaceBackgroundColor.ignoresSafeArea())
         .background(WindowChromeConfigurator(shellState: shellState))

@@ -13,6 +13,8 @@ func read(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
 }
 
 func find(_ id: String, in element: AXUIElement) -> AXUIElement? {
+    // A locked session can return the application itself as its own window.
+    guard read(element, "AXRole") as? String != "AXApplication" else { return nil }
     if read(element, "AXIdentifier") as? String == id { return element }
     for child in read(element, "AXChildren") as? [AXUIElement] ?? [] {
         if let match = find(id, in: child) { return match }
@@ -85,6 +87,9 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
 
 do {
     guard CommandLine.arguments.count == 2 else { throw Failure("Run with just test-native") }
+    guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.loginwindow" else {
+        throw Failure("Unlock the macOS session before running just test-native.")
+    }
     guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
         throw Failure("This test needs macOS Accessibility access for the invoking terminal.")
     }

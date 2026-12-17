@@ -1,11 +1,56 @@
 import CoreGraphics
 import Foundation
-import MinkFeatures
+@testable import MinkFeatures
+import MinkDesignSystem
 import Testing
 
 @Suite("Live editor viewport state (#789)")
 @MainActor
 struct WorkbenchEditorViewportTests {
+    @Test("Cursor changes reuse geometry and edits invalidate it")
+    func reusesLayout() {
+        let cache = WorkbenchCodeEditorView.LayoutCache()
+        var document = WorkbenchDocument(id: "a", fileName: "a", codeLines: [
+            CodeLine(number: 1, tokens: [SyntaxToken("abc", .plain)])
+        ])
+        let first = cache.layout(for: document)
+        document.cursorColumn = 2
+        document.scrollOffset = 16
+        #expect(cache.layout(for: document) === first)
+        document.codeLines[0] = CodeLine(number: 1, tokens: [SyntaxToken("test", .plain)])
+        #expect(cache.layout(for: document).longest == 4)
+    }
+
+    @Test("Long lines keep a bounded canvas across tile boundaries")
+    func horizontalCanvas() {
+        for x in [0, 255, 256, 91_500, 99_800] {
+            let strip = EditorViewportGeometry.canvasRange(textWidth: 100_000, scrollX: CGFloat(x), viewportWidth: 801)
+            #expect(strip.lowerBound <= CGFloat(x))
+            #expect(strip.upperBound >= min(100_000, CGFloat(x + 801)))
+            #expect(strip.upperBound - strip.lowerBound <= 801 + 512)
+        }
+    }
+
+    @Test("Text baselines land on physical pixels at fractional zoom")
+    func baselineAlignment() throws {
+        let context = try #require(CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        for scale: CGFloat in [1, 1.25, 2, 2.5] {
+            context.saveGState()
+            context.translateBy(x: 0, y: 31.25)
+            context.scaleBy(x: scale, y: -scale)
+            let y = context.alignedBaseline(10.3)
+            let deviceY = context.convertToDeviceSpace(CGPoint(x: 0, y: y)).y
+            #expect(abs(deviceY.rounded() - deviceY) < 0.0001)
+            #expect(abs(y - 10.3) <= 0.5 / scale + 0.0001)
+            context.rotate(by: .pi / 2)
+            let rotated = context.alignedBaseline(10.3)
+            let deviceX = context.convertToDeviceSpace(CGPoint(x: 0, y: rotated)).x
+            #expect(abs(deviceX.rounded() - deviceX) < 0.0001)
+            context.restoreGState()
+        }
+    }
+
     // MARK: - Viewport culling
 
     @Test("Large source files only render lines intersecting the scrolled viewport")

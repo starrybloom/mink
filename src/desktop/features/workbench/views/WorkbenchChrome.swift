@@ -132,6 +132,7 @@ struct WorkbenchPencilCrispText: View {
     let lineSpacing: CGFloat
     let accessibilityHidden: Bool
 
+    @Environment(\.alignsTextToScreen) private var alignsText
     @Environment(\.colorScheme) private var colorScheme
 
     init(
@@ -157,6 +158,7 @@ struct WorkbenchPencilCrispText: View {
     }
 
     var body: some View {
+        let snap = alignsText
         let resolvedColor = Self.resolveCGColor(color, colorScheme: colorScheme)
         let currentText = text
         let currentFont = font
@@ -215,7 +217,7 @@ struct WorkbenchPencilCrispText: View {
                             ? 0
                             : (rendered.lineHeight - (rendered.ascent + rendered.descent)) / 2
                         let baselineY = size.height - (lineTopY + verticalOffset + rendered.ascent)
-                        cgContext.textPosition = CGPoint(x: drawX + 0.125, y: baselineY)
+                        cgContext.textPosition = CGPoint(x: snap ? drawX : drawX + 0.125, y: snap ? cgContext.alignedBaseline(baselineY) : baselineY)
                         CTLineDraw(rendered.ctLine, cgContext)
                         lineTopY += rendered.lineHeight + currentLineSpacing
                     }
@@ -279,12 +281,12 @@ private extension WorkbenchPencilCrispText {
             guard let maxWidth, maxWidth.isFinite else { return nil }
             return max(0, maxWidth)
         }()
-        let paragraphs = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let truncationType = ctTruncationType(for: truncationMode)
 
         if effectiveLimit == 1 {
-            let firstParagraph = paragraphs.first ?? ""
-            let hasMoreParagraphs = paragraphs.count > 1
+            let newline = text.firstIndex(of: "\n")
+            let firstParagraph = newline.map { String(text[..<$0]) } ?? text
+            let hasMoreParagraphs = newline != nil
             let rawString = hasMoreParagraphs ? firstParagraph + "…" : firstParagraph
             let rawLine = CTLineCreateWithAttributedString(NSAttributedString(string: rawString, attributes: attributes))
             let measuredRaw = measure(line: rawLine, baseAscent: baseAscent, baseDescent: baseDescent, stripTrailingWhitespace: false)
@@ -310,6 +312,7 @@ private extension WorkbenchPencilCrispText {
             }
         }
 
+        let paragraphs = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var renderedLines: [RenderedLine] = []
         let tokenLine = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
         outer: for (paragraphIndex, paragraph) in paragraphs.enumerated() {
@@ -397,19 +400,28 @@ private extension WorkbenchPencilCrispText {
     }
 }
 
-private struct WorkbenchPencilTextLayout: Layout {
+private struct WorkbenchPencilTextLayout: Layout, Equatable {
     let text: String
     let font: NSFont
     let lineLimit: Int?
     let truncationMode: Text.TruncationMode
     let lineSpacing: CGFloat
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    struct Cache {
+        var measurement: (layout: WorkbenchPencilTextLayout, width: CGFloat?, size: CGSize)?
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let maxWidth: CGFloat? = {
             guard let width = proposal.width, width.isFinite else { return nil }
             return max(0, width)
         }()
-        return WorkbenchPencilCrispText.buildLayout(
+        if let previous = cache.measurement, previous.width == maxWidth, previous.layout == self {
+            return previous.size
+        }
+        let measured = WorkbenchPencilCrispText.buildLayout(
             text: text,
             font: font,
             cgColor: NSColor.black.cgColor,
@@ -417,10 +429,12 @@ private struct WorkbenchPencilTextLayout: Layout {
             lineLimit: lineLimit,
             truncationMode: truncationMode,
             lineSpacing: lineSpacing
-        ).size
+        )
+        cache.measurement = (self, maxWidth, measured.size)
+        return measured.size
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         let subviewProposal = ProposedViewSize(width: bounds.width, height: bounds.height)
         for subview in subviews {
             subview.place(at: bounds.origin, anchor: .topLeading, proposal: subviewProposal)
@@ -457,11 +471,13 @@ struct WorkbenchVerticalLabel: View {
     let font: NSFont
     let color: Color
 
+    @Environment(\.alignsTextToScreen) private var alignsText
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let originY = floor(centerY - canvasHeight / 2)
         let localCenterY = centerY - originY
+        let snap = alignsText
         let resolvedColor = Self.resolveCGColor(color, colorScheme: colorScheme)
         let currentTitle = title
         let currentFont = font
@@ -498,7 +514,7 @@ struct WorkbenchVerticalLabel: View {
 
                 let drawX = -currentBoxLength / 2
                 let baselineY = (descent - ascent) / 2
-                cgContext.textPosition = CGPoint(x: drawX, y: baselineY)
+                cgContext.textPosition = CGPoint(x: drawX, y: snap ? cgContext.alignedBaseline(baselineY) : baselineY)
                 CTLineDraw(ctLine, cgContext)
 
                 cgContext.restoreGState()
@@ -909,6 +925,7 @@ public final class WorkbenchDividerCoordinator {
 struct WorkbenchPanelDivider: View {
     let kind: WorkbenchDividerKind
     let size: CGFloat
+    @Environment(\.displayScale) private var displayScale
     let preferred: CGFloat
     let range: ClosedRange<CGFloat>
     let setSize: (CGFloat) -> Void
@@ -1012,7 +1029,8 @@ struct WorkbenchPanelDivider: View {
 
     private func adjust(from start: CGFloat, by delta: CGFloat) {
         let proposed = start + (kind == .inspector ? -delta : delta)
-        let clamped = min(max(proposed, range.lowerBound), range.upperBound)
+        let aligned = (proposed * displayScale).rounded() / displayScale
+        let clamped = min(max(aligned, range.lowerBound), range.upperBound)
         guard preferred != clamped else { return }
         setSize(clamped)
         if session?.dragStart != nil { properties?.resizeState = .resizing(width: clamped) }

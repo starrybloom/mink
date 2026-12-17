@@ -111,6 +111,14 @@ public struct EditorDocumentStateStore: Equatable, Sendable {
 /// Pure viewport geometry for culling, scroll restoration, resize clamping,
 /// and pointer hit testing in the live source editor.
 public enum EditorViewportGeometry {
+    // Reuse a strip during short scrolls without allocating a surface for the entire line.
+    static func canvasRange(textWidth: CGFloat, scrollX: CGFloat, viewportWidth: CGFloat) -> Range<CGFloat> {
+        let tile: CGFloat = 256
+        let left = min(textWidth, max(0, floor(scrollX / tile) * tile))
+        let width = (ceil(max(0, viewportWidth) / tile) + 1) * tile
+        return left..<min(textWidth, left + width)
+    }
+
     /// Line indices whose vertical extent intersects the scrolled viewport,
     /// using binary search over monotonically increasing line tops (`#789`).
     public static func visibleLineIndices(

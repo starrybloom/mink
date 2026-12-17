@@ -7,7 +7,9 @@ import SwiftUI
 /// metadata, inline debugger hints, paused statement wash and context pill.
 @MainActor
 public struct WorkbenchCodeEditorView: View {
+    @Environment(\.alignsTextToScreen) private var alignsText
     public let document: WorkbenchDocument
+    private let openDocumentIds: [String]?
     public let showsCaret: Bool
     /// Reports caret moves so the shell can persist per-document selection
     /// state (`#789`). The first argument is the document identifier.
@@ -18,11 +20,13 @@ public struct WorkbenchCodeEditorView: View {
 
     public init(
         document: WorkbenchDocument,
+        openDocumentIds: [String]? = nil,
         showsCaret: Bool = false,
         onCaretChange: ((String, Int, Int) -> Void)? = nil,
         onScrollChange: ((String, CGFloat) -> Void)? = nil
     ) {
         self.document = document
+        self.openDocumentIds = openDocumentIds
         self.showsCaret = showsCaret
         self.onCaretChange = onCaretChange
         self.onScrollChange = onScrollChange
@@ -52,21 +56,54 @@ public struct WorkbenchCodeEditorView: View {
     @State private var lastObservedDocumentState: EditorDocumentState
     @State private var dragAnchor: EditorCaret?
 
-    public var body: some View {
-        let tops = Self.lineTops(for: document)
-        let lineNumbers = document.codeLines.map(\.number)
-        let lineTops = lineNumbers.map { tops[$0] ?? 0 }
-        let lineLengths = document.codeLines.map { line in
-            line.tokens.reduce(0) { $0 + $1.characterCount }
+    // Keep only the active layout. Cursor and scroll updates share the source arrays.
+    @State private var layoutCache = LayoutCache()
+
+    @MainActor final class LayoutCache {
+        private var current: SourceLayout?
+
+        func layout(for document: WorkbenchDocument) -> SourceLayout {
+            if let current, current.lines == document.codeLines, current.lenses == document.codeLensLines {
+                return current
+            }
+            let layout = SourceLayout(document)
+            current = layout
+            return layout
         }
-        let maxLineBottom = (document.codeLines.last.flatMap { tops[$0.number] } ?? 0)
-            + Self.lineHeight + 11
-        let maxCodeChars = lineLengths.max() ?? 0
-        let maxCodeEndX = Self.codeLeading + CGFloat(maxCodeChars) * Self.characterAdvance + 40
-        let maxHintEndX = document.inlineDebugHints
-            .map { $0.xOffset + CGFloat($0.text.count) * 8.0 + 40 }
-            .max() ?? 0
-        // Panel drags change the viewport, but the source glyphs stay in document coordinates.
+    }
+
+    final class SourceLayout {
+        let lines: [CodeLine]
+        let lenses: [CodeLensLine]
+        let tops: [Int: CGFloat]
+        let numbers: [Int]
+        let offsets: [CGFloat]
+        let lengths: [Int]
+        let longest: Int
+
+        @MainActor init(_ document: WorkbenchDocument) {
+            lines = document.codeLines
+            lenses = document.codeLensLines
+            let positions = WorkbenchCodeEditorView.lineTops(for: document)
+            tops = positions
+            numbers = lines.map(\.number)
+            offsets = numbers.map { positions[$0] ?? 0 }
+            lengths = lines.map { $0.tokens.reduce(0) { $0 + $1.characterCount } }
+            longest = lengths.max() ?? 0
+        }
+    }
+
+    public var body: some View {
+        let layout = layoutCache.layout(for: document)
+        let tops = layout.tops
+        let lineNumbers = layout.numbers
+        let lineTops = layout.offsets
+        let lineLengths = layout.lengths
+        let maxLineBottom = (lineTops.last ?? 0) + Self.lineHeight + 11
+        let maxCodeEndX = Self.codeLeading + CGFloat(layout.longest) * Self.characterAdvance + 40
+        let maxHintEndX = document.inlineDebugHints.reduce(CGFloat.zero) {
+            max($0, $1.xOffset + CGFloat($1.text.count) * 8 + 40)
+        }
         let textWidth = max(maxCodeEndX, maxHintEndX)
 
         GeometryReader { proxy in
@@ -115,6 +152,9 @@ public struct WorkbenchCodeEditorView: View {
                 }
                 return pausedTop + Self.lineHeight >= visibleTop && pausedTop <= visibleBottom
             }()
+            let horizontal = EditorViewportGeometry.canvasRange(
+                textWidth: textWidth, scrollX: effectiveScroll.x, viewportWidth: width
+            )
             let canvasTop = visibleLines.first.flatMap { tops[$0.number] } ?? 0
             let canvasBottom = (visibleLines.last.flatMap { tops[$0.number] } ?? 0) + Self.lineHeight + 11
 
@@ -147,16 +187,19 @@ public struct WorkbenchCodeEditorView: View {
                         // Lines (gutter, fold chevrons, breakpoints, tokens, hints)
                         SourceCanvas(
                             lines: visibleLines,
+                            originX: horizontal.lowerBound,
                             lineTops: lineTops[visibleRange],
+                            lengths: lineLengths[visibleRange],
                             hints: document.inlineDebugHints,
                             pausedLine: document.pausedLine,
                             selection: effectiveSelection,
                             showsCaret: showsCaret,
-                            scheme: colorScheme
+                            scheme: colorScheme,
+                            alignsText: alignsText
                         )
                         .equatable()
-                        .frame(width: textWidth, height: canvasBottom - canvasTop, alignment: .topLeading)
-                        .offset(y: canvasTop)
+                        .frame(width: horizontal.upperBound - horizontal.lowerBound, height: canvasBottom - canvasTop, alignment: .topLeading)
+                        .offset(x: horizontal.lowerBound, y: canvasTop)
                         .allowsHitTesting(false)
 
                         ForEach(gutterLines) { line in
@@ -230,6 +273,9 @@ public struct WorkbenchCodeEditorView: View {
                     tops: tops
                 )
             }
+        }
+        .onChange(of: openDocumentIds) { _, ids in
+            if let ids { documentStateStore.prune(keeping: Set(ids)) }
         }
         .onChange(of: document.id, initial: true) { _, _ in
             activateDocumentIfNeeded()
@@ -530,12 +576,15 @@ public struct WorkbenchCodeEditorView: View {
     // Keep the backing canvas bounded by the visible rows even for very long files.
     private struct SourceCanvas: View, Equatable {
         let lines: ArraySlice<CodeLine>
+        let originX: CGFloat
         let lineTops: ArraySlice<CGFloat>
+        let lengths: ArraySlice<Int>
         let hints: [InlineDebugHint]
         let pausedLine: Int?
         let selection: EditorSelection
         let showsCaret: Bool
         let scheme: ColorScheme
+        let alignsText: Bool
 
         var body: some View {
             let hintsByLine = Dictionary(grouping: hints, by: \.lineNumber)
@@ -587,7 +636,7 @@ public struct WorkbenchCodeEditorView: View {
                     cgContext.setShouldSubpixelPositionFonts(true)
 
                     // Flip into standard CoreText Y-up coordinates within the canvas
-                    cgContext.translateBy(x: 0, y: size.height)
+                    cgContext.translateBy(x: -originX, y: size.height)
                     cgContext.scaleBy(x: 1, y: -1)
                     cgContext.textMatrix = .identity
 
@@ -618,7 +667,7 @@ public struct WorkbenchCodeEditorView: View {
                             drawX = x
                         }
                         let baselineY = size.height - (topY + ascent - 0.5)
-                        cgContext.textPosition = CGPoint(x: drawX, y: baselineY)
+                        cgContext.textPosition = CGPoint(x: drawX, y: alignsText ? cgContext.alignedBaseline(baselineY) : baselineY)
                         CTLineDraw(line, cgContext)
                     }
 
@@ -630,7 +679,7 @@ public struct WorkbenchCodeEditorView: View {
                         if hasSelection,
                            line.number >= normalizedSelection.start.line,
                            line.number <= normalizedSelection.end.line {
-                            let lineLength = line.text.count
+                            let lineLength = lengths[index]
                             let rawStart = line.number == normalizedSelection.start.line
                                 ? normalizedSelection.start.column
                                 : 1
@@ -667,8 +716,11 @@ public struct WorkbenchCodeEditorView: View {
 
                         var column = 0
                         for token in line.tokens {
-                            if !token.text.isEmpty {
-                                let x = WorkbenchCodeEditorView.codeLeading + CGFloat(column) * WorkbenchCodeEditorView.characterAdvance
+                            let x = WorkbenchCodeEditorView.codeLeading + CGFloat(column) * WorkbenchCodeEditorView.characterAdvance
+                            if x > originX + size.width { break }
+                            column += token.characterCount
+                            let endX = WorkbenchCodeEditorView.codeLeading + CGFloat(column) * WorkbenchCodeEditorView.characterAdvance
+                            if !token.text.isEmpty && endX >= originX {
                                 let color = tokenColors[token.kind] ?? gutterCG
                                 drawText(
                                     token.text,
@@ -680,7 +732,6 @@ public struct WorkbenchCodeEditorView: View {
                                     token: token
                                 )
                             }
-                            column += token.text.count
                         }
 
                         if let hints = hintsByLine[line.number] {
