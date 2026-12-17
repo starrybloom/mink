@@ -465,8 +465,9 @@ public enum WorkbenchCheckpointFixtures {
 
     @MainActor
     private static func baseViewModel(workspaceTitle: String) -> WorkbenchViewModel {
-        let vm = WorkbenchViewModel()
+        let vm = WorkbenchViewModel(propertiesModel: .makeOrderModel())
         vm.workspaceTitle = workspaceTitle
+        vm.workspaceDisplayName = workspaceTitle + ".sln"
         vm.branchName = SampleHarborWorkspace.branchName
         vm.targetName = SampleHarborWorkspace.targetName
         vm.destinationName = SampleHarborWorkspace.destinationName

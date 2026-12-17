@@ -11,6 +11,7 @@ public struct WorkbenchLeftToolRailView: View {
     public let isWindowActive: Bool
     public let isFullScreen: Bool
     @State private var hoveredTab: ToolRailTab?
+    @FocusState private var focusedTab: ToolRailTab?
 
     public init(
         viewModel: WorkbenchViewModel,
@@ -129,6 +130,7 @@ public struct WorkbenchLeftToolRailView: View {
                 .buttonStyle(.plain)
                 .offset(x: 8, y: max(0, utilityY - 4))
                 .accessibilityLabel("Settings")
+                .help("Settings")
                 .accessibilityIdentifier("workbench.rail.settings")
             }
             .frame(width: 40, height: height, alignment: .topLeading)
@@ -167,6 +169,16 @@ public struct WorkbenchLeftToolRailView: View {
             state: state(for: spec.tab),
             labelCenterX: spec.labelCenterX
         )
+        .overlay(alignment: .topLeading) {
+            if focusedTab == spec.tab {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                    .frame(width: 30, height: max(0, spec.length - 4))
+                    .offset(x: 5, y: y + 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     private func railButton(
@@ -191,8 +203,10 @@ public struct WorkbenchLeftToolRailView: View {
                 hoveredTab = nil
             }
         }
+        .focused($focusedTab, equals: tab)
         .offset(x: 0, y: y)
         .accessibilityLabel(label)
+        .help(label)
         .accessibilityAddTraits(viewModel.isSidebarVisible && viewModel.selectedLeftRailTab == tab ? .isSelected : [])
         .accessibilityIdentifier(identifier)
     }

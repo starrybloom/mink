@@ -739,6 +739,8 @@ struct AsyncWorkspaceOpeningTests {
 
         await state.openProjectOrSolution()
         #expect(state.pendingReviewDocumentIds.count == 2)
+        var saved: [String] = []
+        state.onSaveDocument = { saved.append($0.id) }
         state.confirmReviewSave()
         #expect(state.pendingReviewDocumentIds.count == 1)
         #expect(state.workspaceOpeningSession == nil)
@@ -746,6 +748,7 @@ struct AsyncWorkspaceOpeningTests {
         #expect(state.workbenchViewModel.workspaceTitle == "Harbor")
 
         state.confirmReviewSave()
+        #expect(saved.sorted() == ["Invoice.cs", "Order.cs"])
         let request = try #require(await waitForWorkspaceRequest(loader, count: 1))
         #expect(state.workspaceOpeningSession?.targetName == "Destination.sln")
         // Previous workspace remains identifiable while the destination loads.
@@ -805,4 +808,53 @@ struct AsyncWorkspaceOpeningTests {
         #expect(state.workbenchViewModel.workspaceTitle == "Harbor")
         #expect(state.workspaceOpeningSession == nil)
     }
+    @Test
+    func reviewRequestsWaitForCancellation() {
+        let state = makeState(loader: ControlledWorkspaceLoader())
+        seedWorkbench(state, title: "Harbor")
+        state.workbenchViewModel.markDocumentDirty(true, for: "Order.cs")
+        _ = state.requestCloseWorkspace()
+        _ = state.requestQuit()
+        _ = state.requestQuit()
+        #expect(state.reviewIntent == .closeWorkspace)
+        state.cancelReview()
+        #expect(state.reviewIntent == .quit)
+        state.cancelReview()
+        #expect(!state.isReviewActive)
+        #expect(state.workbenchViewModel.documents["Order.cs"]?.isDirty == true)
+    }
+
+    @Test
+    func failedSaveAndDeferredStopPreserveWorkspace() async throws {
+        let loader = ControlledWorkspaceLoader()
+        let state = makeState(loader: loader)
+        seedWorkbench(state, title: "Harbor")
+        let model = state.workbenchViewModel
+        model.markDocumentDirty(true, for: "Order.cs")
+        model.runState = .running
+        state.requestToolStop = { false }
+        let path = "/tmp/MinkAsync/Destination.sln"
+        _ = state.requestSwitchWorkspace(to: path)
+        #expect(!state.isReviewActive)
+        #expect(model.runState == .running)
+        state.requestToolStop = { true }
+        _ = state.requestSwitchWorkspace(to: path)
+        state.confirmReviewSave()
+        #expect(state.saveFailure != nil)
+        #expect(model.documents["Order.cs"]?.isDirty == true)
+        state.onSaveDocument = { _ in throw CocoaError(.fileWriteNoPermission) }
+        state.confirmReviewSave()
+        #expect(state.saveFailure != nil)
+        #expect(state.pendingReviewDocumentId == "Order.cs")
+        #expect(model.documents["Order.cs"]?.isDirty == true)
+        #expect(model.workspaceTitle == "Harbor")
+        #expect(loader.workspaceRequests().isEmpty)
+        state.onSaveDocument = { _ in }
+        state.confirmReviewSave()
+        #expect(state.saveFailure == nil)
+        #expect(!state.isReviewActive)
+        #expect(state.workspaceOpeningSession != nil)
+        state.cancelOpeningWorkspace()
+    }
+
 }

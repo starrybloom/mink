@@ -83,11 +83,25 @@ public enum MinkTypography {
         case meta
         case badge
         case iconGlyph
+        /// Exported Pencil source rendering reference (15pt) retained for
+        /// pixel-reference snapshots.
         case code
+        /// Current desktop source default (14pt, #765). Live editors use this
+        /// style; `.code` stays pinned to the exported 15pt reference spec.
+        case source
         case codeEmphasis
         case gutter
         case console
     }
+
+    /// Live source default from #765's desktop text hierarchy. `.code` remains
+    /// at 15pt so existing Pencil reference snapshots stay stable.
+    public static let liveSourcePointSize: CGFloat = 14
+    /// Tool panel (bottom panel and Properties inspector) header default from
+    /// #767's 26...28pt range. Grows with the active text scale.
+    public static let toolHeaderHeight: CGFloat = 28
+    public static let minimumTextScale: CGFloat = 0.5
+    public static let maximumTextScale: CGFloat = 3.0
 
     public static let interFontFamilyNames = ["Inter", "InterVariable", "Inter Variable"]
     public static let jetBrainsMonoFontFamilyNames = [
@@ -149,6 +163,8 @@ public enum MinkTypography {
             return StyleSpec(family: .ui, size: 12, weight: .bold)
         case .code:
             return StyleSpec(family: .monospaced, size: 15, weight: .regular)
+        case .source:
+            return StyleSpec(family: .monospaced, size: liveSourcePointSize, weight: .regular)
         case .codeEmphasis:
             return StyleSpec(family: .monospaced, size: 13, weight: .semibold)
         case .gutter:
@@ -158,9 +174,94 @@ public enum MinkTypography {
         }
     }
 
+    /// Clamps a caller-provided text scale to a safe, finite range.
+    public static func clampedTextScale(_ scale: CGFloat) -> CGFloat {
+        guard scale.isFinite else { return 1 }
+        return min(max(scale, minimumTextScale), maximumTextScale)
+    }
+
+    /// Maps SwiftUI's dynamic type environment onto the desktop text scale.
+    /// The default `.large` size is exactly 1.0 so reference snapshots remain
+    /// unchanged.
+    public static func scaleFactor(for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+        switch dynamicTypeSize {
+        case .xSmall:
+            return 0.85
+        case .small:
+            return 0.90
+        case .medium:
+            return 0.95
+        case .large:
+            return 1.0
+        case .xLarge:
+            return 1.10
+        case .xxLarge:
+            return 1.20
+        case .xxxLarge:
+            return 1.35
+        case .accessibility1:
+            return 1.50
+        case .accessibility2:
+            return 1.65
+        case .accessibility3:
+            return 1.80
+        case .accessibility4:
+            return 2.00
+        case .accessibility5:
+            return 2.25
+        default:
+            return 1.0
+        }
+    }
+
+    /// Resolves an explicit/per-view scale, the app-wide environment scale,
+    /// and SwiftUI's dynamic type size into one clamped multiplier.
+    public static func effectiveTextScale(
+        explicit: CGFloat?,
+        environment: CGFloat,
+        dynamicTypeSize: DynamicTypeSize
+    ) -> CGFloat {
+        let requested = (explicit ?? environment) * scaleFactor(for: dynamicTypeSize)
+        return clampedTextScale(requested)
+    }
+
+    /// Multiplies a base point size/dimension by a clamped text scale.
+    public static func scaledSize(_ base: CGFloat, scale: CGFloat) -> CGFloat {
+        max(1, base * clampedTextScale(scale))
+    }
+
+    /// Typographic line height for a font, rounded up to a whole point so
+    /// stacked rows stay crisp and never crop descenders or clipped focus
+    /// bounds when text grows.
+    public static func lineHeight(for font: NSFont, minimum: CGFloat = 0) -> CGFloat {
+        let natural = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
+        return ceil(max(minimum, natural))
+    }
+
+    /// CoreText-measured single-line width used to lay out growing headers
+    /// without overlapping adjacent labels.
+    public static func measuredTextWidth(_ text: String, font: NSFont) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: text, attributes: [.font: font])
+        )
+        return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+    }
+
+    /// Shared tool panel header height: 28pt at the live default scale,
+    /// growing proportionally with larger text.
+    public static func toolHeaderHeight(forTextScale scale: CGFloat) -> CGFloat {
+        ceil(toolHeaderHeight * clampedTextScale(scale))
+    }
+
     /// SwiftUI font for a semantic style.
     public static func font(for style: Style) -> Font {
         Font(nsFont(for: style))
+    }
+
+    /// SwiftUI font for a semantic style scaled to a text scale.
+    public static func font(for style: Style, scale: CGFloat) -> Font {
+        Font(nsFont(for: style, scale: scale))
     }
 
     /// SwiftUI font for an arbitrary family, size, and weight.
@@ -179,6 +280,30 @@ public enum MinkTypography {
             size: styleSpec.size,
             weight: styleSpec.weight,
             family: styleSpec.family
+        )
+    }
+
+    /// AppKit font for a semantic style scaled to a text scale.
+    public static func nsFont(for style: Style, scale: CGFloat) -> NSFont {
+        let styleSpec = spec(for: style)
+        return nsFont(
+            size: scaledSize(styleSpec.size, scale: scale),
+            weight: styleSpec.weight,
+            family: styleSpec.family
+        )
+    }
+
+    /// AppKit font for an explicit family/size scaled to a text scale.
+    public static func nsFont(
+        size: CGFloat,
+        weight: Weight,
+        family: Family,
+        scale: CGFloat
+    ) -> NSFont {
+        nsFont(
+            size: scaledSize(size, scale: scale),
+            weight: weight,
+            family: family
         )
     }
 
@@ -338,5 +463,18 @@ public enum MinkTypography {
             NSFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): variations,
         ])
         return NSFont(descriptor: descriptor, size: font.pointSize) ?? font
+    }
+}
+
+private struct MinkTextScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1
+}
+
+extension EnvironmentValues {
+    /// App-wide desktop text multiplier applied to live workbench typography.
+    /// Defaults to 1 so exported reference fixtures render unchanged.
+    public var minkTextScale: CGFloat {
+        get { self[MinkTextScaleKey.self] }
+        set { self[MinkTextScaleKey.self] = newValue }
     }
 }

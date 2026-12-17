@@ -108,8 +108,21 @@ public struct WorkbenchView: View {
                         onExitFullScreen: onExitFullScreen,
                         onOpenProject: onOpenProject,
                         onOpenFile: onOpenFile,
-                        onNewFile: onNewFile
+                        onNewFile: onNewFile,
+                        sidebarWidth: viewModel.isSidebarVisible ? max(0, min(viewModel.sidebarWidth, width - 310)) : 0,
+                        toolbarHeight: WorkbenchToolbarView.liveToolbarHeight
                     )
+                    .overlay(alignment: .leading) {
+                        if viewModel.isSidebarVisible {
+                            WorkbenchNavigatorSidebarView(
+                                viewModel: viewModel, isWindowActive: isWindowActive,
+                                layoutStyle: .compactCheckpoint, onNewFile: onNewFile,
+                                rowHeight: WorkbenchTreeRowView.liveRowHeight
+                            )
+                            .frame(width: max(0, min(viewModel.sidebarWidth, width - 310)))
+                            .padding(.top, WorkbenchToolbarView.liveToolbarHeight)
+                        }
+                    }
 
                     if let activeTransition {
                         WorkbenchTransitionDialogHost(
@@ -130,6 +143,7 @@ public struct WorkbenchView: View {
                         isFullScreen: isFullScreen,
                         isWindowActive: isWindowActive,
                         isSearchFocused: viewModel.focusedRegion == .toolbar,
+                        toolbarHeight: WorkbenchToolbarView.liveToolbarHeight,
                         onSearch: { viewModel.requestSearch() },
                         onOverflowTapped: { viewModel.toggleOverflowMenu() },
                         onExitFullScreen: onExitFullScreen
@@ -222,11 +236,11 @@ public struct WorkbenchView: View {
         let centralX: CGFloat = railWidth + sidebarWidth
         let rightRailX = width - railWidth
         let centralWidth = max(0, rightRailX - centralX)
-        let toolbarHeight = MinkMetrics.toolbarHeight
+        let toolbarHeight = usesLiveResponsiveLayout ? WorkbenchToolbarView.liveToolbarHeight : MinkMetrics.toolbarHeight
         let statusHeight = statusStripHeight
         let contentBottom = height - statusHeight
         let railHeight = max(0, contentBottom - toolbarHeight)
-        let tabHeight: CGFloat = 36
+        let tabHeight = usesLiveResponsiveLayout ? WorkbenchTabStripView.liveHeight : WorkbenchTabStripView.height
         let breadcrumbHeight: CGFloat = 31
         let inspectorWidth = viewModel.effectiveInspectorWidth(
             forAvailableWidth: max(0, centralWidth - 280)
@@ -261,7 +275,9 @@ public struct WorkbenchView: View {
                             viewModel: viewModel,
                             isWindowActive: isWindowActive,
                             layoutStyle: compact ? .compactCheckpoint : (usesCheckpointChrome ? .checkpoint : .standard),
-                            onNewFile: onNewFile
+                            onNewFile: onNewFile,
+                            toolbarHeight: toolbarHeight,
+                            rowHeight: usesLiveResponsiveLayout ? WorkbenchTreeRowView.liveRowHeight : WorkbenchTreeRowView.referenceRowHeight
                         )
                     } else {
                         toolPanel(viewModel.selectedLeftRailTab)
@@ -316,6 +332,7 @@ public struct WorkbenchView: View {
                     showsTrafficLights: showsWindowChrome,
                     isFullScreen: isFullScreen,
                     isWindowActive: isWindowActive,
+                    toolbarHeight: toolbarHeight,
                     onToggleOverflow: { viewModel.toggleOverflowMenu() },
                     onExitFullScreen: onExitFullScreen
                 )
@@ -332,6 +349,7 @@ public struct WorkbenchView: View {
                     showsTrafficLights: showsWindowChrome && !isFullScreen,
                     isWindowActive: isWindowActive,
                     isCheckpointChrome: usesCheckpointChrome,
+                    toolbarHeight: toolbarHeight,
                     onToggleSidebar: { viewModel.toggleSidebar() },
                     onToggleInspector: { viewModel.toggleInspector() },
                     onOverflowTapped: { viewModel.toggleOverflowMenu() },
@@ -357,7 +375,8 @@ public struct WorkbenchView: View {
                         ),
                         onNewDocument: onNewFile,
                         onToggleChooser: { viewModel.toggleDocumentChooser() },
-                        onCloseDocument: { doc in viewModel.requestCloseTab(doc.id) }
+                        onCloseDocument: { doc in viewModel.requestCloseTab(doc.id) },
+                        height: tabHeight
                     )
                     .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: editorColumnWidth, height: tabHeight)
@@ -366,7 +385,8 @@ public struct WorkbenchView: View {
                     WorkbenchTabStripView(
                         viewModel: viewModel,
                         onNewDocument: onNewFile,
-                        onCloseDocument: { doc in viewModel.requestCloseTab(doc.id) }
+                        onCloseDocument: { doc in viewModel.requestCloseTab(doc.id) },
+                        height: tabHeight
                     )
                     .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: editorColumnWidth, height: tabHeight)
@@ -404,11 +424,11 @@ public struct WorkbenchView: View {
                                 keyboardRegion = .editor
                                 viewModel.updateCursor(line: line, column: column, for: id)
                             },
-                            onScrollChange: { id, offset in viewModel.updateScrollOffset(offset, for: id) }
+                            onScrollChange: { id, offset in viewModel.updateScrollOffset(offset, for: id) },
+                            usesLiveTypography: usesLiveResponsiveLayout,
+                            textScale: editorScale == 1 ? nil : editorScale
                         )
-                            .frame(width: editorColumnWidth / editorScale, height: editorHeight / editorScale)
-                            .environment(\.displayScale, displayScale * editorScale * appScale)
-                            .scaleEffect(editorScale, anchor: .topLeading)
+                            .environment(\.displayScale, displayScale * appScale)
                             .frame(width: editorColumnWidth, height: editorHeight, alignment: .topLeading)
                             .clipped()
                             .workbenchRegion(.editor)
@@ -456,7 +476,8 @@ public struct WorkbenchView: View {
                 WorkbenchBottomPanelView(
                     viewModel: viewModel,
                     availableHeight: availableEditorAndPanelHeight,
-                    style: usesCheckpointChrome ? .checkpointOutput : .standard
+                    style: usesCheckpointChrome ? .checkpointOutput : .standard,
+                    usesLiveLayout: usesLiveResponsiveLayout
                 )
                 .frame(width: editorColumnWidth, height: effectivePanelHeight)
                 .workbenchRegion(.bottomPanel)
@@ -474,7 +495,7 @@ public struct WorkbenchView: View {
             if viewModel.isInspectorVisible && inspectorWidth > 0 {
                 Group {
                     if viewModel.selectedRightRailTab == .properties {
-                        WorkbenchPropertiesInspectorView(model: viewModel.propertiesModel)
+                        WorkbenchPropertiesInspectorView(model: viewModel.propertiesModel, usesLiveLayout: usesLiveResponsiveLayout)
                     } else {
                         toolPanel(viewModel.selectedRightRailTab)
                     }
@@ -525,7 +546,7 @@ public struct WorkbenchView: View {
                         minimum: 362
                     )
                 )
-                .offset(x: titleOriginX - 2, y: 48)
+                .offset(x: titleOriginX - 2, y: toolbarHeight - 4)
             }
 
             if usesLiveResponsiveLayout && (viewModel.isZoomPopoverOpen || viewModel.isStatusDetailOpen || viewModel.isOverflowMenuOpen || viewModel.isDocumentChooserOpen) {
@@ -566,7 +587,7 @@ public struct WorkbenchView: View {
                             viewModel.dismissDocumentChooser()
                         }
                     )
-                    .offset(x: chooserX, y: 87)
+                    .offset(x: chooserX, y: toolbarHeight + tabHeight - 1)
                 } else {
                     let chooserX = max(16, rightRailX - WorkbenchDocumentChooserView.width - 8)
                     WorkbenchDocumentChooserView(
@@ -580,7 +601,7 @@ public struct WorkbenchView: View {
                             viewModel.dismissDocumentChooser()
                         }
                     )
-                    .offset(x: chooserX, y: 85)
+                    .offset(x: chooserX, y: toolbarHeight + tabHeight - 3)
                 }
             }
 
@@ -599,7 +620,7 @@ public struct WorkbenchView: View {
                 )
                 .offset(
                     x: centralX + menuLayout.x + 28,
-                    y: toolbarHeight + 32
+                    y: toolbarHeight + tabHeight - 4
                 )
             }
 
@@ -625,7 +646,7 @@ public struct WorkbenchView: View {
                 )
                 .offset(
                     x: centralX + closeLayout.x + closeLayout.width - 63,
-                    y: toolbarHeight + 37
+                    y: toolbarHeight + tabHeight + 1
                 )
             }
 
@@ -640,7 +661,7 @@ public struct WorkbenchView: View {
                         handleOverflowAction(action)
                     }
                 )
-                .offset(x: menuX, y: 45)
+                .offset(x: menuX, y: toolbarHeight - 7)
             }
 
             if let activeTransition {
@@ -699,6 +720,7 @@ public struct WorkbenchView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Hide \(tab.title)")
+                .help("Hide \(tab.title)")
             }
             Divider()
             switch tab {
@@ -748,7 +770,7 @@ public struct WorkbenchView: View {
 
     private var emptyWorkspaceSolutionTitle: String {
         guard !viewModel.workspaceTitle.isEmpty, showsWorkspaceActionsOnEmpty else { return "" }
-        return "\(viewModel.workspaceTitle).sln"
+        return viewModel.workspaceDisplayName ?? viewModel.workspaceTitle
     }
 
     private func handleTabContextCommand(_ command: WorkbenchTabContextCommand, documentId: String) {

@@ -12,31 +12,44 @@ public struct HomeMissingWorkspaceCardView: View {
     }
 
     private let workspace: RecentWorkspace
+    private let usesStackedActions: Bool
     private let onRemove: () -> Void
     private let onRetry: () -> Void
     private let onLocate: () -> Void
     @State private var hoveredButton: CardButton?
 
+    private var cardHeight: CGFloat {
+        usesStackedActions ? 168 : 132
+    }
+
     public init(
         workspace: RecentWorkspace,
+        usesStackedActions: Bool = false,
         onRemove: @escaping () -> Void,
         onRetry: @escaping () -> Void,
         onLocate: @escaping () -> Void
     ) {
         self.workspace = workspace
+        self.usesStackedActions = usesStackedActions
         self.onRemove = onRemove
         self.onRetry = onRetry
         self.onLocate = onLocate
     }
 
     public var body: some View {
+        let cardHeight = self.cardHeight
         GeometryReader { proxy in
             let cardWidth = max(proxy.size.width, 320)
             let titleWidth = max(cardWidth - 184, 140)
             let bodyWidth = max(cardWidth - 64, 200)
+            let pathWidth = max(
+                cardWidth - 43 - (workspace.isPinned ? 36 : 21),
+                120
+            )
             let missingLabelX = cardWidth - 126
             let retryX = cardWidth - 212
             let locateX = cardWidth - 117
+            let actionButtonY: CGFloat = usesStackedActions ? 120 : 86
 
             ZStack(alignment: .topLeading) {
                 MinkIcon(.triangleAlert, size: 19)
@@ -56,7 +69,8 @@ public struct HomeMissingWorkspaceCardView: View {
                     color: MinkPalette.homeTextSubtle.color,
                     truncationMode: .middle
                 )
-                .homePlaced(x: 43, y: 31, width: bodyWidth, height: 15, alignment: .leading)
+                .homePlaced(x: 43, y: 31, width: pathWidth, height: 15, alignment: .leading)
+                .help(workspace.fullPath)
 
                 MinkCrispText(
                     workspace.availabilityBadgeTitle,
@@ -80,8 +94,8 @@ public struct HomeMissingWorkspaceCardView: View {
                 .homePlaced(x: 43, y: 55, width: bodyWidth, height: 16, alignment: .leading)
 
                 removeButton
-                retryButton(x: retryX)
-                locateButton(x: locateX)
+                retryButton(x: retryX, y: actionButtonY)
+                locateButton(x: locateX, y: actionButtonY)
 
                 if workspace.isPinned {
                     MinkIcon(.pin, size: 14)
@@ -95,7 +109,7 @@ public struct HomeMissingWorkspaceCardView: View {
                         .accessibilityHidden(true)
                 }
             }
-            .frame(width: cardWidth, height: 132, alignment: .topLeading)
+            .frame(width: cardWidth, height: cardHeight, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 7)
                     .fill(MinkPalette.homeMissingCardFill.color)
@@ -108,11 +122,12 @@ public struct HomeMissingWorkspaceCardView: View {
             .accessibilityLabel(Text(workspace.accessibilityLabel))
             .accessibilityIdentifier("home.missingCard.\(workspace.id.uuidString)")
         }
-        .frame(height: 132)
+        .frame(height: cardHeight)
     }
 
     private var removeButton: some View {
         let isHovered = hoveredButton == .remove
+        let y: CGFloat = usesStackedActions ? 82 : 85
         return Button(action: onRemove) {
             ZStack(alignment: .topLeading) {
                 Color.clear
@@ -140,10 +155,10 @@ public struct HomeMissingWorkspaceCardView: View {
         }
         .accessibilityLabel(Text("Remove from Recents"))
         .accessibilityIdentifier("home.removeFromRecents.\(workspace.id.uuidString)")
-        .homePlaced(x: 35, y: 85, width: 160, height: 30)
+        .homePlaced(x: 35, y: y, width: 160, height: 30)
     }
 
-    private func retryButton(x: CGFloat) -> some View {
+    private func retryButton(x: CGFloat, y: CGFloat) -> some View {
         let isHovered = hoveredButton == .retry
         return Button(action: onRetry) {
             ZStack(alignment: .topLeading) {
@@ -168,10 +183,10 @@ public struct HomeMissingWorkspaceCardView: View {
         }
         .accessibilityLabel(Text("Try Again"))
         .accessibilityIdentifier("home.tryAgain.\(workspace.id.uuidString)")
-        .homePlaced(x: x, y: 86, width: 86, height: 30)
+        .homePlaced(x: x, y: y, width: 86, height: 30)
     }
 
-    private func locateButton(x: CGFloat) -> some View {
+    private func locateButton(x: CGFloat, y: CGFloat) -> some View {
         let isHovered = hoveredButton == .locate
         return Button(action: onLocate) {
             ZStack(alignment: .topLeading) {
@@ -194,6 +209,6 @@ public struct HomeMissingWorkspaceCardView: View {
         }
         .accessibilityLabel(Text("Locate…"))
         .accessibilityIdentifier("home.locate.\(workspace.id.uuidString)")
-        .homePlaced(x: x, y: 86, width: 100, height: 30)
+        .homePlaced(x: x, y: y, width: 100, height: 30)
     }
 }

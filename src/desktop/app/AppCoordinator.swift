@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import MinkRuntime
+import MinkFeatures
 import MinkShell
 
 @MainActor
@@ -26,8 +27,13 @@ final class AppCoordinator: ObservableObject {
         self.dependencies = dependencies
         self.runtimeDiagnostic = MinkRuntime.runtimeInit()
 
+        let request = LaunchRequest.parse(arguments: arguments)
+        let home = HomeViewModel(pinStore: UserDefaultsHomePinStore(
+            key: request == .demoHarbor ? "mink.demo.pinnedWorkspacePaths" : UserDefaultsHomePinStore.defaultKey
+        ))
         let shellState = DesktopShellState(
             pickerService: dependencies.workspacePickerService,
+            homeViewModel: home,
             openingMode: .asynchronous
         )
         self.shellState = shellState
@@ -44,7 +50,7 @@ final class AppCoordinator: ObservableObject {
         // Live launches resolve the first visible surface synchronously via the
         // shell's async opening engine and perform filesystem work off the
         // main actor (`#804–#809`).
-        shellState.launch(request: LaunchRequest.parse(arguments: arguments))
+        shellState.launch(request: request)
     }
 
     func start() {

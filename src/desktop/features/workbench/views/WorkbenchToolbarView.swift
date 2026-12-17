@@ -5,6 +5,9 @@ import SwiftUI
 /// Unified Workbench toolbar matching `toolbar-{ready,running,paused}-{dark,light}`.
 @MainActor
 public struct WorkbenchToolbarView: View {
+    /// Live unified toolbar height (`#775`) with a 28-point control group.
+    public static let liveToolbarHeight: CGFloat = 40
+
     @Bindable private var viewModel: WorkbenchViewModel
     public let leadingSafeInset: CGFloat
     public let showsShellToggles: Bool
@@ -14,6 +17,8 @@ public struct WorkbenchToolbarView: View {
     public let showsTrafficLights: Bool
     public let isWindowActive: Bool
     public let isCheckpointChrome: Bool
+    /// Reference fixtures keep the 52-point toolbar; live windows pass 40.
+    public let toolbarHeight: CGFloat
     public let onToggleSidebar: (() -> Void)?
     public let onToggleInspector: (() -> Void)?
     public let onOverflowTapped: (() -> Void)?
@@ -30,6 +35,7 @@ public struct WorkbenchToolbarView: View {
         showsTrafficLights: Bool = false,
         isWindowActive: Bool = true,
         isCheckpointChrome: Bool = false,
+        toolbarHeight: CGFloat = MinkMetrics.toolbarHeight,
         onToggleSidebar: (() -> Void)? = nil,
         onToggleInspector: (() -> Void)? = nil,
         onOverflowTapped: (() -> Void)? = nil,
@@ -44,6 +50,7 @@ public struct WorkbenchToolbarView: View {
         self.showsTrafficLights = showsTrafficLights
         self.isWindowActive = isWindowActive
         self.isCheckpointChrome = isCheckpointChrome
+        self.toolbarHeight = toolbarHeight
         self.onToggleSidebar = onToggleSidebar
         self.onToggleInspector = onToggleInspector
         self.onOverflowTapped = onOverflowTapped
@@ -85,8 +92,46 @@ public struct WorkbenchToolbarView: View {
             let hasBranch = !viewModel.branchName.isEmpty
             let hasTargetOrDestination = !viewModel.targetName.isEmpty || !viewModel.destinationName.isEmpty
             let fullPillWidth: CGFloat = viewModel.runState == .ready ? 576 : 712
-            let pillWidth: CGFloat = hasTargetOrDestination ? fullPillWidth : 0
-            let pillX = max(0, floor((width - pillWidth) / 2))
+            let compactPillWidth: CGFloat = viewModel.runState == .ready ? 336 : 472
+            let sidebarToggleX: CGFloat? = showsShellToggles ? width - 156 : nil
+            let trailingSearchX = max(0, width - 80)
+            let pillX: CGFloat
+            let pillWidth: CGFloat
+            let showsTargetAndDestination: Bool
+            let showsSegmented: Bool
+            let segmentedX: CGFloat
+            let runClusterX: CGFloat
+            let searchX: CGFloat
+            if hasTargetOrDestination {
+                pillWidth = fullPillWidth
+                pillX = max(0, floor((width - pillWidth) / 2))
+                showsTargetAndDestination = true
+                showsSegmented = true
+                segmentedX = pillX + 242
+                runClusterX = pillX + 408
+                searchX = max(pillX + pillWidth + 24, trailingSearchX)
+            } else {
+                // Targetless workspace (`#778`): keep the compact configuration
+                // and run group together instead of offsetting it past the
+                // absent target and destination slots.
+                showsTargetAndDestination = false
+                let trailingControlLimit = sidebarToggleX.map { $0 - 12 } ?? trailingSearchX
+                let groupTrailingLimit = min(trailingSearchX - 16, trailingControlLimit)
+                let preferredPillX = titleX + 86
+                let availableFromPreferred = max(0, groupTrailingLimit - preferredPillX)
+                if availableFromPreferred >= compactPillWidth {
+                    pillX = preferredPillX
+                    pillWidth = compactPillWidth
+                } else {
+                    pillX = max(titleX + 48, groupTrailingLimit - compactPillWidth)
+                    pillWidth = max(0, min(compactPillWidth, groupTrailingLimit - pillX))
+                }
+                let minWidthForSegmented: CGFloat = viewModel.runState == .ready ? 316 : 452
+                showsSegmented = pillWidth >= minWidthForSegmented
+                segmentedX = pillX + 10
+                runClusterX = showsSegmented ? pillX + 168 : pillX + 6
+                searchX = max(pillX + pillWidth + 24, trailingSearchX)
+            }
             let branchTextX = titleX + 17
             let branchMaxWidth = max(24, pillX - branchTextX - 22)
             let branchFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
@@ -97,7 +142,7 @@ public struct WorkbenchToolbarView: View {
             let branchChevronX = branchTextX + clampedBranchWidth + 6
             return ToolbarLayout(
                 exitFullScreenX: isFullScreen ? 17 : nil,
-                sidebarToggleX: showsShellToggles ? width - 156 : nil,
+                sidebarToggleX: sidebarToggleX,
                 baseX: baseX,
                 titleX: titleX,
                 showsBranch: hasBranch,
@@ -105,11 +150,11 @@ public struct WorkbenchToolbarView: View {
                 branchChevronX: branchChevronX,
                 pillX: pillX,
                 pillWidth: pillWidth,
-                showsTargetAndDestination: hasTargetOrDestination,
-                showsSegmented: hasTargetOrDestination,
-                segmentedX: pillX + 242,
-                runClusterX: pillX + 408,
-                searchX: max(pillX + pillWidth + 24, width - 80),
+                showsTargetAndDestination: showsTargetAndDestination,
+                showsSegmented: showsSegmented,
+                segmentedX: segmentedX,
+                runClusterX: runClusterX,
+                searchX: searchX,
                 inspectorToggleX: showsShellToggles ? width - 118 : nil,
                 overflowX: width - 40
             )
@@ -213,32 +258,38 @@ public struct WorkbenchToolbarView: View {
         let titleMaxWidth = (isWindowToolbar && isCheckpointChrome)
             ? min(availableTitleWidth, 82)
             : availableTitleWidth
+        let dy = (toolbarHeight - 52) / 2
+        let pillHeight: CGFloat = toolbarHeight >= 52 ? 30 : 28
+        let pillY = floor((toolbarHeight - pillHeight) / 2)
 
         ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(MinkPalette.bar.color)
-                .frame(width: width, height: 52)
+                .frame(width: width, height: toolbarHeight)
 
             if isWindowToolbar && showsTrafficLights && !isFullScreen {
-                WorkbenchWindowTrafficLights(isWindowActive: isWindowActive)
+                WorkbenchWindowTrafficLights(
+                    isWindowActive: isWindowActive,
+                    toolbarHeight: toolbarHeight
+                )
             }
 
             if isWindowToolbar && isFullScreen {
-                hoverHighlight(id: "exitFullScreen", x: 13, y: 13, width: 26, height: 26)
+                hoverHighlight(id: "exitFullScreen", x: 13, y: 13 + dy, width: 26, height: 26)
                 WorkbenchIcon(
                     .minimize2,
                     x: 17,
-                    y: 17,
+                    y: 17 + dy,
                     width: 18,
                     height: 18,
                     tint: MinkPalette.ink.color
                 )
             } else if let exitX = layout.exitFullScreenX {
-                hoverHighlight(id: "exitFullScreen", x: exitX - 4, y: 14, width: 26, height: 24)
+                hoverHighlight(id: "exitFullScreen", x: exitX - 4, y: 14 + dy, width: 26, height: 24)
                 WorkbenchIcon(
                     .minimize2,
                     x: exitX,
-                    y: 17,
+                    y: 17 + dy,
                     width: 17,
                     height: 17,
                     tint: MinkPalette.sub.color
@@ -246,11 +297,11 @@ public struct WorkbenchToolbarView: View {
             }
 
             if let sidebarX = layout.sidebarToggleX {
-                hoverHighlight(id: "toggleSidebar", x: sidebarX - 4, y: 14, width: 26, height: 24)
+                hoverHighlight(id: "toggleSidebar", x: sidebarX - 4, y: 14 + dy, width: 26, height: 24)
                 WorkbenchIcon(
                     .panelLeft,
                     x: sidebarX,
-                    y: 17,
+                    y: 17 + dy,
                     width: 18,
                     height: 18,
                     tint: viewModel.isSidebarVisible ? MinkPalette.ink.color : MinkPalette.sub.color
@@ -258,20 +309,20 @@ public struct WorkbenchToolbarView: View {
             }
 
             // Navigation chevrons
-            hoverHighlight(id: "back", x: layout.baseX + 10, y: 14, width: 26, height: 24)
+            hoverHighlight(id: "back", x: layout.baseX + 10, y: 14 + dy, width: 26, height: 24)
             WorkbenchIcon(
                 .chevronLeft,
                 x: layout.baseX + 14,
-                y: 17,
+                y: 17 + dy,
                 width: 18,
                 height: 18,
                 tint: MinkPalette.ink.color
             )
-            hoverHighlight(id: "forward", x: layout.baseX + 38, y: 14, width: 26, height: 24)
+            hoverHighlight(id: "forward", x: layout.baseX + 38, y: 14 + dy, width: 26, height: 24)
             WorkbenchIcon(
                 .chevronRight,
                 x: layout.baseX + 42,
-                y: 17,
+                y: 17 + dy,
                 width: 18,
                 height: 18,
                 tint: WorkbenchColors.chevronDisabled
@@ -282,7 +333,7 @@ public struct WorkbenchToolbarView: View {
                 WorkbenchLabel(
                     text: viewModel.workspaceTitle,
                     x: layout.titleX,
-                    y: layout.showsBranch ? 9 : 17,
+                    y: (layout.showsBranch ? 9 : 17) + dy,
                     font: WorkbenchNSFonts.ui14Semibold,
                     color: MinkPalette.ink.color,
                     width: titleMaxWidth,
@@ -301,14 +352,14 @@ public struct WorkbenchToolbarView: View {
                 hoverHighlight(
                     id: "branch",
                     x: layout.titleX - 4,
-                    y: 23,
+                    y: 23 + dy,
                     width: min(max(layout.branchChevronX + 16 - (layout.titleX - 4), 48), layout.pillX - layout.titleX),
                     height: 22
                 )
                 WorkbenchIcon(
                     .gitBranch,
                     x: layout.titleX,
-                    y: 29,
+                    y: 29 + dy,
                     width: 12,
                     height: 12,
                     tint: MinkPalette.sub.color
@@ -316,7 +367,7 @@ public struct WorkbenchToolbarView: View {
                 WorkbenchLabel(
                     text: viewModel.branchName,
                     x: layout.titleX + 17,
-                    y: 26,
+                    y: 26 + dy,
                     font: WorkbenchNSFonts.ui12Regular,
                     color: MinkPalette.sub.color,
                     width: layout.branchTextMaxWidth,
@@ -327,7 +378,7 @@ public struct WorkbenchToolbarView: View {
                 WorkbenchIcon(
                     .chevronDown,
                     x: layout.branchChevronX,
-                    y: 29,
+                    y: 29 + dy,
                     width: 12,
                     height: 12,
                     tint: MinkPalette.sub.color
@@ -338,18 +389,18 @@ public struct WorkbenchToolbarView: View {
             if layout.pillWidth > 0 {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(MinkPalette.readyToolbarScheme.color)
-                    .frame(width: layout.pillWidth, height: 30)
-                    .offset(x: layout.pillX, y: 11)
+                    .frame(width: layout.pillWidth, height: pillHeight)
+                    .offset(x: layout.pillX, y: pillY)
             }
 
             if layout.showsTargetAndDestination {
-                hoverHighlight(id: "target", x: layout.pillX + 6, y: 14, width: 100, height: 24)
-                hoverHighlight(id: "destination", x: layout.pillX + 124, y: 14, width: 100, height: 24)
+                hoverHighlight(id: "target", x: layout.pillX + 6, y: 14 + dy, width: 100, height: 24)
+                hoverHighlight(id: "destination", x: layout.pillX + 124, y: 14 + dy, width: 100, height: 24)
 
                 WorkbenchIcon(
                     .box,
                     x: layout.pillX + 12,
-                    y: 18,
+                    y: 18 + dy,
                     width: 16,
                     height: 16,
                     tint: MinkPalette.iconProject.color
@@ -357,7 +408,7 @@ public struct WorkbenchToolbarView: View {
                 WorkbenchLabel(
                     text: viewModel.targetName,
                     x: layout.pillX + 35,
-                    y: 18,
+                    y: 18 + dy,
                     font: WorkbenchNSFonts.ui13Medium,
                     color: MinkPalette.ink.color,
                     width: 72,
@@ -368,7 +419,7 @@ public struct WorkbenchToolbarView: View {
                 WorkbenchIcon(
                     .chevronRight,
                     x: layout.pillX + 110,
-                    y: 20,
+                    y: 20 + dy,
                     width: 12,
                     height: 12,
                     tint: MinkPalette.sub.color
@@ -376,7 +427,7 @@ public struct WorkbenchToolbarView: View {
                 WorkbenchIcon(
                     .laptop,
                     x: layout.pillX + 131,
-                    y: 18,
+                    y: 18 + dy,
                     width: 16,
                     height: 16,
                     tint: MinkPalette.sub.color
@@ -384,7 +435,7 @@ public struct WorkbenchToolbarView: View {
                 WorkbenchLabel(
                     text: viewModel.destinationName,
                     x: layout.pillX + 154,
-                    y: 18,
+                    y: 18 + dy,
                     font: WorkbenchNSFonts.ui13Regular,
                     color: MinkPalette.ink.color,
                     width: 56,
@@ -395,7 +446,7 @@ public struct WorkbenchToolbarView: View {
                 WorkbenchIcon(
                     .chevronsUpDown,
                     x: layout.pillX + 211,
-                    y: 19,
+                    y: 19 + dy,
                     width: 14,
                     height: 14,
                     tint: MinkPalette.sub.color
@@ -420,28 +471,28 @@ public struct WorkbenchToolbarView: View {
                 ) { index in
                     viewModel.setBuildConfiguration(index == 0 ? .debug : .release)
                 }
-                .offset(x: layout.segmentedX, y: 14)
+                .offset(x: layout.segmentedX, y: 14 + dy)
             }
 
-            runAndDebugControls(xOffset: layout.runClusterX)
+            runAndDebugControls(xOffset: layout.runClusterX, yShift: dy)
 
             // Search
-            hoverHighlight(id: "search", x: layout.searchX - 3, y: 14, width: 26, height: 24)
+            hoverHighlight(id: "search", x: layout.searchX - 3, y: 14 + dy, width: 26, height: 24)
             WorkbenchIcon(
                 .search,
                 x: layout.searchX,
-                y: 17,
+                y: 17 + dy,
                 width: 18,
                 height: 18,
                 tint: MinkPalette.ink.color
             )
 
             if let inspectorX = layout.inspectorToggleX {
-                hoverHighlight(id: "toggleInspector", x: inspectorX - 4, y: 14, width: 26, height: 24)
+                hoverHighlight(id: "toggleInspector", x: inspectorX - 4, y: 14 + dy, width: 26, height: 24)
                 WorkbenchIcon(
                     .panelRight,
                     x: inspectorX,
-                    y: 17,
+                    y: 17 + dy,
                     width: 18,
                     height: 18,
                     tint: isInspectorVisible ? MinkPalette.ink.color : MinkPalette.sub.color
@@ -449,11 +500,11 @@ public struct WorkbenchToolbarView: View {
             }
 
             if let overflowX = layout.overflowX {
-                hoverHighlight(id: "overflow", x: overflowX - 4, y: 14, width: 26, height: 24)
+                hoverHighlight(id: "overflow", x: overflowX - 4, y: 14 + dy, width: 26, height: 24)
                 WorkbenchIcon(
                     .ellipsis,
                     x: overflowX,
-                    y: 17,
+                    y: 17 + dy,
                     width: 18,
                     height: 18,
                     tint: MinkPalette.ink.color
@@ -463,7 +514,7 @@ public struct WorkbenchToolbarView: View {
             // Transparent hit targets with VoiceOver labels
             toolbarHitTargets(layout: layout)
         }
-        .frame(width: width, height: 52, alignment: .topLeading)
+        .frame(width: width, height: toolbarHeight, alignment: .topLeading)
         .clipped()
     }
 
@@ -484,6 +535,22 @@ public struct WorkbenchToolbarView: View {
     }
 
     // MARK: - Run and debug cluster
+
+    private var hasBuildTarget: Bool {
+        !viewModel.targetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var areBuildActionsAvailable: Bool {
+        viewModel.isRunAvailable && hasBuildTarget
+    }
+
+    private var buildUnavailableReason: String {
+        viewModel.runUnavailableExplanation
+    }
+
+    private var runStatusTitle: String {
+        areBuildActionsAvailable ? viewModel.runState.statusTitle : "Unavailable"
+    }
 
     private var statusColor: Color {
         switch viewModel.runState {
@@ -521,9 +588,14 @@ public struct WorkbenchToolbarView: View {
     private var runControlIdentifier: String { "workbench.toolbar.run" }
 
     @ViewBuilder
-    private func runAndDebugControls(xOffset: CGFloat) -> some View {
+    private func runAndDebugControls(xOffset: CGFloat, yShift: CGFloat) -> some View {
         let state = viewModel.runState
         let stepsOpacity: Double = state == .running ? 0.35 : 1.0
+        let available = areBuildActionsAvailable
+        let statusTint: Color = available ? statusColor : WorkbenchColors.checkpointWarning
+        let statusTitle = runStatusTitle
+        let actionTint: Color = available ? MinkPalette.ink.color : MinkPalette.checkpointDisabledText.color
+        let runTint: Color = available ? statusColor : MinkPalette.checkpointDisabledText.color
 
         ZStack(alignment: .topLeading) {
             hoverHighlight(id: "build", x: 100, y: 14, width: 26, height: 24)
@@ -535,20 +607,30 @@ public struct WorkbenchToolbarView: View {
                 hoverHighlight(id: "hotReload", x: 268, y: 13, width: 28, height: 26)
             }
 
-            WorkbenchIcon(
-                statusIcon,
-                x: 10,
-                y: 19,
-                width: 14,
-                height: 14,
-                tint: statusColor
-            )
+            if available {
+                WorkbenchIcon(
+                    statusIcon,
+                    x: 10,
+                    y: 19,
+                    width: 14,
+                    height: 14,
+                    tint: statusTint
+                )
+            } else {
+                WorkbenchCircleAlertIcon(
+                    x: 10,
+                    y: 19,
+                    width: 14,
+                    height: 14,
+                    tint: statusTint
+                )
+            }
             WorkbenchLabel(
-                text: state.statusTitle,
+                text: statusTitle,
                 x: 30,
                 y: 18,
                 font: WorkbenchNSFonts.ui12Medium,
-                color: statusColor,
+                color: statusTint,
                 accessibilityHidden: true
             )
 
@@ -563,7 +645,7 @@ public struct WorkbenchToolbarView: View {
                 y: 17,
                 width: 18,
                 height: 18,
-                tint: MinkPalette.ink.color
+                tint: actionTint
             )
 
             switch state {
@@ -574,7 +656,7 @@ public struct WorkbenchToolbarView: View {
                     y: 18,
                     width: 14,
                     height: 16,
-                    tint: statusColor
+                    tint: runTint
                 )
             case .running:
                 runClusterVisibleControls(stepsOpacity: stepsOpacity)
@@ -584,7 +666,7 @@ public struct WorkbenchToolbarView: View {
                     y: 17,
                     width: 18,
                     height: 18,
-                    tint: statusColor
+                    tint: runTint
                 )
             case .paused:
                 runClusterVisibleControls(stepsOpacity: stepsOpacity)
@@ -594,18 +676,19 @@ public struct WorkbenchToolbarView: View {
                     y: 17,
                     width: 18,
                     height: 18,
-                    tint: statusColor
+                    tint: runTint
                 )
             }
 
             // Hit targets
-            Button {} label: {
-                Color.clear.frame(width: 64, height: 26)
-            }
-            .buttonStyle(.plain)
+            WorkbenchToolbarHitButton(
+                label: "Run status \(statusTitle)",
+                identifier: "workbench.toolbar.status",
+                width: 64,
+                height: 26,
+                onHoverChange: { _ in }
+            ) {}
             .offset(x: 6, y: 13)
-            .accessibilityLabel("Run status \(state.statusTitle)")
-            .accessibilityIdentifier("workbench.toolbar.status")
 
             transparentButton(
                 id: "build",
@@ -614,7 +697,9 @@ public struct WorkbenchToolbarView: View {
                 width: 26,
                 height: 24,
                 label: "Build",
-                identifier: "workbench.toolbar.build"
+                identifier: "workbench.toolbar.build",
+                isEnabled: available,
+                disabledReason: available ? nil : buildUnavailableReason
             ) {
                 viewModel.triggerBuild()
             }
@@ -626,7 +711,9 @@ public struct WorkbenchToolbarView: View {
                 width: 28,
                 height: 26,
                 label: runControlLabel,
-                identifier: runControlIdentifier
+                identifier: runControlIdentifier,
+                isEnabled: available,
+                disabledReason: available ? nil : buildUnavailableReason
             ) {
                 viewModel.toggleRunPause()
             }
@@ -682,7 +769,7 @@ public struct WorkbenchToolbarView: View {
             }
         }
         .frame(width: 302, height: 52, alignment: .topLeading)
-        .offset(x: xOffset, y: 0)
+        .offset(x: xOffset, y: yShift)
     }
 
     @ViewBuilder
@@ -753,11 +840,13 @@ public struct WorkbenchToolbarView: View {
 
     @ViewBuilder
     private func toolbarHitTargets(layout: ToolbarLayout) -> some View {
+        let dy = (toolbarHeight - 52) / 2
+
         if isWindowToolbar && isFullScreen {
             transparentButton(
                 id: "exitFullScreen",
                 x: 13,
-                y: 13,
+                y: 13 + dy,
                 width: 26,
                 height: 26,
                 label: "Exit Full Screen",
@@ -769,7 +858,7 @@ public struct WorkbenchToolbarView: View {
             transparentButton(
                 id: "exitFullScreen",
                 x: exitX - 4,
-                y: 14,
+                y: 14 + dy,
                 width: 26,
                 height: 24,
                 label: "Exit Full Screen",
@@ -783,7 +872,7 @@ public struct WorkbenchToolbarView: View {
             transparentButton(
                 id: "toggleSidebar",
                 x: sidebarX - 4,
-                y: 14,
+                y: 14 + dy,
                 width: 26,
                 height: 24,
                 label: viewModel.isSidebarVisible ? "Hide Navigator" : "Show Navigator",
@@ -800,7 +889,7 @@ public struct WorkbenchToolbarView: View {
         transparentButton(
             id: "back",
             x: layout.baseX + 10,
-            y: 14,
+            y: 14 + dy,
             width: 26,
             height: 24,
             label: "Back",
@@ -810,7 +899,7 @@ public struct WorkbenchToolbarView: View {
         transparentButton(
             id: "forward",
             x: layout.baseX + 38,
-            y: 14,
+            y: 14 + dy,
             width: 26,
             height: 24,
             label: "Forward",
@@ -821,7 +910,7 @@ public struct WorkbenchToolbarView: View {
             transparentButton(
                 id: "branch",
                 x: layout.titleX - 4,
-                y: 22,
+                y: 22 + dy,
                 width: max(48, layout.branchChevronX + 16 - (layout.titleX - 4)),
                 height: 26,
                 label: "Branch \(viewModel.branchName)",
@@ -833,7 +922,7 @@ public struct WorkbenchToolbarView: View {
             transparentButton(
                 id: "target",
                 x: layout.pillX + 6,
-                y: 14,
+                y: 14 + dy,
                 width: 100,
                 height: 24,
                 label: "Target \(viewModel.targetName)",
@@ -843,7 +932,7 @@ public struct WorkbenchToolbarView: View {
             transparentButton(
                 id: "destination",
                 x: layout.pillX + 124,
-                y: 14,
+                y: 14 + dy,
                 width: 100,
                 height: 24,
                 label: "Destination \(viewModel.destinationName)",
@@ -854,7 +943,7 @@ public struct WorkbenchToolbarView: View {
         transparentButton(
             id: "search",
             x: layout.searchX - 3,
-            y: 14,
+            y: 14 + dy,
             width: 26,
             height: 24,
             label: "Search",
@@ -867,7 +956,7 @@ public struct WorkbenchToolbarView: View {
             transparentButton(
                 id: "toggleInspector",
                 x: inspectorX - 4,
-                y: 14,
+                y: 14 + dy,
                 width: 26,
                 height: 24,
                 label: isInspectorVisible ? "Hide Inspector" : "Show Inspector",
@@ -881,7 +970,7 @@ public struct WorkbenchToolbarView: View {
             transparentButton(
                 id: "overflow",
                 x: overflowX - 4,
-                y: 14,
+                y: 14 + dy,
                 width: 26,
                 height: 24,
                 label: "More Toolbar Actions",
@@ -900,23 +989,109 @@ public struct WorkbenchToolbarView: View {
         height: CGFloat,
         label: String,
         identifier: String,
+        isEnabled: Bool = true,
+        disabledReason: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
+        WorkbenchToolbarHitButton(
+            label: label,
+            identifier: identifier,
+            width: width,
+            height: height,
+            isEnabled: isEnabled,
+            disabledReason: disabledReason,
+            onHoverChange: { hovering in
+                if hovering {
+                    hoveredButton = id
+                } else if hoveredButton == id {
+                    hoveredButton = nil
+                }
+            },
+            action: action
+        )
+        .offset(x: x, y: y)
+    }
+}
+
+/// Shared transparent toolbar hit target with pointer tooltip, VoiceOver
+/// purpose, disabled explanation, and a keyboard focus ring.
+@MainActor
+struct WorkbenchToolbarHitButton: View {
+    let label: String
+    let identifier: String
+    let width: CGFloat
+    let height: CGFloat
+    let isEnabled: Bool
+    let disabledReason: String?
+    let onHoverChange: (Bool) -> Void
+    let action: () -> Void
+
+    @FocusState private var isFocused: Bool
+
+    init(
+        label: String,
+        identifier: String,
+        width: CGFloat,
+        height: CGFloat,
+        isEnabled: Bool = true,
+        disabledReason: String? = nil,
+        onHoverChange: @escaping (Bool) -> Void,
+        action: @escaping () -> Void
+    ) {
+        self.label = label
+        self.identifier = identifier
+        self.width = width
+        self.height = height
+        self.isEnabled = isEnabled
+        self.disabledReason = disabledReason
+        self.onHoverChange = onHoverChange
+        self.action = action
+    }
+
+    private var resolvedHelp: String {
+        if !isEnabled {
+            let reason = disabledReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !reason.isEmpty {
+                return "\(label) — \(reason)"
+            }
+        }
+        return label
+    }
+
+    private var resolvedHint: String {
+        guard !isEnabled else { return "" }
+        return disabledReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    var body: some View {
         Button(action: action) {
             Color.clear
                 .frame(width: width, height: height)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .offset(x: x, y: y)
+        .disabled(!isEnabled)
+        .focused($isFocused)
+        .focusEffectDisabled()
+        .overlay {
+            if isFocused && isEnabled {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .onHover { hovering in
-            if hovering {
-                hoveredButton = id
-            } else if hoveredButton == id {
-                hoveredButton = nil
+            if isEnabled {
+                onHoverChange(hovering)
+            } else if !hovering {
+                onHoverChange(false)
             }
         }
         .accessibilityLabel(label)
         .accessibilityIdentifier(identifier)
+        .accessibilityValue(resolvedHint)
+        .accessibilityHint(resolvedHint)
+        .help(resolvedHelp)
     }
 }

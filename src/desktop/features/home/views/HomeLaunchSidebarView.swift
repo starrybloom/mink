@@ -10,6 +10,7 @@ public struct HomeLaunchSidebarView: View {
     private let showsTrafficLights: Bool
     private let isCompact: Bool
     private let isWindowActive: Bool
+    private let focus: FocusState<HomeFocus?>.Binding
     @Environment(\.colorScheme) private var colorScheme
     @State private var hoveredAction: HomeLaunchAction?
 
@@ -18,12 +19,14 @@ public struct HomeLaunchSidebarView: View {
         showsTrafficLights: Bool = true,
         showsFileActions: Bool = true,
         isCompact: Bool = false,
-        isWindowActive: Bool = true
+        isWindowActive: Bool = true,
+        focus: FocusState<HomeFocus?>.Binding
     ) {
         self.viewModel = viewModel
         self.showsTrafficLights = showsTrafficLights
         self.isCompact = isCompact
         self.isWindowActive = isWindowActive
+        self.focus = focus
     }
 
     private func resolvedSidebarWidth(proxyWidth: CGFloat) -> CGFloat {
@@ -216,6 +219,11 @@ public struct HomeLaunchSidebarView: View {
                     .accessibilityHidden(true)
             }
         }
+        .disabled((action == .newProject && viewModel.onNewProject == nil)
+            || (action == .cloneRepository && viewModel.onCloneRepository == nil))
+        .focusable(isPrimary)
+        .focused(focus, equals: isPrimary ? HomeFocus.primaryAction : nil)
+        .focusEffectDisabled()
         .onHover { hovering in
             hoveredAction = hovering ? action : (hoveredAction == action ? nil : hoveredAction)
         }
@@ -260,6 +268,7 @@ public struct HomeLaunchSidebarView: View {
         .onHover { hovering in
             hoveredAction = hovering ? .settings : (hoveredAction == .settings ? nil : hoveredAction)
         }
+        .disabled(viewModel.onOpenSettings == nil)
         .accessibilityLabel(Text(HomeLaunchAction.settings.title))
         .accessibilityIdentifier("home.settings")
         .homePlaced(x: 16, y: y, width: 160, height: 38)

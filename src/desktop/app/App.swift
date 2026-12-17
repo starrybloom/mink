@@ -14,14 +14,15 @@ struct MinkApp: App {
             RootView(shellState: coordinator.shellState)
                 .task {
                     appDelegate.coordinator = coordinator
-                    appDelegate.onRequestHomeWindow = { [weak coordinator] in
+                    appDelegate.onRequestHomeWindow = { [weak coordinator, openWindow] in
                         coordinator?.prepareHomeForReopen()
+                        openWindow(id: "main")
                     }
                     coordinator.start()
                 }
         }
-        .onChange(of: appDelegate.needsLaunchWindow) { _, needed in
-            if needed { openWindow(id: "main") }
+        .onChange(of: appDelegate.windowRequest) { _, _ in
+            openWindow(id: "main")
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 866, height: 540)

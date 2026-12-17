@@ -17,6 +17,7 @@ public struct HomeRecentRowView: View {
     private let onOpen: () -> Void
     private let onTogglePin: () -> Void
     private let onShowInFinder: () -> Void
+    private let onCopyPath: () -> Void
     private let onRemove: () -> Void
 
     @State private var isHovered = false
@@ -33,6 +34,7 @@ public struct HomeRecentRowView: View {
         onOpen: @escaping () -> Void,
         onTogglePin: @escaping () -> Void,
         onShowInFinder: @escaping () -> Void,
+        onCopyPath: @escaping () -> Void = {},
         onRemove: @escaping () -> Void
     ) {
         self.workspace = workspace
@@ -46,6 +48,7 @@ public struct HomeRecentRowView: View {
         self.onOpen = onOpen
         self.onTogglePin = onTogglePin
         self.onShowInFinder = onShowInFinder
+        self.onCopyPath = onCopyPath
         self.onRemove = onRemove
     }
 
@@ -97,8 +100,15 @@ public struct HomeRecentRowView: View {
             .contextMenu {
                 Button(workspace.isPinned ? "Unpin" : "Pin", action: onTogglePin)
                 Button("Show in Finder", action: onShowInFinder)
+                Button("Copy Path", action: onCopyPath)
                 Divider()
                 Button("Remove from Recents", role: .destructive, action: onRemove)
+            }
+            .accessibilityAction(named: Text(workspace.isPinned ? "Unpin" : "Pin")) {
+                onTogglePin()
+            }
+            .accessibilityAction(named: Text("Copy Path")) {
+                onCopyPath()
             }
             .accessibilityLabel(Text(workspace.accessibilityLabel))
             .accessibilityIdentifier("home.recentRow.\(workspace.id.uuidString)")

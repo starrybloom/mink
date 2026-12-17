@@ -347,10 +347,35 @@ public final class WorkbenchPropertiesModel {
         min(maximumWidth, max(minimumWidth, round(width)))
     }
 
+    // MARK: - Empty and production models
+
+    /// Creates an empty Properties inspector model for ordinary sessions.
+    /// Unlike `makeOrderModel()`, it carries no sample fixture values.
+    public static func makeEmptyModel(
+        documentFileName: String = "No Document",
+        documentLocationSubtitle: String = "No file selected",
+        fullCopyablePath: String = "",
+        width: CGFloat = WorkbenchPropertiesModel.defaultWidth,
+        resizeState: PropertiesInspectorResizeState = .idle
+    ) -> WorkbenchPropertiesModel {
+        WorkbenchPropertiesModel(
+            documentFileName: documentFileName,
+            documentLocationSubtitle: documentLocationSubtitle,
+            fullCopyablePath: fullCopyablePath,
+            groups: [],
+            selectedEntryID: "",
+            inspectorWidth: width,
+            resizeState: resizeState
+        )
+    }
+
     // MARK: - Order.cs 20-entry fixture
 
-    /// Creates the canonical 20-property `Order.cs` inspector model matching
-    /// Board 07 (`VyIHn`) and Domain 13 (`c4VUEY`/`nKFJN` & `JRV0z`/`VRP4t`).
+    /// Explicit sample fixture creating the canonical 20-property `Order.cs`
+    /// inspector model matching Board 07 (`VyIHn`) and Domain 13
+    /// (`c4VUEY`/`nKFJN` & `JRV0z`/`VRP4t`). Reference data in this fixture is
+    /// intentionally preserved for tests, previews, and reference snapshots;
+    /// ordinary sessions never call this factory.
     public static func makeOrderModel(
         width: CGFloat = WorkbenchPropertiesModel.defaultWidth,
         resizeState: PropertiesInspectorResizeState = .idle
@@ -540,16 +565,26 @@ public final class WorkbenchPropertiesModel {
     }
 
     /// Synchronizes an existing properties model to reflect the currently active
-    /// `WorkbenchDocument` while preserving inspector width and group collapse state.
+    /// `WorkbenchDocument` while preserving inspector width and group collapse
+    /// state. Values are derived from real workspace/document metadata only;
+    /// optional source-control and symbol data is shown only when a caller
+    /// supplies it. With no document selected, previous file details are
+    /// cleared (`#772`, `#777`).
     public func sync(
         to document: WorkbenchDocument?,
         workspaceTitle: String,
-        branchName: String
+        branchName: String,
+        lastCommit: String? = nil,
+        author: String? = nil,
+        referenceCount: Int? = nil,
+        passingTestCount: Int? = nil
     ) {
         guard let document else {
             documentFileName = workspaceTitle.isEmpty ? "No Document" : workspaceTitle
             documentLocationSubtitle = "No file selected"
             fullCopyablePath = workspaceTitle
+            groups = []
+            selectedEntryID = ""
             return
         }
 
@@ -570,8 +605,7 @@ public final class WorkbenchPropertiesModel {
         let byteCount = document.codeLines.reduce(0) { $0 + $1.text.utf8.count + 1 }
         let symbolTitle = document.breadcrumbs.last(where: { $0.icon == .symbol })?.title
             ?? (document.fileName as NSString).deletingPathExtension
-        let resolvedBranch = branchName.isEmpty ? "main" : branchName
-        let resolvedFramework = document.sdkLabel.isEmpty ? ".NET 9.0" : document.sdkLabel
+        let trimmedBranch = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let fileGroup = PropertiesInspectorGroup(
             id: .file,
@@ -607,6 +641,27 @@ public final class WorkbenchPropertiesModel {
             ]
         )
 
+        let selectedLanguage = document.language.isEmpty ? "Plain Text" : document.language
+        var languageOptions = ["C#", "C# 13.0", "JSON", "Markdown", "Swift"]
+        if !languageOptions.contains(selectedLanguage) {
+            languageOptions.append(selectedLanguage)
+        }
+        let selectedEncoding = document.encoding.isEmpty ? "UTF-8" : document.encoding
+        var encodingOptions = ["UTF-8", "UTF-8 with BOM", "UTF-16", "ASCII"]
+        if !encodingOptions.contains(selectedEncoding) {
+            encodingOptions.append(selectedEncoding)
+        }
+        let selectedLineEnding = document.lineEnding.isEmpty ? "LF" : document.lineEnding
+        var lineEndingOptions = ["LF", "CRLF", "CR"]
+        if !lineEndingOptions.contains(selectedLineEnding) {
+            lineEndingOptions.append(selectedLineEnding)
+        }
+        let selectedIndentation = document.indentationStyle ?? "Not detected"
+        var indentationOptions = ["2 spaces", "4 spaces", "Tabs"]
+        if !indentationOptions.contains(selectedIndentation) {
+            indentationOptions.append(selectedIndentation)
+        }
+
         let editorGroup = PropertiesInspectorGroup(
             id: .editor,
             entries: [
@@ -614,138 +669,176 @@ public final class WorkbenchPropertiesModel {
                     id: "editor.language",
                     group: .editor,
                     label: "Language",
-                    value: .choice(selected: document.language, options: ["C#", "C# 13.0", "JSON", "Markdown", "Swift"]),
+                    value: .choice(selected: selectedLanguage, options: languageOptions),
                     helpDescription: "Language mode used for syntax highlighting and analysis."
                 ),
                 PropertiesInspectorEntry(
                     id: "editor.encoding",
                     group: .editor,
                     label: "Encoding",
-                    value: .choice(selected: document.encoding, options: ["UTF-8", "UTF-8 with BOM", "UTF-16", "ASCII"]),
+                    value: .choice(selected: selectedEncoding, options: encodingOptions),
                     helpDescription: "Character encoding used when reading and saving \(document.fileName)."
                 ),
                 PropertiesInspectorEntry(
                     id: "editor.lineEndings",
                     group: .editor,
                     label: "Line endings",
-                    value: .choice(selected: document.lineEnding, options: ["LF", "CRLF"]),
+                    value: .choice(selected: selectedLineEnding, options: lineEndingOptions),
                     helpDescription: "Line separator written when saving changes to disk."
                 ),
                 PropertiesInspectorEntry(
                     id: "editor.indentation",
                     group: .editor,
                     label: "Indentation",
-                    value: .choice(selected: "4 spaces", options: ["2 spaces", "4 spaces", "Tabs"]),
-                    helpDescription: "Indentation style applied when formatting \(document.fileName)."
+                    value: .choice(selected: selectedIndentation, options: indentationOptions),
+                    helpDescription: "Indentation style detected in \(document.fileName)."
                 ),
             ]
         )
 
-        let buildGroup = PropertiesInspectorGroup(
-            id: .build,
-            entries: [
+        var buildEntries: [PropertiesInspectorEntry] = []
+        if !document.sdkLabel.isEmpty {
+            buildEntries.append(
                 PropertiesInspectorEntry(
                     id: "build.framework",
                     group: .build,
                     label: "Framework",
-                    value: .plain(resolvedFramework),
-                    helpDescription: "Target framework moniker configured by \(projectName)."
-                ),
-                PropertiesInspectorEntry(
-                    id: "build.action",
-                    group: .build,
-                    label: "Build action",
-                    value: .choice(
-                        selected: "Compile",
-                        options: ["Compile", "Content", "EmbeddedResource", "None"]
-                    ),
-                    helpDescription: "The C# compiler includes \(document.fileName)\nwhen you build \(projectName)."
-                ),
-                PropertiesInspectorEntry(
-                    id: "build.copyToOutput",
-                    group: .build,
-                    label: "Copy to output",
-                    value: .choice(selected: "Never", options: ["Never", "PreserveNewest", "Always"]),
-                    helpDescription: "Controls whether \(document.fileName) is copied into the build output directory."
-                ),
-                PropertiesInspectorEntry(
-                    id: "build.codeAnalysis",
-                    group: .build,
-                    label: "Code analysis",
-                    value: .toggle(true),
-                    helpDescription: "Runs Roslyn analyzers and compiler warnings on \(document.fileName)."
-                ),
-            ]
+                    value: .plain(document.sdkLabel),
+                    helpDescription: "Target framework reported for \(document.fileName)."
+                )
+            )
+        }
+        let inferredBuildAction = document.inferredBuildAction
+        var buildActionOptions = ["Compile", "Content", "EmbeddedResource", "None"]
+        if !buildActionOptions.contains(inferredBuildAction) {
+            buildActionOptions.append(inferredBuildAction)
+        }
+        buildEntries.append(
+            PropertiesInspectorEntry(
+                id: "build.action",
+                group: .build,
+                label: "Build action",
+                value: .choice(selected: inferredBuildAction, options: buildActionOptions),
+                helpDescription: "Build action associated with \(document.fileName)."
+            )
         )
+        buildEntries.append(
+            PropertiesInspectorEntry(
+                id: "build.copyToOutput",
+                group: .build,
+                label: "Copy to output",
+                value: .choice(selected: "Never", options: ["Never", "PreserveNewest", "Always"]),
+                helpDescription: "Controls whether \(document.fileName) is copied into the build output directory."
+            )
+        )
+        buildEntries.append(
+            PropertiesInspectorEntry(
+                id: "build.codeAnalysis",
+                group: .build,
+                label: "Code analysis",
+                value: .toggle(true),
+                helpDescription: "Runs diagnostics and compiler warnings on \(document.fileName)."
+            )
+        )
+        let buildGroup = PropertiesInspectorGroup(id: .build, entries: buildEntries)
 
-        let symbolGroup = PropertiesInspectorGroup(
-            id: .symbol,
-            entries: [
-                PropertiesInspectorEntry(
-                    id: "symbol.declaration",
-                    group: .symbol,
-                    label: "Declaration",
-                    value: .plain(symbolTitle),
-                    helpDescription: "Primary symbol declaration at the active caret."
-                ),
+        var symbolEntries: [PropertiesInspectorEntry] = [
+            PropertiesInspectorEntry(
+                id: "symbol.declaration",
+                group: .symbol,
+                label: "Declaration",
+                value: .plain(symbolTitle),
+                helpDescription: "Primary symbol declaration at the active caret."
+            ),
+        ]
+        if let accessibility = document.symbolAccessibility {
+            symbolEntries.append(
                 PropertiesInspectorEntry(
                     id: "symbol.accessibility",
                     group: .symbol,
                     label: "Accessibility",
-                    value: .plain("public"),
+                    value: .plain(accessibility),
                     helpDescription: "Visibility modifier for \(symbolTitle)."
-                ),
+                )
+            )
+        }
+        if let referenceCount {
+            let usageLabel = referenceCount == 1 ? "1 usage" : "\(referenceCount) usages"
+            symbolEntries.append(
                 PropertiesInspectorEntry(
                     id: "symbol.references",
                     group: .symbol,
                     label: "References",
-                    value: .link("12 usages"),
+                    value: .link(usageLabel),
                     helpDescription: "Opens all references to \(symbolTitle) across the solution."
-                ),
+                )
+            )
+        }
+        if let passingTestCount {
+            symbolEntries.append(
                 PropertiesInspectorEntry(
                     id: "symbol.tests",
                     group: .symbol,
                     label: "Tests",
-                    value: .statusPass("4 passed"),
+                    value: .statusPass("\(passingTestCount) passed"),
                     helpDescription: "Latest unit test results covering \(symbolTitle)."
-                ),
-            ]
-        )
+                )
+            )
+        }
+        let symbolGroup = PropertiesInspectorGroup(id: .symbol, entries: symbolEntries)
 
-        let sourceControlGroup = PropertiesInspectorGroup(
-            id: .sourceControl,
-            entries: [
+        var sourceControlEntries: [PropertiesInspectorEntry] = []
+        if !trimmedBranch.isEmpty {
+            sourceControlEntries.append(
                 PropertiesInspectorEntry(
                     id: "sourceControl.branch",
                     group: .sourceControl,
                     label: "Branch",
-                    value: .link(resolvedBranch),
+                    value: .link(trimmedBranch),
                     helpDescription: "Current Git branch checked out for \(projectName)."
-                ),
-                PropertiesInspectorEntry(
-                    id: "sourceControl.status",
-                    group: .sourceControl,
-                    label: "Status",
-                    value: .statusPass(document.isDirty ? "Modified" : "Unchanged"),
-                    helpDescription: "Working tree status for \(relativeLocation)."
-                ),
+                )
+            )
+        }
+        sourceControlEntries.append(
+            PropertiesInspectorEntry(
+                id: "sourceControl.status",
+                group: .sourceControl,
+                label: "Status",
+                value: .statusPass(document.isDirty ? "Modified" : "Unchanged"),
+                helpDescription: "Working tree status for \(relativeLocation)."
+            )
+        )
+        if let lastCommit = lastCommit?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !lastCommit.isEmpty {
+            sourceControlEntries.append(
                 PropertiesInspectorEntry(
                     id: "sourceControl.lastCommit",
                     group: .sourceControl,
                     label: "Last commit",
-                    value: .monospacedLink("ab7e581"),
+                    value: .monospacedLink(lastCommit),
                     helpDescription: "Most recent commit that touched \(relativeLocation)."
-                ),
+                )
+            )
+        }
+        if let author = author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
+            sourceControlEntries.append(
                 PropertiesInspectorEntry(
                     id: "sourceControl.author",
                     group: .sourceControl,
                     label: "Author",
-                    value: .plain("Sam Rivera"),
+                    value: .plain(author),
                     helpDescription: "Author of the most recent commit touching \(relativeLocation)."
-                ),
-            ]
+                )
+            )
+        }
+        let sourceControlGroup = PropertiesInspectorGroup(
+            id: .sourceControl,
+            entries: sourceControlEntries
         )
 
         groups = [fileGroup, editorGroup, buildGroup, symbolGroup, sourceControlGroup]
+        if !groups.contains(where: { $0.entries.contains(where: { $0.id == selectedEntryID }) }) {
+            selectedEntryID = groups.flatMap(\.entries).first?.id ?? ""
+        }
     }
 }

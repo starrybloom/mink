@@ -53,7 +53,9 @@ public struct WorkbenchStatusStripView: View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let height: CGFloat = self.height
-            let hasDocument = viewModel.activeDocument != nil
+            let document = viewModel.activeDocument
+            let buildStatus = legacyBuildStatus
+            let hasDocument = document != nil
             let zoomIcon: MinkIconName = hasDocument ? .lucideType : .lucideMonitor
 
             ZStack(alignment: .topLeading) {
@@ -133,7 +135,7 @@ public struct WorkbenchStatusStripView: View {
                     tint: MinkPalette.sub.color
                 )
                 WorkbenchLabel(
-                    text: "100%",
+                    text: "\(viewModel.displayedZoomPercent)%",
                     x: 315,
                     y: 5,
                     font: WorkbenchNSFonts.ui12Medium,
@@ -152,70 +154,76 @@ public struct WorkbenchStatusStripView: View {
                 }
                 .buttonStyle(.plain)
                 .offset(x: 289, y: 0)
-                .accessibilityLabel("Zoom 100%")
+                .accessibilityLabel("Zoom \(viewModel.displayedZoomPercent)%")
                 .accessibilityIdentifier("workbench.status.zoom")
 
-                // Build result and diagnostics
-                WorkbenchIcon(
-                    .circleCheck,
-                    x: 398,
-                    y: 5,
-                    width: 14,
-                    height: 14,
-                    tint: MinkPalette.pass.color
-                )
-                WorkbenchLabel(
-                    text: "Build succeeded",
-                    x: 419,
-                    y: 4,
-                    font: WorkbenchNSFonts.ui12Regular,
-                    color: MinkPalette.sub.color
-                )
-                .accessibilityLabel("Build succeeded")
-                .accessibilityIdentifier("workbench.status.build")
+                // Build result and diagnostics (only when a real build outcome exists)
+                if let buildStatus {
+                    WorkbenchIcon(
+                        buildStatus.succeeded ? .circleCheck : .circleX,
+                        x: 398,
+                        y: 5,
+                        width: 14,
+                        height: 14,
+                        tint: buildStatus.succeeded ? MinkPalette.pass.color : MinkPalette.fail.color
+                    )
+                    WorkbenchLabel(
+                        text: buildStatus.label,
+                        x: 419,
+                        y: 4,
+                        font: WorkbenchNSFonts.ui12Regular,
+                        color: MinkPalette.sub.color
+                    )
+                    .accessibilityLabel(buildStatus.label)
+                    .accessibilityIdentifier("workbench.status.build")
 
-                WorkbenchIcon(
-                    .circleX,
-                    x: 537,
-                    y: 5,
-                    width: 15,
-                    height: 15,
-                    tint: MinkPalette.sub.color
-                )
-                WorkbenchLabel(
-                    text: "0",
-                    x: 557,
-                    y: 4,
-                    font: WorkbenchNSFonts.ui12Regular,
-                    color: MinkPalette.sub.color
-                )
-                .accessibilityLabel("0 errors")
-                .accessibilityIdentifier("workbench.status.errors")
+                    WorkbenchIcon(
+                        .circleX,
+                        x: 537,
+                        y: 5,
+                        width: 15,
+                        height: 15,
+                        tint: MinkPalette.sub.color
+                    )
+                    WorkbenchLabel(
+                        text: "\(buildStatus.errors)",
+                        x: 557,
+                        y: 4,
+                        font: WorkbenchNSFonts.ui12Regular,
+                        color: MinkPalette.sub.color
+                    )
+                    .accessibilityLabel("\(buildStatus.errors) errors")
+                    .accessibilityIdentifier("workbench.status.errors")
 
-                WorkbenchIcon(
-                    .triangleAlert,
-                    x: 580,
-                    y: 5,
-                    width: 15,
-                    height: 15,
-                    tint: MinkPalette.sub.color
-                )
-                WorkbenchLabel(
-                    text: "0",
-                    x: 601,
-                    y: 4,
-                    font: WorkbenchNSFonts.ui12Regular,
-                    color: MinkPalette.sub.color
-                )
-                .accessibilityLabel("0 warnings")
-                .accessibilityIdentifier("workbench.status.warnings")
+                    WorkbenchIcon(
+                        .triangleAlert,
+                        x: 580,
+                        y: 5,
+                        width: 15,
+                        height: 15,
+                        tint: MinkPalette.sub.color
+                    )
+                    WorkbenchLabel(
+                        text: "\(buildStatus.warnings)",
+                        x: 601,
+                        y: 4,
+                        font: WorkbenchNSFonts.ui12Regular,
+                        color: MinkPalette.sub.color
+                    )
+                    .accessibilityLabel("\(buildStatus.warnings) warnings")
+                    .accessibilityIdentifier("workbench.status.warnings")
+                }
 
-                if viewModel.showsDocumentMetrics {
-                    let metrics = viewModel.statusDocumentMetrics
-                    let text = metrics.joined(separator: String(repeating: " ", count: 7))
+                // Active-document details are derived from the live document and
+                // hidden entirely when no document is selected (#777).
+                if let document {
+                    let fullMetrics = document.statusMetricsText
+                    let text = document.statusDocumentMetrics.joined(separator: String(repeating: " ", count: 7))
                     let metricsFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
                     let measuredWidth = ceil((text as NSString).size(withAttributes: [.font: metricsFont]).width)
-                    let metricsX = max(240, width - 405)
+                    let metricsX: CGFloat = buildStatus == nil
+                        ? max(385, width - measuredWidth - 12)
+                        : max(385, width - 405)
                     let availableWidth = max(0, width - metricsX - 12)
 
                     WorkbenchLabel(
@@ -228,25 +236,11 @@ public struct WorkbenchStatusStripView: View {
                         alignment: .leading,
                         truncationMode: .head
                     )
-                    .accessibilityLabel(metrics.joined(separator: ", "))
+                    .help(fullMetrics)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(fullMetrics)
+                    .accessibilityValue(fullMetrics)
                     .accessibilityIdentifier("workbench.status.metrics")
-                } else {
-                    let sdkLabel = viewModel.activeDocument?.sdkLabel ?? ".NET 9.0"
-                    let metricsFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
-                    let measuredWidth = ceil((sdkLabel as NSString).size(withAttributes: [.font: metricsFont]).width)
-                    let sdkX = max(240, width - 75)
-                    let availableWidth = max(0, width - sdkX - 10)
-
-                    WorkbenchLabel(
-                        text: sdkLabel,
-                        x: sdkX,
-                        y: 5,
-                        font: WorkbenchNSFonts.ui12Medium,
-                        color: MinkPalette.sub.color,
-                        width: availableWidth < measuredWidth ? availableWidth : nil,
-                        alignment: .leading
-                    )
-                    .accessibilityIdentifier("workbench.status.sdk")
                 }
             }
             .frame(width: width, height: height, alignment: .topLeading)
@@ -394,24 +388,33 @@ public struct WorkbenchStatusStripView: View {
                 }
                 .accessibilityValue(zoomHighlighted ? "Expanded" : "Collapsed")
 
-                // Document metrics (hidden when the last tab closes)
-                if hasDocument {
-                    let text = metricsText ?? viewModel.statusMetricsText
+                // Document metrics derived from the active document and hidden
+                // when no document is selected (#777).
+                if let document = viewModel.activeDocument {
+                    let text = resolvedMetricsText(document: document, override: metricsText)
+                    let fullMetrics = document.statusMetricsText
+                    let detailText = document.statusDetailText
                     let metricsFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
                     let measuredWidth = ceil((text as NSString).size(withAttributes: [.font: metricsFont]).width)
-                    let cursorLabel = viewModel.activeDocument?.cursorLabel ?? ""
+                    let cursorLabel = document.cursorLabel
                     let extraCursorCharacters = max(0, cursorLabel.count - "Ln 8, Col 1".count)
                     let resolvedX = metricsX
-                        ?? max(240, width - 350 - CGFloat(extraCursorCharacters) * 8)
+                        ?? max(380, width - 350 - CGFloat(extraCursorCharacters) * 8)
+                    let availableWidth = max(0, width - resolvedX - 12)
+                    let labelWidth: CGFloat? = availableWidth < measuredWidth ? availableWidth : nil
 
                     WorkbenchLabel(
                         text: text,
                         x: resolvedX,
                         y: 5,
                         font: WorkbenchNSFonts.ui12Medium,
-                        color: MinkPalette.sub.color
+                        color: MinkPalette.sub.color,
+                        width: labelWidth
                     )
-                    .accessibilityLabel(text)
+                    .help(fullMetrics)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(fullMetrics)
+                    .accessibilityValue(fullMetrics)
                     .accessibilityIdentifier("workbench.status.metrics")
 
                     Button {
@@ -419,13 +422,14 @@ public struct WorkbenchStatusStripView: View {
                     } label: {
                         Color.clear
                             .frame(
-                                width: min(max(measuredWidth, 40), max(40, width - resolvedX)),
+                                width: min(max(min(measuredWidth, availableWidth), 40), max(40, width - resolvedX)),
                                 height: height
                             )
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .offset(x: resolvedX, y: 0)
+                    .help(detailText)
                     .accessibilityLabel("Document status details")
                     .accessibilityValue(viewModel.isStatusDetailOpen ? "Expanded" : "Collapsed")
                     .accessibilityIdentifier("workbench.status.details")
@@ -434,6 +438,64 @@ public struct WorkbenchStatusStripView: View {
             .frame(width: width, height: height, alignment: .topLeading)
             .clipped()
         }
+    }
+
+    // MARK: - Derived status helpers (#777)
+
+    private struct LegacyBuildStatus {
+        let succeeded: Bool
+        let errors: Int
+        let warnings: Int
+
+        var label: String { succeeded ? "Build succeeded" : "Build failed" }
+    }
+
+    /// Resolves trailing metrics from the active document. A caller-supplied
+    /// override is only honored when it matches one of the active document's
+    /// derived renderings, so stale metrics from a previous file are dropped.
+    private func resolvedMetricsText(document: WorkbenchDocument, override: String?) -> String {
+        if let override, !override.isEmpty {
+            if override == document.statusMetricsText { return override }
+            if override == document.compactStatusMetricsText { return override }
+            if override == viewModel.compactStatusMetricsText {
+                return document.compactStatusMetricsText
+            }
+        }
+        return document.statusMetricsText
+    }
+
+    /// Derives build outcome labels from real build output or console logs.
+    /// Ordinary sessions without a build keep task outcomes out of the global
+    /// status strip.
+    private var legacyBuildStatus: LegacyBuildStatus? {
+        func isResult(_ line: String) -> Bool {
+            line.contains("Build succeeded") || line.contains("Build failed")
+        }
+        guard let message = viewModel.outputLines.last(where: isResult)
+            ?? viewModel.consoleLogs.last(where: { isResult($0.message) })?.message else {
+            return nil
+        }
+        let fallbackErrors = viewModel.issues.filter { $0.severity == .error }.count
+        let fallbackWarnings = viewModel.issues.filter { $0.severity == .warning }.count
+        return LegacyBuildStatus(
+            succeeded: message.contains("Build succeeded"),
+            errors: Self.leadingCount(before: "error", in: message) ?? fallbackErrors,
+            warnings: Self.leadingCount(before: "warning", in: message) ?? fallbackWarnings
+        )
+    }
+
+    /// Parses counts such as `0 warnings, 0 errors` from a build message.
+    private static func leadingCount(before noun: String, in message: String) -> Int? {
+        let words = message
+            .lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init)
+        for (index, word) in words.enumerated() {
+            let matchesNoun = word == noun || word == noun + "s"
+            guard matchesNoun, index > 0, let value = Int(words[index - 1]) else { continue }
+            return value
+        }
+        return nil
     }
 
     private func checkpointButton(
@@ -453,6 +515,7 @@ public struct WorkbenchStatusStripView: View {
         .buttonStyle(.plain)
         .offset(x: x, y: y)
         .accessibilityLabel(label)
+        .help(label)
         .accessibilityIdentifier(identifier)
     }
 }

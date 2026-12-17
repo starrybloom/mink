@@ -142,7 +142,14 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
     public var fileName: String
     public var iconKind: WorkspaceTreeIconKind
     public var breadcrumbs: [BreadcrumbSegment]
-    public var codeLines: [CodeLine]
+    public var codeLines: [CodeLine] {
+        didSet {
+            indentationStyle = Self.detectIndentation(codeLines)
+            symbolAccessibility = Self.detectAccessibility(codeLines)
+        }
+    }
+    public private(set) var indentationStyle: String?
+    public private(set) var symbolAccessibility: String?
     public var codeLensLines: [CodeLensLine]
     public var breakpointLine: Int?
     public var pausedLine: Int?
@@ -173,17 +180,23 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
         cursorColumn: Int = 1,
         encoding: String = "UTF-8",
         lineEnding: String = "LF",
-        language: String = "C#",
-        sdkLabel: String = ".NET 9.0",
+        language: String? = nil,
+        sdkLabel: String? = nil,
         scrollOffset: CGFloat = 0,
         isDirty: Bool = false,
         isPinned: Bool = false
     ) {
+        let resolvedLanguage = language ?? Self.defaultLanguage(
+            for: fileName,
+            iconKind: iconKind
+        )
         self.id = id
         self.fileName = fileName
         self.iconKind = iconKind
         self.breadcrumbs = breadcrumbs
         self.codeLines = codeLines
+        indentationStyle = Self.detectIndentation(codeLines)
+        symbolAccessibility = Self.detectAccessibility(codeLines)
         self.codeLensLines = codeLensLines
         self.breakpointLine = breakpointLine
         self.pausedLine = pausedLine
@@ -193,8 +206,8 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
         self.cursorColumn = cursorColumn
         self.encoding = encoding
         self.lineEnding = lineEnding
-        self.language = language
-        self.sdkLabel = sdkLabel
+        self.language = resolvedLanguage
+        self.sdkLabel = sdkLabel ?? Self.defaultSDKLabel(for: fileName)
         self.scrollOffset = scrollOffset
         self.isDirty = isDirty
         self.isPinned = isPinned
@@ -206,4 +219,167 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
     }
 
     public var lineCount: Int { codeLines.count }
+
+    // MARK: - Document-derived metadata (#772, #777)
+
+    /// Detected indentation style (`Tabs`, `2 spaces`, `4 spaces`, …) from the
+    /// first indented source line. `nil` when the document has no indented
+    /// content yet; callers should avoid presenting a fabricated value.
+    private static func detectIndentation(_ codeLines: [CodeLine]) -> String? {
+        for line in codeLines {
+            let text = line.text
+            guard !text.isEmpty else { continue }
+            if text.hasPrefix("\t") {
+                return "Tabs"
+            }
+            let spaces = text.prefix(while: { $0 == " " }).count
+            if spaces > 0 {
+                return "\(spaces) spaces"
+            }
+        }
+        return nil
+    }
+
+    /// Compact indentation description used by the global status strip.
+    public var indentationLabel: String {
+        guard let style = indentationStyle else { return "Spaces: 4" }
+        if style == "Tabs" { return "Tabs" }
+        let count = style.split(separator: " ").first.map(String.init) ?? "4"
+        return "Spaces: \(count)"
+    }
+
+    /// Best-effort access modifier found on the first declaration line. Used by
+    /// the Properties inspector when no symbol index is available.
+    private static func detectAccessibility(_ codeLines: [CodeLine]) -> String? {
+        let modifiers: Set<String> = [
+            "public", "private", "internal", "protected", "fileprivate", "open", "package",
+        ]
+        for line in codeLines {
+            let trimmed = line.text.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty,
+                  !trimmed.hasPrefix("//"),
+                  !trimmed.hasPrefix("/*"),
+                  !trimmed.hasPrefix("*"),
+                  !trimmed.hasPrefix("using "),
+                  !trimmed.hasPrefix("namespace ") else { continue }
+            let words = trimmed
+                .split(whereSeparator: { !$0.isLetter })
+                .prefix(4)
+                .map(String.init)
+            if let match = words.first(where: { modifiers.contains($0) }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    /// Build action inferred from the document type without fabricating a
+    /// project configuration.
+    public var inferredBuildAction: String {
+        fileName.lowercased().hasSuffix(".cs") ? "Compile" : "Content"
+    }
+
+    /// Ordered, non-empty metric components derived from this document.
+    public var statusDocumentMetrics: [String] {
+        var metrics = [cursorLabel, indentationLabel]
+        if !encoding.isEmpty { metrics.append(encoding) }
+        if !lineEnding.isEmpty { metrics.append(lineEnding) }
+        if !language.isEmpty { metrics.append(language) }
+        if !sdkLabel.isEmpty { metrics.append(sdkLabel) }
+        return metrics
+    }
+
+    /// Full document metrics line for the 24pt checkpoint status strip.
+    public var statusMetricsText: String {
+        let metrics = statusDocumentMetrics
+        guard let cursor = metrics.first else { return "" }
+        let separator = String(repeating: " ", count: 7)
+        let cursorPadding = String(repeating: " ", count: max(1, 18 - cursor.count))
+        let remainder = metrics.dropFirst().joined(separator: separator)
+        return remainder.isEmpty ? cursor : cursor + cursorPadding + remainder
+    }
+
+    /// Compact metrics line used by 720pt compact windows.
+    public var compactStatusMetricsText: String {
+        var compact = Array(statusDocumentMetrics.prefix(2))
+        if !language.isEmpty { compact.append(language) }
+        return compact.joined(separator: String(repeating: " ", count: 7))
+    }
+
+    /// Human-readable encoding detail for the status detail popover.
+    public var encodingDetail: String {
+        switch encoding.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "", "utf-8":
+            return "UTF-8 without byte order mark"
+        case "utf-8 with bom":
+            return "UTF-8 with byte order mark"
+        case "utf-16":
+            return "UTF-16"
+        case "ascii":
+            return "ASCII"
+        default:
+            return encoding
+        }
+    }
+
+    /// Human-readable line-ending detail for the status detail popover.
+    public var lineEndingDetail: String {
+        switch lineEnding.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "CRLF":
+            return "Windows line endings (CRLF)"
+        case "CR":
+            return "Classic Mac line endings (CR)"
+        case "", "LF":
+            return "Unix line endings (LF)"
+        default:
+            return "\(lineEnding) line endings"
+        }
+    }
+
+    /// Complete document detail summary displayed by the status detail popover.
+    public var statusDetailText: String {
+        "\(encodingDetail) · \(lineEndingDetail)"
+    }
+
+    private static func defaultLanguage(
+        for fileName: String,
+        iconKind: WorkspaceTreeIconKind
+    ) -> String {
+        let name = fileName.lowercased()
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        if name == ".gitignore" || name == ".gitattributes" { return "Git" }
+        if name == ".editorconfig" { return "EditorConfig" }
+        switch ext {
+        case "cs": return "C#"
+        case "swift": return "Swift"
+        case "rs": return "Rust"
+        case "json": return "JSON"
+        case "md", "markdown": return "Markdown"
+        case "yml", "yaml": return "YAML"
+        case "sln": return "Solution"
+        case "csproj": return "MSBuild"
+        case "props", "targets", "config", "xml": return "XML"
+        case "txt", "text": return "Plain Text"
+        default: break
+        }
+        switch iconKind {
+        case .csharp: return "C#"
+        case .braces: return "JSON"
+        case .fileText, .fileCode: return "Plain Text"
+        default: return "Plain Text"
+        }
+    }
+
+    private static func defaultSDKLabel(for fileName: String) -> String {
+        switch (fileName as NSString).pathExtension.lowercased() {
+        case "cs", "sln", "csproj", "props", "targets":
+            return ".NET 9.0"
+        case "swift":
+            return "Swift"
+        case "rs":
+            return "Rust"
+        default:
+            return ""
+        }
+    }
 }

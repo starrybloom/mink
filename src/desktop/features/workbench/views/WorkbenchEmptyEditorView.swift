@@ -64,7 +64,7 @@ public struct WorkbenchEmptyEditorView: View {
 
                 if showsWorkspaceActions {
                     workspaceActions
-                        .offset(x: floor((width - 376) / 2), y: 484)
+                        .offset(x: floor((width - 376) / 2), y: height >= 580 ? 484 : max(0, floor((height - 94) / 2)))
                 }
             }
             .frame(width: width, height: height, alignment: .topLeading)

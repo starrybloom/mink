@@ -689,6 +689,7 @@ extension DesktopAppKitTestSuite {
             #expect(state.homeViewModel.recents.first?.availability.badgeTitle == badge)
             let failure = try #require(state.fileAccessFailure)
             #expect(failure.status == status)
+            #expect(failure.locationActionTitle == (status == .permissionDenied ? "Choose Accessible Location…" : "Locate…"))
             #expect(failure.url == url)
             #expect(failure.kind == .projectOrSolution)
             titles.insert(failure.title)

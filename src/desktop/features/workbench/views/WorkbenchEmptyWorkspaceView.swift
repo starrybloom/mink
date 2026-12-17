@@ -10,10 +10,35 @@ import SwiftUI
 /// monochrome Mink silhouette.
 @MainActor
 public struct WorkbenchEmptyWorkspaceView: View {
+    /// Live unified toolbar height (`#767`, was 52pt in the reference layout).
+    public static let liveToolbarHeight: CGFloat = 40
+
+    /// Centered toolbar metrics. The default 52pt toolbar reproduces the
+    /// reference snapshot exactly; a 40pt live toolbar centers every control
+    /// and moves the hairline to its bottom edge.
+    struct ToolbarMetrics: Sendable, Equatable {
+        let controlY: CGFloat
+        let iconY: CGFloat
+        let titleY: CGFloat
+        let hairlineY: CGFloat
+    }
+
+    static func toolbarMetrics(toolbarHeight: CGFloat) -> ToolbarMetrics {
+        let centerY = toolbarHeight / 2
+        return ToolbarMetrics(
+            controlY: floor(centerY - 12),
+            iconY: floor(centerY - 9),
+            titleY: floor(centerY - 9),
+            hairlineY: max(0, toolbarHeight - MinkMetrics.hairlineThickness)
+        )
+    }
+
     public let windowTitle: String
     public let showsWindowChrome: Bool
     public let isFullScreen: Bool
     public let isWindowActive: Bool
+    public let sidebarWidth: CGFloat
+    public let toolbarHeight: CGFloat
     public let onToggleSidebar: (() -> Void)?
     public let onSearch: (() -> Void)?
     public let onOverflowTapped: (() -> Void)?
@@ -23,6 +48,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
     public let onNewFile: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     @State private var hoveredControl: String?
 
     public init(
@@ -36,12 +62,16 @@ public struct WorkbenchEmptyWorkspaceView: View {
         onExitFullScreen: (() -> Void)? = nil,
         onOpenProject: (() -> Void)? = nil,
         onOpenFile: (() -> Void)? = nil,
-        onNewFile: (() -> Void)? = nil
+        onNewFile: (() -> Void)? = nil,
+        sidebarWidth: CGFloat = 0,
+        toolbarHeight: CGFloat = MinkMetrics.toolbarHeight
     ) {
         self.windowTitle = windowTitle
         self.showsWindowChrome = showsWindowChrome
         self.isFullScreen = isFullScreen
         self.isWindowActive = isWindowActive
+        self.sidebarWidth = sidebarWidth
+        self.toolbarHeight = toolbarHeight
         self.onToggleSidebar = onToggleSidebar
         self.onSearch = onSearch
         self.onOverflowTapped = onOverflowTapped
@@ -51,17 +81,20 @@ public struct WorkbenchEmptyWorkspaceView: View {
         self.onNewFile = onNewFile
     }
 
+    private var sidebarToggleLabel: String {
+        sidebarWidth > 0 ? "Hide Navigator" : "Show Navigator"
+    }
+
     public var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let height = proxy.size.height
-            let toolbarHeight = MinkMetrics.toolbarHeight
             let verticalShift = floor((height - WorkbenchWindowMode.emptyWorkspace.referenceWindowSize.height) / 2)
-            let silhouetteX = floor((width - 228) / 2)
+            let silhouetteX = floor((width + sidebarWidth - 228) / 2)
             let silhouetteY = max(toolbarHeight + 36, 195 + verticalShift)
             let buttonsY = silhouetteY + 159
-            let openProjectX = floor(width / 2) - 144
-            let openFileX = floor(width / 2) + 5
+            let openProjectX = floor((width + sidebarWidth) / 2) - 144
+            let openFileX = floor((width + sidebarWidth) / 2) + 5
             let newFileY = buttonsY + 51
 
             let shell = ZStack(alignment: .topLeading) {
@@ -162,11 +195,11 @@ public struct WorkbenchEmptyWorkspaceView: View {
                         lineLimit: 1,
                         accessibilityHidden: true
                     )
-                    .frame(width: width, height: 20, alignment: .center)
+                    .frame(width: width - sidebarWidth, height: 20, alignment: .center)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .offset(x: 0, y: newFileY)
+                .offset(x: sidebarWidth, y: newFileY)
                 .accessibilityLabel("New File, Command N")
                 .accessibilityIdentifier("workbench.emptyWorkspace.newFile")
             }
@@ -199,22 +232,28 @@ public struct WorkbenchEmptyWorkspaceView: View {
         let searchX = max(200, width - 81)
         let overflowX = max(238, width - 43)
         let titleFont = MinkTypography.nsFont(size: 15, weight: .semibold, family: .ui)
+        let metrics = Self.toolbarMetrics(toolbarHeight: toolbarHeight)
+        let resolvedScale = max(displayScale, 1)
+        let hairlineY = floor(metrics.hairlineY * resolvedScale) / resolvedScale
 
         return ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(MinkPalette.bar.color)
-                .frame(width: width, height: MinkMetrics.toolbarHeight)
+                .frame(width: width, height: toolbarHeight)
 
             if showsWindowChrome && !isFullScreen {
-                WorkbenchWindowTrafficLights(isWindowActive: isWindowActive)
+                WorkbenchWindowTrafficLights(
+                    isWindowActive: isWindowActive,
+                    toolbarHeight: toolbarHeight
+                )
             }
 
             if isFullScreen {
-                hoverRect(id: "exitFullScreen", x: 14, y: 14, width: 26, height: 24)
+                hoverRect(id: "exitFullScreen", x: 14, y: metrics.controlY, width: 26, height: 24)
                 WorkbenchIcon(
                     .minimize2,
                     x: 18,
-                    y: 17,
+                    y: metrics.iconY,
                     width: 17,
                     height: 17,
                     tint: MinkPalette.sub.color
@@ -222,7 +261,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
                 hitButton(
                     id: "exitFullScreen",
                     x: 14,
-                    y: 14,
+                    y: metrics.controlY,
                     width: 26,
                     height: 24,
                     label: "Exit Full Screen",
@@ -232,12 +271,12 @@ public struct WorkbenchEmptyWorkspaceView: View {
                 }
             }
 
-            // Leading sidebar toggle
-            hoverRect(id: "toggleSidebar", x: sidebarToggleX - 4, y: 14, width: 26, height: 24)
+            // Leading sidebar toggle (label names the next action, #776)
+            hoverRect(id: "toggleSidebar", x: sidebarToggleX - 4, y: metrics.controlY, width: 26, height: 24)
             WorkbenchIcon(
                 .panelLeft,
                 x: sidebarToggleX,
-                y: 17,
+                y: metrics.iconY,
                 width: 18,
                 height: 18,
                 tint: MinkPalette.sub.color
@@ -245,10 +284,10 @@ public struct WorkbenchEmptyWorkspaceView: View {
             hitButton(
                 id: "toggleSidebar",
                 x: sidebarToggleX - 4,
-                y: 14,
+                y: metrics.controlY,
                 width: 26,
                 height: 24,
-                label: "Toggle Navigator",
+                label: sidebarToggleLabel,
                 identifier: "workbench.emptyWorkspace.toggleSidebar"
             ) {
                 onToggleSidebar?()
@@ -264,15 +303,15 @@ public struct WorkbenchEmptyWorkspaceView: View {
                 lineLimit: 1
             )
             .frame(width: width, height: 20, alignment: .center)
-            .offset(x: 0, y: 17)
+            .offset(x: 0, y: metrics.titleY)
             .accessibilityIdentifier("workbench.emptyWorkspace.title")
 
             // Trailing search & overflow triggers
-            hoverRect(id: "search", x: searchX - 4, y: 14, width: 26, height: 24)
+            hoverRect(id: "search", x: searchX - 4, y: metrics.controlY, width: 26, height: 24)
             WorkbenchIcon(
                 .search,
                 x: searchX,
-                y: 17,
+                y: metrics.iconY,
                 width: 18,
                 height: 18,
                 tint: MinkPalette.sub.color
@@ -280,7 +319,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
             hitButton(
                 id: "search",
                 x: searchX - 4,
-                y: 14,
+                y: metrics.controlY,
                 width: 26,
                 height: 24,
                 label: "Search",
@@ -289,11 +328,11 @@ public struct WorkbenchEmptyWorkspaceView: View {
                 onSearch?()
             }
 
-            hoverRect(id: "overflow", x: overflowX - 4, y: 14, width: 26, height: 24)
+            hoverRect(id: "overflow", x: overflowX - 4, y: metrics.controlY, width: 26, height: 24)
             WorkbenchIcon(
                 .ellipsis,
                 x: overflowX,
-                y: 17,
+                y: metrics.iconY,
                 width: 18,
                 height: 18,
                 tint: MinkPalette.sub.color
@@ -301,7 +340,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
             hitButton(
                 id: "overflow",
                 x: overflowX - 4,
-                y: 14,
+                y: metrics.controlY,
                 width: 26,
                 height: 24,
                 label: "More Workspace Actions",
@@ -310,13 +349,13 @@ public struct WorkbenchEmptyWorkspaceView: View {
                 onOverflowTapped?()
             }
 
-            // Bottom hairline rule
+            // Bottom hairline rule aligned to the pixel grid
             Rectangle()
                 .fill(MinkPalette.line.color)
-                .frame(width: width, height: 1)
-                .offset(x: 0, y: 51)
+                .frame(width: width, height: MinkMetrics.hairlineThickness)
+                .offset(x: 0, y: hairlineY)
         }
-        .frame(width: width, height: MinkMetrics.toolbarHeight, alignment: .topLeading)
+        .frame(width: width, height: toolbarHeight, alignment: .topLeading)
         .clipped()
     }
 
@@ -355,6 +394,7 @@ public struct WorkbenchEmptyWorkspaceView: View {
             }
         }
         .accessibilityLabel(label)
+        .help(label)
         .accessibilityIdentifier(identifier)
     }
 }

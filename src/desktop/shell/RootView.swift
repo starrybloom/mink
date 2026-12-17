@@ -21,7 +21,7 @@ public struct RootView: View {
     }
 
     public var body: some View {
-        let transition = shellState.activeTransition
+        let transition = shellState.saveFailure == nil ? shellState.activeTransition : nil
         let actions = shellState.makeTransitionActions()
 
         Group {
@@ -59,7 +59,7 @@ public struct RootView: View {
                     isWindowActive: shellState.isWindowActive,
                     isFullScreen: shellState.isFullScreen,
                     showsShellToggles: true,
-                    showsCollapsedBottomStrip: true,
+                    showsCollapsedBottomStrip: false,
                     usesLiveResponsiveLayout: true,
                     statusStripHeight: MinkMetrics.checkpointStatusStripHeight,
                     transition: shellState.hasNativeSheetHost && transition?.requiresDecisionSheet == true
@@ -83,7 +83,9 @@ public struct RootView: View {
                     },
                     showsWorkspaceActionsOnEmpty: true,
                     onFocusNavigator: {
-                        shellState.workbenchViewModel.focusRegion(.sidebar)
+                        let model = shellState.workbenchViewModel
+                        if !model.isSidebarVisible { model.toggleSidebar() }
+                        model.focusRegion(.sidebar)
                     }
                 )
             }
@@ -106,6 +108,14 @@ public struct RootView: View {
                 }
             )
         )
+        .alert("Couldn’t Save Changes", isPresented: Binding(
+            get: { shellState.saveFailure != nil },
+            set: { if !$0 { shellState.dismissSaveFailure() } }
+        )) {
+            Button("OK") { shellState.dismissSaveFailure() }
+        } message: {
+            Text(shellState.saveFailure ?? "")
+        }
         .focusedSceneValue(\.desktopShellState, shellState)
     }
 }

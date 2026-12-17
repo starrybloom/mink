@@ -9,12 +9,17 @@ import SwiftUI
 /// tree, branch selector, runtime indicator, or build/run controls.
 @MainActor
 public struct WorkbenchStandaloneDocumentView: View {
+    /// Live standalone toolbar height (`#775`) with a 28-point control group.
+    public static let liveToolbarHeight: CGFloat = 40
+
     public let document: WorkbenchDocument
     public let currentLineNumber: Int?
     public let showsWindowChrome: Bool
     public let isFullScreen: Bool
     public let isWindowActive: Bool
     public let isSearchFocused: Bool
+    /// Reference fixtures keep the 52-point toolbar; live windows pass 40.
+    public let toolbarHeight: CGFloat
     public let onDocumentMenuTapped: (() -> Void)?
     public let onSearch: (() -> Void)?
     public let onOverflowTapped: (() -> Void)?
@@ -29,6 +34,7 @@ public struct WorkbenchStandaloneDocumentView: View {
         isFullScreen: Bool = false,
         isWindowActive: Bool = true,
         isSearchFocused: Bool = false,
+        toolbarHeight: CGFloat = MinkMetrics.toolbarHeight,
         onDocumentMenuTapped: (() -> Void)? = nil,
         onSearch: (() -> Void)? = nil,
         onOverflowTapped: (() -> Void)? = nil,
@@ -40,6 +46,7 @@ public struct WorkbenchStandaloneDocumentView: View {
         self.isFullScreen = isFullScreen
         self.isWindowActive = isWindowActive
         self.isSearchFocused = isSearchFocused
+        self.toolbarHeight = toolbarHeight
         self.onDocumentMenuTapped = onDocumentMenuTapped
         self.onSearch = onSearch
         self.onOverflowTapped = onOverflowTapped
@@ -50,7 +57,7 @@ public struct WorkbenchStandaloneDocumentView: View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let height = proxy.size.height
-            let toolbarHeight = MinkMetrics.toolbarHeight
+            let toolbarHeight = self.toolbarHeight
             let statusHeight = MinkMetrics.statusStripHeight
             let editorHeight = max(0, height - toolbarHeight - statusHeight)
             let statusY = height - statusHeight
@@ -67,9 +74,9 @@ public struct WorkbenchStandaloneDocumentView: View {
 
                 WorkbenchShellSourceEditorCanvas(
                     document: document,
-                    codeFontSize: 15,
+                    codeFontSize: toolbarHeight == Self.liveToolbarHeight ? 14 : 15,
                     lineHeight: 22,
-                    characterAdvance: 9.0,
+                    characterAdvance: toolbarHeight == Self.liveToolbarHeight ? 8.4 : 9,
                     currentLineNumber: currentLineNumber,
                     showsCodeLens: true
                 )
@@ -107,37 +114,59 @@ public struct WorkbenchStandaloneDocumentView: View {
 
     private func standaloneToolbar(width: CGFloat) -> some View {
         let titleFont = MinkTypography.nsFont(size: 15, weight: .semibold, family: .ui)
-        let titleWidth = ceil((document.fileName as NSString).size(withAttributes: [.font: titleFont]).width)
+        let measuredTitleWidth = ceil(
+            (document.fileName as NSString).size(withAttributes: [.font: titleFont]).width
+        )
         let iconWidth: CGFloat = 18
         let chevronWidth: CGFloat = 14
         let iconToTextGap: CGFloat = 8
         let textToChevronGap: CGFloat = 10
-        let totalClusterWidth = iconWidth + iconToTextGap + titleWidth + textToChevronGap + chevronWidth
-        let clusterX = document.fileName == "Order.cs"
-            ? floor((width - 122) / 2)
-            : floor((width - totalClusterWidth) / 2)
+        let fixedClusterWidth = iconWidth + iconToTextGap + textToChevronGap + chevronWidth
+        let isReferenceTitle = document.fileName == "Order.cs"
+        let trailingSearchX = max(0, width - 81)
+        let leadingLimit: CGFloat = isFullScreen ? 48 : 92
+        // Keep the centered document cluster clear of the window buttons on
+        // the leading edge and the Search hit target on the trailing edge.
+        let trailingLimit = max(leadingLimit, trailingSearchX - 16)
+        let maxTitleWidth = max(0, trailingLimit - leadingLimit - fixedClusterWidth)
+        let titleWidth = min(measuredTitleWidth, maxTitleWidth)
+        let isTruncated = measuredTitleWidth > maxTitleWidth
+        let totalClusterWidth = fixedClusterWidth + titleWidth
+        let clusterX: CGFloat
+        let chevronX: CGFloat
+        if isReferenceTitle {
+            clusterX = floor((width - 122) / 2)
+            chevronX = clusterX + 100
+        } else {
+            let centeredX = floor((width - totalClusterWidth) / 2)
+            let maxX = max(leadingLimit, trailingLimit - totalClusterWidth)
+            clusterX = min(max(centeredX, leadingLimit), maxX)
+            chevronX = clusterX + iconWidth + iconToTextGap + titleWidth + textToChevronGap
+        }
         let titleX = clusterX + iconWidth + iconToTextGap
-        let chevronX = document.fileName == "Order.cs"
-            ? clusterX + 100
-            : titleX + titleWidth + textToChevronGap
-        let searchX = max(clusterX + totalClusterWidth + 16, width - 81)
+        let clusterRight = isReferenceTitle ? clusterX + 122 : chevronX + chevronWidth
+        let searchX = max(clusterRight + 16, trailingSearchX)
         let overflowX = max(searchX + 38, width - 43)
+        let dy = (toolbarHeight - 52) / 2
 
         return ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(MinkPalette.bar.color)
-                .frame(width: width, height: MinkMetrics.toolbarHeight)
+                .frame(width: width, height: toolbarHeight)
 
             if showsWindowChrome && !isFullScreen {
-                WorkbenchWindowTrafficLights(isWindowActive: isWindowActive)
+                WorkbenchWindowTrafficLights(
+                    isWindowActive: isWindowActive,
+                    toolbarHeight: toolbarHeight
+                )
             }
 
             if isFullScreen {
-                hoverRect(id: "exitFullScreen", x: 14, y: 14, width: 26, height: 24)
+                hoverRect(id: "exitFullScreen", x: 14, y: 14 + dy, width: 26, height: 24)
                 WorkbenchIcon(
                     .minimize2,
                     x: 18,
-                    y: 17,
+                    y: 17 + dy,
                     width: 17,
                     height: 17,
                     tint: MinkPalette.sub.color
@@ -145,7 +174,7 @@ public struct WorkbenchStandaloneDocumentView: View {
                 hitButton(
                     id: "exitFullScreen",
                     x: 14,
-                    y: 14,
+                    y: 14 + dy,
                     width: 26,
                     height: 24,
                     label: "Exit Full Screen",
@@ -159,14 +188,14 @@ public struct WorkbenchStandaloneDocumentView: View {
             hoverRect(
                 id: "documentMenu",
                 x: clusterX - 8,
-                y: 12,
+                y: 12 + dy,
                 width: (chevronX + chevronWidth - clusterX) + 16,
                 height: 28
             )
             WorkbenchIcon(
                 .fileCode,
                 x: clusterX,
-                y: 17,
+                y: 17 + dy,
                 width: 18,
                 height: 18,
                 tint: MinkPalette.link.color
@@ -174,15 +203,18 @@ public struct WorkbenchStandaloneDocumentView: View {
             WorkbenchLabel(
                 text: document.fileName,
                 x: titleX,
-                y: 17,
+                y: 17 + dy,
                 font: titleFont,
                 color: MinkPalette.ink.color,
+                width: (isTruncated && !isReferenceTitle) ? maxTitleWidth : nil,
+                alignment: .leading,
+                truncationMode: .tail,
                 accessibilityHidden: true
             )
             WorkbenchIcon(
                 .chevronDown,
                 x: chevronX,
-                y: 19,
+                y: 19 + dy,
                 width: 14,
                 height: 14,
                 tint: MinkPalette.sub.color
@@ -190,7 +222,7 @@ public struct WorkbenchStandaloneDocumentView: View {
             hitButton(
                 id: "documentMenu",
                 x: clusterX - 8,
-                y: 12,
+                y: 12 + dy,
                 width: (chevronX + chevronWidth - clusterX) + 16,
                 height: 28,
                 label: "Document \(document.fileName)",
@@ -200,18 +232,18 @@ public struct WorkbenchStandaloneDocumentView: View {
             }
 
             // Trailing search & overflow controls
-            hoverRect(id: "search", x: searchX - 4, y: 14, width: 26, height: 24)
+            hoverRect(id: "search", x: searchX - 4, y: 14 + dy, width: 26, height: 24)
             if isSearchFocused {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(MinkPalette.primaryFocusRing.color, lineWidth: 2)
                     .frame(width: 32, height: 32)
-                    .offset(x: searchX - 7, y: 10)
+                    .offset(x: searchX - 7, y: 10 + dy)
                     .accessibilityHidden(true)
             }
             WorkbenchIcon(
                 .search,
                 x: searchX,
-                y: 17,
+                y: 17 + dy,
                 width: 18,
                 height: 18,
                 tint: MinkPalette.sub.color
@@ -219,7 +251,7 @@ public struct WorkbenchStandaloneDocumentView: View {
             hitButton(
                 id: "search",
                 x: searchX - 4,
-                y: 14,
+                y: 14 + dy,
                 width: 26,
                 height: 24,
                 label: "Search",
@@ -228,11 +260,11 @@ public struct WorkbenchStandaloneDocumentView: View {
                 onSearch?()
             }
 
-            hoverRect(id: "overflow", x: overflowX - 4, y: 14, width: 26, height: 24)
+            hoverRect(id: "overflow", x: overflowX - 4, y: 14 + dy, width: 26, height: 24)
             WorkbenchIcon(
                 .ellipsis,
                 x: overflowX,
-                y: 17,
+                y: 17 + dy,
                 width: 18,
                 height: 18,
                 tint: MinkPalette.sub.color
@@ -240,7 +272,7 @@ public struct WorkbenchStandaloneDocumentView: View {
             hitButton(
                 id: "overflow",
                 x: overflowX - 4,
-                y: 14,
+                y: 14 + dy,
                 width: 26,
                 height: 24,
                 label: "More Document Actions",
@@ -253,15 +285,15 @@ public struct WorkbenchStandaloneDocumentView: View {
             Rectangle()
                 .fill(MinkPalette.line.color)
                 .frame(width: width, height: 1)
-                .offset(x: 0, y: 51)
+                .offset(x: 0, y: toolbarHeight - 1)
         }
-        .frame(width: width, height: MinkMetrics.toolbarHeight, alignment: .topLeading)
+        .frame(width: width, height: toolbarHeight, alignment: .topLeading)
         .clipped()
     }
 
     private func standaloneStatusStrip(width: CGFloat) -> some View {
         let leadingStatus = "\(document.language)     ·     \(document.encoding)     ·     \(document.lineEnding)"
-        let trailingStatus = "\(document.cursorLabel)      Spaces: 4"
+        let trailingStatus = "\(document.cursorLabel)      \(document.indentationLabel)"
         let trailingX = max(240, width - 159)
 
         return ZStack(alignment: .topLeading) {
@@ -286,7 +318,7 @@ public struct WorkbenchStandaloneDocumentView: View {
                 font: WorkbenchNSFonts.ui12Regular,
                 color: MinkPalette.sub.color
             )
-            .accessibilityLabel("\(document.cursorLabel), Spaces: 4")
+            .accessibilityLabel("\(document.cursorLabel), \(document.indentationLabel)")
             .accessibilityIdentifier("workbench.standalone.status.cursor")
         }
         .frame(width: width, height: MinkMetrics.statusStripHeight, alignment: .topLeading)
@@ -313,21 +345,20 @@ public struct WorkbenchStandaloneDocumentView: View {
         identifier: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Color.clear
-                .frame(width: width, height: height)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        WorkbenchToolbarHitButton(
+            label: label,
+            identifier: identifier,
+            width: width,
+            height: height,
+            onHoverChange: { hovering in
+                if hovering {
+                    hoveredButton = id
+                } else if hoveredButton == id {
+                    hoveredButton = nil
+                }
+            },
+            action: action
+        )
         .offset(x: x, y: y)
-        .onHover { hovering in
-            if hovering {
-                hoveredButton = id
-            } else if hoveredButton == id {
-                hoveredButton = nil
-            }
-        }
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(identifier)
     }
 }

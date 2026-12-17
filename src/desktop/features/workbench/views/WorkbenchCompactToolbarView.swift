@@ -61,6 +61,9 @@ public enum WorkbenchOverflowAction: String, CaseIterable, Sendable, Hashable, I
 /// (`gXmi7` / `nf5ZN`) and Domain 12 (`k41uPq` / `G16VHO`, `yojXH` / `QLIcp`).
 @MainActor
 public struct WorkbenchCompactToolbarView: View {
+    /// Live compact toolbar height (`#775`) with a 28-point control group.
+    public static let liveToolbarHeight: CGFloat = 40
+
     public let workspaceTitle: String
     public let branchName: String
     public let targetName: String
@@ -71,6 +74,10 @@ public struct WorkbenchCompactToolbarView: View {
     public let showsTrafficLights: Bool
     public let isFullScreen: Bool
     public let isWindowActive: Bool
+    /// Reference fixtures keep the 52-point toolbar; live windows pass 40.
+    public let toolbarHeight: CGFloat
+    public let isRunAvailable: Bool
+    public let runUnavailableReason: String?
     public let onToggleSidebar: (() -> Void)?
     public let onSelectTarget: (() -> Void)?
     public let onSelectConfiguration: (() -> Void)?
@@ -93,6 +100,9 @@ public struct WorkbenchCompactToolbarView: View {
         showsTrafficLights: Bool = true,
         isFullScreen: Bool = false,
         isWindowActive: Bool = true,
+        toolbarHeight: CGFloat = MinkMetrics.toolbarHeight,
+        isRunAvailable: Bool = true,
+        runUnavailableReason: String? = nil,
         onToggleSidebar: (() -> Void)? = nil,
         onSelectTarget: (() -> Void)? = nil,
         onSelectConfiguration: (() -> Void)? = nil,
@@ -112,6 +122,9 @@ public struct WorkbenchCompactToolbarView: View {
         self.showsTrafficLights = showsTrafficLights
         self.isFullScreen = isFullScreen
         self.isWindowActive = isWindowActive
+        self.toolbarHeight = toolbarHeight
+        self.isRunAvailable = isRunAvailable
+        self.runUnavailableReason = runUnavailableReason
         self.onToggleSidebar = onToggleSidebar
         self.onSelectTarget = onSelectTarget
         self.onSelectConfiguration = onSelectConfiguration
@@ -128,6 +141,7 @@ public struct WorkbenchCompactToolbarView: View {
         showsTrafficLights: Bool = true,
         isFullScreen: Bool = false,
         isWindowActive: Bool = true,
+        toolbarHeight: CGFloat = MinkMetrics.toolbarHeight,
         onToggleSidebar: (() -> Void)? = nil,
         onSelectTarget: (() -> Void)? = nil,
         onSelectConfiguration: (() -> Void)? = nil,
@@ -145,6 +159,9 @@ public struct WorkbenchCompactToolbarView: View {
             showsTrafficLights: showsTrafficLights,
             isFullScreen: isFullScreen,
             isWindowActive: isWindowActive,
+            toolbarHeight: toolbarHeight,
+            isRunAvailable: viewModel.isRunAvailable,
+            runUnavailableReason: viewModel.isRunAvailable ? nil : viewModel.runUnavailableExplanation,
             onToggleSidebar: onToggleSidebar ?? { viewModel.toggleSidebar() },
             onSelectTarget: onSelectTarget,
             onSelectConfiguration: onSelectConfiguration ?? {
@@ -160,29 +177,60 @@ public struct WorkbenchCompactToolbarView: View {
         )
     }
 
+    private var hasBuildTarget: Bool {
+        !targetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var buildActionsAvailable: Bool {
+        isRunAvailable && hasBuildTarget
+    }
+
+    private var buildUnavailableExplanation: String {
+        let trimmed = runUnavailableReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty
+            ? "Select an executable project to build and run this target."
+            : trimmed
+    }
+
+    private var statusTitle: String {
+        buildActionsAvailable ? runState.statusTitle : "Unavailable"
+    }
+
     public var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
+            let dy = (toolbarHeight - 52) / 2
+            let pillHeight: CGFloat = toolbarHeight >= 52 ? 32 : 28
+            let pillY = floor((toolbarHeight - pillHeight) / 2)
             let searchX = max(590, width - 81)
             let overflowHighlightX = max(620, width - 51)
             let overflowX = max(628, width - 43)
             let sidebarToggleX: CGFloat = isFullScreen ? 56 : 94
+            let available = buildActionsAvailable
+            let statusTint: Color = available ? statusColor : WorkbenchColors.checkpointWarning
+            let actionTint: Color = available
+                ? MinkPalette.ink.color
+                : MinkPalette.checkpointDisabledText.color
+            let runTint: Color = available ? statusColor : MinkPalette.checkpointDisabledText.color
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(MinkPalette.bar.color)
-                    .frame(width: width, height: MinkMetrics.toolbarHeight)
+                    .frame(width: width, height: toolbarHeight)
 
                 if showsTrafficLights && !isFullScreen {
-                    WorkbenchWindowTrafficLights(isWindowActive: isWindowActive)
+                    WorkbenchWindowTrafficLights(
+                        isWindowActive: isWindowActive,
+                        toolbarHeight: toolbarHeight
+                    )
                 }
 
                 if isFullScreen {
-                    hoverRect(id: "exitFullScreen", x: 14, y: 14, width: 26, height: 24)
+                    hoverRect(id: "exitFullScreen", x: 14, y: 14 + dy, width: 26, height: 24)
                     WorkbenchIcon(
                         .minimize2,
                         x: 18,
-                        y: 17,
+                        y: 17 + dy,
                         width: 17,
                         height: 17,
                         tint: MinkPalette.sub.color
@@ -190,7 +238,7 @@ public struct WorkbenchCompactToolbarView: View {
                     hitButton(
                         id: "exitFullScreen",
                         x: 14,
-                        y: 14,
+                        y: 14 + dy,
                         width: 26,
                         height: 24,
                         label: "Exit Full Screen",
@@ -201,11 +249,11 @@ public struct WorkbenchCompactToolbarView: View {
                 }
 
                 // Leading sidebar toggle
-                hoverRect(id: "toggleSidebar", x: sidebarToggleX - 4, y: 14, width: 26, height: 24)
+                hoverRect(id: "toggleSidebar", x: sidebarToggleX - 4, y: 14 + dy, width: 26, height: 24)
                 WorkbenchIcon(
                     .panelLeft,
                     x: sidebarToggleX,
-                    y: 17,
+                    y: 17 + dy,
                     width: 18,
                     height: 18,
                     tint: MinkPalette.sub.color
@@ -213,7 +261,7 @@ public struct WorkbenchCompactToolbarView: View {
                 hitButton(
                     id: "toggleSidebar",
                     x: sidebarToggleX - 4,
-                    y: 14,
+                    y: 14 + dy,
                     width: 26,
                     height: 24,
                     label: isSidebarVisible ? "Hide Navigator" : "Show Navigator",
@@ -226,7 +274,7 @@ public struct WorkbenchCompactToolbarView: View {
                 WorkbenchLabel(
                     text: workspaceTitle,
                     x: 139,
-                    y: branchName.isEmpty ? 17 : 8,
+                    y: (branchName.isEmpty ? 17 : 8) + dy,
                     font: WorkbenchNSFonts.ui14Semibold,
                     color: MinkPalette.ink.color,
                     width: 82,
@@ -239,7 +287,7 @@ public struct WorkbenchCompactToolbarView: View {
                     WorkbenchIcon(
                         .gitBranch,
                         x: 139,
-                        y: 29,
+                        y: 29 + dy,
                         width: 12,
                         height: 12,
                         tint: MinkPalette.sub.color
@@ -247,7 +295,7 @@ public struct WorkbenchCompactToolbarView: View {
                     WorkbenchLabel(
                         text: branchName,
                         x: 156,
-                        y: 26,
+                        y: 26 + dy,
                         font: WorkbenchNSFonts.ui12Regular,
                         color: MinkPalette.sub.color,
                         width: 66,
@@ -261,14 +309,14 @@ public struct WorkbenchCompactToolbarView: View {
                 // Compact scheme, configuration, status, Build & Run pill
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(MinkPalette.readyToolbarScheme.color)
-                    .frame(width: 353, height: 32)
-                    .offset(x: 228, y: 10)
+                    .frame(width: 353, height: pillHeight)
+                    .offset(x: 228, y: pillY)
 
-                hoverRect(id: "target", x: 234, y: 13, width: 124, height: 26)
+                hoverRect(id: "target", x: 234, y: 13 + dy, width: 124, height: 26)
                 WorkbenchIcon(
                     .box,
                     x: 240,
-                    y: 18,
+                    y: 18 + dy,
                     width: 16,
                     height: 16,
                     tint: MinkPalette.link.color
@@ -276,7 +324,7 @@ public struct WorkbenchCompactToolbarView: View {
                 WorkbenchLabel(
                     text: targetName,
                     x: 264,
-                    y: 18,
+                    y: 18 + dy,
                     font: WorkbenchNSFonts.ui13Medium,
                     color: MinkPalette.ink.color,
                     width: 72,
@@ -287,7 +335,7 @@ public struct WorkbenchCompactToolbarView: View {
                 WorkbenchIcon(
                     .chevronDown,
                     x: 339,
-                    y: 20,
+                    y: 20 + dy,
                     width: 13,
                     height: 13,
                     tint: MinkPalette.sub.color
@@ -295,7 +343,7 @@ public struct WorkbenchCompactToolbarView: View {
                 hitButton(
                     id: "target",
                     x: 234,
-                    y: 13,
+                    y: 13 + dy,
                     width: 124,
                     height: 26,
                     label: "Target \(targetName)",
@@ -304,11 +352,11 @@ public struct WorkbenchCompactToolbarView: View {
                     onSelectTarget?()
                 }
 
-                hoverRect(id: "config", x: 364, y: 13, width: 68, height: 26)
+                hoverRect(id: "config", x: 364, y: 13 + dy, width: 68, height: 26)
                 WorkbenchLabel(
                     text: buildConfiguration.title,
                     x: 370,
-                    y: 18,
+                    y: 18 + dy,
                     font: WorkbenchNSFonts.ui13Regular,
                     color: MinkPalette.ink.color,
                     width: 42,
@@ -319,7 +367,7 @@ public struct WorkbenchCompactToolbarView: View {
                 WorkbenchIcon(
                     .chevronDown,
                     x: 413,
-                    y: 20,
+                    y: 20 + dy,
                     width: 13,
                     height: 13,
                     tint: MinkPalette.sub.color
@@ -327,7 +375,7 @@ public struct WorkbenchCompactToolbarView: View {
                 hitButton(
                     id: "config",
                     x: 364,
-                    y: 13,
+                    y: 13 + dy,
                     width: 68,
                     height: 26,
                     label: "Build Configuration \(buildConfiguration.title)",
@@ -336,78 +384,93 @@ public struct WorkbenchCompactToolbarView: View {
                     onSelectConfiguration?()
                 }
 
-                WorkbenchIcon(
-                    statusIcon,
-                    x: 443,
-                    y: 19,
-                    width: 14,
-                    height: 14,
-                    tint: statusColor
-                )
+                if available {
+                    WorkbenchIcon(
+                        statusIcon,
+                        x: 443,
+                        y: 19 + dy,
+                        width: 14,
+                        height: 14,
+                        tint: statusTint
+                    )
+                } else {
+                    WorkbenchCircleAlertIcon(
+                        x: 443,
+                        y: 19 + dy,
+                        width: 14,
+                        height: 14,
+                        tint: statusTint
+                    )
+                }
                 WorkbenchLabel(
-                    text: runState.statusTitle,
+                    text: statusTitle,
                     x: 462,
-                    y: 18,
+                    y: 18 + dy,
                     font: WorkbenchNSFonts.ui12Regular,
-                    color: statusColor,
+                    color: statusTint,
                     accessibilityHidden: true
                 )
-                Button {} label: {
-                    Color.clear.frame(width: 64, height: 26)
-                }
-                .buttonStyle(.plain)
-                .offset(x: 440, y: 13)
-                .accessibilityLabel("Run status \(runState.statusTitle)")
-                .accessibilityIdentifier("workbench.compactToolbar.status")
+                WorkbenchToolbarHitButton(
+                    label: "Run status \(statusTitle)",
+                    identifier: "workbench.compactToolbar.status",
+                    width: 64,
+                    height: 26,
+                    onHoverChange: { _ in }
+                ) {}
+                .offset(x: 440, y: 13 + dy)
 
-                hoverRect(id: "build", x: 516, y: 14, width: 26, height: 24)
+                hoverRect(id: "build", x: 516, y: 14 + dy, width: 26, height: 24)
                 WorkbenchIcon(
                     .hammer,
                     x: 521,
-                    y: 17,
+                    y: 17 + dy,
                     width: 17,
                     height: 17,
-                    tint: MinkPalette.ink.color
+                    tint: actionTint
                 )
                 hitButton(
                     id: "build",
                     x: 516,
-                    y: 14,
+                    y: 14 + dy,
                     width: 26,
                     height: 24,
                     label: "Build",
-                    identifier: "workbench.compactToolbar.build"
+                    identifier: "workbench.compactToolbar.build",
+                    isEnabled: available,
+                    disabledReason: available ? nil : buildUnavailableExplanation
                 ) {
                     onBuild?()
                 }
 
-                hoverRect(id: "run", x: 547, y: 13, width: 26, height: 26)
+                hoverRect(id: "run", x: 547, y: 13 + dy, width: 26, height: 26)
                 WorkbenchIcon(
                     runActionIcon,
                     x: 553,
-                    y: 18,
+                    y: 18 + dy,
                     width: runState == .ready ? 14 : 16,
                     height: 16,
-                    tint: statusColor
+                    tint: runTint
                 )
                 hitButton(
                     id: "run",
                     x: 547,
-                    y: 13,
+                    y: 13 + dy,
                     width: 26,
                     height: 26,
                     label: runActionLabel,
-                    identifier: "workbench.compactToolbar.run"
+                    identifier: "workbench.compactToolbar.run",
+                    isEnabled: available,
+                    disabledReason: available ? nil : buildUnavailableExplanation
                 ) {
                     onRun?()
                 }
 
                 // Trailing search + overflow menu trigger
-                hoverRect(id: "search", x: searchX - 4, y: 14, width: 26, height: 24)
+                hoverRect(id: "search", x: searchX - 4, y: 14 + dy, width: 26, height: 24)
                 WorkbenchIcon(
                     .search,
                     x: searchX,
-                    y: 17,
+                    y: 17 + dy,
                     width: 18,
                     height: 18,
                     tint: MinkPalette.sub.color
@@ -415,7 +478,7 @@ public struct WorkbenchCompactToolbarView: View {
                 hitButton(
                     id: "search",
                     x: searchX - 4,
-                    y: 14,
+                    y: 14 + dy,
                     width: 26,
                     height: 24,
                     label: "Search",
@@ -428,14 +491,14 @@ public struct WorkbenchCompactToolbarView: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(MinkPalette.selection.color)
                         .frame(width: 34, height: 30)
-                        .offset(x: overflowHighlightX, y: 11)
+                        .offset(x: overflowHighlightX, y: 11 + dy)
                 } else {
-                    hoverRect(id: "overflow", x: overflowHighlightX, y: 11, width: 34, height: 30)
+                    hoverRect(id: "overflow", x: overflowHighlightX, y: 11 + dy, width: 34, height: 30)
                 }
                 WorkbenchIcon(
                     .ellipsis,
                     x: overflowX,
-                    y: 17,
+                    y: 17 + dy,
                     width: 18,
                     height: 18,
                     tint: isOverflowOpen ? MinkPalette.ink.color : MinkPalette.sub.color
@@ -443,7 +506,7 @@ public struct WorkbenchCompactToolbarView: View {
                 hitButton(
                     id: "overflow",
                     x: overflowHighlightX,
-                    y: 11,
+                    y: 11 + dy,
                     width: 34,
                     height: 30,
                     label: "More Toolbar Actions",
@@ -452,10 +515,10 @@ public struct WorkbenchCompactToolbarView: View {
                     onToggleOverflow?()
                 }
             }
-            .frame(width: width, height: MinkMetrics.toolbarHeight, alignment: .topLeading)
+            .frame(width: width, height: toolbarHeight, alignment: .topLeading)
             .clipped()
         }
-        .frame(height: MinkMetrics.toolbarHeight)
+        .frame(height: toolbarHeight)
     }
 
     private var statusColor: Color {
@@ -520,24 +583,27 @@ public struct WorkbenchCompactToolbarView: View {
         height: CGFloat,
         label: String,
         identifier: String,
+        isEnabled: Bool = true,
+        disabledReason: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Color.clear
-                .frame(width: width, height: height)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        WorkbenchToolbarHitButton(
+            label: label,
+            identifier: identifier,
+            width: width,
+            height: height,
+            isEnabled: isEnabled,
+            disabledReason: disabledReason,
+            onHoverChange: { hovering in
+                if hovering {
+                    hoveredControl = id
+                } else if hoveredControl == id {
+                    hoveredControl = nil
+                }
+            },
+            action: action
+        )
         .offset(x: x, y: y)
-        .onHover { hovering in
-            if hovering {
-                hoveredControl = id
-            } else if hoveredControl == id {
-                hoveredControl = nil
-            }
-        }
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(identifier)
     }
 }
 
@@ -907,21 +973,26 @@ public struct WorkbenchToolbarOverflowMenuView: View {
 @MainActor
 struct WorkbenchWindowTrafficLights: View {
     var isWindowActive: Bool = true
+    var toolbarHeight: CGFloat = MinkMetrics.toolbarHeight
+
+    private var lightY: CGFloat {
+        floor((toolbarHeight - 12) / 2)
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             Circle()
                 .fill(isWindowActive ? MinkPalette.windowControlClose.color : WorkbenchColors.inactiveTrafficLight)
                 .frame(width: 12, height: 12)
-                .offset(x: 19, y: 20)
+                .offset(x: 19, y: lightY)
             Circle()
                 .fill(isWindowActive ? MinkPalette.windowControlMinimize.color : WorkbenchColors.inactiveTrafficLight)
                 .frame(width: 12, height: 12)
-                .offset(x: 39, y: 20)
+                .offset(x: 39, y: lightY)
             Circle()
                 .fill(isWindowActive ? MinkPalette.windowControlZoom.color : WorkbenchColors.inactiveTrafficLight)
                 .frame(width: 12, height: 12)
-                .offset(x: 59, y: 20)
+                .offset(x: 59, y: lightY)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -1046,10 +1117,22 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
         }
     }
 
+    private var hasBuildTarget: Bool {
+        !viewModel.targetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var buildActionsAvailable: Bool {
+        viewModel.isRunAvailable && hasBuildTarget
+    }
+
+    private var buildUnavailableExplanation: String {
+        viewModel.runUnavailableExplanation
+    }
+
     public var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            let available = viewModel.isRunAvailable
+            let available = buildActionsAvailable
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -1274,13 +1357,14 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                         viewModel.toggleBuildConfiguration()
                     }
                 }
-                Button {} label: {
-                    Color.clear.frame(width: 76, height: 28)
-                }
-                .buttonStyle(.plain)
+                WorkbenchToolbarHitButton(
+                    label: "Run status \(viewModel.runState.statusTitle)",
+                    identifier: "workbench.compactToolbar.status",
+                    width: 76,
+                    height: 28,
+                    onHoverChange: { _ in }
+                ) {}
                 .offset(x: 466, y: 6)
-                .accessibilityLabel("Run status \(viewModel.runState.statusTitle)")
-                .accessibilityIdentifier("workbench.compactToolbar.status")
 
                 hitButton(
                     id: "build",
@@ -1290,7 +1374,8 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                     height: 28,
                     label: "Build",
                     identifier: "workbench.compactToolbar.build",
-                    isEnabled: available
+                    isEnabled: available,
+                    disabledReason: available ? nil : buildUnavailableExplanation
                 ) {
                     if let onBuild {
                         onBuild()
@@ -1306,7 +1391,8 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                     height: 28,
                     label: runActionLabel,
                     identifier: "workbench.compactToolbar.run",
-                    isEnabled: available
+                    isEnabled: available,
+                    disabledReason: available ? nil : buildUnavailableExplanation
                 ) {
                     if let onRun {
                         onRun()
@@ -1388,24 +1474,25 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
         label: String,
         identifier: String,
         isEnabled: Bool = true,
+        disabledReason: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Color.clear
-                .frame(width: width, height: height)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!isEnabled)
+        WorkbenchToolbarHitButton(
+            label: label,
+            identifier: identifier,
+            width: width,
+            height: height,
+            isEnabled: isEnabled,
+            disabledReason: disabledReason,
+            onHoverChange: { hovering in
+                if hovering {
+                    hoveredControl = id
+                } else if hoveredControl == id {
+                    hoveredControl = nil
+                }
+            },
+            action: action
+        )
         .offset(x: x, y: y)
-        .onHover { hovering in
-            if hovering {
-                hoveredControl = id
-            } else if hoveredControl == id {
-                hoveredControl = nil
-            }
-        }
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(identifier)
     }
 }

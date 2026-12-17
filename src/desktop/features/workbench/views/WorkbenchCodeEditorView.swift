@@ -8,9 +8,18 @@ import SwiftUI
 @MainActor
 public struct WorkbenchCodeEditorView: View {
     @Environment(\.alignsTextToScreen) private var alignsText
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.minkTextScale) private var environmentTextScale
     public let document: WorkbenchDocument
     private let openDocumentIds: [String]?
     public let showsCaret: Bool
+    /// When true, the live desktop source default applies (14pt, #765).
+    /// The default keeps the exported 15pt reference geometry so existing
+    /// snapshot tests stay pixel-stable.
+    public let usesLiveTypography: Bool
+    /// Optional text scale override; nil resolves the app environment scale
+    /// plus SwiftUI's dynamic type size.
+    public let textScale: CGFloat?
     /// Reports caret moves so the shell can persist per-document selection
     /// state (`#789`). The first argument is the document identifier.
     public let onCaretChange: ((String, Int, Int) -> Void)?
@@ -23,11 +32,15 @@ public struct WorkbenchCodeEditorView: View {
         openDocumentIds: [String]? = nil,
         showsCaret: Bool = false,
         onCaretChange: ((String, Int, Int) -> Void)? = nil,
-        onScrollChange: ((String, CGFloat) -> Void)? = nil
+        onScrollChange: ((String, CGFloat) -> Void)? = nil,
+        usesLiveTypography: Bool = false,
+        textScale: CGFloat? = nil
     ) {
         self.document = document
         self.openDocumentIds = openDocumentIds
         self.showsCaret = showsCaret
+        self.usesLiveTypography = usesLiveTypography
+        self.textScale = textScale
         self.onCaretChange = onCaretChange
         self.onScrollChange = onScrollChange
         let initialState = EditorDocumentState(document: document)
@@ -41,10 +54,88 @@ public struct WorkbenchCodeEditorView: View {
         _lastObservedDocumentState = State(initialValue: initialState)
     }
 
-    private static let lineHeight: CGFloat = 20
-    private static let codeLensSpacing: CGFloat = 30
-    private static let codeLeading: CGFloat = 80
-    private static let characterAdvance: CGFloat = 9
+    /// Resolved layout metrics for the editor canvas, gutters, carets, and
+    /// CodeLens rows. Reference defaults reproduce the exported 15pt geometry;
+    /// live defaults use the 14pt source size and grow every row with text.
+    public struct Metrics: Sendable, Equatable {
+        public let usesLiveTypography: Bool
+        public let scale: CGFloat
+        public let codePointSize: CGFloat
+        public let gutterPointSize: CGFloat
+        public let codeLensPointSize: CGFloat
+        public let hintPointSize: CGFloat
+        public let lineHeight: CGFloat
+        public let codeLensSpacing: CGFloat
+        public let characterAdvance: CGFloat
+        public let hintCharacterAdvance: CGFloat
+        public let codeLeading: CGFloat
+        public let gutterRightX: CGFloat
+        public let foldChevronX: CGFloat
+        public let breakpointX: CGFloat
+        public let nextStatementX: CGFloat
+        public let topInset: CGFloat
+        public let caretHeight: CGFloat
+        public let lensTopOffset: CGFloat
+        public let lensTopOffsetWithTests: CGFloat
+        public let trailingPadding: CGFloat
+    }
+
+    public static func metrics(
+        usesLiveTypography: Bool = false,
+        textScale: CGFloat = 1
+    ) -> Metrics {
+        let scale = MinkTypography.clampedTextScale(textScale)
+        let isReferenceDefault = !usesLiveTypography && scale == 1
+        let codeBase: CGFloat = usesLiveTypography ? MinkTypography.liveSourcePointSize : 15
+        let advanceBase: CGFloat = usesLiveTypography ? 8.4 : 9
+        let codePointSize = codeBase * scale
+        let codeFont = MinkTypography.nsFont(
+            size: codePointSize,
+            weight: .regular,
+            family: .monospaced
+        )
+        let lineHeight: CGFloat
+        if isReferenceDefault {
+            lineHeight = 20
+        } else {
+            lineHeight = max(
+                ceil(20 * scale),
+                MinkTypography.lineHeight(for: codeFont)
+            )
+        }
+        let codeLeading = ceil(80 * scale)
+        return Metrics(
+            usesLiveTypography: usesLiveTypography,
+            scale: scale,
+            codePointSize: codePointSize,
+            gutterPointSize: 13 * scale,
+            codeLensPointSize: 12 * scale,
+            hintPointSize: 13 * scale,
+            lineHeight: lineHeight,
+            codeLensSpacing: ceil(30 * scale),
+            characterAdvance: advanceBase * scale,
+            hintCharacterAdvance: 8 * scale,
+            codeLeading: codeLeading,
+            gutterRightX: isReferenceDefault ? 55 : codeLeading - ceil(25 * scale),
+            foldChevronX: ceil(61 * scale),
+            breakpointX: ceil(13 * scale),
+            nextStatementX: ceil(78 * scale),
+            topInset: ceil(7 * scale),
+            caretHeight: isReferenceDefault ? 18 : min(lineHeight, ceil(18 * scale)),
+            lensTopOffset: ceil(27 * scale),
+            lensTopOffsetWithTests: ceil(26 * scale),
+            trailingPadding: ceil(11 * scale)
+        )
+    }
+
+    private var resolvedTextScale: CGFloat {
+        MinkTypography.effectiveTextScale(
+            explicit: textScale,
+            environment: environmentTextScale,
+            dynamicTypeSize: dynamicTypeSize
+        )
+    }
+
     private static let cullingOverscan: CGFloat = 80
 
     @State private var documentStateStore: EditorDocumentStateStore
@@ -62,11 +153,18 @@ public struct WorkbenchCodeEditorView: View {
     @MainActor final class LayoutCache {
         private var current: SourceLayout?
 
-        func layout(for document: WorkbenchDocument) -> SourceLayout {
-            if let current, current.lines == document.codeLines, current.lenses == document.codeLensLines {
+        func layout(
+            for document: WorkbenchDocument,
+            metrics: WorkbenchCodeEditorView.Metrics? = nil
+        ) -> SourceLayout {
+            let resolvedMetrics = metrics ?? WorkbenchCodeEditorView.metrics()
+            if let current,
+               current.lines == document.codeLines,
+               current.lenses == document.codeLensLines,
+               current.metrics == resolvedMetrics {
                 return current
             }
-            let layout = SourceLayout(document)
+            let layout = SourceLayout(document, metrics: resolvedMetrics)
             current = layout
             return layout
         }
@@ -75,16 +173,18 @@ public struct WorkbenchCodeEditorView: View {
     final class SourceLayout {
         let lines: [CodeLine]
         let lenses: [CodeLensLine]
+        let metrics: Metrics
         let tops: [Int: CGFloat]
         let numbers: [Int]
         let offsets: [CGFloat]
         let lengths: [Int]
         let longest: Int
 
-        @MainActor init(_ document: WorkbenchDocument) {
+        @MainActor init(_ document: WorkbenchDocument, metrics: Metrics) {
             lines = document.codeLines
             lenses = document.codeLensLines
-            let positions = WorkbenchCodeEditorView.lineTops(for: document)
+            self.metrics = metrics
+            let positions = WorkbenchCodeEditorView.lineTops(for: document, metrics: metrics)
             tops = positions
             numbers = lines.map(\.number)
             offsets = numbers.map { positions[$0] ?? 0 }
@@ -94,15 +194,26 @@ public struct WorkbenchCodeEditorView: View {
     }
 
     public var body: some View {
-        let layout = layoutCache.layout(for: document)
+        let metrics = Self.metrics(
+            usesLiveTypography: usesLiveTypography,
+            textScale: resolvedTextScale
+        )
+        let layout = layoutCache.layout(for: document, metrics: metrics)
         let tops = layout.tops
         let lineNumbers = layout.numbers
         let lineTops = layout.offsets
         let lineLengths = layout.lengths
-        let maxLineBottom = (lineTops.last ?? 0) + Self.lineHeight + 11
-        let maxCodeEndX = Self.codeLeading + CGFloat(layout.longest) * Self.characterAdvance + 40
+        let maxLineBottom = (lineTops.last ?? 0) + metrics.lineHeight + metrics.trailingPadding
+        let maxCodeEndX = metrics.codeLeading
+            + CGFloat(layout.longest) * metrics.characterAdvance
+            + 40 * metrics.scale
         let maxHintEndX = document.inlineDebugHints.reduce(CGFloat.zero) {
-            max($0, $1.xOffset + CGFloat($1.text.count) * 8 + 40)
+            max(
+                $0,
+                $1.xOffset * metrics.scale
+                    + CGFloat($1.text.count) * metrics.hintCharacterAdvance
+                    + 40 * metrics.scale
+            )
         }
         let textWidth = max(maxCodeEndX, maxHintEndX)
 
@@ -116,8 +227,13 @@ public struct WorkbenchCodeEditorView: View {
             let effectiveScroll = effectiveState.scrollOffset
             let pausedPillRight: CGFloat = {
                 guard let pausedLine = document.pausedLine else { return 0 }
-                let pillX = Self.pausedPillX(for: document, pausedLine: pausedLine, viewportWidth: width)
-                return pillX + 230
+                let pillX = Self.pausedPillX(
+                    for: document,
+                    pausedLine: pausedLine,
+                    viewportWidth: width,
+                    metrics: metrics
+                )
+                return pillX + Self.pausedPillWidth(metrics)
             }()
             let contentWidth = max(width, max(textWidth, pausedPillRight))
             let contentHeight = max(height, maxLineBottom)
@@ -125,7 +241,7 @@ public struct WorkbenchCodeEditorView: View {
                 && (document.codeLines.count >= 20 || maxLineBottom > height)
             let visibleRange = EditorViewportGeometry.visibleLineIndices(
                 lineTops: lineTops,
-                lineHeight: Self.lineHeight,
+                lineHeight: metrics.lineHeight,
                 scrollY: effectiveScroll.y,
                 viewportHeight: height,
                 overscan: Self.cullingOverscan
@@ -143,20 +259,21 @@ public struct WorkbenchCodeEditorView: View {
             }
             let visibleLenses = document.codeLensLines.filter { lens in
                 guard let anchorTop = tops[lens.anchorAfterLine] else { return false }
-                return anchorTop + Self.codeLensSpacing >= visibleTop
+                return anchorTop + metrics.codeLensSpacing >= visibleTop
                     && anchorTop <= visibleBottom
             }
             let pausedLineIsVisible: Bool = {
                 guard let pausedLine = document.pausedLine, let pausedTop = tops[pausedLine] else {
                     return false
                 }
-                return pausedTop + Self.lineHeight >= visibleTop && pausedTop <= visibleBottom
+                return pausedTop + metrics.lineHeight >= visibleTop && pausedTop <= visibleBottom
             }()
             let horizontal = EditorViewportGeometry.canvasRange(
                 textWidth: textWidth, scrollX: effectiveScroll.x, viewportWidth: width
             )
             let canvasTop = visibleLines.first.flatMap { tops[$0.number] } ?? 0
-            let canvasBottom = (visibleLines.last.flatMap { tops[$0.number] } ?? 0) + Self.lineHeight + 11
+            let canvasBottom = (visibleLines.last.flatMap { tops[$0.number] } ?? 0)
+                + metrics.lineHeight + metrics.trailingPadding
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -181,7 +298,7 @@ public struct WorkbenchCodeEditorView: View {
                         if pausedLineIsVisible,
                            let pausedLine = document.pausedLine,
                            let pausedTop = tops[pausedLine] {
-                            pausedWash(width: contentWidth, y: pausedTop)
+                            pausedWash(width: contentWidth, y: pausedTop, height: metrics.lineHeight)
                         }
 
                         // Lines (gutter, fold chevrons, breakpoints, tokens, hints)
@@ -195,7 +312,8 @@ public struct WorkbenchCodeEditorView: View {
                             selection: effectiveSelection,
                             showsCaret: showsCaret,
                             scheme: colorScheme,
-                            alignsText: alignsText
+                            alignsText: alignsText,
+                            metrics: metrics
                         )
                         .equatable()
                         .frame(width: horizontal.upperBound - horizontal.lowerBound, height: canvasBottom - canvasTop, alignment: .topLeading)
@@ -204,14 +322,14 @@ public struct WorkbenchCodeEditorView: View {
 
                         ForEach(gutterLines) { line in
                             let top = tops[line.number] ?? 0
-                            foldChevronView(line: line, top: top)
-                            breakpointView(line: line, top: top)
-                            nextStatementView(line: line, top: top)
+                            foldChevronView(line: line, top: top, metrics: metrics)
+                            breakpointView(line: line, top: top, metrics: metrics)
+                            nextStatementView(line: line, top: top, metrics: metrics)
                         }
 
                         // CodeLens rows
                         ForEach(visibleLenses) { lens in
-                            codeLensView(lens: lens, tops: tops)
+                            codeLensView(lens: lens, tops: tops, metrics: metrics)
                         }
 
                         // Paused context pill
@@ -221,9 +339,10 @@ public struct WorkbenchCodeEditorView: View {
                             let pillX = Self.pausedPillX(
                                 for: document,
                                 pausedLine: pausedLine,
-                                viewportWidth: width
+                                viewportWidth: width,
+                                metrics: metrics
                             )
-                            pausedContextPill(x: pillX, top: pausedTop)
+                            pausedContextPill(x: pillX, top: pausedTop, metrics: metrics)
                         }
                     }
                     .frame(width: contentWidth, height: contentHeight, alignment: .topLeading)
@@ -232,7 +351,8 @@ public struct WorkbenchCodeEditorView: View {
                         editorSelectionGesture(
                             lineNumbers: lineNumbers,
                             lineTops: lineTops,
-                            lineLengths: lineLengths
+                            lineLengths: lineLengths,
+                            metrics: metrics
                         )
                     )
                     .background(
@@ -270,7 +390,8 @@ public struct WorkbenchCodeEditorView: View {
                     to: newSize,
                     textWidth: textWidth,
                     maxLineBottom: maxLineBottom,
-                    tops: tops
+                    tops: tops,
+                    metrics: metrics
                 )
             }
         }
@@ -375,21 +496,24 @@ public struct WorkbenchCodeEditorView: View {
         to newSize: CGSize,
         textWidth: CGFloat,
         maxLineBottom: CGFloat,
-        tops: [Int: CGFloat]
+        tops: [Int: CGFloat],
+        metrics: Metrics
     ) {
         guard activeDocumentId == document.id else { return }
         let newContentSize = contentSize(
             forViewportSize: newSize,
             textWidth: textWidth,
-            maxLineBottom: maxLineBottom
+            maxLineBottom: maxLineBottom,
+            metrics: metrics
         )
         let activeSelection = currentSelection
         let caretRect = tops[activeSelection.head.line].map {
             EditorViewportGeometry.caretRect(
                 lineTop: $0,
                 column: activeSelection.head.column,
-                codeLeading: Self.codeLeading,
-                characterAdvance: Self.characterAdvance
+                codeLeading: metrics.codeLeading,
+                characterAdvance: metrics.characterAdvance,
+                caretHeight: metrics.caretHeight
             )
         }
         // Only keep a caret that was visible before the resize visible; if the
@@ -412,12 +536,18 @@ public struct WorkbenchCodeEditorView: View {
     private func contentSize(
         forViewportSize size: CGSize,
         textWidth: CGFloat,
-        maxLineBottom: CGFloat
+        maxLineBottom: CGFloat,
+        metrics: Metrics
     ) -> CGSize {
         let pausedPillRight: CGFloat = {
             guard let pausedLine = document.pausedLine else { return 0 }
-            let pillX = Self.pausedPillX(for: document, pausedLine: pausedLine, viewportWidth: size.width)
-            return pillX + 230
+            let pillX = Self.pausedPillX(
+                for: document,
+                pausedLine: pausedLine,
+                viewportWidth: size.width,
+                metrics: metrics
+            )
+            return pillX + Self.pausedPillWidth(metrics)
         }()
         return CGSize(
             width: max(size.width, max(textWidth, pausedPillRight)),
@@ -428,7 +558,8 @@ public struct WorkbenchCodeEditorView: View {
     private func editorSelectionGesture(
         lineNumbers: [Int],
         lineTops: [CGFloat],
-        lineLengths: [Int]
+        lineLengths: [Int],
+        metrics: Metrics
     ) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
@@ -437,9 +568,9 @@ public struct WorkbenchCodeEditorView: View {
                     lineNumbers: lineNumbers,
                     lineTops: lineTops,
                     lineLengths: lineLengths,
-                    lineHeight: Self.lineHeight,
-                    codeLeading: Self.codeLeading,
-                    characterAdvance: Self.characterAdvance
+                    lineHeight: metrics.lineHeight,
+                    codeLeading: metrics.codeLeading,
+                    characterAdvance: metrics.characterAdvance
                 ) else {
                     return
                 }
@@ -461,14 +592,23 @@ public struct WorkbenchCodeEditorView: View {
             }
     }
 
+    private static func pausedPillWidth(_ metrics: Metrics) -> CGFloat {
+        230 * metrics.scale
+    }
+
     private static func pausedPillX(
         for document: WorkbenchDocument,
         pausedLine: Int,
-        viewportWidth: CGFloat
+        viewportWidth: CGFloat,
+        metrics: Metrics
     ) -> CGFloat {
         let pausedLineChars = document.codeLines.first(where: { $0.number == pausedLine })?.text.count ?? 0
-        let pausedLineEndX = Self.codeLeading + CGFloat(pausedLineChars) * Self.characterAdvance
-        return max(pausedLineEndX + 24, viewportWidth - 230)
+        let pausedLineEndX = metrics.codeLeading
+            + CGFloat(pausedLineChars) * metrics.characterAdvance
+        return max(
+            pausedLineEndX + 24 * metrics.scale,
+            viewportWidth - pausedPillWidth(metrics)
+        )
     }
 
     private static func scrollThumbGeometry(
@@ -491,18 +631,21 @@ public struct WorkbenchCodeEditorView: View {
 
     // MARK: - Line layout
 
-    private static func lineTops(for document: WorkbenchDocument) -> [Int: CGFloat] {
+    private static func lineTops(
+        for document: WorkbenchDocument,
+        metrics: Metrics
+    ) -> [Int: CGFloat] {
         var lensCounts: [Int: Int] = [:]
         for lens in document.codeLensLines {
             lensCounts[lens.anchorAfterLine, default: 0] += 1
         }
         var tops: [Int: CGFloat] = [:]
-        var y: CGFloat = 7
+        var y: CGFloat = metrics.topInset
         for line in document.codeLines {
             tops[line.number] = y
-            y += lineHeight
+            y += metrics.lineHeight
             if let count = lensCounts[line.number] {
-                y += codeLensSpacing * CGFloat(count)
+                y += metrics.codeLensSpacing * CGFloat(count)
             }
         }
         return tops
@@ -515,7 +658,7 @@ public struct WorkbenchCodeEditorView: View {
     // MARK: - Paused line
 
     @ViewBuilder
-    private func pausedWash(width: CGFloat, y: CGFloat) -> some View {
+    private func pausedWash(width: CGFloat, y: CGFloat, height: CGFloat) -> some View {
         let positions = MinkPalette.pausedLineStopPositions
         let tokens = MinkPalette.pausedLineStops
         let stops = zip(positions, tokens).map { position, token in
@@ -526,45 +669,46 @@ public struct WorkbenchCodeEditorView: View {
             startPoint: .leading,
             endPoint: .trailing
         )
-        .frame(width: width, height: 20)
+        .frame(width: width, height: height)
         .offset(x: 0, y: y)
 
         Rectangle()
             .fill(MinkPalette.pausedEdge.color)
-            .frame(width: 3, height: 20)
+            .frame(width: 3, height: height)
             .offset(x: 0, y: y)
     }
 
     @ViewBuilder
-    private func pausedContextPill(x: CGFloat, top: CGFloat) -> some View {
+    private func pausedContextPill(x: CGFloat, top: CGFloat, metrics: Metrics) -> some View {
+        let scale = metrics.scale
         WorkbenchIcon(
             .pause,
             x: x,
-            y: top + 3,
-            width: 14,
-            height: 14,
+            y: top + 3 * scale,
+            width: 14 * scale,
+            height: 14 * scale,
             tint: WorkbenchColors.pausedThreadText
         )
         WorkbenchLabel(
             text: "Thread 1",
-            x: x + 20,
-            y: top + 2,
-            font: WorkbenchNSFonts.ui12Medium,
+            x: x + 20 * scale,
+            y: top + 2 * scale,
+            font: MinkTypography.nsFont(for: .label, scale: scale),
             color: WorkbenchColors.pausedThreadText
         )
         Rectangle()
             .fill(MinkPalette.contextSeparator.color)
-            .frame(width: 1, height: 12)
-            .offset(x: x + 84, y: top + 4)
+            .frame(width: 1, height: 12 * scale)
+            .offset(x: x + 84 * scale, y: top + 4 * scale)
         Circle()
             .fill(MinkPalette.breakpointIndicator.color)
-            .frame(width: 6, height: 6)
-            .offset(x: x + 100, y: top + 7)
+            .frame(width: 6 * scale, height: 6 * scale)
+            .offset(x: x + 100 * scale, y: top + 7 * scale)
         WorkbenchLabel(
             text: "Breakpoint 1",
-            x: x + 115,
-            y: top + 2,
-            font: WorkbenchNSFonts.ui12Medium,
+            x: x + 115 * scale,
+            y: top + 2 * scale,
+            font: MinkTypography.nsFont(for: .label, scale: scale),
             color: WorkbenchColors.breakpointLabel
         )
     }
@@ -585,17 +729,26 @@ public struct WorkbenchCodeEditorView: View {
         let showsCaret: Bool
         let scheme: ColorScheme
         let alignsText: Bool
+        let metrics: WorkbenchCodeEditorView.Metrics
 
         var body: some View {
             let hintsByLine = Dictionary(grouping: hints, by: \.lineNumber)
             let normalizedSelection = selection.normalized
             let hasSelection = !selection.isCollapsed
-            let mono15 = MinkTypography.nsFont(size: 15, weight: .regular, family: .monospaced)
-            let mono13 = MinkTypography.nsFont(size: 13, weight: .regular, family: .monospaced)
-            let mono13Semibold = MinkTypography.nsFont(size: 13, weight: .semibold, family: .monospaced)
-            let mono15Ascent = CTFontGetAscent(mono15)
-            let mono13Ascent = CTFontGetAscent(mono13)
-            let mono13SemiAscent = CTFontGetAscent(mono13Semibold)
+            let codeFont = metrics.usesLiveTypography
+                ? MinkTypography.nsFont(for: .source, scale: metrics.scale)
+                : MinkTypography.nsFont(for: .code, scale: metrics.scale)
+            let gutterFont = MinkTypography.nsFont(for: .gutter, scale: metrics.scale)
+            let gutterSemibold = MinkTypography.nsFont(
+                size: metrics.gutterPointSize,
+                weight: .semibold,
+                family: .monospaced
+            )
+            let hintFont = MinkTypography.nsFont(for: .gutter, scale: metrics.scale)
+            let codeAscent = CTFontGetAscent(codeFont)
+            let gutterAscent = CTFontGetAscent(gutterFont)
+            let gutterSemiAscent = CTFontGetAscent(gutterSemibold)
+            let hintAscent = CTFontGetAscent(hintFont)
 
             let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
             let resolveCGColor: (Color) -> CGColor = { color in
@@ -688,17 +841,17 @@ public struct WorkbenchCodeEditorView: View {
                                 : lineLength + 1
                             let startColumn = min(max(1, rawStart), lineLength + 1)
                             let endColumn = min(max(startColumn, rawEnd), lineLength + 1)
-                            let selectionWidth = CGFloat(endColumn - startColumn) * WorkbenchCodeEditorView.characterAdvance
+                            let selectionWidth = CGFloat(endColumn - startColumn) * metrics.characterAdvance
                             if selectionWidth > 0 {
-                                let selectionX = WorkbenchCodeEditorView.codeLeading
-                                    + CGFloat(startColumn - 1) * WorkbenchCodeEditorView.characterAdvance
+                                let selectionX = metrics.codeLeading
+                                    + CGFloat(startColumn - 1) * metrics.characterAdvance
                                 cgContext.setFillColor(selectionCG)
                                 cgContext.fill(
                                     CGRect(
                                         x: selectionX,
-                                        y: size.height - top - WorkbenchCodeEditorView.lineHeight,
+                                        y: size.height - top - metrics.lineHeight,
                                         width: selectionWidth,
-                                        height: WorkbenchCodeEditorView.lineHeight
+                                        height: metrics.lineHeight
                                     )
                                 )
                             }
@@ -706,26 +859,26 @@ public struct WorkbenchCodeEditorView: View {
 
                         drawText(
                             "\(line.number)",
-                            font: isPaused ? mono13Semibold : mono13,
-                            ascent: isPaused ? mono13SemiAscent : mono13Ascent,
+                            font: isPaused ? gutterSemibold : gutterFont,
+                            ascent: isPaused ? gutterSemiAscent : gutterAscent,
                             color: isPaused ? pausedCG : gutterCG,
-                            x: 55,
-                            topY: top + 1,
+                            x: metrics.gutterRightX,
+                            topY: top + metrics.scale,
                             rightAlign: true
                         )
 
                         var column = 0
                         for token in line.tokens {
-                            let x = WorkbenchCodeEditorView.codeLeading + CGFloat(column) * WorkbenchCodeEditorView.characterAdvance
+                            let x = metrics.codeLeading + CGFloat(column) * metrics.characterAdvance
                             if x > originX + size.width { break }
                             column += token.characterCount
-                            let endX = WorkbenchCodeEditorView.codeLeading + CGFloat(column) * WorkbenchCodeEditorView.characterAdvance
+                            let endX = metrics.codeLeading + CGFloat(column) * metrics.characterAdvance
                             if !token.text.isEmpty && endX >= originX {
                                 let color = tokenColors[token.kind] ?? gutterCG
                                 drawText(
                                     token.text,
-                                    font: mono15,
-                                    ascent: mono15Ascent,
+                                    font: codeFont,
+                                    ascent: codeAscent,
                                     color: color,
                                     x: x,
                                     topY: top,
@@ -738,11 +891,11 @@ public struct WorkbenchCodeEditorView: View {
                             for hint in hints {
                                 drawText(
                                     hint.text,
-                                    font: mono13,
-                                    ascent: mono13Ascent,
+                                    font: hintFont,
+                                    ascent: hintAscent,
                                     color: hintCG,
-                                    x: hint.xOffset,
-                                    topY: top + 1
+                                    x: hint.xOffset * metrics.scale,
+                                    topY: top + metrics.scale
                                 )
                             }
                         }
@@ -751,8 +904,9 @@ public struct WorkbenchCodeEditorView: View {
                             let caretRect = EditorViewportGeometry.caretRect(
                                 lineTop: top,
                                 column: selection.head.column,
-                                codeLeading: WorkbenchCodeEditorView.codeLeading,
-                                characterAdvance: WorkbenchCodeEditorView.characterAdvance
+                                codeLeading: metrics.codeLeading,
+                                characterAdvance: metrics.characterAdvance,
+                                caretHeight: metrics.caretHeight
                             )
                             cgContext.setFillColor(caretCG)
                             cgContext.fill(
@@ -775,42 +929,44 @@ public struct WorkbenchCodeEditorView: View {
     // MARK: - Gutter
 
     @ViewBuilder
-    private func foldChevronView(line: CodeLine, top: CGFloat) -> some View {
+    private func foldChevronView(line: CodeLine, top: CGFloat, metrics: Metrics) -> some View {
         if line.isFoldable {
+            let side = ceil(12 * metrics.scale)
             WorkbenchIcon(
                 .chevronDown,
-                x: 61,
-                y: top + 4,
-                width: 12,
-                height: 12,
+                x: metrics.foldChevronX,
+                y: top + ceil(4 * metrics.scale),
+                width: side,
+                height: side,
                 tint: MinkPalette.sub.color
             )
         }
     }
 
     @ViewBuilder
-    private func breakpointView(line: CodeLine, top: CGFloat) -> some View {
+    private func breakpointView(line: CodeLine, top: CGFloat, metrics: Metrics) -> some View {
         if document.breakpointLine == line.number {
+            let side = ceil(11 * metrics.scale)
             ZStack(alignment: .topLeading) {
                 Circle()
                     .fill(MinkPalette.breakpointFill.color)
                 Circle()
                     .strokeBorder(MinkPalette.breakpointStroke.color, lineWidth: 1)
             }
-            .frame(width: 11, height: 11)
-            .offset(x: 13, y: top + 4.5)
+            .frame(width: side, height: side)
+            .offset(x: metrics.breakpointX, y: top + 4.5 * metrics.scale)
         }
     }
 
     @ViewBuilder
-    private func nextStatementView(line: CodeLine, top: CGFloat) -> some View {
+    private func nextStatementView(line: CodeLine, top: CGFloat, metrics: Metrics) -> some View {
         if document.pausedLine == line.number {
             WorkbenchIcon(
                 .nextStatementPointer,
-                x: 78,
-                y: top + 3,
-                width: 17,
-                height: 14,
+                x: metrics.nextStatementX,
+                y: top + ceil(3 * metrics.scale),
+                width: ceil(17 * metrics.scale),
+                height: ceil(14 * metrics.scale),
                 tint: MinkPalette.paused.color
             )
         }
@@ -819,40 +975,42 @@ public struct WorkbenchCodeEditorView: View {
     // MARK: - CodeLens
 
     @ViewBuilder
-    private func codeLensView(lens: CodeLensLine, tops: [Int: CGFloat]) -> some View {
+    private func codeLensView(lens: CodeLensLine, tops: [Int: CGFloat], metrics: Metrics) -> some View {
         let anchorTop = lineTop(lens.anchorAfterLine, in: tops)
-        let y = anchorTop + (lens.testsPassedText == nil ? 27 : 26)
-        let xBase = Self.codeLeading + CGFloat(lens.indentColumns) * Self.characterAdvance
+        let y = anchorTop + (lens.testsPassedText == nil ? metrics.lensTopOffset : metrics.lensTopOffsetWithTests)
+        let xBase = metrics.codeLeading + CGFloat(lens.indentColumns) * metrics.characterAdvance
+        let font = MinkTypography.nsFont(for: .meta, scale: metrics.scale)
+        let scale = metrics.scale
 
         if let testsPassed = lens.testsPassedText {
             WorkbenchLabel(
                 text: lens.leadingText,
                 x: xBase,
                 y: y,
-                font: WorkbenchNSFonts.ui12Regular,
+                font: font,
                 color: WorkbenchColors.codeLensRefs
             )
             WorkbenchIcon(
                 .circleCheck,
-                x: xBase + 100,
-                y: y + 1,
-                width: 14,
-                height: 14,
+                x: xBase + 100 * scale,
+                y: y + 1 * scale,
+                width: ceil(14 * scale),
+                height: ceil(14 * scale),
                 tint: WorkbenchColors.codeLensTestsIcon
             )
             WorkbenchLabel(
                 text: testsPassed,
-                x: xBase + 120,
+                x: xBase + 120 * scale,
                 y: y,
-                font: WorkbenchNSFonts.ui12Regular,
+                font: font,
                 color: WorkbenchColors.codeLensPass
             )
             if let actions = lens.actionsText {
                 WorkbenchLabel(
                     text: actions,
-                    x: xBase + 229,
+                    x: xBase + 229 * scale,
                     y: y,
-                    font: WorkbenchNSFonts.ui12Regular,
+                    font: font,
                     color: WorkbenchColors.codeLensActions
                 )
             }
@@ -861,7 +1019,7 @@ public struct WorkbenchCodeEditorView: View {
                 text: lens.leadingText,
                 x: xBase,
                 y: y,
-                font: WorkbenchNSFonts.ui12Regular,
+                font: font,
                 color: WorkbenchColors.codeLensMuted
             )
         }

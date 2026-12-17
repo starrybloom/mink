@@ -2,7 +2,7 @@ import AppKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
-    @Published private(set) var needsLaunchWindow = false
+    @Published private(set) var windowRequest = 0
     var onRequestHomeWindow: (() -> Void)?
     weak var coordinator: AppCoordinator?
     private(set) var isTerminating = false
@@ -15,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         if let window = NSApp.windows.first(where: \.canBecomeMain) {
             window.makeKeyAndOrderFront(nil)
         } else {
-            needsLaunchWindow = true
+            windowRequest += 1
         }
     }
 
@@ -56,11 +56,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             return true
         }
         guard !flag else { return true }
-        onRequestHomeWindow?()
-        if let window = sender.windows.first(where: { $0.canBecomeMain }) {
-            window.makeKeyAndOrderFront(nil)
+        if let minimized = sender.windows.first(where: { $0.isMiniaturized && $0.canBecomeMain }) {
+            minimized.deminiaturize(nil)
+        } else {
+            onRequestHomeWindow?()
         }
         sender.activate(ignoringOtherApps: true)
-        return true
+        return false
     }
 }

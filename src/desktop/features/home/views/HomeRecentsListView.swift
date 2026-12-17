@@ -1,3 +1,4 @@
+import AppKit
 import MinkDesignSystem
 import SwiftUI
 
@@ -18,19 +19,21 @@ public struct HomeRecentsListView: View {
     private let isCompact: Bool
     private let isWindowActive: Bool
     private let paneOriginX: CGFloat
-    @FocusState private var isSearchFocused: Bool
+    private let focus: FocusState<HomeFocus?>.Binding
     @State private var hoveredControl: HoverControl?
 
     public init(
         viewModel: HomeViewModel,
         isCompact: Bool = false,
         isWindowActive: Bool = true,
-        paneOriginX: CGFloat = MinkMetrics.homeSidebarWidth
+        paneOriginX: CGFloat = MinkMetrics.homeSidebarWidth,
+        focus: FocusState<HomeFocus?>.Binding
     ) {
         self.viewModel = viewModel
         self.isCompact = isCompact
         self.isWindowActive = isWindowActive
         self.paneOriginX = paneOriginX
+        self.focus = focus
     }
 
     public var body: some View {
@@ -40,10 +43,22 @@ public struct HomeRecentsListView: View {
             let paneWidth = max(proxy.size.width, isCompact ? 320 : 512)
             let paneHeight = max(proxy.size.height, isCompact ? 480 : 540)
             let footerDividerY = isCompact ? (paneHeight - 42) : (paneHeight - 53)
+            let rowWidth = isCompact
+                ? max(paneWidth - 24, 240)
+                : max(paneWidth - 28, 320)
+            let usesStackedMissingLayout = rowWidth < 430
+            let missingCardHeight: CGFloat = usesStackedMissingLayout ? 168 : 132
             let layout = HomeListLayout.make(
                 pinned: pinned,
                 recently: recently,
                 footerDividerY: footerDividerY,
+                isCompact: isCompact,
+                missingCardHeight: missingCardHeight
+            )
+            let scrollTrigger = HomeListScrollTrigger(
+                targetID: viewModel.focusedWorkspaceID ?? viewModel.selectedWorkspaceID,
+                workspaceIDs: layout.slots.map(\.workspace.id),
+                size: CGSize(width: paneWidth, height: paneHeight),
                 isCompact: isCompact
             )
 
@@ -87,6 +102,7 @@ public struct HomeRecentsListView: View {
                             .frame(width: paneWidth, height: paneHeight, alignment: .topLeading)
                     } else {
                         searchFocusShortcut
+                        pinShortcut
                         moreButton(paneWidth: paneWidth)
                         searchField(paneWidth: paneWidth)
                         typeSelectorButton(paneWidth: paneWidth)
@@ -97,7 +113,10 @@ public struct HomeRecentsListView: View {
                             scrollableList(
                                 layout: layout,
                                 paneWidth: paneWidth,
-                                paneHeight: paneHeight
+                                paneHeight: paneHeight,
+                                rowWidth: rowWidth,
+                                usesStackedMissingLayout: usesStackedMissingLayout,
+                                scrollTrigger: scrollTrigger
                             )
 
                             if layout.showsFooter && !viewModel.hasMissingWorkspaces {
@@ -121,6 +140,10 @@ public struct HomeRecentsListView: View {
                                 highlightedFilter: viewModel.highlightedTypeFilter,
                                 onSelect: { viewModel.selectTypeFilter($0) }
                             )
+                            .focusable()
+                            .focused(focus, equals: .typeSelectorPopover)
+                            .focusEffectDisabled()
+                            .accessibilityElement(children: .contain)
                             .homePlaced(x: popoverX, y: 94, width: 183, height: 102)
                             .zIndex(10)
                         }
@@ -137,18 +160,17 @@ public struct HomeRecentsListView: View {
 
                         if let menuWorkspace = viewModel.activeContextMenuWorkspace,
                            viewModel.activeContextMenuWorkspaceID != nil {
-                            contextMenuOverlay(for: menuWorkspace, layout: layout)
-                                .zIndex(12)
+                            contextMenuOverlay(
+                                for: menuWorkspace,
+                                layout: layout,
+                                rowWidth: rowWidth
+                            )
+                            .zIndex(12)
                         }
                     }
                 }
             }
             .frame(width: paneWidth, height: paneHeight, alignment: .topLeading)
-        }
-        .onAppear {
-            guard viewModel.focusSearchOnAppearance else { return }
-            viewModel.focusSearchOnAppearance = false
-            isSearchFocused = true
         }
     }
 
@@ -183,12 +205,24 @@ public struct HomeRecentsListView: View {
 
     private var searchFocusShortcut: some View {
         Button {
-            viewModel.isSearchFocused = true
-            isSearchFocused = true
+            viewModel.requestSearchFocus()
         } label: {
             EmptyView()
         }
         .keyboardShortcut("f", modifiers: .command)
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var pinShortcut: some View {
+        Button {
+            viewModel.togglePinForFocusedOrSelectedWorkspace()
+        } label: {
+            EmptyView()
+        }
+        .keyboardShortcut("p", modifiers: [.command, .shift])
         .opacity(0)
         .frame(width: 0, height: 0)
         .allowsHitTesting(false)
@@ -268,7 +302,10 @@ public struct HomeRecentsListView: View {
             .menuIndicator(.hidden)
             .opacity(0.01)
             .frame(width: 19, height: 19)
+            .focused(focus, equals: .moreMenu)
+            .focusEffectDisabled()
             .accessibilityLabel(Text("More options"))
+            .help("More options")
             .accessibilityIdentifier("home.moreMenu")
         }
         .frame(width: 19, height: 19)
@@ -291,17 +328,37 @@ public struct HomeRecentsListView: View {
             ),
             width: fieldWidth,
             isCompact: isCompact,
-            isFocused: $isSearchFocused,
+            focus: focus,
             isWindowActive: isWindowActive,
             externalFocus: viewModel.isSearchFocused,
             hasMarkedText: viewModel.hasMarkedSearchText,
             selectedText: viewModel.selectedSearchText,
             onFocusChange: { viewModel.isSearchFocused = $0 },
             onClear: {
-                viewModel.selectedSearchText = nil
-                viewModel.hasMarkedSearchText = false
-                viewModel.markedSearchRange = nil
+                viewModel.clearSearchComposition()
                 viewModel.searchQuery = ""
+                viewModel.requestSearchFocus()
+            },
+            onCompositionChange: { composition in
+                viewModel.updateSearchComposition(composition)
+            },
+            onSubmit: {
+                viewModel.handleReturnKey()
+            },
+            onEscape: {
+                viewModel.handleEscape()
+            },
+            onMoveSelectionDown: {
+                guard viewModel.historyState.isLoaded,
+                      !viewModel.visibleWorkspaces.isEmpty else { return false }
+                viewModel.moveSelectionDown()
+                return true
+            },
+            onMoveSelectionUp: {
+                guard viewModel.historyState.isLoaded,
+                      !viewModel.visibleWorkspaces.isEmpty else { return false }
+                viewModel.moveSelectionUp()
+                return true
             }
         )
         .homePlaced(x: fieldX, y: 60, width: fieldWidth, height: 30)
@@ -328,9 +385,12 @@ public struct HomeRecentsListView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(HomeInteractiveButtonStyle(cornerRadius: 6, isPrimary: false, isHovered: isHovered))
+            .focused(focus, equals: .typeSelectorButton)
+            .focusEffectDisabled()
             .onHover { hovering in
                 hoveredControl = hovering ? .typeSelector : (hoveredControl == .typeSelector ? nil : hoveredControl)
             }
+            .help("Filter by type, \(viewModel.typeFilter.title)")
             .accessibilityLabel(Text("Filter by type, \(viewModel.typeFilter.title)"))
             .accessibilityIdentifier("home.typeSelector")
             .homePlaced(x: paneWidth - 53, y: 60, width: 30, height: 30)
@@ -370,6 +430,8 @@ public struct HomeRecentsListView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 7))
             }
             .buttonStyle(HomeInteractiveButtonStyle(cornerRadius: 7, isPrimary: false, isHovered: isHovered))
+            .focused(focus, equals: .typeSelectorButton)
+            .focusEffectDisabled()
             .onHover { hovering in
                 hoveredControl = hovering ? .typeSelector : (hoveredControl == .typeSelector ? nil : hoveredControl)
             }
@@ -384,7 +446,10 @@ public struct HomeRecentsListView: View {
     private func scrollableList(
         layout: HomeListLayout,
         paneWidth: CGFloat,
-        paneHeight: CGFloat
+        paneHeight: CGFloat,
+        rowWidth: CGFloat,
+        usesStackedMissingLayout: Bool,
+        scrollTrigger: HomeListScrollTrigger
     ) -> some View {
         let listTop: CGFloat = 104
         let viewportBottom: CGFloat
@@ -395,66 +460,102 @@ public struct HomeRecentsListView: View {
         }
         let viewportHeight = max(viewportBottom - listTop, 0)
         let contentHeight = max(layout.contentBottom - listTop + 12, viewportHeight)
-        let rowWidth = isCompact
-            ? max(paneWidth - 24, 240)
-            : max(paneWidth - 28, 320)
         let headerX: CGFloat = isCompact ? 20 : 24
         let headerColor = isCompact
             ? MinkPalette.sub.color
             : MinkPalette.homeTextSecondary.color
 
-        return ScrollView(.vertical) {
-            ZStack(alignment: .topLeading) {
-                if let y = layout.pinnedHeaderY {
-                    MinkCrispText(
-                        "Pinned",
-                        style: .sectionHeader,
-                        color: headerColor
-                    )
-                    .homePlaced(x: headerX, y: y - listTop, width: 120, height: 15, alignment: .leading)
-                }
-
-                if let y = layout.recentHeaderY {
-                    MinkCrispText(
-                        "Recently Opened",
-                        style: .sectionHeader,
-                        color: headerColor
-                    )
-                    .homePlaced(x: headerX, y: y - listTop, width: 160, height: 15, alignment: .leading)
-                }
-
-                ForEach(layout.slots) { slot in
-                    if slot.workspace.isMissing {
-                        HomeMissingWorkspaceCardView(
-                            workspace: slot.workspace,
-                            onRemove: { viewModel.removeWorkspace(id: slot.workspace.id) },
-                            onRetry: { viewModel.retryWorkspace(id: slot.workspace.id) },
-                            onLocate: { viewModel.requestLocateWorkspace(for: slot.workspace.id) }
+        let selected = layout.slots.first { $0.workspace.id == scrollTrigger.targetID }
+        let overflow = max(1, contentHeight - viewportHeight)
+        let offset = max(0, (selected?.y ?? 0) + (selected?.height ?? 0) - listTop - viewportHeight)
+        let initialAnchor = UnitPoint(x: 0, y: min(1, offset / overflow))
+        return ScrollViewReader { scrollProxy in
+            ScrollView(.vertical) {
+                ZStack(alignment: .topLeading) {
+                    if let y = layout.pinnedHeaderY {
+                        MinkCrispText(
+                            "Pinned",
+                            style: .sectionHeader,
+                            color: headerColor
                         )
-                        .homePlaced(x: slot.x, y: slot.y - listTop, width: rowWidth, height: slot.height)
-                    } else {
-                        HomeRecentRowView(
-                            workspace: slot.workspace,
-                            isSelected: viewModel.selectedWorkspaceID == slot.workspace.id,
-                            isFocused: viewModel.focusedWorkspaceID == slot.workspace.id,
-                            isHighlighted: viewModel.highlightedWorkspaceID == slot.workspace.id,
-                            isCompact: isCompact,
-                            isWindowActive: isWindowActive,
-                            showsMutedSelectedText: viewModel.usesMutedSelectedRowText,
-                            usesCenteredFocusRing: viewModel.usesCenteredRowFocusRing,
-                            onOpen: { viewModel.openWorkspace(id: slot.workspace.id) },
-                            onTogglePin: { viewModel.togglePin(for: slot.workspace.id) },
-                            onShowInFinder: { viewModel.showInFinder(for: slot.workspace.id) },
-                            onRemove: { viewModel.removeWorkspace(id: slot.workspace.id) }
+                        .homePlaced(x: headerX, y: y - listTop, width: 120, height: 15, alignment: .leading)
+                    }
+
+                    if let y = layout.recentHeaderY {
+                        MinkCrispText(
+                            "Recently Opened",
+                            style: .sectionHeader,
+                            color: headerColor
                         )
-                        .homePlaced(x: slot.x, y: slot.y - listTop, width: rowWidth, height: slot.height)
+                        .homePlaced(x: headerX, y: y - listTop, width: 160, height: 15, alignment: .leading)
+                    }
+
+                    ForEach(layout.slots) { slot in
+                        if slot.workspace.isMissing {
+                            HomeMissingWorkspaceCardView(
+                                workspace: slot.workspace,
+                                usesStackedActions: usesStackedMissingLayout,
+                                onRemove: { viewModel.removeWorkspace(id: slot.workspace.id) },
+                                onRetry: { viewModel.retryWorkspace(id: slot.workspace.id) },
+                                onLocate: { viewModel.requestLocateWorkspace(for: slot.workspace.id) }
+                            )
+                            .homePlaced(x: slot.x, y: slot.y - listTop, width: rowWidth, height: slot.height)
+                            .id(slot.workspace.id)
+                        } else {
+                            HomeRecentRowView(
+                                workspace: slot.workspace,
+                                isSelected: viewModel.selectedWorkspaceID == slot.workspace.id,
+                                isFocused: focus.wrappedValue == .list && viewModel.focusedWorkspaceID == slot.workspace.id,
+                                isHighlighted: viewModel.highlightedWorkspaceID == slot.workspace.id,
+                                isCompact: isCompact,
+                                isWindowActive: isWindowActive,
+                                showsMutedSelectedText: viewModel.usesMutedSelectedRowText,
+                                usesCenteredFocusRing: viewModel.usesCenteredRowFocusRing,
+                                onOpen: { viewModel.openWorkspace(id: slot.workspace.id) },
+                                onTogglePin: {
+                                    viewModel.focusWorkspace(id: slot.workspace.id)
+                                    viewModel.togglePin(for: slot.workspace.id)
+                                },
+                                onShowInFinder: {
+                                    viewModel.focusWorkspace(id: slot.workspace.id)
+                                    viewModel.showInFinder(for: slot.workspace.id)
+                                },
+                                onCopyPath: {
+                                    viewModel.focusWorkspace(id: slot.workspace.id)
+                                    viewModel.copyPath(for: slot.workspace.id)
+                                },
+                                onRemove: {
+                                    viewModel.focusWorkspace(id: slot.workspace.id)
+                                    viewModel.removeWorkspace(id: slot.workspace.id)
+                                }
+                            )
+                            .homePlaced(x: slot.x, y: slot.y - listTop, width: rowWidth, height: slot.height)
+                            .id(slot.workspace.id)
+                        }
                     }
                 }
+                .frame(width: paneWidth, height: contentHeight, alignment: .topLeading)
             }
-            .frame(width: paneWidth, height: contentHeight, alignment: .topLeading)
+            .defaultScrollAnchor(initialAnchor)
+            .scrollIndicators(.never)
+            .focusable()
+            .focused(focus, equals: .list)
+            .focusEffectDisabled()
+
+            .onChange(of: scrollTrigger) { _, trigger in
+                scrollSelectionIntoView(trigger: trigger, proxy: scrollProxy)
+            }
         }
-        .scrollIndicators(.never)
         .homePlaced(x: 0, y: listTop, width: paneWidth, height: viewportHeight)
+    }
+
+    private func scrollSelectionIntoView(
+        trigger: HomeListScrollTrigger,
+        proxy: ScrollViewProxy
+    ) {
+        guard let targetID = trigger.targetID,
+              trigger.workspaceIDs.contains(targetID) else { return }
+        proxy.scrollTo(targetID)
     }
 
     private func noMatchingProjectsView(paneWidth: CGFloat, paneHeight: CGFloat) -> some View {
@@ -571,15 +672,15 @@ public struct HomeRecentsListView: View {
 
     private func contextMenuOverlay(
         for workspace: RecentWorkspace,
-        layout: HomeListLayout
+        layout: HomeListLayout,
+        rowWidth: CGFloat
     ) -> some View {
         let menuSize = HomeWorkspaceContextMenuView.size
         let origin: CGPoint
         if let explicit = viewModel.contextMenuOrigin {
             origin = CGPoint(x: explicit.x - paneOriginX, y: explicit.y)
         } else if let slot = layout.slots.first(where: { $0.workspace.id == workspace.id }) {
-            let rowWidth: CGFloat = isCompact ? 358 : 484
-            let rowHeight: CGFloat = slot.height
+            let rowHeight = slot.height
             let verticalReveal: CGFloat = workspace.isPinned ? 8 : 2
             origin = CGPoint(
                 x: slot.x + rowWidth - 12 - menuSize.width,
@@ -593,37 +694,18 @@ public struct HomeRecentsListView: View {
             workspace: workspace,
             highlightedAction: viewModel.contextMenuHighlightedAction,
             onAction: { action in
-                performContextMenuAction(action, workspace: workspace)
+                viewModel.performContextMenuAction(action, for: workspace.id)
             }
         )
+        .focusable()
+        .focused(focus, equals: .contextMenu)
+        .focusEffectDisabled()
         .homePlaced(
             x: origin.x,
             y: origin.y,
             width: menuSize.width,
             height: menuSize.height
         )
-    }
-
-    private func performContextMenuAction(
-        _ action: HomeViewModel.ContextMenuAction,
-        workspace: RecentWorkspace
-    ) {
-        switch action {
-        case .open:
-            viewModel.dismissContextMenu()
-            viewModel.openWorkspace(id: workspace.id)
-        case .togglePin:
-            viewModel.togglePin(for: workspace.id)
-            viewModel.dismissContextMenu()
-        case .showInFinder:
-            viewModel.showInFinder(for: workspace.id)
-            viewModel.dismissContextMenu()
-        case .copyPath:
-            viewModel.copyPath(for: workspace.id)
-        case .removeFromRecents:
-            viewModel.removeWorkspace(id: workspace.id)
-            viewModel.dismissContextMenu()
-        }
     }
 
     // MARK: - Footer
@@ -786,6 +868,13 @@ public struct HomeRecentsListView: View {
 
 // MARK: - List layout
 
+private struct HomeListScrollTrigger: Equatable {
+    let targetID: RecentWorkspace.ID?
+    let workspaceIDs: [RecentWorkspace.ID]
+    let size: CGSize
+    let isCompact: Bool
+}
+
 private struct HomeRowSlot: Identifiable {
     let workspace: RecentWorkspace
     let x: CGFloat
@@ -814,18 +903,30 @@ private struct HomeListLayout {
         pinned: [RecentWorkspace],
         recently: [RecentWorkspace],
         footerDividerY: CGFloat,
-        isCompact: Bool
+        isCompact: Bool,
+        missingCardHeight: CGFloat = 132
     ) -> HomeListLayout {
         if isCompact {
-            return makeCompact(pinned: pinned, recently: recently, footerDividerY: footerDividerY)
+            return makeCompact(
+                pinned: pinned,
+                recently: recently,
+                footerDividerY: footerDividerY,
+                missingCardHeight: missingCardHeight
+            )
         }
-        return makeStandard(pinned: pinned, recently: recently, footerDividerY: footerDividerY)
+        return makeStandard(
+            pinned: pinned,
+            recently: recently,
+            footerDividerY: footerDividerY,
+            missingCardHeight: missingCardHeight
+        )
     }
 
     private static func makeStandard(
         pinned: [RecentWorkspace],
         recently: [RecentWorkspace],
-        footerDividerY: CGFloat
+        footerDividerY: CGFloat,
+        missingCardHeight: CGFloat
     ) -> HomeListLayout {
         var cursor: CGFloat = 110
         var slots: [HomeRowSlot] = []
@@ -842,7 +943,7 @@ private struct HomeListLayout {
             headerY = cursor
             cursor += 15 + 7
             for (index, workspace) in items.enumerated() {
-                let height: CGFloat = workspace.isMissing ? 132 : 49
+                let height: CGFloat = workspace.isMissing ? missingCardHeight : 49
                 slots.append(HomeRowSlot(workspace: workspace, x: 14, y: cursor, height: height))
                 cursor += height
                 if workspace.isMissing {
@@ -874,7 +975,8 @@ private struct HomeListLayout {
     private static func makeCompact(
         pinned: [RecentWorkspace],
         recently: [RecentWorkspace],
-        footerDividerY: CGFloat
+        footerDividerY: CGFloat,
+        missingCardHeight: CGFloat
     ) -> HomeListLayout {
         var cursor: CGFloat = 112
         var slots: [HomeRowSlot] = []
@@ -886,7 +988,7 @@ private struct HomeListLayout {
             headerY = cursor
             cursor += 15 + headerGap
             for (index, workspace) in items.enumerated() {
-                let height: CGFloat = workspace.isMissing ? 132 : 50
+                let height: CGFloat = workspace.isMissing ? missingCardHeight : 50
                 slots.append(HomeRowSlot(workspace: workspace, x: 12, y: cursor, height: height))
                 cursor += height
                 if workspace.isMissing {
@@ -922,14 +1024,38 @@ private struct HomeSearchField: View {
     @Binding var query: String
     let width: CGFloat
     let isCompact: Bool
-    let isFocused: FocusState<Bool>.Binding
+    let focus: FocusState<HomeFocus?>.Binding
     let isWindowActive: Bool
     let externalFocus: Bool
     let hasMarkedText: Bool
     let selectedText: String?
     let onFocusChange: (Bool) -> Void
     let onClear: () -> Void
+    let onCompositionChange: (HomeSearchComposition) -> Void
+    let onSubmit: () -> Bool
+    let onEscape: () -> Bool
+    let onMoveSelectionDown: () -> Bool
+    let onMoveSelectionUp: () -> Bool
     @State private var isClearHovered = false
+
+    private var actualFocus: Bool {
+        focus.wrappedValue == .search
+    }
+
+    private var isFocusedBinding: Binding<Bool> {
+        Binding(
+            get: { focus.wrappedValue == .search },
+            set: { newValue in
+                if newValue {
+                    if focus.wrappedValue != .search {
+                        focus.wrappedValue = .search
+                    }
+                } else if focus.wrappedValue == .search {
+                    focus.wrappedValue = nil
+                }
+            }
+        )
+    }
 
     var body: some View {
         let cornerRadius: CGFloat = isCompact ? 6 : 7
@@ -942,7 +1068,7 @@ private struct HomeSearchField: View {
             ? MinkPalette.sub.color
             : MinkPalette.homeTextSecondary.color
         let textWidth = max(width - (isCompact ? 66 : 79), 80)
-        let actualFocus = isFocused.wrappedValue
+        let actualFocus = self.actualFocus
         let showsFocusChrome = actualFocus || externalFocus
         let showsForcedChrome = externalFocus && !actualFocus
         let usesNewClearChrome = showsFocusChrome || selectedText != nil || hasMarkedText
@@ -1002,15 +1128,20 @@ private struct HomeSearchField: View {
                 .allowsHitTesting(false)
             }
 
-            TextField("", text: $query)
-                .textFieldStyle(.plain)
-                .font(MinkTypography.font(for: .body))
-                .foregroundStyle(actualFocus ? MinkPalette.homeTextPrimary.color : .clear)
-                .focused(isFocused)
-                .frame(width: textWidth, height: 16)
-                .homePlaced(x: 33, y: 7, width: textWidth, height: 16, alignment: .leading)
-                .accessibilityLabel(Text("Filter by name or path"))
-                .accessibilityIdentifier("home.searchField")
+            HomeSearchTextField(
+                text: $query,
+                isFocused: isFocusedBinding,
+                onFocusChange: onFocusChange,
+                onCompositionChange: onCompositionChange,
+                onSubmit: onSubmit,
+                onEscape: onEscape,
+                onMoveSelectionDown: onMoveSelectionDown,
+                onMoveSelectionUp: onMoveSelectionUp
+            )
+            .focused(focus, equals: .search)
+            .accessibilityIdentifier("home.searchField")
+            .frame(width: textWidth, height: 16)
+            .homePlaced(x: 33, y: 7, width: textWidth, height: 16, alignment: .leading)
 
             if query.isEmpty {
                 if !isCompact {
@@ -1032,9 +1163,6 @@ private struct HomeSearchField: View {
             }
         }
         .frame(width: width, height: 30, alignment: .topLeading)
-        .onChange(of: isFocused.wrappedValue) { _, newValue in
-            onFocusChange(newValue)
-        }
     }
 
     @ViewBuilder
@@ -1096,6 +1224,7 @@ private struct HomeSearchField: View {
             .buttonStyle(.plain)
             .onHover { isClearHovered = $0 }
             .accessibilityLabel(Text("Clear search"))
+            .help("Clear search")
             .accessibilityIdentifier("home.searchField.clear")
             .homePlaced(
                 x: iconX - (20 - iconSize) / 2,
@@ -1119,8 +1248,273 @@ private struct HomeSearchField: View {
             .buttonStyle(.plain)
             .onHover { isClearHovered = $0 }
             .accessibilityLabel(Text("Clear search"))
+            .help("Clear search")
             .accessibilityIdentifier("home.searchField.clear")
             .homePlaced(x: width - 32, y: 5, width: 21, height: 21)
         }
+    }
+}
+
+/// AppKit-backed single-line search field so Home observes real IME marked
+/// text, text selection, and ordinary editing shortcuts in the focused field
+/// (#798).
+@MainActor
+struct HomeSearchTextField: NSViewRepresentable {
+    @Binding var text: String
+    let isFocused: Binding<Bool>
+    let onFocusChange: (Bool) -> Void
+    let onCompositionChange: (HomeSearchComposition) -> Void
+    let onSubmit: () -> Bool
+    let onEscape: () -> Bool
+    let onMoveSelectionDown: () -> Bool
+    let onMoveSelectionUp: () -> Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = HomeSearchNSTextField(frame: .zero)
+        field.isBezeled = false
+        field.isBordered = false
+        field.drawsBackground = false
+        field.backgroundColor = .clear
+        field.focusRingType = .none
+        field.isEditable = true
+        field.isSelectable = true
+        field.usesSingleLineMode = true
+        field.maximumNumberOfLines = 1
+        field.lineBreakMode = .byClipping
+        field.font = MinkTypography.nsFont(for: .body)
+        field.textColor = .clear
+        field.stringValue = text
+        field.delegate = context.coordinator
+        field.setAccessibilityLabel("Filter by name or path")
+        field.setAccessibilityIdentifier("home.searchField")
+
+        let coordinator = context.coordinator
+        field.onMoveToWindow = { [weak field, weak coordinator] in
+            guard let field, let coordinator else { return }
+            coordinator.focusIfNeeded(field)
+        }
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+
+        let actualFocus = isFocused.wrappedValue
+        nsView.font = MinkTypography.nsFont(for: .body)
+        nsView.textColor = actualFocus
+            ? MinkPalette.homeTextPrimary.dynamicNSColor
+            : .clear
+
+        if let editor = nsView.currentEditor() as? NSTextView {
+            if !editor.hasMarkedText(), editor.string != text {
+                applyExternalText(text, to: nsView, editor: editor, coordinator: coordinator)
+            }
+        } else if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+
+        if actualFocus {
+            coordinator.focusIfNeeded(nsView)
+        } else {
+            coordinator.resignIfEditing(nsView)
+        }
+    }
+
+    private func applyExternalText(
+        _ value: String,
+        to field: NSTextField,
+        editor: NSTextView,
+        coordinator: Coordinator
+    ) {
+        field.stringValue = value
+        editor.string = value
+        editor.selectedRange = NSRange(location: (value as NSString).length, length: 0)
+        coordinator.syncComposition(from: editor)
+    }
+
+    static func dismantleNSView(_ nsView: NSTextField, coordinator: Coordinator) {
+        coordinator.prepareForDismantle()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: HomeSearchTextField
+        private weak var observedEditor: NSTextView?
+        private var lastComposition = HomeSearchComposition(
+            hasMarkedText: false,
+            markedRange: nil,
+            selectedText: nil
+        )
+        private var isUpdatingFocus = false
+
+        init(_ parent: HomeSearchTextField) {
+            self.parent = parent
+        }
+
+        func prepareForDismantle() {
+            removeSelectionObserver()
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            if let editor = field.currentEditor() as? NSTextView {
+                observeSelection(of: editor)
+                syncComposition(from: editor)
+            }
+            updateFocus(true)
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            removeSelectionObserver()
+            updateFocus(false)
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            if let editor = field.currentEditor() as? NSTextView {
+                observeSelectionIfNeeded(editor)
+                if parent.text != editor.string {
+                    parent.text = editor.string
+                }
+                syncComposition(from: editor)
+            } else if parent.text != field.stringValue {
+                parent.text = field.stringValue
+            }
+        }
+
+        func control(
+            _ control: NSControl,
+            textView: NSTextView,
+            doCommandBy commandSelector: Selector
+        ) -> Bool {
+            switch commandSelector {
+            case #selector(NSResponder.insertNewline(_:)):
+                if textView.hasMarkedText() {
+                    textView.unmarkText()
+                    syncComposition(from: textView)
+                    return true
+                }
+                _ = parent.onSubmit()
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                guard !textView.hasMarkedText() else { return false }
+                return parent.onEscape()
+            case #selector(NSResponder.moveDown(_:)):
+                guard !textView.hasMarkedText() else { return false }
+                return parent.onMoveSelectionDown()
+            case #selector(NSResponder.moveUp(_:)):
+                guard !textView.hasMarkedText() else { return false }
+                return parent.onMoveSelectionUp()
+            default:
+                return false
+            }
+        }
+
+        @objc private func editorSelectionDidChange(_ notification: Notification) {
+            if let editor = notification.object as? NSTextView {
+                syncComposition(from: editor)
+            }
+        }
+
+        func syncComposition(from textView: NSTextView) {
+            let composition = HomeSearchComposition.read(from: textView)
+            guard composition != lastComposition else { return }
+            lastComposition = composition
+            parent.onCompositionChange(composition)
+        }
+
+        func focusIfNeeded(_ field: NSTextField) {
+            guard parent.isFocused.wrappedValue, !isUpdatingFocus else { return }
+            guard let window = field.window else { return }
+            if field.currentEditor() != nil {
+                return
+            }
+            if window.firstResponder === field {
+                return
+            }
+            isUpdatingFocus = true
+            Task { @MainActor [weak self, weak field, weak window] in
+                guard let self else { return }
+                defer { self.isUpdatingFocus = false }
+                guard let window, let field, field.window === window else { return }
+                guard self.parent.isFocused.wrappedValue else { return }
+                if field.currentEditor() == nil, window.firstResponder !== field {
+                    window.makeFirstResponder(field)
+                }
+            }
+        }
+
+        func resignIfEditing(_ field: NSTextField) {
+            guard !isUpdatingFocus, let window = field.window else { return }
+            let editor = field.currentEditor()
+            let isResponder = window.firstResponder === editor || window.firstResponder === field
+            guard isResponder else { return }
+            isUpdatingFocus = true
+            Task { @MainActor [weak self, weak field, weak window] in
+                guard let self else { return }
+                defer { self.isUpdatingFocus = false }
+                guard !self.parent.isFocused.wrappedValue else { return }
+                guard let window, let field, field.window === window else { return }
+                if let editor = field.currentEditor(), window.firstResponder === editor {
+                    window.makeFirstResponder(nil)
+                } else if window.firstResponder === field {
+                    window.makeFirstResponder(nil)
+                }
+            }
+        }
+
+        private func updateFocus(_ isFocused: Bool) {
+            if parent.isFocused.wrappedValue != isFocused {
+                parent.isFocused.wrappedValue = isFocused
+            }
+            parent.onFocusChange(isFocused)
+        }
+
+        private func observeSelection(of editor: NSTextView) {
+            guard observedEditor !== editor else { return }
+            removeSelectionObserver()
+            observedEditor = editor
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(editorSelectionDidChange(_:)),
+                name: NSTextView.didChangeSelectionNotification,
+                object: editor
+            )
+        }
+
+        private func observeSelectionIfNeeded(_ editor: NSTextView) {
+            if observedEditor !== editor {
+                observeSelection(of: editor)
+            }
+        }
+
+        private func removeSelectionObserver() {
+            NotificationCenter.default.removeObserver(
+                self,
+                name: NSTextView.didChangeSelectionNotification,
+                object: observedEditor
+            )
+            observedEditor = nil
+        }
+    }
+}
+
+@MainActor
+private final class HomeSearchNSTextField: NSTextField {
+    override var acceptsFirstResponder: Bool {
+        window?.isKeyWindow == true && super.acceptsFirstResponder
+    }
+
+    var onMoveToWindow: (() -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onMoveToWindow?()
     }
 }

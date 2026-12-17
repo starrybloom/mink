@@ -15,23 +15,78 @@ public enum WorkbenchNavigatorSidebarLayoutStyle: Sendable, Equatable {
 /// explorer tree, and bottom filter field.
 @MainActor
 public struct WorkbenchNavigatorSidebarView: View {
+    /// Live unified toolbar height (`#767`, was 52pt in the reference layout).
+    public static let liveToolbarHeight: CGFloat = 40
+
+    /// Vertical chrome offsets for the navigator contents. Reference layout
+    /// (52pt toolbar) produces the Pencil positions; live layout (40pt toolbar)
+    /// shifts the header, mode switcher, and tree up by the same 12pt while
+    /// keeping the compact footer selector anchored to the bottom edge.
+    struct ChromeOffsets: Sendable, Equatable {
+        let headerY: CGFloat
+        let segmentY: CGFloat
+        let treeTop: CGFloat
+        let bodyOffsetY: CGFloat
+        let sidebarToggleY: CGFloat
+    }
+
+    @MainActor
+    static func chromeOffsets(
+        toolbarHeight: CGFloat,
+        isCompact: Bool,
+        height: CGFloat
+    ) -> ChromeOffsets {
+        if isCompact {
+            return ChromeOffsets(
+                headerY: 6,
+                segmentY: max(0, height - 46),
+                treeTop: 30,
+                bodyOffsetY: 0,
+                sidebarToggleY: 14
+            )
+        }
+        let resolvedToolbar = max(0, toolbarHeight)
+        return ChromeOffsets(
+            headerY: resolvedToolbar + 48,
+            segmentY: resolvedToolbar + 7,
+            treeTop: resolvedToolbar + 72,
+            bodyOffsetY: resolvedToolbar,
+            sidebarToggleY: max(0, (resolvedToolbar - 24) / 2)
+        )
+    }
+
+    /// Snaps the single 1pt trailing divider to the pixel grid so adjacent
+    /// regions share one crisp rule at both standard and Retina display scales.
+    static func pixelAlignedDividerX(containerWidth: CGFloat, scale: CGFloat) -> CGFloat {
+        let resolvedScale = max(scale, 1)
+        let thickness = MinkMetrics.hairlineThickness
+        return floor(max(0, containerWidth - thickness) * resolvedScale) / resolvedScale
+    }
+
     @Bindable private var viewModel: WorkbenchViewModel
     public let isWindowActive: Bool
     private let onNewFile: (() -> Void)?
     public let layoutStyle: WorkbenchNavigatorSidebarLayoutStyle
+    public let toolbarHeight: CGFloat
+    public let rowHeight: CGFloat
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     @State private var hoveredHeaderAction: String?
 
     public init(
         viewModel: WorkbenchViewModel,
         isWindowActive: Bool = true,
         layoutStyle: WorkbenchNavigatorSidebarLayoutStyle = .standard,
-        onNewFile: (() -> Void)? = nil
+        onNewFile: (() -> Void)? = nil,
+        toolbarHeight: CGFloat = MinkMetrics.toolbarHeight,
+        rowHeight: CGFloat = WorkbenchTreeRowView.referenceRowHeight
     ) {
         self.viewModel = viewModel
         self.isWindowActive = isWindowActive
         self.layoutStyle = layoutStyle
         self.onNewFile = onNewFile
+        self.toolbarHeight = toolbarHeight
+        self.rowHeight = rowHeight
     }
 
     private var segmentActiveTextColor: Color {
@@ -53,10 +108,15 @@ public struct WorkbenchNavigatorSidebarView: View {
             let width = proxy.size.width
             let height = proxy.size.height
             let isCompact = layoutStyle == .compactCheckpoint
-            let headerY: CGFloat = isCompact ? 6 : 100
-            let segmentY: CGFloat = isCompact ? max(0, height - 46) : 59
+            let offsets = Self.chromeOffsets(
+                toolbarHeight: toolbarHeight,
+                isCompact: isCompact,
+                height: height
+            )
+            let headerY = offsets.headerY
+            let segmentY = offsets.segmentY
             let filterY: CGFloat = layoutStyle == .checkpoint ? height - 51 : height - 39
-            let treeTop: CGFloat = isCompact ? 30 : 124
+            let treeTop = offsets.treeTop
             let treeHeight = isCompact
                 ? max(0, segmentY - treeTop)
                 : max(0, filterY - 8 - treeTop)
@@ -69,8 +129,8 @@ public struct WorkbenchNavigatorSidebarView: View {
                 // Dark navigator keeps the 155° gradient over the area below the
                 // unified toolbar; light uses the solid sidebar surface.
                 if colorScheme == .dark {
-                    let bodyHeight = isCompact ? height : max(height - 52, 0)
-                    let bodyOffsetY: CGFloat = isCompact ? 0 : 52
+                    let bodyHeight = isCompact ? height : max(height - offsets.bodyOffsetY, 0)
+                    let bodyOffsetY = offsets.bodyOffsetY
                     if width == 264,
                        (bodyHeight == 1046 || bodyHeight == 1034 || bodyHeight == 416) {
                         WorkbenchDeterministicSidebarGradient(width: width, height: bodyHeight)
@@ -168,6 +228,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                     hoveredHeaderAction = hovering ? "new" : (hoveredHeaderAction == "new" ? nil : hoveredHeaderAction)
                 }
                 .accessibilityLabel("New file")
+                .help("New file")
                 .accessibilityIdentifier("workbench.sidebar.new")
 
                 Button {
@@ -181,12 +242,13 @@ public struct WorkbenchNavigatorSidebarView: View {
                     hoveredHeaderAction = hovering ? "collapse" : (hoveredHeaderAction == "collapse" ? nil : hoveredHeaderAction)
                 }
                 .accessibilityLabel("Collapse all")
+                .help("Collapse all")
                 .accessibilityIdentifier("workbench.sidebar.collapse")
 
                 // Scrollable explorer tree bounded cleanly above the filter field
                 let visibleNodes = viewModel.visibleTreeNodes(for: viewModel.explorerMode)
                 let selectedID = viewModel.selectedNodeId(for: viewModel.explorerMode)
-                let treeContentHeight = CGFloat(visibleNodes.count) * 26
+                let treeContentHeight = CGFloat(visibleNodes.count) * rowHeight
 
                 ScrollViewReader { reader in
                     ScrollView(.vertical) {
@@ -198,6 +260,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                                     isSelected: selectedID == node.id,
                                     isWindowActive: isWindowActive,
                                     rowWidth: rowWidth,
+                                    rowHeight: rowHeight,
                                     style: rowStyle,
                                     showsCSharpGlyph: !(isCompact && node.name == "IOrderService.cs"),
                                     isKeyboardFocused: viewModel.focusedRegion == .sidebar
@@ -281,6 +344,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                         .buttonStyle(.plain)
                         .offset(x: max(width - 54, 46), y: filterY + 5)
                         .accessibilityLabel("Clear filter")
+                        .help("Clear filter")
                         .accessibilityIdentifier("workbench.sidebar.filter.clear")
                     }
 
@@ -294,18 +358,23 @@ public struct WorkbenchNavigatorSidebarView: View {
                     )
                 }
 
-                // Trailing sidebar divider
+                // Single trailing sidebar divider shared with the editor region
+                let dividerX = Self.pixelAlignedDividerX(
+                    containerWidth: width,
+                    scale: displayScale
+                )
                 Rectangle()
                     .fill(WorkbenchColors.tabDivider)
-                    .frame(width: 1, height: height)
-                    .offset(x: width - 1, y: 0)
+                    .frame(width: MinkMetrics.hairlineThickness, height: height)
+                    .offset(x: dividerX, y: 0)
 
                 if width > 0 && !isCompact {
                     WorkbenchPanelDivider.sidebar(viewModel, width: width)
                         .offset(x: width - 6)
                 }
 
-                // Invisible sidebar toggle so VoiceOver can toggle visibility
+                // Invisible sidebar toggle so VoiceOver can hide the visible sidebar
+                let sidebarToggleLabel = "Hide Sidebar"
                 Button {
                     viewModel.toggleSidebar()
                 } label: {
@@ -314,8 +383,9 @@ public struct WorkbenchNavigatorSidebarView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .offset(x: width - 44, y: 14)
-                .accessibilityLabel("Toggle sidebar")
+                .offset(x: width - 44, y: offsets.sidebarToggleY)
+                .accessibilityLabel(sidebarToggleLabel)
+                .help(sidebarToggleLabel)
                 .accessibilityIdentifier("workbench.sidebar.toggle")
             }
             .frame(width: width, height: height, alignment: .topLeading)

@@ -95,6 +95,7 @@ public final class WorkbenchViewModel {
     public var bottomPanelVisible: Bool = false
     public var bottomPanelHeight: CGFloat = WorkbenchViewModel.defaultBottomPanelHeight
     public var activeBottomPanelTab: BottomPanelTab = .debugConsole
+    public var consoleDraft = ""
     public var consoleLogs: [ConsoleLogEntry] = []
     public var outputLines: [String] = []
     public var issues: [WorkbenchDiagnostic] = []
@@ -106,11 +107,12 @@ public final class WorkbenchViewModel {
     public var editorZoomPercent: Int = 100
     public var isZoomPopoverOpen: Bool = false
     public var isStatusDetailOpen: Bool = false
-    public var statusDetailText: String = "UTF-8 without byte order mark · Unix line endings (LF)"
+    public var statusDetailText: String { activeDocument?.statusDetailText ?? "" }
 
     // MARK: - Toolbar full-value & run availability
 
     public var isWorkspaceTitleTooltipVisible: Bool = false
+    public var workspaceDisplayName: String?
     public var isRunAvailable: Bool = true
     public var runUnavailableReason: String? = nil
     public var isRunUnavailablePopoverOpen: Bool = false
@@ -122,8 +124,8 @@ public final class WorkbenchViewModel {
 
     // MARK: - Init
 
-    public init() {
-        self.propertiesModel = WorkbenchPropertiesModel.makeOrderModel()
+    public init(propertiesModel: WorkbenchPropertiesModel = .makeEmptyModel()) {
+        self.propertiesModel = propertiesModel
         self.documentChooserState = WorkbenchDocumentChooserState(items: [])
         self.propertiesModel.onCloseInspector = { [weak self] in
             guard let self else { return }
@@ -167,17 +169,7 @@ public final class WorkbenchViewModel {
 
     /// Document-specific metrics for the global status strip. Empty when the
     /// empty editor canvas is showing.
-    public var statusDocumentMetrics: [String] {
-        guard let document = activeDocument else { return [] }
-        return [
-            document.cursorLabel,
-            "Spaces: 4",
-            document.encoding,
-            document.lineEnding,
-            document.language,
-            document.sdkLabel,
-        ]
-    }
+    public var statusDocumentMetrics: [String] { activeDocument?.statusDocumentMetrics ?? [] }
 
     public var buildConfigurationTitle: String { buildConfiguration.title }
 
@@ -190,23 +182,10 @@ public final class WorkbenchViewModel {
     public var zoomScopeIsTextEditor: Bool { activeDocument != nil }
 
     /// Full document metrics line for the 24pt checkpoint status strip.
-    public var statusMetricsText: String {
-        let metrics = statusDocumentMetrics
-        guard let cursor = metrics.first else { return "" }
-        let separator = String(repeating: " ", count: 7)
-        // Keep "Spaces:" anchored at a fixed column so longer `Ln 10, Col 10`
-        // labels pack with five spaces instead of seven.
-        let cursorPadding = String(repeating: " ", count: max(1, 18 - cursor.count))
-        let remainder = metrics.dropFirst().joined(separator: separator)
-        return remainder.isEmpty ? cursor : cursor + cursorPadding + remainder
-    }
+    public var statusMetricsText: String { activeDocument?.statusMetricsText ?? "" }
 
     /// Compact metrics line used by 720pt compact windows.
-    public var compactStatusMetricsText: String {
-        guard let document = activeDocument else { return "" }
-        return [document.cursorLabel, "Spaces: 4", document.language]
-            .joined(separator: String(repeating: " ", count: 7))
-    }
+    public var compactStatusMetricsText: String { activeDocument?.compactStatusMetricsText ?? "" }
 
     /// User-facing explanation for why Run is unavailable.
     public var runUnavailableExplanation: String {
@@ -403,11 +382,7 @@ public final class WorkbenchViewModel {
                 ?? Self.makePlaceholderDocument(id: documentId)
         }
         if !openDocumentIds.contains(documentId) {
-            let wasEmpty = openDocumentIds.isEmpty
             openDocumentIds.append(documentId)
-            if wasEmpty {
-                bottomPanelVisible = true
-            }
         }
         activeDocumentId = documentId
         syncDocumentDerivedState()

@@ -1,6 +1,18 @@
 import MinkDesignSystem
 import SwiftUI
 
+/// Live keyboard focus destinations shared between the Home sidebar and
+/// recents pane (#770, #786).
+public enum HomeFocus: Hashable, Sendable {
+    case search
+    case list
+    case primaryAction
+    case typeSelectorButton
+    case typeSelectorPopover
+    case moreMenu
+    case contextMenu
+}
+
 /// Root view for the Home screen: launch sidebar + flexible recents pane.
 /// Switches automatically to the compact 620x480 layout when width <= 680pt (#787).
 @MainActor
@@ -13,6 +25,8 @@ public struct HomeView: View {
     private let showsWindowChrome: Bool
     private let showsFileActions: Bool
     private let isWindowActive: Bool
+    @FocusState private var focusedControl: HomeFocus?
+    @State private var didApplyInitialFocus = false
 
     public init(
         viewModel: HomeViewModel = HomeViewModel(),
@@ -83,7 +97,8 @@ public struct HomeView: View {
                     showsTrafficLights: showsWindowChrome,
                     showsFileActions: showsFileActions,
                     isCompact: isCompact,
-                    isWindowActive: isWindowActive
+                    isWindowActive: isWindowActive,
+                    focus: $focusedControl
                 )
                 .frame(width: sidebarWidth, height: height)
 
@@ -94,7 +109,8 @@ public struct HomeView: View {
                         viewModel: viewModel,
                         isCompact: isCompact,
                         isWindowActive: isWindowActive,
-                        paneOriginX: sidebarWidth
+                        paneOriginX: sidebarWidth,
+                        focus: $focusedControl
                     )
                 }
                 .frame(width: recentsWidth, height: height)
@@ -118,26 +134,124 @@ public struct HomeView: View {
             }
         }
         .frame(width: width, height: height, alignment: .topLeading)
+        .onAppear {
+            applyInitialFocusIfNeeded()
+        }
+        .onChange(of: isWindowActive) { _, active in
+            if active {
+                applyInitialFocusIfNeeded()
+            }
+        }
+        .onChange(of: viewModel.historyState) { _, _ in
+            applyInitialFocusIfNeeded()
+        }
+        .onChange(of: viewModel.focusRequest) { _, request in
+            applyFocusRequest(request)
+        }
+        .onKeyPress(keys: [.space, .return]) { _ in
+            guard focusedControl == .primaryAction, !viewModel.isClearHistoryConfirmationOpen else {
+                return .ignored
+            }
+            viewModel.perform(.openProjectOrSolution)
+            return .handled
+        }
         .onKeyPress(.downArrow) {
-            guard viewModel.historyState.isLoaded, !viewModel.visibleWorkspaces.isEmpty else {
+            if viewModel.isClearHistoryConfirmationOpen {
+                return .ignored
+            }
+            if viewModel.activeContextMenuWorkspaceID != nil {
+                viewModel.moveContextMenuHighlightDown()
+                return .handled
+            }
+            if viewModel.isTypeSelectorOpen {
+                viewModel.moveTypeSelectorHighlightDown()
+                return .handled
+            }
+            guard focusedControl == .list,
+                  viewModel.historyState.isLoaded,
+                  !viewModel.visibleWorkspaces.isEmpty else {
                 return .ignored
             }
             viewModel.moveSelectionDown()
             return .handled
         }
         .onKeyPress(.upArrow) {
-            guard viewModel.historyState.isLoaded, !viewModel.visibleWorkspaces.isEmpty else {
+            if viewModel.isClearHistoryConfirmationOpen {
+                return .ignored
+            }
+            if viewModel.activeContextMenuWorkspaceID != nil {
+                viewModel.moveContextMenuHighlightUp()
+                return .handled
+            }
+            if viewModel.isTypeSelectorOpen {
+                viewModel.moveTypeSelectorHighlightUp()
+                return .handled
+            }
+            guard focusedControl == .list,
+                  viewModel.historyState.isLoaded,
+                  !viewModel.visibleWorkspaces.isEmpty else {
                 return .ignored
             }
             viewModel.moveSelectionUp()
             return .handled
         }
         .onKeyPress(.return) {
-            guard viewModel.historyState.isLoaded else { return .ignored }
+            if viewModel.isClearHistoryConfirmationOpen {
+                return .ignored
+            }
+            if viewModel.activeContextMenuWorkspaceID != nil || viewModel.isTypeSelectorOpen {
+                return viewModel.handleReturnKey() ? .handled : .ignored
+            }
+            guard focusedControl == .list, viewModel.historyState.isLoaded else {
+                return .ignored
+            }
             return viewModel.handleReturnKey() ? .handled : .ignored
         }
         .onKeyPress(.escape) {
             viewModel.handleEscape() ? .handled : .ignored
+        }
+    }
+
+    private func applyInitialFocusIfNeeded() {
+        guard isWindowActive, !didApplyInitialFocus else { return }
+        if viewModel.focusSearchOnAppearance {
+            didApplyInitialFocus = true
+            viewModel.focusSearchOnAppearance = false
+            viewModel.isSearchFocused = true
+            focusedControl = .search
+            return
+        }
+        guard viewModel.historyState.isLoaded else { return }
+        didApplyInitialFocus = true
+        switch viewModel.initialFocusTarget {
+        case .workspace(let first):
+            if !showsWindowChrome {
+                viewModel.focusWorkspace(id: viewModel.selectedWorkspaceID ?? first)
+            }
+            focusedControl = .list
+        case .primaryAction:
+            focusedControl = .primaryAction
+        default:
+            break
+        }
+    }
+
+    private func applyFocusRequest(_ request: HomeViewModel.FocusRequest?) {
+        guard let request else { return }
+        switch request.target {
+        case .searchField:
+            if !viewModel.isSearchFocused {
+                viewModel.isSearchFocused = true
+            }
+            focusedControl = .search
+        case .primaryAction:
+            focusedControl = .primaryAction
+        case .list, .workspace:
+            focusedControl = .list
+        case .typeSelector:
+            focusedControl = viewModel.isTypeSelectorOpen ? .typeSelectorPopover : .typeSelectorButton
+        case .contextMenu:
+            focusedControl = .contextMenu
         }
     }
 }

@@ -256,13 +256,20 @@ public final class DesktopShellState {
     public var onRequestWindowClose: (() -> Void)?
     public var onQuitConfirmed: (() -> Void)?
     public var onShowAbout: (() -> Void)?
-    public var onShowSettings: (() -> Void)?
+    public var onShowSettings: (() -> Void)? {
+        didSet { homeViewModel.onOpenSettings = onShowSettings }
+    }
     public var onShowHelp: (() -> Void)?
     public var onShowKeyboardShortcuts: (() -> Void)?
     public var onReportIssue: (() -> Void)?
-    public var onNewProject: (() -> Void)?
+    public var onNewProject: (() -> Void)? {
+        didSet { homeViewModel.onNewProject = onNewProject }
+    }
     public var onToggleFullScreen: (() -> Void)?
-    public var onSaveDocument: ((WorkbenchDocument) -> Void)?
+    public var onSaveDocument: ((WorkbenchDocument) throws -> Void)?
+    public var requestToolStop: (() -> Bool)?
+    public private(set) var saveFailure: String?
+    private var queuedReviews: [ReviewIntent] = []
     public var onSaveDocumentAs: ((WorkbenchDocument) -> Void)?
     public var onSaveActiveDocument: (() -> Void)?
     public var onSaveActiveDocumentAs: (() -> Void)?
@@ -328,9 +335,6 @@ public final class DesktopShellState {
     private func wireCallbacks() {
         homeViewModel.onOpenWorkspace = { [weak self] workspace in
             self?.openWorkspace(workspace)
-        }
-        homeViewModel.onNewProject = { [weak self] in
-            self?.newProject()
         }
         homeViewModel.onNewFile = { [weak self] in
             self?.newFile()
@@ -559,6 +563,8 @@ public final class DesktopShellState {
         workspaceOpeningSession = nil
         workspaceOpenFailure = nil
         activeReviewIntent = nil
+        queuedReviews.removeAll()
+        saveFailure = nil
         reviewQueueDocumentIds.removeAll()
         resetWorkbenchState()
 
@@ -681,6 +687,8 @@ public final class DesktopShellState {
 
         resetWorkbenchState()
         workbenchViewModel.workspaceTitle = demo.workspaceTitle
+        workbenchViewModel.workspaceDisplayName = "Harbor.sln"
+        workbenchViewModel.setRunAvailable(true)
         workbenchViewModel.branchName = demo.branchName
         workbenchViewModel.targetName = demo.targetName
         workbenchViewModel.destinationName = demo.destinationName
@@ -747,7 +755,7 @@ public final class DesktopShellState {
             return
         }
         homeSnapshotBeforeOpening = nil
-        installWorkspace(payload)
+        installWorkspace(payload, displayName: url.lastPathComponent)
     }
 
     private func captureHomeSnapshotIfNeeded() {
@@ -843,6 +851,7 @@ public final class DesktopShellState {
     public func openEmptyWorkspace() {
         resetWorkbenchState()
         workbenchViewModel.windowMode = .emptyWorkspace
+        workbenchViewModel.isSidebarVisible = false
         surface = .workbench
     }
 
@@ -865,6 +874,8 @@ public final class DesktopShellState {
         workspaceOpenFailure = nil
         fileAccessFailure = nil
         activeReviewIntent = nil
+        queuedReviews.removeAll()
+        saveFailure = nil
         reviewQueueDocumentIds.removeAll()
         homeSnapshotBeforeOpening = nil
         resetWorkbenchState()
@@ -925,8 +936,15 @@ public final class DesktopShellState {
     }
 
     private func requestReview(intent: ReviewIntent) -> Bool {
-        guard !isReviewActive else { return false }
+        if let current = activeReviewIntent {
+            if current != intent && !queuedReviews.contains(intent) { queuedReviews.append(intent) }
+            return false
+        }
         guard !hasBlockingTransitionForReview else { return false }
+        if case .switchWorkspace = intent, workbenchViewModel.runState != .ready {
+            guard requestToolStop?() ?? true else { return false }
+            workbenchViewModel.stop()
+        }
         let dirtyIDs = dirtyDocumentIDsForReview()
         if dirtyIDs.isEmpty {
             executeReviewIntent(intent)
@@ -974,17 +992,18 @@ public final class DesktopShellState {
 
     private func advanceReview(save: Bool) {
         guard isReviewActive, let documentID = reviewQueueDocumentIds.first else { return }
-        let document = workbenchViewModel.documents[documentID]
-        workbenchViewModel.markDocumentDirty(false, for: documentID)
         if save {
-            savedDocumentIds.insert(documentID)
-            if let document {
-                onSaveDocument?(document)
-            }
+            guard let document = workbenchViewModel.documents[documentID], saveDocument(document) else { return }
+        } else if case .switchWorkspace = activeReviewIntent {
+            // Keep the dirty flag until the replacement workspace actually commits.
+        } else {
+            workbenchViewModel.markDocumentDirty(false, for: documentID)
         }
         reviewQueueDocumentIds.removeFirst()
         guard reviewQueueDocumentIds.isEmpty else { return }
         let intent = activeReviewIntent
+        // A successful close or switch retires requests for this same workspace.
+        queuedReviews.removeAll()
         activeReviewIntent = nil
         if let intent {
             executeReviewIntent(intent)
@@ -1023,13 +1042,35 @@ public final class DesktopShellState {
         }
     }
 
-    /// Aborts the active quit/close/switch review (`NsTa1` / `h5fz1`, `#801`).
-    /// Earlier saved documents remain saved; later dirty documents stay dirty.
+    private func saveDocument(_ document: WorkbenchDocument) -> Bool {
+        saveFailure = nil
+        guard openingMode != .asynchronous || onSaveDocument != nil else {
+            saveFailure = "Saving is unavailable. Your changes are still open."
+            return false
+        }
+        do {
+            try onSaveDocument?(document)
+        } catch {
+            saveFailure = error.localizedDescription
+            return false
+        }
+        savedDocumentIds.insert(document.id)
+        workbenchViewModel.markDocumentDirty(false, for: document.id)
+        return true
+    }
+
+    public func dismissSaveFailure() { saveFailure = nil }
+
     public func cancelReview() {
+        saveFailure = nil
         activeReviewIntent = nil
         reviewQueueDocumentIds.removeAll()
         if workbenchViewModel.pendingTransition != nil {
             workbenchViewModel.cancelPendingTransition()
+        }
+        if !queuedReviews.isEmpty {
+            let next = queuedReviews.removeFirst()
+            _ = requestReview(intent: next)
         }
     }
 
@@ -1084,12 +1125,10 @@ public final class DesktopShellState {
     public func saveActiveDocument() -> Bool {
         if isReviewActive {
             advanceReview(save: true)
-            return true
+            return saveFailure == nil
         }
         guard let document = workbenchViewModel.activeDocument else { return false }
-        workbenchViewModel.markDocumentDirty(false, for: document.id)
-        savedDocumentIds.insert(document.id)
-        onSaveDocument?(document)
+        guard saveDocument(document) else { return false }
         onSaveActiveDocument?()
         return true
     }
@@ -1100,9 +1139,10 @@ public final class DesktopShellState {
     public func saveActiveDocumentAs() -> Bool {
         if isReviewActive {
             advanceReview(save: true)
-            return true
+            return saveFailure == nil
         }
-        guard let document = workbenchViewModel.activeDocument else { return false }
+        guard let document = workbenchViewModel.activeDocument,
+              openingMode != .asynchronous || onSaveDocumentAs != nil else { return false }
         workbenchViewModel.markDocumentDirty(false, for: document.id)
         savedDocumentIds.insert(document.id)
         onSaveDocumentAs?(document)
@@ -1640,6 +1680,7 @@ public final class DesktopShellState {
         guard isCurrentOpening(operationId) else { return }
         // Clear the operation before committing so completion callbacks can
         // never leave a progress overlay behind or commit twice (`#805`).
+        let name = workspaceOpeningSession?.targetName
         workspaceOpeningSession = nil
         openingContext = nil
         activeOpeningTask = nil
@@ -1647,12 +1688,16 @@ public final class DesktopShellState {
         fileAccessFailure = nil
         homeSnapshotBeforeOpening = nil
 
-        installWorkspace(payload)
+        installWorkspace(payload, displayName: name)
     }
 
-    private func installWorkspace(_ payload: WorkspaceLoadPayload) {
+    private func installWorkspace(_ payload: WorkspaceLoadPayload, displayName: String?) {
         resetWorkbenchState()
         workbenchViewModel.workspaceTitle = payload.title
+        workbenchViewModel.workspaceDisplayName = displayName
+        if openingMode == .asynchronous {
+            workbenchViewModel.setRunAvailable(!payload.targetName.isEmpty, reason: "No runnable target")
+        }
         workbenchViewModel.branchName = payload.branchName
         workbenchViewModel.targetName = payload.targetName
         workbenchViewModel.destinationName = payload.destinationName
@@ -1966,10 +2011,7 @@ public final class DesktopShellState {
             return
         }
         if case let .saveBeforeClosing(documentId, _) = workbenchViewModel.pendingTransition {
-            savedDocumentIds.insert(documentId)
-            if let document = workbenchViewModel.documents[documentId] {
-                onSaveDocument?(document)
-            }
+            guard let document = workbenchViewModel.documents[documentId], saveDocument(document) else { return }
         }
         workbenchViewModel.confirmSaveAndCloseTab()
     }
@@ -2053,15 +2095,17 @@ public final class DesktopShellState {
     }
 
     private func resetWorkbenchState() {
+        workbenchViewModel.consoleDraft = ""
         workbenchViewModel.clearDocumentState()
         workbenchViewModel.propertiesModel.cancelKeyboardResize()
         workbenchViewModel.setInspectorWidth(WorkbenchPropertiesModel.defaultWidth)
         workbenchViewModel.propertiesModel.filterQuery = ""
         workbenchViewModel.propertiesModel.collapsedGroups = []
-        workbenchViewModel.propertiesModel.selectedEntryID = "build.action"
+        workbenchViewModel.propertiesModel.selectedEntryID = ""
         workbenchViewModel.windowMode = isFullScreen ? .fullScreen : .windowed
         workbenchViewModel.isInspectorVisible = false
         workbenchViewModel.workspaceTitle = ""
+        workbenchViewModel.workspaceDisplayName = nil
         workbenchViewModel.branchName = ""
         workbenchViewModel.targetName = ""
         workbenchViewModel.destinationName = ""
@@ -2081,10 +2125,7 @@ public final class DesktopShellState {
         workbenchViewModel.issues = []
         workbenchViewModel.appZoomPercent = 100
         workbenchViewModel.editorZoomPercent = 100
-        workbenchViewModel.statusDetailText =
-            "UTF-8 without byte order mark · Unix line endings (LF)"
-        workbenchViewModel.isRunAvailable = true
-        workbenchViewModel.runUnavailableReason = nil
+        workbenchViewModel.setRunAvailable(openingMode == .synchronousFixture, reason: "No runnable target")
         workbenchViewModel.showsActiveCleanTabCloseButton = true
         workbenchViewModel.configureWorkspace(
             solutionTree: [],
@@ -2166,6 +2207,7 @@ public final class DesktopShellState {
     /// an in-progress opening) without a dirty-document or pending-sheet review.
     private var canStartCleanAsyncSwitch: Bool {
         !isReviewActive
+            && workbenchViewModel.runState == .ready
             && workbenchViewModel.pendingTransition == nil
             && dirtyDocumentIDsForReview().isEmpty
     }

@@ -12,6 +12,7 @@ public struct WorkbenchRightToolRailView: View {
     public let selectedTab: ToolRailTab?
     public let isFullScreen: Bool
     @State private var hoveredTab: ToolRailTab?
+    @FocusState private var focusedTab: ToolRailTab?
 
     public init(
         viewModel: WorkbenchViewModel,
@@ -52,6 +53,7 @@ public struct WorkbenchRightToolRailView: View {
             let utilityY = height - 33
             let testsSpec = TabSpec(tab: .tests, y: testsY, length: 86, icon: .flaskConical, usesBakedRailIcon: false, identifier: "workbench.rail.tests")
             let extensionsSpec = TabSpec(tab: .extensions, y: extensionsY, length: extensionsLength, icon: .blocks, usesBakedRailIcon: false, identifier: "workbench.rail.extensions")
+            let inspectorToggleLabel = selectedTab == nil ? "Show Inspector" : "Hide Inspector"
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -101,7 +103,8 @@ public struct WorkbenchRightToolRailView: View {
                 }
                 .buttonStyle(.plain)
                 .offset(x: 8, y: max(0, utilityY - 4))
-                .accessibilityLabel("Toggle inspector")
+                .accessibilityLabel(inspectorToggleLabel)
+                .help(inspectorToggleLabel)
                 .accessibilityIdentifier("workbench.rail.dockToRight")
             }
             .frame(width: 40, height: height, alignment: .topLeading)
@@ -129,6 +132,16 @@ public struct WorkbenchRightToolRailView: View {
             state: state(for: spec.tab),
             labelCenterX: 20.0
         )
+        .overlay(alignment: .topLeading) {
+            if focusedTab == spec.tab {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
+                    .frame(width: 30, height: max(0, spec.length - 4))
+                    .offset(x: 5, y: spec.y + 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     private func divider(y: CGFloat) -> some View {
@@ -154,8 +167,10 @@ public struct WorkbenchRightToolRailView: View {
                 hoveredTab = nil
             }
         }
+        .focused($focusedTab, equals: spec.tab)
         .offset(x: 0, y: spec.y)
         .accessibilityLabel(spec.tab.title)
+        .help(spec.tab.title)
         .accessibilityAddTraits(selectedTab == spec.tab ? .isSelected : [])
         .accessibilityIdentifier(spec.identifier)
     }

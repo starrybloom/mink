@@ -129,6 +129,9 @@ public struct FileAccessFailure: Equatable, Sendable {
         self.diagnosticDetail = diagnosticDetail
     }
 
+    public var locationActionTitle: String {
+        status == .permissionDenied ? "Choose Accessible Location…" : "Locate…"
+    }
     public var title: String { status.recoveryTitle(for: url) }
     public var message: String { status.recoveryMessage(for: url) }
 }

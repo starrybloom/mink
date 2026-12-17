@@ -51,7 +51,7 @@ public struct FileAccessRecoveryOverlay: View {
                     Button("Cancel", action: onDismiss)
                         .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("home.fileAccessRecovery.cancel")
-                    Button("Locate…", action: onLocate)
+                    Button(failure.locationActionTitle, action: onLocate)
                         .accessibilityIdentifier("home.fileAccessRecovery.locate")
                     Button("Try Again", action: onTryAgain)
                         .keyboardShortcut(.defaultAction)
@@ -59,7 +59,7 @@ public struct FileAccessRecoveryOverlay: View {
                 }
             }
             .padding(20)
-            .frame(width: 388)
+            .frame(width: failure.status == .permissionDenied ? 480 : 388)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(MinkPalette.homeWindowBackground.color)

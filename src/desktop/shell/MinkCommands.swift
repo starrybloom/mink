@@ -31,6 +31,7 @@ public struct MinkCommands: Commands {
                 shellState?.showSettings()
             }
             .keyboardShortcut(",", modifiers: .command)
+            .disabled(shellState?.onShowSettings == nil)
         }
 
         CommandGroup(replacing: .newItem) {
@@ -43,7 +44,7 @@ public struct MinkCommands: Commands {
                 shellState?.newProject()
             }
             .keyboardShortcut("n", modifiers: .command)
-            .disabled(!(shellState?.commandAvailability.canNewProject ?? false))
+            .disabled(shellState?.onNewProject == nil || shellState?.commandAvailability.canNewProject != true)
 
             Button("Open Solution or Project…") {
                 requestOpenProjectOrSolution()
@@ -88,13 +89,13 @@ public struct MinkCommands: Commands {
                 shellState?.saveActiveDocument()
             }
             .keyboardShortcut("s", modifiers: .command)
-            .disabled(!(shellState?.commandAvailability.canSave ?? false))
+            .disabled(shellState?.commandAvailability.canSave != true || shellState?.onSaveDocument == nil)
 
             Button("Save As…") {
                 shellState?.saveActiveDocumentAs()
             }
             .keyboardShortcut("s", modifiers: [.command, .shift])
-            .disabled(!(shellState?.commandAvailability.canSaveAs ?? false))
+            .disabled(shellState?.commandAvailability.canSaveAs != true || shellState?.onSaveDocumentAs == nil)
         }
 
         CommandGroup(after: .sidebar) {
@@ -206,14 +207,17 @@ public struct MinkCommands: Commands {
             Button("Mink Help") {
                 shellState?.showHelp()
             }
+            .disabled(shellState?.onShowHelp == nil)
 
             Button("Keyboard Shortcuts") {
                 shellState?.showKeyboardShortcuts()
             }
+            .disabled(shellState?.onShowKeyboardShortcuts == nil)
 
             Button("Report an Issue…") {
                 shellState?.reportIssue()
             }
+            .disabled(shellState?.onReportIssue == nil)
         }
     }
 

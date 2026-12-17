@@ -493,6 +493,7 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
 
         var codeLines: [CodeLine] = []
         var lineEnding = "LF"
+        var encoding = "UTF-8"
 
         let resourceValues = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         let isRegularFile = resourceValues?.isRegularFile ?? false
@@ -507,16 +508,16 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
                     throw WorkspaceOpeningError.unreadable(detail: error.localizedDescription)
                 }
             }
-            if data.count <= maximumDocumentByteCount,
-               !data.contains(0),
-               let text = String(data: data, encoding: .utf8) {
-                if text.contains("\r\n") {
-                    lineEnding = "CRLF"
+            if data.count <= maximumDocumentByteCount {
+                let decoded = Self.decodeDocumentData(data)
+                encoding = decoded.encoding
+                if let text = decoded.text {
+                    lineEnding = Self.detectLineEnding(in: text)
+                    codeLines = SourceSyntaxTokenizer.tokenize(
+                        text: text,
+                        fileExtension: url.pathExtension
+                    )
                 }
-                codeLines = SourceSyntaxTokenizer.tokenize(
-                    text: text,
-                    fileExtension: url.pathExtension
-                )
             }
         }
 
@@ -526,10 +527,41 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
             iconKind: iconKind,
             breadcrumbs: breadcrumbs,
             codeLines: codeLines,
+            encoding: encoding,
             lineEnding: lineEnding,
             language: language(for: url),
             sdkLabel: sdkLabel(for: url)
         )
+    }
+
+    /// Decodes document bytes without assuming a specific encoding and reports
+    /// the encoding actually used so Properties and the status strip describe
+    /// the real file.
+    private static func decodeDocumentData(_ data: Data) -> (text: String?, encoding: String) {
+        let bytes = [UInt8](data.prefix(4))
+        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
+            let body = Data(data.dropFirst(3))
+            if body.contains(0) { return (nil, "UTF-8 with BOM") }
+            return (String(data: body, encoding: .utf8), "UTF-8 with BOM")
+        }
+        if bytes.starts(with: [0xFF, 0xFE]),
+           let decoded = String(data: Data(data.dropFirst(2)), encoding: .utf16LittleEndian) {
+            return (decoded, "UTF-16")
+        }
+        if bytes.starts(with: [0xFE, 0xFF]),
+           let decoded = String(data: Data(data.dropFirst(2)), encoding: .utf16BigEndian) {
+            return (decoded, "UTF-16")
+        }
+        if data.contains(0) {
+            return (nil, "UTF-8")
+        }
+        return (String(data: data, encoding: .utf8), "UTF-8")
+    }
+
+    private static func detectLineEnding(in text: String) -> String {
+        if text.contains("\r\n") { return "CRLF" }
+        if text.contains("\r") { return "CR" }
+        return "LF"
     }
 
     private static func makeBreadcrumbs(

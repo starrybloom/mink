@@ -383,6 +383,7 @@ public struct WorkbenchDocumentsInspectorHostView: View {
         }
 
         let vm = WorkbenchViewModel()
+        vm.outputLines = WorkbenchCheckpointFixtures.outputLines
         vm.workspaceTitle = SampleHarborWorkspace.workspaceTitle
         vm.branchName = SampleHarborWorkspace.branchName
         vm.targetName = SampleHarborWorkspace.targetName
@@ -550,6 +551,7 @@ public struct WorkbenchDocumentsInspectorHostView: View {
         transitionActions: WorkbenchTransitionActions = WorkbenchTransitionActions()
     ) -> WorkbenchDocumentsInspectorHostView {
         let vm = WorkbenchViewModel()
+        vm.outputLines = WorkbenchCheckpointFixtures.outputLines
         vm.workspaceTitle = SampleHarborWorkspace.workspaceTitle
         vm.branchName = SampleHarborWorkspace.branchName
         vm.targetName = SampleHarborWorkspace.targetName

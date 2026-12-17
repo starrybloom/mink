@@ -57,6 +57,16 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
     try expect(title + " and " + identifier) {
         read($0, "AXTitle") as? String == title && find(identifier, in: $0) != nil
     }
+    if arguments.isEmpty {
+        try expect("keyboard focus on Open Solution or Project") { _ in
+            guard let focus = read(app, "AXFocusedUIElement") else { return false }
+            return find("home.openProjectOrSolution", in: focus as! AXUIElement) != nil
+        }
+        try key(49) // Space activates the focused primary action.
+        try cancelPicker()
+        try expect("Home after Space") { sheet($0) == nil }
+        return
+    }
     guard arguments == ["--demo-harbor"] else { return }
     func openHarbor() throws {
         try key(126) // Up to the first recent even after returning Home.
@@ -75,6 +85,15 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
     }
 
     try key(3, .maskCommand) // Focus search on the first launch.
+    try key(4) // H
+    try key(0, .maskCommand) // Select All stays in the field.
+    try expect("selected search text") { _ in
+        guard let focus = read(app, "AXFocusedUIElement") else { return false }
+        let field = focus as! AXUIElement
+        return read(field, "AXIdentifier") as? String == "home.searchField"
+            && (read(field, "AXSelectedText") as? String)?.lowercased() == "h"
+    }
+    try key(51) // Delete selection.
     try openHarbor()
     try key(30, [.maskCommand, .maskShift]) // Next document
     try expect("Order.cs active") {
@@ -133,19 +152,42 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
             read($0, "AXRole") as? String == "AXSheet"
         }
     }
-    // The system picker handles cancellation in its own view service.
-    var cancelButton: AXUIElement?
-    try expect("system picker") { window in
-        guard let panel = sheet(window) else { return false }
-        cancelButton = find("CancelButton", in: panel)
-        return cancelButton != nil
+    func cancelPicker() throws {
+        // The system picker handles cancellation in its own view service.
+        var cancelButton: AXUIElement?
+        try expect("system picker") { window in
+            guard let panel = sheet(window) else { return false }
+            cancelButton = find("CancelButton", in: panel)
+            return cancelButton != nil
+        }
+        guard let cancelButton, AXUIElementPerformAction(cancelButton, kAXPressAction as CFString) == .success else {
+            throw Failure("Could not cancel the system picker")
+        }
     }
-    guard let cancelButton, AXUIElementPerformAction(cancelButton, kAXPressAction as CFString) == .success else {
-        throw Failure("Could not cancel the system picker")
-    }
+    try cancelPicker()
     try expect("Home after picker cancellation") {
         guard sheet($0) == nil, let focus = read(app, "AXFocusedUIElement") else { return false }
         return read(focus as! AXUIElement, "AXIdentifier") as? String == "home.searchField"
+    }
+    try key(13, [.maskCommand, .maskShift]) // Close the last window.
+    for _ in 0..<60 {
+        if (read(app, "AXWindows") as? [AXUIElement])?.isEmpty == true { break }
+        usleep(50_000)
+    }
+    guard process.isRunning, (read(app, "AXWindows") as? [AXUIElement])?.isEmpty == true else {
+        throw Failure("Closing the last window should leave Mink running without windows")
+    }
+    let reopen = NSAppleEventDescriptor(
+        eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+        targetDescriptor: NSAppleEventDescriptor(processIdentifier: process.processIdentifier),
+        returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+    )
+    _ = try reopen.sendEvent(options: .noReply, timeout: 2)
+    try expect("one Home window after reopening") { find("home.searchField", in: $0) != nil }
+    try key(12, .maskCommand)
+    for _ in 0..<60 where process.isRunning { usleep(50_000) }
+    guard !process.isRunning, process.terminationStatus == 0 else {
+        throw Failure("Confirmed Quit did not exit cleanly")
     }
 }
 

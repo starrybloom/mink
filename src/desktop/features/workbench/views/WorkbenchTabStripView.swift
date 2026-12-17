@@ -68,6 +68,62 @@ public struct EnhancedTabLayout: Identifiable, Sendable, Equatable {
     public var dirtyDotX: CGFloat { x + width - 23 }
 }
 
+/// Resolved dirty/close affordances for an enhanced tab (`#791`). Dirty state
+/// is always visible at rest; revealing the close action on hover or keyboard
+/// focus swaps it into the fixed trailing slot without changing tab width.
+public struct TabAffordanceVisibility: Sendable, Equatable {
+    public let showsCloseButton: Bool
+    public let showsHoveredClosePill: Bool
+    public let showsDirtyDot: Bool
+    public let showsCloseFocusRing: Bool
+
+    public init(
+        showsCloseButton: Bool,
+        showsHoveredClosePill: Bool,
+        showsDirtyDot: Bool,
+        showsCloseFocusRing: Bool
+    ) {
+        self.showsCloseButton = showsCloseButton
+        self.showsHoveredClosePill = showsHoveredClosePill
+        self.showsDirtyDot = showsDirtyDot
+        self.showsCloseFocusRing = showsCloseFocusRing
+    }
+}
+
+/// Vertical layout metrics for the tab strip. The reference 36pt strip keeps
+/// the Pencil snapshot positions; the live 28pt strip (`#767`) centers the
+/// same controls inside the shorter height.
+struct TabStripVerticalMetrics: Sendable, Equatable {
+    let height: CGFloat
+
+    init(height: CGFloat) {
+        self.height = height
+    }
+
+    var halfDelta: CGFloat { (height - 36) / 2 }
+    var activeFillHeight: CGFloat { max(0, height - 1) }
+    var actionControlHeight: CGFloat { max(22, height - 10) }
+    var actionControlY: CGFloat { (height - actionControlHeight) / 2 }
+    var iconY: CGFloat { (height - 16) / 2 }
+    var labelY: CGFloat { 10 + halfDelta }
+    var hintY: CGFloat { 11 + halfDelta }
+    var csharpY: CGFloat { 11 + halfDelta }
+    var closePillY: CGFloat { (height - 20) / 2 }
+    var closeIconY: CGFloat { (height - 14) / 2 }
+    var dirtyDotY: CGFloat { (height - 8) / 2 }
+    var closeButtonY: CGFloat { (height - 22) / 2 }
+    var focusRingY: CGFloat { floor((height - 23) / 2) }
+    var moveFocusRingHeight: CGFloat { max(0, height - 4) }
+    var draggedWashHeight: CGFloat { max(0, height - 1) }
+    var dividerHeight: CGFloat { min(26, max(0, height - 10)) }
+    var dividerY: CGFloat { (height - dividerHeight) / 2 }
+    var standardControlY: CGFloat { 7 + halfDelta }
+    var standardIconY: CGFloat { 11 + halfDelta }
+    var standardLabelY: CGFloat { 10 + halfDelta }
+    var standardCloseIconY: CGFloat { 12 + halfDelta }
+    var standardCloseButtonY: CGFloat { 8 + halfDelta }
+}
+
 /// Floating drag preview and vertical insertion indicator rendered above the
 /// tab strip during tab reorder operations (`zaDNf` / `sg88B`).
 @MainActor
@@ -76,25 +132,32 @@ public struct WorkbenchTabReorderOverlayView: View {
     public let insertionX: CGFloat
     public let previewX: CGFloat
     public let previewY: CGFloat
+    public let tabHeight: CGFloat
 
     public init(
         document: WorkbenchDocument,
         insertionX: CGFloat,
         previewX: CGFloat,
-        previewY: CGFloat = 28
+        previewY: CGFloat = 28,
+        tabHeight: CGFloat = WorkbenchTabStripView.height
     ) {
         self.document = document
         self.insertionX = insertionX
         self.previewX = previewX
         self.previewY = previewY
+        self.tabHeight = tabHeight
     }
 
     public var body: some View {
-        ZStack(alignment: .topLeading) {
+        let insertionHeight = max(0, tabHeight - 3)
+        let previewHeight = max(0, tabHeight - 4)
+        let contentY = max(0, (previewHeight - 16) / 2)
+
+        return ZStack(alignment: .topLeading) {
             // Vertical drop insertion line + top cap
             Rectangle()
                 .fill(MinkPalette.link.color)
-                .frame(width: 3, height: 33)
+                .frame(width: 3, height: insertionHeight)
                 .offset(x: insertionX, y: 2)
 
             RoundedRectangle(cornerRadius: 2, style: .continuous)
@@ -106,12 +169,12 @@ public struct WorkbenchTabReorderOverlayView: View {
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(MinkPalette.controlFace.color)
-                    .frame(width: 170, height: 32)
+                    .frame(width: 170, height: previewHeight)
 
                 WorkbenchIcon(
                     .fileCode,
                     x: 11,
-                    y: 8,
+                    y: contentY,
                     width: 16,
                     height: 16,
                     tint: MinkPalette.pass.color
@@ -120,13 +183,13 @@ public struct WorkbenchTabReorderOverlayView: View {
                 WorkbenchLabel(
                     text: document.fileName,
                     x: 36,
-                    y: 8,
+                    y: contentY,
                     font: WorkbenchNSFonts.ui13Regular,
                     color: MinkPalette.ink.color,
                     accessibilityHidden: true
                 )
             }
-            .frame(width: 170, height: 32, alignment: .topLeading)
+            .frame(width: 170, height: previewHeight, alignment: .topLeading)
             .offset(x: previewX, y: previewY)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Dragging \(document.fileName) tab")
@@ -136,13 +199,15 @@ public struct WorkbenchTabReorderOverlayView: View {
     }
 }
 
-/// 36pt open-documents tab strip with a flush active tab, file-type icons, close
-/// control, horizontal scrolling, and trailing new/split or overflow chooser
-/// actions. Collapses to zero height when no documents are open.
+/// 36pt open-documents tab strip (28pt in the live compact layout; reference
+/// defaults are preserved for snapshots) with a flush active tab, file-type
+/// icons, close control, horizontal scrolling, and trailing new/split or
+/// overflow chooser actions. Collapses to zero height when no documents are open.
 @MainActor
 public struct WorkbenchTabStripView: View {
     @Bindable private var viewModel: WorkbenchViewModel
     public let presentationState: TabStripPresentationState
+    public let stripHeight: CGFloat
     public let onNewDocument: (() -> Void)?
     public let onToggleChooser: (() -> Void)?
     public let onCloseDocument: ((WorkbenchDocument) -> Void)?
@@ -151,6 +216,7 @@ public struct WorkbenchTabStripView: View {
     @State private var hoveredAction: String?
     @State private var tabDrag: TabDragState?
     @State private var cancelledDragDocumentId: String?
+    @FocusState private var focusedCloseID: String?
     @FocusState private var isDragCancelFocused: Bool
 
     private static let dragPreviewWidth: CGFloat = 170
@@ -187,16 +253,44 @@ public struct WorkbenchTabStripView: View {
         presentationState: TabStripPresentationState = .standard,
         onNewDocument: (() -> Void)? = nil,
         onToggleChooser: (() -> Void)? = nil,
-        onCloseDocument: ((WorkbenchDocument) -> Void)? = nil
+        onCloseDocument: ((WorkbenchDocument) -> Void)? = nil,
+        height: CGFloat = WorkbenchTabStripView.height
     ) {
         self.viewModel = viewModel
         self.presentationState = presentationState
         self.onNewDocument = onNewDocument
         self.onToggleChooser = onToggleChooser
         self.onCloseDocument = onCloseDocument
+        self.stripHeight = height
     }
 
+    /// Reference strip height used by the Pencil workbench snapshots.
     public static let height: CGFloat = 36
+    /// Live compact strip height (`#767`).
+    public static let liveHeight: CGFloat = 28
+
+    /// Resolves the trailing affordance state for an enhanced tab (`#791`).
+    /// Dirty tabs show a dot at rest; hover or keyboard focus reveals the close
+    /// affordance in the same fixed-width slot.
+    public static func affordanceVisibility(
+        isActive: Bool,
+        isDirty: Bool,
+        isPinned: Bool,
+        isHovered: Bool,
+        isCloseHovered: Bool,
+        isKeyboardCloseFocused: Bool,
+        showsActiveCleanCloseButton: Bool
+    ) -> TabAffordanceVisibility {
+        let hoverOrCleanClose = isCloseHovered || isHovered
+            || (showsActiveCleanCloseButton && isActive && !isDirty && !isPinned)
+        let showsPlainClose = !isKeyboardCloseFocused && hoverOrCleanClose
+        return TabAffordanceVisibility(
+            showsCloseButton: isKeyboardCloseFocused || showsPlainClose,
+            showsHoveredClosePill: showsPlainClose && isCloseHovered,
+            showsDirtyDot: isDirty && !isKeyboardCloseFocused && !showsPlainClose,
+            showsCloseFocusRing: isKeyboardCloseFocused
+        )
+    }
 
     /// Resolves the semantic catalog icon name rendered for a document's icon kind.
     public static func iconName(for kind: WorkspaceTreeIconKind) -> MinkIconName {
@@ -291,7 +385,8 @@ public struct WorkbenchTabStripView: View {
     // MARK: - Standard (legacy) body
 
     private var standardBody: some View {
-        GeometryReader { proxy in
+        let metrics = TabStripVerticalMetrics(height: stripHeight)
+        return GeometryReader { proxy in
             let width = proxy.size.width
             let scrollWidth = max(width - 78, 0)
             let layouts = tabLayouts()
@@ -300,11 +395,11 @@ public struct WorkbenchTabStripView: View {
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(MinkPalette.bar.color)
-                    .frame(width: width, height: Self.height)
+                    .frame(width: width, height: stripHeight)
 
                 Rectangle()
                     .fill(WorkbenchColors.tabDivider)
-                    .frame(width: width, height: 1)
+                    .frame(width: width, height: MinkMetrics.hairlineThickness)
                     .offset(x: 0, y: 0)
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -314,28 +409,28 @@ public struct WorkbenchTabStripView: View {
                                 .offset(x: layout.x, y: 0)
                         }
                     }
-                    .frame(width: max(totalTabsWidth, scrollWidth), height: Self.height, alignment: .topLeading)
+                    .frame(width: max(totalTabsWidth, scrollWidth), height: stripHeight, alignment: .topLeading)
                 }
-                .frame(width: scrollWidth, height: Self.height, alignment: .topLeading)
+                .frame(width: scrollWidth, height: stripHeight, alignment: .topLeading)
                 .clipped()
 
                 if hoveredAction == "new" {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
                         .frame(width: 24, height: 24)
-                        .offset(x: width - 70, y: 7)
+                        .offset(x: width - 70, y: metrics.standardControlY)
                 }
                 if hoveredAction == "split" {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
                         .frame(width: 24, height: 24)
-                        .offset(x: width - 35, y: 7)
+                        .offset(x: width - 35, y: metrics.standardControlY)
                 }
 
                 WorkbenchIcon(
                     .plus,
                     x: width - 66,
-                    y: 11,
+                    y: metrics.standardIconY,
                     width: 16,
                     height: 16,
                     tint: MinkPalette.sub.color
@@ -343,7 +438,7 @@ public struct WorkbenchTabStripView: View {
                 WorkbenchIcon(
                     .columns2,
                     x: width - 31,
-                    y: 11,
+                    y: metrics.standardIconY,
                     width: 16,
                     height: 16,
                     tint: MinkPalette.sub.color
@@ -355,25 +450,27 @@ public struct WorkbenchTabStripView: View {
                     Color.clear.frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
-                .offset(x: width - 70, y: 7)
+                .offset(x: width - 70, y: metrics.standardControlY)
                 .onHover { hovering in
                     hoveredAction = hovering ? "new" : (hoveredAction == "new" ? nil : hoveredAction)
                 }
                 .accessibilityLabel("New file")
+                .help("New file")
                 .accessibilityIdentifier("workbench.tab.new")
 
                 Button {} label: {
                     Color.clear.frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
-                .offset(x: width - 35, y: 7)
+                .offset(x: width - 35, y: metrics.standardControlY)
                 .onHover { hovering in
                     hoveredAction = hovering ? "split" : (hoveredAction == "split" ? nil : hoveredAction)
                 }
                 .accessibilityLabel("Split editor")
+                .help("Split editor")
                 .accessibilityIdentifier("workbench.tab.split")
             }
-            .frame(width: width, height: Self.height, alignment: .topLeading)
+            .frame(width: width, height: stripHeight, alignment: .topLeading)
             .clipped()
         }
     }
@@ -381,7 +478,8 @@ public struct WorkbenchTabStripView: View {
     // MARK: - Enhanced Domain 13 body
 
     private func enhancedBody(configuration: TabStripEnhancedConfiguration) -> some View {
-        GeometryReader { proxy in
+        let metrics = TabStripVerticalMetrics(height: stripHeight)
+        return GeometryReader { proxy in
             let width = proxy.size.width
             let trailingWidth: CGFloat = 81
             let layouts = Self.computeEnhancedLayouts(
@@ -410,7 +508,7 @@ public struct WorkbenchTabStripView: View {
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(MinkPalette.bar.color)
-                    .frame(width: width, height: Self.height)
+                    .frame(width: width, height: stripHeight)
 
                 if configuration.scrollsToActiveTab {
                     ZStack(alignment: .topLeading) {
@@ -425,7 +523,7 @@ public struct WorkbenchTabStripView: View {
                             .contextMenu { tabMenu(layout.document) }
                         }
                     }
-                    .frame(width: scrollWidth, height: Self.height, alignment: .topLeading)
+                    .frame(width: scrollWidth, height: stripHeight, alignment: .topLeading)
                     .clipped()
                 } else {
                     ForEach(visibleLayouts) { layout in
@@ -444,7 +542,7 @@ public struct WorkbenchTabStripView: View {
                     WorkbenchIcon(
                         .ellipsis,
                         x: width - 220,
-                        y: 10,
+                        y: metrics.iconY,
                         width: 17,
                         height: 17,
                         tint: MinkPalette.sub.color
@@ -455,7 +553,7 @@ public struct WorkbenchTabStripView: View {
                     WorkbenchLabel(
                         text: "\(viewModel.openDocuments.count)",
                         x: width - 120,
-                        y: 10,
+                        y: metrics.labelY,
                         font: WorkbenchNSFonts.ui13Medium,
                         color: MinkPalette.link.color
                     )
@@ -467,36 +565,36 @@ public struct WorkbenchTabStripView: View {
                 // Opaque trailing control mask cleanly clips overflowing tabs
                 Rectangle()
                     .fill(MinkPalette.bar.color)
-                    .frame(width: trailingWidth, height: Self.height)
+                    .frame(width: trailingWidth, height: stripHeight)
                     .offset(x: max(0, width - trailingWidth), y: 0)
                     .allowsHitTesting(false)
 
                 if hoveredAction == "new" {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
-                        .frame(width: 26, height: 26)
-                        .offset(x: width - 75, y: 5)
+                        .frame(width: 26, height: metrics.actionControlHeight)
+                        .offset(x: width - 75, y: metrics.actionControlY)
                         .allowsHitTesting(false)
                 }
 
                 if configuration.isChooserOpen {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(MinkPalette.selection.color)
-                        .frame(width: 30, height: 26)
-                        .offset(x: width - 38, y: 5)
+                        .frame(width: 30, height: metrics.actionControlHeight)
+                        .offset(x: width - 38, y: metrics.actionControlY)
                         .allowsHitTesting(false)
                 } else if hoveredAction == "chooser" {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
-                        .frame(width: 30, height: 26)
-                        .offset(x: width - 38, y: 5)
+                        .frame(width: 30, height: metrics.actionControlHeight)
+                        .offset(x: width - 38, y: metrics.actionControlY)
                         .allowsHitTesting(false)
                 }
 
                 WorkbenchIcon(
                     .plus,
                     x: width - 70,
-                    y: 10,
+                    y: metrics.iconY,
                     width: 16,
                     height: 16,
                     tint: MinkPalette.sub.color
@@ -505,7 +603,7 @@ public struct WorkbenchTabStripView: View {
                 WorkbenchIcon(
                     .chevronDown,
                     x: width - 31,
-                    y: 10,
+                    y: metrics.iconY,
                     width: 16,
                     height: 16,
                     tint: MinkPalette.sub.color
@@ -515,34 +613,36 @@ public struct WorkbenchTabStripView: View {
                     onNewDocument?()
                 } label: {
                     Color.clear
-                        .frame(width: 26, height: 26)
+                        .frame(width: 26, height: metrics.actionControlHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering in
                     hoveredAction = hovering ? "new" : (hoveredAction == "new" ? nil : hoveredAction)
                 }
-                .offset(x: width - 75, y: 5)
+                .offset(x: width - 75, y: metrics.actionControlY)
                 .accessibilityLabel("New file")
+                .help("New file")
                 .accessibilityIdentifier("workbench.tab.new")
 
                 Button {
                     onToggleChooser?()
                 } label: {
                     Color.clear
-                        .frame(width: 30, height: 26)
+                        .frame(width: 30, height: metrics.actionControlHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering in
                     hoveredAction = hovering ? "chooser" : (hoveredAction == "chooser" ? nil : hoveredAction)
                 }
-                .offset(x: width - 38, y: 5)
+                .offset(x: width - 38, y: metrics.actionControlY)
                 .accessibilityLabel("Open documents chooser")
+                .help("Open documents chooser")
                 .accessibilityValue(configuration.isChooserOpen ? "Expanded" : "Collapsed")
                 .accessibilityIdentifier("workbench.tab.chooser")
             }
-            .frame(width: width, height: Self.height, alignment: .topLeading)
+            .frame(width: width, height: stripHeight, alignment: .topLeading)
             .clipped()
             .overlay(alignment: .topLeading) {
                 if let drag = tabDrag, let target = drag.target {
@@ -550,7 +650,8 @@ public struct WorkbenchTabStripView: View {
                         document: drag.document,
                         insertionX: dragGeometry.displayInsertionX(forContentX: target.insertionX),
                         previewX: drag.previewX,
-                        previewY: drag.previewY
+                        previewY: drag.previewY,
+                        tabHeight: stripHeight
                     )
                 }
             }
@@ -594,29 +695,36 @@ public struct WorkbenchTabStripView: View {
         draggedTabId: String?,
         dragGeometry: TabStripDragGeometry
     ) -> some View {
+        let metrics = TabStripVerticalMetrics(height: stripHeight)
         let document = layout.document
         let isHovered = hoveredTabId == document.id
         let isCloseHovered = configuration.hoveredCloseTabId == document.id
             || hoveredCloseTabId == document.id
         let isDragged = draggedTabId == document.id
-        let isKeyboardCloseFocused = viewModel.keyboardFocusedCloseTabId == document.id
+        let isKeyboardCloseFocused = focusedCloseID == document.id || viewModel.keyboardFocusedCloseTabId == document.id
         let isKeyboardMoveFocused = viewModel.keyboardFocusedTabId == document.id
-        let showsCloseButton = !isKeyboardCloseFocused && (isCloseHovered || isHovered
-            || (configuration.showsActiveCleanCloseButton && layout.isActive && !document.isDirty && !document.isPinned))
-        let showsDirtyDot = document.isDirty && !isKeyboardCloseFocused && !showsCloseButton
+        let affordances = Self.affordanceVisibility(
+            isActive: layout.isActive,
+            isDirty: document.isDirty,
+            isPinned: document.isPinned,
+            isHovered: isHovered,
+            isCloseHovered: isCloseHovered,
+            isKeyboardCloseFocused: isKeyboardCloseFocused,
+            showsActiveCleanCloseButton: configuration.showsActiveCleanCloseButton
+        )
         let tabWidth = max(0, layout.width)
 
         ZStack(alignment: .topLeading) {
             if layout.isActive {
                 Rectangle()
                     .fill(MinkPalette.canvas.color)
-                    .frame(width: tabWidth, height: 35)
+                    .frame(width: tabWidth, height: metrics.activeFillHeight)
                     .offset(x: 0, y: 1)
                     .allowsHitTesting(false)
             } else if isHovered && !isDragged {
                 Rectangle()
                     .fill(MinkPalette.hoverHighlightFill.color)
-                    .frame(width: tabWidth, height: 35)
+                    .frame(width: tabWidth, height: metrics.activeFillHeight)
                     .offset(x: 0, y: 1)
                     .allowsHitTesting(false)
             }
@@ -626,7 +734,7 @@ public struct WorkbenchTabStripView: View {
                 WorkbenchIcon(
                     .pin,
                     x: 11,
-                    y: 10,
+                    y: metrics.iconY,
                     width: 15,
                     height: 15,
                     tint: MinkPalette.link.color
@@ -636,7 +744,7 @@ public struct WorkbenchTabStripView: View {
                 WorkbenchLabel(
                     text: "C#",
                     x: 11,
-                    y: 11,
+                    y: metrics.csharpY,
                     font: WorkbenchNSFonts.ui12Semibold,
                     color: MinkPalette.pass.color,
                     accessibilityHidden: true
@@ -646,7 +754,7 @@ public struct WorkbenchTabStripView: View {
                 WorkbenchIcon(
                     WorkbenchIconCatalog.iconName(for: document.iconKind),
                     x: 11,
-                    y: 10,
+                    y: metrics.iconY,
                     width: 16,
                     height: 16,
                     tint: WorkbenchIconCatalog.defaultTintColor(for: document.iconKind)
@@ -658,7 +766,7 @@ public struct WorkbenchTabStripView: View {
             WorkbenchLabel(
                 text: document.fileName,
                 x: 35,
-                y: 10,
+                y: metrics.labelY,
                 font: layout.isActive ? WorkbenchNSFonts.ui13Medium : WorkbenchNSFonts.ui13Regular,
                 color: layout.isActive ? MinkPalette.ink.color : MinkPalette.sub.color,
                 accessibilityHidden: true
@@ -670,7 +778,7 @@ public struct WorkbenchTabStripView: View {
                 WorkbenchLabel(
                     text: hint,
                     x: hintOffsetX,
-                    y: 11,
+                    y: metrics.hintY,
                     font: WorkbenchNSFonts.ui12Regular,
                     color: MinkPalette.sub.color,
                     accessibilityHidden: true
@@ -679,55 +787,47 @@ public struct WorkbenchTabStripView: View {
             }
 
             // Right-edge dirty dot / close affordance (swaps in-place without changing tab width)
-            if showsCloseButton {
-                if isCloseHovered {
+            if affordances.showsCloseButton {
+                if affordances.showsHoveredClosePill {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(MinkPalette.line.color)
                         .frame(width: 20, height: 20)
-                        .offset(x: tabWidth - 29, y: 8)
+                        .offset(x: tabWidth - 29, y: metrics.closePillY)
                         .allowsHitTesting(false)
                 }
 
                 WorkbenchIcon(
                     .x,
                     x: tabWidth - 26,
-                    y: 11,
+                    y: metrics.closeIconY,
                     width: 14,
                     height: 14,
-                    tint: isCloseHovered ? MinkPalette.ink.color : MinkPalette.sub.color
+                    tint: (isCloseHovered || affordances.showsCloseFocusRing)
+                        ? MinkPalette.ink.color
+                        : MinkPalette.sub.color
                 )
                 .allowsHitTesting(false)
-            } else if showsDirtyDot {
+            } else if affordances.showsDirtyDot {
                 Circle()
                     .fill(MinkPalette.ink.color)
                     .frame(width: 8, height: 8)
-                    .offset(x: tabWidth - 23, y: 14)
+                    .offset(x: tabWidth - 23, y: metrics.dirtyDotY)
                     .allowsHitTesting(false)
             }
 
-            if isKeyboardCloseFocused {
+            if affordances.showsCloseFocusRing {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
                     .frame(width: 22, height: 23)
-                    .offset(x: tabWidth - 30, y: 6)
+                    .offset(x: tabWidth - 30, y: metrics.focusRingY)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-
-                WorkbenchIcon(
-                    .x,
-                    x: tabWidth - 26,
-                    y: 11,
-                    width: 14,
-                    height: 14,
-                    tint: MinkPalette.ink.color
-                )
-                .allowsHitTesting(false)
             }
 
             if isKeyboardMoveFocused {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .strokeBorder(MinkPalette.primaryFocusRing.color, lineWidth: 2)
-                    .frame(width: max(0, tabWidth - 3), height: 32)
+                    .frame(width: max(0, tabWidth - 3), height: metrics.moveFocusRingHeight)
                     .offset(x: 1, y: 2)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -737,7 +837,7 @@ public struct WorkbenchTabStripView: View {
             if isDragged {
                 Rectangle()
                     .fill(Color(lightHex: "#FFFFFF8C", darkHex: "#20232996"))
-                    .frame(width: max(0, tabWidth - 2), height: 35)
+                    .frame(width: max(0, tabWidth - 2), height: metrics.draggedWashHeight)
                     .offset(x: 1, y: 0)
                     .allowsHitTesting(false)
             }
@@ -746,14 +846,14 @@ public struct WorkbenchTabStripView: View {
             if layout.isPinnedBoundary && configuration.showsCheckpointPinnedBoundary {
                 Rectangle()
                     .fill(MinkPalette.popoverBorder.color)
-                    .frame(width: 2, height: 26)
-                    .offset(x: tabWidth - 1, y: 5)
+                    .frame(width: 2, height: metrics.dividerHeight)
+                    .offset(x: tabWidth - 1, y: metrics.dividerY)
                     .allowsHitTesting(false)
             } else {
                 Rectangle()
                     .fill(layout.isPinnedBoundary ? MinkPalette.sub.color : MinkPalette.line.color)
-                    .frame(width: 1, height: 26)
-                    .offset(x: tabWidth - 1, y: 5)
+                    .frame(width: 1, height: metrics.dividerHeight)
+                    .offset(x: tabWidth - 1, y: metrics.dividerY)
                     .allowsHitTesting(false)
             }
 
@@ -762,7 +862,7 @@ public struct WorkbenchTabStripView: View {
                 viewModel.activateDocument(document.id)
             } label: {
                 Color.clear
-                    .frame(width: tabWidth, height: Self.height)
+                    .frame(width: tabWidth, height: stripHeight)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -792,6 +892,8 @@ public struct WorkbenchTabStripView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focused($focusedCloseID, equals: document.id)
+            .focusEffectDisabled()
             .onHover { hovering in
                 if hovering {
                     hoveredCloseTabId = document.id
@@ -802,15 +904,20 @@ public struct WorkbenchTabStripView: View {
                     hoveredCloseTabId = nil
                 }
             }
-            .offset(x: tabWidth - 30, y: 7)
+            .offset(x: tabWidth - 30, y: metrics.closeButtonY)
             .accessibilityLabel(
+                document.isDirty
+                    ? "Close \(document.fileName) (unsaved changes)"
+                    : "Close \(document.fileName)"
+            )
+            .help(
                 document.isDirty
                     ? "Close \(document.fileName) (unsaved changes)"
                     : "Close \(document.fileName)"
             )
             .accessibilityIdentifier("workbench.tab.close.\(document.id)")
         }
-        .frame(width: tabWidth, height: Self.height, alignment: .topLeading)
+        .frame(width: tabWidth, height: stripHeight, alignment: .topLeading)
         .contentShape(Rectangle())
         .onHover { hovering in
             if hovering {
@@ -914,7 +1021,7 @@ public struct WorkbenchTabStripView: View {
             max(0, pointerX - drag.grabOffsetX),
             max(0, geometry.stripWidth - Self.dragPreviewWidth)
         )
-        let isWithinStripVertically = pointerY >= -16 && pointerY <= Self.height + 16
+        let isWithinStripVertically = pointerY >= -16 && pointerY <= stripHeight + 16
         if isWithinStripVertically {
             drag.target = WorkbenchTabReorder.target(
                 pointerX: pointerX + geometry.contentOffsetX,
@@ -1044,26 +1151,30 @@ public struct WorkbenchTabStripView: View {
     }
 
     private func tabView(_ layout: TabLayout) -> some View {
+        let metrics = TabStripVerticalMetrics(height: stripHeight)
         let document = layout.document
         let isHovered = hoveredTabId == document.id
         let showsClose = layout.isActive || isHovered
+        let closeLabel = document.isDirty
+            ? "Close \(document.fileName) (unsaved changes)"
+            : "Close \(document.fileName)"
 
         return ZStack(alignment: .topLeading) {
             if layout.isActive {
                 Rectangle()
                     .fill(MinkPalette.canvas.color)
-                    .frame(width: layout.width, height: 35)
+                    .frame(width: layout.width, height: metrics.activeFillHeight)
                     .offset(x: 0, y: 1)
             } else if isHovered {
                 Rectangle()
                     .fill(MinkPalette.hoverHighlightFill.color)
-                    .frame(width: layout.width, height: 35)
+                    .frame(width: layout.width, height: metrics.activeFillHeight)
                     .offset(x: 0, y: 1)
             }
 
             Rectangle()
                 .fill(WorkbenchColors.tabDivider)
-                .frame(width: 1, height: 35)
+                .frame(width: MinkMetrics.hairlineThickness, height: metrics.activeFillHeight)
                 .offset(x: 0, y: 1)
 
             tabIconView(for: document)
@@ -1071,7 +1182,7 @@ public struct WorkbenchTabStripView: View {
             WorkbenchLabel(
                 text: document.fileName,
                 x: 42,
-                y: 10,
+                y: metrics.standardLabelY,
                 font: layout.isActive ? WorkbenchNSFonts.ui13Medium : WorkbenchNSFonts.ui13Regular,
                 color: layout.isActive ? MinkPalette.ink.color : MinkPalette.sub.color,
                 accessibilityHidden: true
@@ -1081,7 +1192,7 @@ public struct WorkbenchTabStripView: View {
                 WorkbenchIcon(
                     .x,
                     x: layout.width - 26,
-                    y: 12,
+                    y: metrics.standardCloseIconY,
                     width: 13,
                     height: 13,
                     tint: MinkPalette.sub.color
@@ -1097,8 +1208,9 @@ public struct WorkbenchTabStripView: View {
                     Color.clear.frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
-                .offset(x: layout.width - 31, y: 8)
-                .accessibilityLabel("Close \(document.fileName)")
+                .offset(x: layout.width - 31, y: metrics.standardCloseButtonY)
+                .accessibilityLabel(closeLabel)
+                .help(closeLabel)
                 .accessibilityIdentifier("workbench.tab.close.\(document.id)")
             }
 
@@ -1108,7 +1220,7 @@ public struct WorkbenchTabStripView: View {
                 Color.clear
                     .frame(
                         width: max(layout.width - (showsClose ? 31 : 1), 0),
-                        height: 35
+                        height: metrics.activeFillHeight
                     )
                     .contentShape(Rectangle())
             }
@@ -1120,7 +1232,7 @@ public struct WorkbenchTabStripView: View {
             .accessibilityAddTraits(layout.isActive ? [.isSelected] : [])
             .accessibilityIdentifier("workbench.tab.\(document.id)")
         }
-        .frame(width: layout.width, height: Self.height, alignment: .topLeading)
+        .frame(width: layout.width, height: stripHeight, alignment: .topLeading)
         .onHover { hovering in
             if hovering {
                 hoveredTabId = document.id
@@ -1132,11 +1244,12 @@ public struct WorkbenchTabStripView: View {
 
     @ViewBuilder
     private func tabIconView(for document: WorkbenchDocument) -> some View {
+        let metrics = TabStripVerticalMetrics(height: stripHeight)
         if document.iconKind == .csharp {
             WorkbenchLabel(
                 text: "C#",
                 x: 17,
-                y: 11,
+                y: metrics.csharpY,
                 font: WorkbenchNSFonts.ui12Bold,
                 color: MinkPalette.iconCSharp.color,
                 width: 17,
@@ -1148,7 +1261,7 @@ public struct WorkbenchTabStripView: View {
             WorkbenchIcon(
                 WorkbenchIconCatalog.iconName(for: document.iconKind),
                 x: 17,
-                y: 10,
+                y: metrics.iconY,
                 width: 16,
                 height: 16,
                 tint: WorkbenchIconCatalog.defaultTintColor(for: document.iconKind)
