@@ -8,6 +8,25 @@ import Testing
 @Suite("MinkTypography live source and text scaling (#765)")
 @MainActor
 struct MinkTypographyScalingTests {
+    @Test("Fallback glyphs fit the measured line at each text size")
+    func fallbackGlyphs() {
+        for sample in ["Éléonore Ångström", "/مجلد/مشروع/مستند", "📂🧑🏽‍💻"] {
+            for scale: CGFloat in [1, 1.5, 2] {
+                let font = MinkTypography.nsFont(for: .control, scale: scale)
+                let size = MinkCrispText(sample, font: font, color: .primary).measuredSize()
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: sample, attributes: [.font: font]))
+                var ascent: CGFloat = 0, descent: CGFloat = 0
+                _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+                #expect(size.height >= ceil(ascent + descent))
+                for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+                    var glyphs = Array(repeating: CGGlyph(0), count: CTRunGetGlyphCount(run))
+                    CTRunGetGlyphs(run, CFRange(), &glyphs)
+                    #expect(!glyphs.contains(0))
+                }
+            }
+        }
+    }
+
     @Test("Live source defaults to 14pt while the Pencil reference style stays at 15pt")
     func liveSourceStyleDefaults() {
         let source = MinkTypography.spec(for: .source)

@@ -1,3 +1,5 @@
+import AppKit
+import CoreText
 import MinkDesignSystem
 import SwiftUI
 
@@ -50,9 +52,14 @@ public struct WorkbenchTreeRowView: View {
     public let style: WorkbenchTreeRowStyle
     public let showsCSharpGlyph: Bool
     public let isKeyboardFocused: Bool
+    /// Optional text scale override; nil resolves the app environment scale
+    /// plus SwiftUI's dynamic type size.
+    public let textScale: CGFloat?
     private let onSelect: () -> Void
     private let onToggleExpansion: () -> Void
     @State private var isHovered: Bool = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.minkTextScale) private var environmentTextScale
 
     public init(
         node: WorkspaceTreeNode,
@@ -64,6 +71,7 @@ public struct WorkbenchTreeRowView: View {
         style: WorkbenchTreeRowStyle = .legacy,
         showsCSharpGlyph: Bool = true,
         isKeyboardFocused: Bool = false,
+        textScale: CGFloat? = nil,
         onSelect: @escaping () -> Void,
         onToggleExpansion: @escaping () -> Void
     ) {
@@ -76,6 +84,7 @@ public struct WorkbenchTreeRowView: View {
         self.style = style
         self.showsCSharpGlyph = showsCSharpGlyph
         self.isKeyboardFocused = isKeyboardFocused
+        self.textScale = textScale
         self.onSelect = onSelect
         self.onToggleExpansion = onToggleExpansion
     }
@@ -97,12 +106,103 @@ public struct WorkbenchTreeRowView: View {
         )
     }
 
+    private var resolvedTextScale: CGFloat {
+        MinkTypography.effectiveTextScale(
+            explicit: textScale,
+            environment: environmentTextScale,
+            dynamicTypeSize: dynamicTypeSize
+        )
+    }
+
+    /// Fallback-aware single-line height for a row label. CoreText includes
+    /// cascade fonts (Arabic, emoji) so enlarged live rows never clip glyphs.
+    public static func measuredLineHeight(for text: String, font: NSFont) -> CGFloat {
+        let base = MinkTypography.lineHeight(for: font)
+        guard !text.isEmpty else { return base }
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: text, attributes: [.font: font])
+        )
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        _ = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+        return max(base, ceil(ascent + descent + leading))
+    }
+
+    /// Row label font for the resolved text scale. Scale 1 keeps the exact
+    /// exported reference font instances so snapshots stay unchanged.
+    public static func labelFont(isBold: Bool, textScale: CGFloat) -> NSFont {
+        let scale = MinkTypography.clampedTextScale(textScale)
+        if scale == 1 {
+            return isBold ? WorkbenchNSFonts.ui13Semibold : WorkbenchNSFonts.ui13Regular
+        }
+        return MinkTypography.nsFont(
+            size: 13,
+            weight: isBold ? .semibold : .regular,
+            family: .ui,
+            scale: scale
+        )
+    }
+
+    static func csharpFont(textScale: CGFloat) -> NSFont {
+        let scale = MinkTypography.clampedTextScale(textScale)
+        if scale == 1 { return WorkbenchNSFonts.ui12Bold }
+        return MinkTypography.nsFont(size: 12, weight: .bold, family: .ui, scale: scale)
+    }
+
+    static func badgeFont(textScale: CGFloat) -> NSFont {
+        let scale = MinkTypography.clampedTextScale(textScale)
+        if scale == 1 { return WorkbenchNSFonts.ui11Semibold }
+        return MinkTypography.nsFont(size: 11, weight: .semibold, family: .ui, scale: scale)
+    }
+
+    /// Natural row height for scaled text: grows from the scaled compact base
+    /// to the fallback-aware line height plus scaled vertical padding.
+    public static func resolvedRowHeight(
+        baseHeight: CGFloat,
+        lineHeight: CGFloat,
+        textScale: CGFloat
+    ) -> CGFloat {
+        let scale = MinkTypography.clampedTextScale(textScale)
+        if scale == 1 { return baseHeight }
+        let scaledBase = ceil(baseHeight * scale)
+        let verticalPadding = ceil(8 * scale)
+        return max(scaledBase, ceil(lineHeight) + verticalPadding)
+    }
+
+    public static func resolvedRowHeight(
+        baseHeight: CGFloat,
+        text: String,
+        isBold: Bool,
+        textScale: CGFloat
+    ) -> CGFloat {
+        let scale = MinkTypography.clampedTextScale(textScale)
+        if scale == 1 { return baseHeight }
+        let font = labelFont(isBold: isBold, textScale: scale)
+        return resolvedRowHeight(
+            baseHeight: baseHeight,
+            lineHeight: measuredLineHeight(for: text, font: font),
+            textScale: scale
+        )
+    }
+
     public var body: some View {
+        let scale = resolvedTextScale
+        let labelFont = Self.labelFont(isBold: node.isBold, textScale: scale)
+        let labelLineHeight = scale == 1 ? 16 : Self.measuredLineHeight(for: node.name, font: labelFont)
+        let resolvedRowHeight = Self.resolvedRowHeight(
+            baseHeight: rowHeight,
+            lineHeight: labelLineHeight,
+            textScale: scale
+        )
         let geometry = RowGeometry(
             mode: mode,
             depth: node.depth,
             rowWidth: rowWidth,
-            rowHeight: rowHeight
+            rowHeight: resolvedRowHeight,
+            labelLineHeight: labelLineHeight,
+            textScale: scale,
+            reservesScaledGlyph: node.iconKind == .csharp && showsCSharpGlyph
         )
         let visualState = Self.visualState(
             isSelected: isSelected,
@@ -127,19 +227,19 @@ public struct WorkbenchTreeRowView: View {
                                     ? MinkPalette.selection.color
                                     : MinkPalette.sidebarSelectedDocument.color)
                         )
-                        .frame(width: geometry.selectionWidth, height: rowHeight)
+                        .frame(width: geometry.selectionWidth, height: geometry.selectionHeight)
                         .offset(x: geometry.selectionX, y: 0)
                 } else if visualState.showsHoverHighlight {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
-                        .frame(width: geometry.selectionWidth, height: rowHeight)
+                        .frame(width: geometry.selectionWidth, height: geometry.selectionHeight)
                         .offset(x: geometry.selectionX, y: 0)
                 }
 
                 if visualState.showsFocusRing {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
-                        .frame(width: geometry.selectionWidth, height: rowHeight)
+                        .frame(width: geometry.selectionWidth, height: geometry.focusRingHeight)
                         .offset(x: geometry.selectionX, y: 0)
                         .accessibilityHidden(true)
                 }
@@ -158,12 +258,12 @@ public struct WorkbenchTreeRowView: View {
                 if node.iconKind == .csharp && showsCSharpGlyph {
                     WorkbenchLabel(
                         text: "C#",
-                        x: geometry.iconX,
+                        x: geometry.csharpX,
                         y: geometry.csharpY,
-                        font: WorkbenchNSFonts.ui12Bold,
+                        font: Self.csharpFont(textScale: scale),
                         color: WorkbenchIconCatalog.tintColor(.csharp),
-                        width: 17,
-                        height: 15,
+                        width: geometry.csharpWidth,
+                        height: geometry.csharpHeight,
                         alignment: .center,
                         accessibilityHidden: true
                     )
@@ -183,9 +283,9 @@ public struct WorkbenchTreeRowView: View {
                         text: badge,
                         x: geometry.badgeX,
                         y: geometry.badgeY,
-                        font: WorkbenchNSFonts.ui11Semibold,
+                        font: Self.badgeFont(textScale: scale),
                         color: WorkbenchIconCatalog.tintColor(.json),
-                        width: 11,
+                        width: geometry.badgeWidth,
                         alignment: .topLeading,
                         accessibilityHidden: true
                     )
@@ -195,7 +295,7 @@ public struct WorkbenchTreeRowView: View {
                     text: node.name,
                     x: geometry.textX,
                     y: geometry.labelY,
-                    font: node.isBold ? WorkbenchNSFonts.ui13Semibold : WorkbenchNSFonts.ui13Regular,
+                    font: labelFont,
                     color: rowTextColor,
                     width: labelMaxWidth,
                     alignment: .leading,
@@ -208,7 +308,7 @@ public struct WorkbenchTreeRowView: View {
             // Full-row selection target. The disclosure button below is a
             // sibling above this layer, so chevron clicks never also select.
             Color.clear
-                .frame(width: rowWidth, height: rowHeight)
+                .frame(width: rowWidth, height: resolvedRowHeight)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
                 .accessibilityHidden(true)
@@ -217,7 +317,7 @@ public struct WorkbenchTreeRowView: View {
                 let disclosureLabel = node.isExpanded ? "Collapse \(node.name)" : "Expand \(node.name)"
                 Button(action: onToggleExpansion) {
                     Color.clear
-                        .frame(width: 22, height: rowHeight)
+                        .frame(width: 22, height: resolvedRowHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -227,7 +327,7 @@ public struct WorkbenchTreeRowView: View {
                 .accessibilityIdentifier("workbench.tree.toggle.\(node.id)")
             }
         }
-        .frame(width: rowWidth, height: rowHeight, alignment: .topLeading)
+        .frame(width: rowWidth, height: resolvedRowHeight, alignment: .topLeading)
         .contentShape(Rectangle())
         .onHover { hovering in
             isHovered = hovering
@@ -263,17 +363,26 @@ public struct WorkbenchTreeRowView: View {
         let depth: Int
         let rowWidth: CGFloat
         let rowHeight: CGFloat
+        let labelLineHeight: CGFloat
+        let textScale: CGFloat
+        let reservesScaledGlyph: Bool
 
         init(
             mode: WorkspaceExplorerMode,
             depth: Int,
             rowWidth: CGFloat,
-            rowHeight: CGFloat = WorkbenchTreeRowView.referenceRowHeight
+            rowHeight: CGFloat = WorkbenchTreeRowView.referenceRowHeight,
+            labelLineHeight: CGFloat = 16,
+            textScale: CGFloat = 1,
+            reservesScaledGlyph: Bool = false
         ) {
             self.mode = mode
             self.depth = depth
             self.rowWidth = rowWidth
             self.rowHeight = rowHeight
+            self.labelLineHeight = max(1, labelLineHeight)
+            self.textScale = MinkTypography.clampedTextScale(textScale)
+            self.reservesScaledGlyph = reservesScaledGlyph
         }
 
         var isFileView: Bool { mode == .fileView }
@@ -281,18 +390,37 @@ public struct WorkbenchTreeRowView: View {
         /// 4pt at 24).
         var verticalInset: CGFloat { (rowHeight - 16) / 2 }
         var chevronX: CGFloat { isFileView ? 5 + 14 * CGFloat(depth) : 7 + 15 * CGFloat(depth) }
-        var chevronY: CGFloat { verticalInset + (isFileView ? 1.5 : 2) }
+        var chevronY: CGFloat {
+            if textScale == 1 { return verticalInset + (isFileView ? 1.5 : 2) }
+            return max(0, (rowHeight - 13) / 2)
+        }
         var iconX: CGFloat { isFileView ? 21 + 14 * CGFloat(depth) : 23 + 15 * CGFloat(depth) }
         var iconY: CGFloat { verticalInset }
-        var textX: CGFloat { isFileView ? 43 + 14 * CGFloat(depth) : 46 + 15 * CGFloat(depth) }
-        var labelY: CGFloat { verticalInset }
-        var csharpY: CGFloat { verticalInset + (isFileView ? 0 : 1) }
-        var badgeX: CGFloat {
-            let preferred = isFileView ? rowWidth - 22 : rowWidth - 21
-            return max(textX + 20, preferred)
+        var textX: CGFloat {
+            let base = isFileView ? 43 + 14 * CGFloat(depth) : 46 + 15 * CGFloat(depth)
+            guard reservesScaledGlyph, textScale != 1 else { return base }
+            return base + max(0, csharpWidth - 17)
         }
-        var badgeY: CGFloat { csharpY }
+        var labelY: CGFloat { max(0, (rowHeight - labelLineHeight) / 2) }
+        var csharpX: CGFloat { iconX }
+        var csharpWidth: CGFloat { textScale == 1 ? 17 : ceil(17 * textScale) }
+        var csharpHeight: CGFloat { textScale == 1 ? 15 : ceil(15 * textScale) }
+        var csharpY: CGFloat {
+            if textScale == 1 { return verticalInset + (isFileView ? 0 : 1) }
+            return max(0, (rowHeight - csharpHeight) / 2)
+        }
+        var badgeWidth: CGFloat { textScale == 1 ? 11 : ceil(11 * textScale) }
+        var badgeX: CGFloat {
+            let preferred = rowWidth - ceil((isFileView ? 22 : 21) * textScale)
+            return max(textX + ceil(20 * textScale), preferred)
+        }
+        var badgeY: CGFloat {
+            if textScale == 1 { return csharpY }
+            return max(0, (rowHeight - ceil(15 * textScale)) / 2)
+        }
         var selectionX: CGFloat { isFileView ? 0 : 1 }
         var selectionWidth: CGFloat { isFileView ? rowWidth : max(0, rowWidth - 2) }
+        var selectionHeight: CGFloat { rowHeight }
+        var focusRingHeight: CGFloat { rowHeight }
     }
 }

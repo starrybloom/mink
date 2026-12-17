@@ -20,6 +20,8 @@ public struct HomeRecentsListView: View {
     private let isWindowActive: Bool
     private let paneOriginX: CGFloat
     private let focus: FocusState<HomeFocus?>.Binding
+    @Environment(\.minkTextScale) private var environmentTextScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var hoveredControl: HoverControl?
 
     public init(
@@ -38,6 +40,10 @@ public struct HomeRecentsListView: View {
 
     public var body: some View {
         let (pinned, recently) = viewModel.workspaceSections
+        let textScale = HomeRecentRowView.resolvedTextScale(
+            environment: environmentTextScale,
+            dynamicTypeSize: dynamicTypeSize
+        )
 
         GeometryReader { proxy in
             let paneWidth = max(proxy.size.width, isCompact ? 320 : 512)
@@ -53,13 +59,15 @@ public struct HomeRecentsListView: View {
                 recently: recently,
                 footerDividerY: footerDividerY,
                 isCompact: isCompact,
-                missingCardHeight: missingCardHeight
+                missingCardHeight: missingCardHeight,
+                textScale: textScale
             )
             let scrollTrigger = HomeListScrollTrigger(
                 targetID: viewModel.focusedWorkspaceID ?? viewModel.selectedWorkspaceID,
                 workspaceIDs: layout.slots.map(\.workspace.id),
                 size: CGSize(width: paneWidth, height: paneHeight),
-                isCompact: isCompact
+                isCompact: isCompact,
+                textScale: textScale
             )
 
             ZStack(alignment: .topLeading) {
@@ -458,8 +466,14 @@ public struct HomeRecentsListView: View {
         } else {
             viewportBottom = layout.showsFooter ? (paneHeight - 53) : (paneHeight - 30)
         }
+        let focusClearance = HomeRecentRowView.focusRingOutset(
+            usesCenteredFocusRing: viewModel.usesCenteredRowFocusRing
+        )
         let viewportHeight = max(viewportBottom - listTop, 0)
-        let contentHeight = max(layout.contentBottom - listTop + 12, viewportHeight)
+        let contentHeight = max(
+            layout.contentBottom - listTop + max(12, focusClearance),
+            viewportHeight
+        )
         let headerX: CGFloat = isCompact ? 20 : 24
         let headerColor = isCompact
             ? MinkPalette.sub.color
@@ -467,7 +481,10 @@ public struct HomeRecentsListView: View {
 
         let selected = layout.slots.first { $0.workspace.id == scrollTrigger.targetID }
         let overflow = max(1, contentHeight - viewportHeight)
-        let offset = max(0, (selected?.y ?? 0) + (selected?.height ?? 0) - listTop - viewportHeight)
+        let offset = max(
+            0,
+            (selected?.y ?? 0) + (selected?.height ?? 0) + focusClearance - listTop - viewportHeight
+        )
         let initialAnchor = UnitPoint(x: 0, y: min(1, offset / overflow))
         return ScrollViewReader { scrollProxy in
             ScrollView(.vertical) {
@@ -529,7 +546,13 @@ public struct HomeRecentsListView: View {
                                     viewModel.removeWorkspace(id: slot.workspace.id)
                                 }
                             )
-                            .homePlaced(x: slot.x, y: slot.y - listTop, width: rowWidth, height: slot.height)
+                            .padding(focusClearance)
+                            .homePlaced(
+                                x: slot.x - focusClearance,
+                                y: slot.y - listTop - focusClearance,
+                                width: rowWidth + focusClearance * 2,
+                                height: slot.height + focusClearance * 2
+                            )
                             .id(slot.workspace.id)
                         }
                     }
@@ -873,9 +896,10 @@ private struct HomeListScrollTrigger: Equatable {
     let workspaceIDs: [RecentWorkspace.ID]
     let size: CGSize
     let isCompact: Bool
+    let textScale: CGFloat
 }
 
-private struct HomeRowSlot: Identifiable {
+struct HomeRowSlot: Identifiable {
     let workspace: RecentWorkspace
     let x: CGFloat
     let y: CGFloat
@@ -884,7 +908,7 @@ private struct HomeRowSlot: Identifiable {
     var id: UUID { workspace.id }
 }
 
-private struct HomeListLayout {
+struct HomeListLayout {
     let pinnedHeaderY: CGFloat?
     let recentHeaderY: CGFloat?
     let slots: [HomeRowSlot]
@@ -899,40 +923,50 @@ private struct HomeListLayout {
         return !slots.isEmpty && contentBottom <= footerDividerY
     }
 
+    @MainActor
     static func make(
         pinned: [RecentWorkspace],
         recently: [RecentWorkspace],
         footerDividerY: CGFloat,
         isCompact: Bool,
-        missingCardHeight: CGFloat = 132
+        missingCardHeight: CGFloat = 132,
+        textScale: CGFloat = 1
     ) -> HomeListLayout {
         if isCompact {
             return makeCompact(
                 pinned: pinned,
                 recently: recently,
                 footerDividerY: footerDividerY,
-                missingCardHeight: missingCardHeight
+                missingCardHeight: missingCardHeight,
+                textScale: textScale
             )
         }
         return makeStandard(
             pinned: pinned,
             recently: recently,
             footerDividerY: footerDividerY,
-            missingCardHeight: missingCardHeight
+            missingCardHeight: missingCardHeight,
+            textScale: textScale
         )
     }
 
+    @MainActor
     private static func makeStandard(
         pinned: [RecentWorkspace],
         recently: [RecentWorkspace],
         footerDividerY: CGFloat,
-        missingCardHeight: CGFloat
+        missingCardHeight: CGFloat,
+        textScale: CGFloat
     ) -> HomeListLayout {
         var cursor: CGFloat = 110
         var slots: [HomeRowSlot] = []
         var pinnedHeaderY: CGFloat?
         var recentHeaderY: CGFloat?
         let pinnedContainsMissing = pinned.contains(where: \.isMissing)
+        let geometryScale = max(1, MinkTypography.clampedTextScale(textScale))
+        func scaledGap(_ base: CGFloat) -> CGFloat {
+            max(base, ceil(base * geometryScale))
+        }
 
         func appendSection(
             _ items: [RecentWorkspace],
@@ -943,21 +977,29 @@ private struct HomeListLayout {
             headerY = cursor
             cursor += 15 + 7
             for (index, workspace) in items.enumerated() {
-                let height: CGFloat = workspace.isMissing ? missingCardHeight : 49
+                let height: CGFloat = workspace.isMissing
+                    ? missingCardHeight
+                    : HomeRecentRowView.rowHeight(
+                        isCompact: false,
+                        textScale: textScale,
+                        titleText: workspace.name,
+                        pathText: workspace.displayPath,
+                        timestampText: workspace.lastOpenedLabel
+                    )
                 slots.append(HomeRowSlot(workspace: workspace, x: 14, y: cursor, height: height))
                 cursor += height
                 if workspace.isMissing {
-                    cursor += isPinnedSection && pinnedContainsMissing ? 4 : 5
+                    cursor += scaledGap(isPinnedSection && pinnedContainsMissing ? 4 : 5)
                 }
                 if index < items.count - 1 {
-                    cursor += 2
+                    cursor += scaledGap(2)
                 }
             }
         }
 
         appendSection(pinned, headerY: &pinnedHeaderY, isPinnedSection: true)
         if pinnedHeaderY != nil && !recently.isEmpty {
-            cursor += pinnedContainsMissing ? 19 : 15
+            cursor += scaledGap(pinnedContainsMissing ? 19 : 15)
         }
         appendSection(recently, headerY: &recentHeaderY, isPinnedSection: false)
 
@@ -972,37 +1014,51 @@ private struct HomeListLayout {
         )
     }
 
+    @MainActor
     private static func makeCompact(
         pinned: [RecentWorkspace],
         recently: [RecentWorkspace],
         footerDividerY: CGFloat,
-        missingCardHeight: CGFloat
+        missingCardHeight: CGFloat,
+        textScale: CGFloat
     ) -> HomeListLayout {
         var cursor: CGFloat = 112
         var slots: [HomeRowSlot] = []
         var pinnedHeaderY: CGFloat?
         var recentHeaderY: CGFloat?
+        let geometryScale = max(1, MinkTypography.clampedTextScale(textScale))
+        func scaledGap(_ base: CGFloat) -> CGFloat {
+            max(base, ceil(base * geometryScale))
+        }
 
         func appendSection(_ items: [RecentWorkspace], headerY: inout CGFloat?, headerGap: CGFloat) {
             guard !items.isEmpty else { return }
             headerY = cursor
             cursor += 15 + headerGap
             for (index, workspace) in items.enumerated() {
-                let height: CGFloat = workspace.isMissing ? missingCardHeight : 50
+                let height: CGFloat = workspace.isMissing
+                    ? missingCardHeight
+                    : HomeRecentRowView.rowHeight(
+                        isCompact: true,
+                        textScale: textScale,
+                        titleText: workspace.name,
+                        pathText: workspace.displayPath,
+                        timestampText: workspace.lastOpenedLabel
+                    )
                 slots.append(HomeRowSlot(workspace: workspace, x: 12, y: cursor, height: height))
                 cursor += height
                 if workspace.isMissing {
-                    cursor += 5
+                    cursor += scaledGap(5)
                 }
                 if index < items.count - 1 {
-                    cursor += 3
+                    cursor += scaledGap(3)
                 }
             }
         }
 
         appendSection(pinned, headerY: &pinnedHeaderY, headerGap: 9)
         if pinnedHeaderY != nil && !recently.isEmpty {
-            cursor += 12
+            cursor += scaledGap(12)
         }
         appendSection(recently, headerY: &recentHeaderY, headerGap: 10)
 

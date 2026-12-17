@@ -1069,6 +1069,7 @@ struct WorkbenchSegmentedControl: View {
     let activeFill: Color
     let trackFill: Color
     var labelHorizontalOffsets: [CGFloat] = []
+    var segmentHeight: CGFloat = 21
     let onSelect: (Int) -> Void
 
     @State private var hoveredIndex: Int?
@@ -1093,7 +1094,7 @@ struct WorkbenchSegmentedControl: View {
                         accessibilityHidden: true
                     )
                     .offset(x: labelOffset, y: 0)
-                    .frame(width: segmentWidth, height: 21)
+                    .frame(width: segmentWidth, height: segmentHeight)
                         .background {
                             if index == selectedIndex {
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -1121,7 +1122,7 @@ struct WorkbenchSegmentedControl: View {
             }
         }
         .padding(2)
-        .frame(width: width, height: 25, alignment: .leading)
+        .frame(width: width, height: segmentHeight + 4, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(trackFill)

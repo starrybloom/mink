@@ -208,6 +208,7 @@ public struct WorkbenchTabStripView: View {
     @Bindable private var viewModel: WorkbenchViewModel
     public let presentationState: TabStripPresentationState
     public let stripHeight: CGFloat
+    private let textScale: CGFloat
     public let onNewDocument: (() -> Void)?
     public let onToggleChooser: (() -> Void)?
     public let onCloseDocument: ((WorkbenchDocument) -> Void)?
@@ -254,7 +255,8 @@ public struct WorkbenchTabStripView: View {
         onNewDocument: (() -> Void)? = nil,
         onToggleChooser: (() -> Void)? = nil,
         onCloseDocument: ((WorkbenchDocument) -> Void)? = nil,
-        height: CGFloat = WorkbenchTabStripView.height
+        height: CGFloat = WorkbenchTabStripView.height,
+        textScale: CGFloat = 1
     ) {
         self.viewModel = viewModel
         self.presentationState = presentationState
@@ -262,6 +264,7 @@ public struct WorkbenchTabStripView: View {
         self.onToggleChooser = onToggleChooser
         self.onCloseDocument = onCloseDocument
         self.stripHeight = height
+        self.textScale = textScale
     }
 
     /// Reference strip height used by the Pencil workbench snapshots.
@@ -303,7 +306,8 @@ public struct WorkbenchTabStripView: View {
     public static func computeEnhancedLayouts(
         documents: [WorkbenchDocument],
         activeDocumentId: String?,
-        parentHints: [String: String] = [:]
+        parentHints: [String: String] = [:],
+        textScale: CGFloat = 1
     ) -> [EnhancedTabLayout] {
         let pinned = documents.filter(\.isPinned)
         let unpinned = documents.filter { !$0.isPinned }
@@ -328,12 +332,20 @@ public struct WorkbenchTabStripView: View {
                 return derivedParentHint(for: document)
             }()
 
-            let width = enhancedTabWidth(
-                for: document.fileName,
-                parentHint: resolvedHint
-            )
-            let hintOffsetX = resolvedHint.map { hint in
-                enhancedParentHintOffsetX(for: document.fileName, parentHint: hint)
+            let width: CGFloat
+            let hintOffsetX: CGFloat?
+            if textScale == 1 {
+                width = enhancedTabWidth(for: document.fileName, parentHint: resolvedHint)
+                hintOffsetX = resolvedHint.map { enhancedParentHintOffsetX(for: document.fileName, parentHint: $0) }
+            } else {
+                let font = MinkTypography.nsFont(size: 13, weight: .medium, family: .ui, scale: textScale)
+                let nameEnd = 35 + ceil(MinkTypography.measuredTextWidth(document.fileName, font: font))
+                hintOffsetX = resolvedHint.map { _ in nameEnd + 10 }
+                let hintWidth = resolvedHint.map {
+                    let hintFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui, scale: textScale)
+                    return 10 + ceil(MinkTypography.measuredTextWidth($0, font: hintFont))
+                } ?? 0
+                width = max(124, nameEnd + hintWidth + 46)
             }
 
             result.append(
@@ -485,7 +497,7 @@ public struct WorkbenchTabStripView: View {
             let layouts = Self.computeEnhancedLayouts(
                 documents: viewModel.openDocuments,
                 activeDocumentId: viewModel.activeDocumentId,
-                parentHints: configuration.parentHints
+                parentHints: configuration.parentHints, textScale: textScale
             )
             let totalTabsWidth = layouts.last.map { $0.x + $0.width } ?? 0
             let scrollWidth = max(0, width - trailingWidth)
@@ -766,9 +778,10 @@ public struct WorkbenchTabStripView: View {
             WorkbenchLabel(
                 text: document.fileName,
                 x: 35,
-                y: metrics.labelY,
-                font: layout.isActive ? WorkbenchNSFonts.ui13Medium : WorkbenchNSFonts.ui13Regular,
+                y: textScale == 1 ? metrics.labelY : 0,
+                font: MinkTypography.nsFont(size: 13, weight: layout.isActive ? .medium : .regular, family: .ui, scale: textScale),
                 color: layout.isActive ? MinkPalette.ink.color : MinkPalette.sub.color,
+                height: textScale == 1 ? nil : stripHeight,
                 accessibilityHidden: true
             )
             .allowsHitTesting(false)
@@ -778,9 +791,10 @@ public struct WorkbenchTabStripView: View {
                 WorkbenchLabel(
                     text: hint,
                     x: hintOffsetX,
-                    y: metrics.hintY,
-                    font: WorkbenchNSFonts.ui12Regular,
+                    y: textScale == 1 ? metrics.hintY : 0,
+                    font: MinkTypography.nsFont(size: 12, weight: .regular, family: .ui, scale: textScale),
                     color: MinkPalette.sub.color,
+                    height: textScale == 1 ? nil : stripHeight,
                     accessibilityHidden: true
                 )
                 .allowsHitTesting(false)

@@ -220,6 +220,46 @@ extension DesktopAppKitTestSuite {
             #expect(presenter.activeRequest == nil)
         }
 
+        @Test("Native close sheet Escape cancels without saving and restores the invoker (#803)")
+        func closeSheetEscapeViaAttachedSheet() throws {
+            let window = makeWindow()
+            defer { window.close() }
+            let control = SheetTestResponder(frame: NSRect(x: 0, y: 0, width: 120, height: 80))
+            window.contentView?.addSubview(control)
+            #expect(window.makeFirstResponder(control))
+
+            let recorder = SheetEventRecorder()
+            let actions = WorkbenchTransitionActions(
+                onDontSave: { recorder.record("dontSave") },
+                onCancelClose: { recorder.record("cancelClose") },
+                onSaveAndClose: { recorder.record("save") }
+            )
+            let presenter = WorkbenchTransitionSheetPresenter()
+            presenter.attach(to: window)
+            presenter.sync(
+                transition: .saveBeforeClosing(
+                    documentId: "Order.cs",
+                    documentName: "Order.cs"
+                ),
+                actions: actions
+            )
+
+            let sheet = try #require(window.attachedSheet)
+            #expect(sheet === presenter.activeSheetWindow)
+            let escape = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: sheet.windowNumber, context: nil, characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+            ))
+            sheet.sendEvent(escape)
+
+            #expect(recorder.recorded == ["cancelClose"])
+            #expect(presenter.activeRequest == nil)
+            #expect(presenter.activeSheetWindow == nil)
+            #expect(presenter.lastRestorationOutcome == .invokingControl)
+            #expect(window.firstResponder === control)
+        }
+
         @Test("Sheets stay attached to their own window and never block another window (#800)")
         func independentWindowsRemainInteractive() {
             let windowA = makeWindow()

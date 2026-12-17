@@ -35,22 +35,48 @@ public struct WorkbenchNavigatorSidebarView: View {
     static func chromeOffsets(
         toolbarHeight: CGFloat,
         isCompact: Bool,
-        height: CGFloat
+        height: CGFloat,
+        textScale: CGFloat = 1
     ) -> ChromeOffsets {
+        let scale = MinkTypography.clampedTextScale(textScale)
+        if scale == 1 {
+            if isCompact {
+                return ChromeOffsets(
+                    headerY: 6,
+                    segmentY: max(0, height - 46),
+                    treeTop: 30,
+                    bodyOffsetY: 0,
+                    sidebarToggleY: 14
+                )
+            }
+            let resolvedToolbar = max(0, toolbarHeight)
+            return ChromeOffsets(
+                headerY: resolvedToolbar + 48,
+                segmentY: resolvedToolbar + 7,
+                treeTop: resolvedToolbar + 72,
+                bodyOffsetY: resolvedToolbar,
+                sidebarToggleY: max(0, (resolvedToolbar - 24) / 2)
+            )
+        }
+        let headerLineHeight = MinkTypography.lineHeight(
+            for: MinkTypography.nsFont(size: 12, weight: .semibold, family: .ui, scale: scale)
+        )
+        let extraHeight = ceil(21 * scale) - 21
         if isCompact {
             return ChromeOffsets(
                 headerY: 6,
-                segmentY: max(0, height - 46),
-                treeTop: 30,
+                segmentY: max(0, height - 46 - extraHeight),
+                treeTop: max(30, ceil(6 + headerLineHeight + 8 * scale)),
                 bodyOffsetY: 0,
                 sidebarToggleY: 14
             )
         }
         let resolvedToolbar = max(0, toolbarHeight)
+        let headerY = resolvedToolbar + 48 + extraHeight
         return ChromeOffsets(
-            headerY: resolvedToolbar + 48,
+            headerY: headerY,
             segmentY: resolvedToolbar + 7,
-            treeTop: resolvedToolbar + 72,
+            treeTop: max(resolvedToolbar + 72, ceil(headerY + headerLineHeight + 8 * scale)),
             bodyOffsetY: resolvedToolbar,
             sidebarToggleY: max(0, (resolvedToolbar - 24) / 2)
         )
@@ -59,9 +85,24 @@ public struct WorkbenchNavigatorSidebarView: View {
     /// Snaps the single 1pt trailing divider to the pixel grid so adjacent
     /// regions share one crisp rule at both standard and Retina display scales.
     static func pixelAlignedDividerX(containerWidth: CGFloat, scale: CGFloat) -> CGFloat {
-        let resolvedScale = max(scale, 1)
-        let thickness = MinkMetrics.hairlineThickness
-        return floor(max(0, containerWidth - thickness) * resolvedScale) / resolvedScale
+        let resolvedScale = scale.isFinite ? max(scale, 1) : 1
+        let snappedTrailingEdge = floor(max(0, containerWidth) * resolvedScale) / resolvedScale
+        return max(0, snappedTrailingEdge - MinkMetrics.hairlineThickness)
+    }
+
+    /// Frame of the single decorative trailing hairline shared with the
+    /// editor region at standard and Retina scales.
+    static func dividerFrame(
+        containerWidth: CGFloat,
+        height: CGFloat,
+        scale: CGFloat
+    ) -> CGRect {
+        CGRect(
+            x: pixelAlignedDividerX(containerWidth: containerWidth, scale: scale),
+            y: 0,
+            width: MinkMetrics.hairlineThickness,
+            height: max(0, height)
+        )
     }
 
     @Bindable private var viewModel: WorkbenchViewModel
@@ -70,8 +111,13 @@ public struct WorkbenchNavigatorSidebarView: View {
     public let layoutStyle: WorkbenchNavigatorSidebarLayoutStyle
     public let toolbarHeight: CGFloat
     public let rowHeight: CGFloat
+    /// Optional text scale override; nil resolves the app environment scale
+    /// plus SwiftUI's dynamic type size.
+    public let textScale: CGFloat?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.minkTextScale) private var environmentTextScale
     @State private var hoveredHeaderAction: String?
 
     public init(
@@ -80,7 +126,8 @@ public struct WorkbenchNavigatorSidebarView: View {
         layoutStyle: WorkbenchNavigatorSidebarLayoutStyle = .standard,
         onNewFile: (() -> Void)? = nil,
         toolbarHeight: CGFloat = MinkMetrics.toolbarHeight,
-        rowHeight: CGFloat = WorkbenchTreeRowView.referenceRowHeight
+        rowHeight: CGFloat = WorkbenchTreeRowView.referenceRowHeight,
+        textScale: CGFloat? = nil
     ) {
         self.viewModel = viewModel
         self.isWindowActive = isWindowActive
@@ -88,6 +135,15 @@ public struct WorkbenchNavigatorSidebarView: View {
         self.onNewFile = onNewFile
         self.toolbarHeight = toolbarHeight
         self.rowHeight = rowHeight
+        self.textScale = textScale
+    }
+
+    private var resolvedTextScale: CGFloat {
+        MinkTypography.effectiveTextScale(
+            explicit: textScale,
+            environment: environmentTextScale,
+            dynamicTypeSize: dynamicTypeSize
+        )
     }
 
     private var segmentActiveTextColor: Color {
@@ -108,15 +164,44 @@ public struct WorkbenchNavigatorSidebarView: View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let height = proxy.size.height
+            let scale = resolvedTextScale
+            let isReferenceScale = scale == 1
             let isCompact = layoutStyle == .compactCheckpoint
             let offsets = Self.chromeOffsets(
                 toolbarHeight: toolbarHeight,
                 isCompact: isCompact,
-                height: height
+                height: height,
+                textScale: scale
             )
+            let headerFont = isReferenceScale
+                ? WorkbenchNSFonts.ui12Semibold
+                : MinkTypography.nsFont(size: 12, weight: .semibold, family: .ui, scale: scale)
+            let segmentFont = isReferenceScale
+                ? WorkbenchNSFonts.ui12Medium
+                : MinkTypography.nsFont(size: 12, weight: .medium, family: .ui, scale: scale)
+            let filterFont = isReferenceScale
+                ? WorkbenchNSFonts.ui12Regular
+                : MinkTypography.nsFont(size: 12, weight: .regular, family: .ui, scale: scale)
+            let headerLineHeight = MinkTypography.lineHeight(for: headerFont)
+            let headerIconY = isReferenceScale
+                ? offsets.headerY
+                : offsets.headerY + round((headerLineHeight - 15) / 2)
+            let headerControlY = isReferenceScale
+                ? offsets.headerY - 4
+                : offsets.headerY + round((headerLineHeight - 22) / 2)
             let headerY = offsets.headerY
             let segmentY = offsets.segmentY
-            let filterY: CGFloat = layoutStyle == .checkpoint ? height - 51 : height - 39
+            let filterBottomGap: CGFloat = layoutStyle == .checkpoint ? 24 : 12
+            let filterHeight: CGFloat = isReferenceScale
+                ? 27
+                : max(ceil(27 * scale), MinkTypography.lineHeight(for: filterFont) + ceil(8 * scale))
+            let filterY: CGFloat = height - filterBottomGap - filterHeight
+            let filterIconY = filterY + round((filterHeight - 15) / 2)
+            let filterLineHeight = MinkTypography.lineHeight(for: filterFont)
+            let filterTextY = isReferenceScale
+                ? filterY + 5
+                : filterY + round((filterHeight - filterLineHeight) / 2)
+            let filterClearY = filterY + round((filterHeight - 17) / 2)
             let treeTop = offsets.treeTop
             let treeHeight = isCompact
                 ? max(0, segmentY - treeTop)
@@ -170,12 +255,13 @@ public struct WorkbenchNavigatorSidebarView: View {
                         "workbench.explorer.solutionView",
                         "workbench.explorer.fileView",
                     ],
-                    font: WorkbenchNSFonts.ui12Medium,
+                    font: segmentFont,
                     activeText: segmentActiveTextColor,
                     inactiveText: segmentInactiveTextColor,
                     activeFill: WorkbenchColors.segmentActiveFill,
                     trackFill: WorkbenchColors.segmentTrack,
-                    labelHorizontalOffsets: [-2, 1]
+                    labelHorizontalOffsets: [-2, 1],
+                    segmentHeight: ceil(21 * scale)
                 ) { index in
                     viewModel.setExplorerMode(index == 0 ? .solutionView : .fileView)
                 }
@@ -187,27 +273,28 @@ public struct WorkbenchNavigatorSidebarView: View {
                     text: viewModel.explorerMode.headerTitle,
                     x: 16,
                     y: headerY,
-                    font: WorkbenchNSFonts.ui12Semibold,
-                    color: WorkbenchColors.sidebarHeaderText
+                    font: headerFont,
+                    color: WorkbenchColors.sidebarHeaderText,
+                    width: max(0, plusX - 24)
                 )
 
                 if hoveredHeaderAction == "new" {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
                         .frame(width: 22, height: 22)
-                        .offset(x: plusX - 4, y: headerY - 4)
+                        .offset(x: plusX - 4, y: headerControlY)
                 }
                 if hoveredHeaderAction == "collapse" {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
                         .frame(width: 22, height: 22)
-                        .offset(x: foldX - 4, y: headerY - 4)
+                        .offset(x: foldX - 4, y: headerControlY)
                 }
 
                 WorkbenchIcon(
                     .plus,
                     x: plusX,
-                    y: headerY,
+                    y: headerIconY,
                     width: 15,
                     height: 15,
                     tint: WorkbenchColors.sidebarHeaderText
@@ -215,7 +302,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                 WorkbenchIcon(
                     .foldVertical,
                     x: foldX,
-                    y: headerY,
+                    y: headerIconY,
                     width: 15,
                     height: 15,
                     tint: WorkbenchColors.sidebarHeaderText
@@ -224,7 +311,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                     Color.clear.frame(width: 22, height: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .offset(x: plusX - 4, y: headerY - 4)
+                .offset(x: plusX - 4, y: headerControlY)
                 .onHover { hovering in
                     hoveredHeaderAction = hovering ? "new" : (hoveredHeaderAction == "new" ? nil : hoveredHeaderAction)
                 }
@@ -238,7 +325,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                     Color.clear.frame(width: 22, height: 22).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .offset(x: foldX - 4, y: headerY - 4)
+                .offset(x: foldX - 4, y: headerControlY)
                 .onHover { hovering in
                     hoveredHeaderAction = hovering ? "collapse" : (hoveredHeaderAction == "collapse" ? nil : hoveredHeaderAction)
                 }
@@ -249,7 +336,14 @@ public struct WorkbenchNavigatorSidebarView: View {
                 // Scrollable explorer tree bounded cleanly above the filter field
                 let visibleNodes = viewModel.visibleTreeNodes(for: viewModel.explorerMode)
                 let selectedID = viewModel.selectedNodeId(for: viewModel.explorerMode)
-                let treeContentHeight = CGFloat(visibleNodes.count) * rowHeight
+                let treeContentHeight = visibleNodes.reduce(CGFloat(0)) { total, node in
+                    total + WorkbenchTreeRowView.resolvedRowHeight(
+                        baseHeight: rowHeight,
+                        text: node.name,
+                        isBold: node.isBold,
+                        textScale: scale
+                    )
+                }
 
                 ScrollViewReader { reader in
                     ScrollView(.vertical) {
@@ -268,6 +362,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                                         && selectedID == node.id
                                         && isWindowActive
                                         && rowStyle == .checkpoint,
+                                    textScale: textScale,
                                     onSelect: { viewModel.selectNode(node.id) },
                                     onToggleExpansion: { viewModel.toggleNodeExpansion(node.id) }
                                 )
@@ -288,13 +383,13 @@ public struct WorkbenchNavigatorSidebarView: View {
                     // Filter field
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(MinkPalette.filterFieldBackground.color)
-                        .frame(width: max(width - 24, 0), height: 27)
+                        .frame(width: max(width - 24, 0), height: filterHeight)
                         .offset(x: 12, y: filterY)
 
                     WorkbenchIcon(
                         .listFilter,
                         x: 20,
-                        y: filterY + 6,
+                        y: filterIconY,
                         width: 15,
                         height: 15,
                         tint: WorkbenchColors.sidebarHeaderText
@@ -304,8 +399,8 @@ public struct WorkbenchNavigatorSidebarView: View {
                         WorkbenchLabel(
                             text: "Filter files",
                             x: 43,
-                            y: filterY + 5,
-                            font: WorkbenchNSFonts.ui12Regular,
+                            y: filterTextY,
+                            font: filterFont,
                             color: WorkbenchColors.sidebarHeaderText,
                             accessibilityHidden: true
                         )
@@ -321,10 +416,13 @@ public struct WorkbenchNavigatorSidebarView: View {
                         )
                     )
                     .textFieldStyle(.plain)
-                    .font(WorkbenchFonts.ui12Regular)
+                    .font(MinkTypography.font(size: 12 * scale, weight: .regular, family: .ui))
                     .foregroundStyle(MinkPalette.ink.color)
-                    .frame(width: max(width - 43 - textFieldRightInset, 20), height: 17)
-                    .offset(x: 43, y: filterY + 5)
+                    .frame(
+                        width: max(width - 43 - textFieldRightInset, 20),
+                        height: isReferenceScale ? 17 : max(17, filterLineHeight)
+                    )
+                    .offset(x: 43, y: filterTextY)
                     .accessibilityLabel("Filter files")
                     .accessibilityIdentifier("workbench.sidebar.filter")
 
@@ -343,7 +441,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .offset(x: max(width - 54, 46), y: filterY + 5)
+                        .offset(x: max(width - 54, 46), y: filterClearY)
                         .accessibilityLabel("Clear filter")
                         .help("Clear filter")
                         .accessibilityIdentifier("workbench.sidebar.filter.clear")
@@ -352,7 +450,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                     WorkbenchIcon(
                         .circleEllipsis,
                         x: width - 35,
-                        y: filterY + 6,
+                        y: filterIconY,
                         width: 15,
                         height: 15,
                         tint: WorkbenchColors.sidebarHeaderText
@@ -360,14 +458,16 @@ public struct WorkbenchNavigatorSidebarView: View {
                 }
 
                 // Single trailing sidebar divider shared with the editor region
-                let dividerX = Self.pixelAlignedDividerX(
+                let dividerFrame = Self.dividerFrame(
                     containerWidth: width,
+                    height: height,
                     scale: displayScale
                 )
                 Rectangle()
                     .fill(WorkbenchColors.tabDivider)
-                    .frame(width: MinkMetrics.hairlineThickness, height: height)
-                    .offset(x: dividerX, y: 0)
+                    .frame(width: dividerFrame.width, height: dividerFrame.height)
+                    .offset(x: dividerFrame.minX, y: dividerFrame.minY)
+                    .accessibilityHidden(true)
 
                 if width > 0 && !isCompact {
                     WorkbenchPanelDivider.sidebar(viewModel, width: width)

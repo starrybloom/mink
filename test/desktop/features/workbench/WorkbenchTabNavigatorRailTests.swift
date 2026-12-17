@@ -14,6 +14,19 @@ struct WorkbenchTabNavigatorRailTests {
     private static let modelsOrderID = WorkbenchCheckpointFixtures.modelsOrderDocumentID
     private static let contractsOrderID = WorkbenchCheckpointFixtures.contractsOrderDocumentID
 
+    @Test("Enlarged duplicate tabs reserve space for parent hints and close controls")
+    func enlargedDuplicateTabs() throws {
+        let docs = ["a", "b"].map { WorkbenchDocument(id: $0, fileName: "Résumé📁.swift") }
+        let layouts = WorkbenchTabStripView.computeEnhancedLayouts(
+            documents: docs, activeDocumentId: "a", parentHints: ["a": "مجلد", "b": "Tests"], textScale: 2
+        )
+        #expect(layouts[1].x == layouts[0].width)
+        for tab in layouts {
+            let hint = try #require(tab.parentHintOffsetX)
+            #expect(hint > 35 && tab.width > hint + 46)
+        }
+    }
+
     // MARK: - #767 spacing and live metrics
 
     @Test("Reference layout stays 52/36/26 and live chrome keeps compact 28/24 metrics (#767)")

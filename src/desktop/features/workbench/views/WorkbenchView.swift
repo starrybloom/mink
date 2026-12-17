@@ -9,6 +9,8 @@ import SwiftUI
 @MainActor
 public struct WorkbenchView: View {
     @Bindable private var viewModel: WorkbenchViewModel
+    @Environment(\.minkTextScale) private var textScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.displayScale) private var displayScale
     @FocusState private var keyboardRegion: WorkbenchRegionFocus?
     public let showsWindowChrome: Bool
@@ -251,7 +253,11 @@ public struct WorkbenchView: View {
         let statusHeight = statusStripHeight
         let contentBottom = height - statusHeight
         let railHeight = max(0, contentBottom - toolbarHeight)
-        let tabHeight = usesLiveResponsiveLayout ? WorkbenchTabStripView.liveHeight : WorkbenchTabStripView.height
+        let tabScale = usesLiveResponsiveLayout ? max(1, MinkTypography.effectiveTextScale(
+            explicit: nil, environment: textScale, dynamicTypeSize: dynamicTypeSize
+        )) : 1
+        let tabHeight = usesLiveResponsiveLayout
+            ? MinkTypography.toolHeaderHeight(forTextScale: tabScale) : WorkbenchTabStripView.height
         let breadcrumbHeight: CGFloat = 31
         let inspectorWidth = viewModel.effectiveInspectorWidth(
             forAvailableWidth: max(0, centralWidth - 280)
@@ -385,7 +391,7 @@ public struct WorkbenchView: View {
                         onNewDocument: onNewFile,
                         onToggleChooser: { viewModel.toggleDocumentChooser() },
                         onCloseDocument: { doc in viewModel.requestCloseTab(doc.id) },
-                        height: tabHeight
+                        height: tabHeight, textScale: tabScale
                     )
                     .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: editorColumnWidth, height: tabHeight)
@@ -518,11 +524,12 @@ public struct WorkbenchView: View {
                 .workbenchRegion(.inspector)
                 .offset(x: inspectorX, y: toolbarHeight)
 
-                if usesCheckpointChrome {
+                if usesCheckpointChrome || usesLiveResponsiveLayout {
                     Rectangle()
                         .fill(MinkPalette.line.color)
                         .frame(width: 1, height: max(0, contentBottom - toolbarHeight))
-                        .offset(x: inspectorX, y: toolbarHeight)
+                        .offset(x: (inspectorX * displayScale).rounded() / displayScale, y: toolbarHeight)
+                        .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
 
@@ -617,7 +624,7 @@ public struct WorkbenchView: View {
             if let menuDocument = viewModel.activeTabContextMenuDocument,
                let menuLayout = WorkbenchTabStripView.computeEnhancedLayouts(
                    documents: viewModel.openDocuments,
-                   activeDocumentId: viewModel.activeDocumentId
+                   activeDocumentId: viewModel.activeDocumentId, textScale: tabScale
                ).first(where: { $0.id == menuDocument.id }) {
                 WorkbenchTabCommandsPopoverView(
                     document: menuDocument,
@@ -637,7 +644,7 @@ public struct WorkbenchView: View {
                let closeDocument = viewModel.documents[closeId],
                let closeLayout = WorkbenchTabStripView.computeEnhancedLayouts(
                    documents: viewModel.openDocuments,
-                   activeDocumentId: viewModel.activeDocumentId
+                   activeDocumentId: viewModel.activeDocumentId, textScale: tabScale
                ).first(where: { $0.id == closeId }) {
                 let tooltipText = closeDocument.isDirty
                     ? "Close \(closeDocument.fileName) · Unsaved changes"

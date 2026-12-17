@@ -117,6 +117,11 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
             return (read(divider, "AXValue") as? String)?.hasPrefix(String(width)) == true
         }
     }
+    try key(18, .maskCommand) // Focus Editor
+    try expect("editor focus after keyboard resize") { _ in
+        guard let focus = read(app, "AXFocusedUIElement") else { return false }
+        return read(focus as! AXUIElement, "AXIdentifier") as? String == "workbench.region.editor"
+    }
     try closeWorkspace()
     try openHarbor()
     guard let window = (read(app, "AXWindows") as? [AXUIElement])?.first else {
@@ -154,14 +159,18 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
     }
     func cancelPicker() throws {
         // The system picker handles cancellation in its own view service.
-        var cancelButton: AXUIElement?
         try expect("system picker") { window in
             guard let panel = sheet(window) else { return false }
-            cancelButton = find("CancelButton", in: panel)
-            return cancelButton != nil
+            return find("CancelButton", in: panel) != nil
         }
-        guard let cancelButton, AXUIElementPerformAction(cancelButton, kAXPressAction as CFString) == .success else {
-            throw Failure("Could not cancel the system picker")
+        guard let running = NSRunningApplication(processIdentifier: process.processIdentifier) else { throw Failure("Mink exited") }
+        running.activate(options: [.activateAllWindows])
+        try expect("foreground picker") { running.isActive && sheet($0) != nil }
+        // The picker enters the AX tree before its presentation animation ends.
+        usleep(650_000)
+        guard running.isActive, let host = (read(app, "AXWindows") as? [AXUIElement])?.first, sheet(host) != nil else { throw Failure("Picker lost focus") }
+        for down in [true, false] {
+            CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down)?.post(tap: .cghidEventTap)
         }
     }
     try cancelPicker()
