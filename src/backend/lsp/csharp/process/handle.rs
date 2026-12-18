@@ -1,0 +1,122 @@
+//! Handle to a running Roslyn worker thread.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, RwLock};
+use std::thread::JoinHandle;
+
+use super::SERVICE_QUEUE;
+use super::commands::{CommandMessage, Incoming};
+use super::options::RoslynOptions;
+use super::worker::run_worker;
+use crate::csharp::capabilities::LanguageCapabilities;
+use crate::csharp::session::RequestSpec;
+
+/// Handle to a running Roslyn worker thread.
+pub struct RoslynHandle {
+    commands: SyncSender<Incoming>,
+    capabilities: Arc<RwLock<Option<LanguageCapabilities>>>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl RoslynHandle {
+    /// Start the worker thread. The `LspServerStateChanged` lifecycle events
+    /// report progress; the handle is immediately usable (commands queue).
+    pub fn start(options: RoslynOptions) -> io::Result<Self> {
+        let (commands, receiver) = mpsc::sync_channel::<Incoming>(SERVICE_QUEUE);
+        let inbound = commands.clone();
+        let capabilities = Arc::new(RwLock::new(None));
+        let retained = Arc::clone(&capabilities);
+        let join = std::thread::Builder::new()
+            .name("mink-roslyn".to_string())
+            .spawn(move || run_worker(options, receiver, inbound, retained))?;
+        Ok(Self {
+            commands,
+            capabilities,
+            join: Some(join),
+        })
+    }
+
+    fn send(&self, command: CommandMessage) -> Result<(), String> {
+        self.commands
+            .try_send(Incoming::Command(command))
+            .map_err(|error| match error {
+                TrySendError::Full(_) => {
+                    "C# language service is busy; the update was not queued".to_string()
+                }
+                TrySendError::Disconnected(_) => "C# language service disconnected".to_string(),
+            })
+    }
+
+    pub fn sync_document(
+        &self,
+        path: impl Into<PathBuf>,
+        text: impl Into<String>,
+        version: i64,
+    ) -> Result<(), String> {
+        self.send(CommandMessage::Sync {
+            path: path.into(),
+            text: text.into(),
+            version,
+        })
+    }
+
+    pub fn close_document(&self, path: impl Into<PathBuf>) -> Result<(), String> {
+        self.send(CommandMessage::Close { path: path.into() })
+    }
+
+    pub fn submit_request(&self, spec: RequestSpec) -> Result<(), String> {
+        self.send(CommandMessage::Request(spec))
+    }
+
+    pub fn cancel(&self, id: i64) -> Result<(), String> {
+        self.send(CommandMessage::Cancel { id })
+    }
+
+    pub fn cancel_group(&self, key: impl Into<String>) -> Result<(), String> {
+        self.send(CommandMessage::CancelGroup { key: key.into() })
+    }
+
+    pub fn workspace_changed(&self) -> Result<(), String> {
+        self.send(CommandMessage::WorkspaceChanged)
+    }
+
+    /// Manual restart / retry after the automatic restart budget is exhausted.
+    pub fn restart(&self) -> Result<(), String> {
+        self.send(CommandMessage::Restart)
+    }
+
+    pub fn capabilities(&self) -> Option<LanguageCapabilities> {
+        self.capabilities
+            .read()
+            .ok()
+            .and_then(|capabilities| capabilities.clone())
+    }
+
+    pub fn shutdown(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        match self
+            .commands
+            .try_send(Incoming::Command(CommandMessage::Shutdown))
+        {
+            Ok(()) => {}
+            Err(TrySendError::Full(incoming)) => {
+                let _ = self.commands.send(incoming);
+            }
+            Err(TrySendError::Disconnected(_)) => {}
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for RoslynHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

@@ -5,7 +5,6 @@ uniffi::setup_scaffolding!();
 pub mod csharp;
 pub mod markdown;
 pub mod razor;
-pub mod roslyn;
 pub mod typescript;
 
 /// Description of how to launch a language server for a language.

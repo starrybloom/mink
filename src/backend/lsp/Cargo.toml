@@ -18,29 +18,29 @@ name = "lsp_server"
 path = "../../../test/backend/lsp/server/server_test.rs"
 
 [[test]]
-name = "csharp"
-path = "../../../test/backend/lsp/csharp/csharp_test.rs"
+name = "csharp_resolver"
+path = "../../../test/backend/lsp/csharp/resolver/resolver_test.rs"
 
 [[test]]
-name = "roslyn_protocol"
-path = "../../../test/backend/lsp/roslyn/protocol/protocol_test.rs"
+name = "csharp_protocol"
+path = "../../../test/backend/lsp/csharp/protocol/protocol_test.rs"
 
 [[test]]
-name = "roslyn_session"
-path = "../../../test/backend/lsp/roslyn/session/session_test.rs"
+name = "csharp_session"
+path = "../../../test/backend/lsp/csharp/session/session_test.rs"
 
 [[test]]
-name = "roslyn_capabilities"
-path = "../../../test/backend/lsp/roslyn/capabilities/capabilities_test.rs"
+name = "csharp_capabilities"
+path = "../../../test/backend/lsp/csharp/capabilities/capabilities_test.rs"
 
 [[test]]
-name = "roslyn_requests"
-path = "../../../test/backend/lsp/roslyn/requests/requests_test.rs"
+name = "csharp_requests"
+path = "../../../test/backend/lsp/csharp/requests/requests_test.rs"
 
 [[test]]
-name = "roslyn_process"
-path = "../../../test/backend/lsp/roslyn/process/process_test.rs"
+name = "csharp_process"
+path = "../../../test/backend/lsp/csharp/process/process_test.rs"
 
 [[test]]
-name = "roslyn_diagnostics"
-path = "../../../test/backend/lsp/roslyn/diagnostics/diagnostics_test.rs"
+name = "csharp_diagnostics"
+path = "../../../test/backend/lsp/csharp/diagnostics/diagnostics_test.rs"
