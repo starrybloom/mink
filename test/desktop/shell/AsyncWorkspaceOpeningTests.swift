@@ -427,6 +427,9 @@ struct AsyncWorkspaceOpeningTests {
         #expect(state.workbenchViewModel.solutionTree.first?.children.map(\.name) == ["Models"])
         // Eager tokenization is avoided: no document is materialized until opened.
         #expect(state.workbenchViewModel.documents.isEmpty)
+        #expect(state.workbenchViewModel.documentLoaders.isEmpty)
+        state.workbenchViewModel.setNodeExpanded(true, nodeId: "file.Models")
+        while state.workbenchViewModel.isExplorerLoading { await Task.yield() }
         #expect(!state.workbenchViewModel.documentLoaders.isEmpty)
         #expect(
             state.desiredWindowSize

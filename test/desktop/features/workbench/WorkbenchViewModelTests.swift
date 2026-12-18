@@ -89,7 +89,8 @@ struct WorkbenchViewModelTests {
         vm.setExplorerMode(.solutionView)
         #expect(vm.selectedNodeId(for: .solutionView) == SampleHarborWorkspace.orderServiceSolutionNodeID)
         #expect(!vm.isNodeExpanded(controllersID, in: .solutionView))
-        #expect(vm.selectedNodeId(for: .fileView) == programNodeID)
+        // Collapsing the selected file’s parent moves focus to the visible parent.
+        #expect(vm.selectedNodeId(for: .fileView) == fileHarborApiID)
         #expect(!vm.isNodeExpanded(fileHarborApiID, in: .fileView))
     }
 

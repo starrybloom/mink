@@ -89,6 +89,22 @@ public struct WorkbenchTreeRowView: View {
         self.onToggleExpansion = onToggleExpansion
     }
 
+    /// VoiceOver label for a row: name, modified state, 1-based level,
+    /// expansion state for branches, and selection (`#13`).
+    public static func accessibilityLabel(
+        for node: WorkspaceTreeNode,
+        isSelected: Bool
+    ) -> String {
+        var parts = [node.name]
+        if let badge = node.badge { parts.append(badge == "M" ? "modified" : badge) }
+        parts.append("level \(node.depth + 1)")
+        if node.showsDisclosure {
+            parts.append(node.isExpanded ? "expanded" : "collapsed")
+        }
+        if isSelected { parts.append("selected") }
+        return parts.joined(separator: ", ")
+    }
+
     /// Pointer hover never replaces selection. A focus ring is only drawn while
     /// the sidebar owns keyboard focus and the row is selected; moving focus
     /// elsewhere leaves the selected fill (active or inactive) in place.
@@ -210,9 +226,11 @@ public struct WorkbenchTreeRowView: View {
             isHovered: isHovered,
             isKeyboardFocused: isKeyboardFocused
         )
+        let badgeWidth = (node.badge?.count ?? 0) > 1 ? ceil(78 * scale) : geometry.badgeWidth
+        let badgeX = geometry.badgeX - (badgeWidth - geometry.badgeWidth)
         let labelMaxWidth = max(
             0,
-            (node.badge != nil ? geometry.badgeX - 6 : rowWidth - 6) - geometry.textX
+            (node.badge != nil ? badgeX - 6 : rowWidth - 6) - geometry.textX
         )
 
         ZStack(alignment: .topLeading) {
@@ -281,11 +299,11 @@ public struct WorkbenchTreeRowView: View {
                 if let badge = node.badge {
                     WorkbenchLabel(
                         text: badge,
-                        x: geometry.badgeX,
+                        x: badgeX,
                         y: geometry.badgeY,
                         font: Self.badgeFont(textScale: scale),
                         color: WorkbenchIconCatalog.tintColor(.json),
-                        width: geometry.badgeWidth,
+                        width: badgeWidth,
                         alignment: .topLeading,
                         accessibilityHidden: true
                     )
@@ -333,6 +351,7 @@ public struct WorkbenchTreeRowView: View {
             isHovered = hovering
         }
         .accessibilityElement(children: .contain)
+        .help(node.name)
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { onSelect() }
@@ -350,10 +369,7 @@ public struct WorkbenchTreeRowView: View {
     }
 
     private var accessibilityText: String {
-        var text = node.name
-        if node.badge != nil { text += ", modified" }
-        if isSelected { text += ", selected" }
-        return text
+        Self.accessibilityLabel(for: node, isSelected: isSelected)
     }
 
     /// Internal row geometry so reference (26pt) and live (24pt) rows keep

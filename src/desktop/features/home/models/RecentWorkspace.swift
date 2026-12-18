@@ -18,24 +18,29 @@ public struct RecentWorkspace: Identifiable, Hashable, Sendable {
             }
         }
 
-        /// The lowercased file extension expected for workspace kinds that map
+        /// The primary lowercased file extension for workspace kinds that map
         /// to a single file type.
         public var fileExtension: String? {
+            fileExtensions.first
+        }
+
+        /// All lowercased file extensions that route to this workspace kind.
+        public var fileExtensions: [String] {
             switch self {
             case .solution:
-                return "sln"
+                return ["sln", "slnx"]
             case .project:
-                return "csproj"
+                return ["csproj", "fsproj", "vbproj"]
             case .folder:
-                return nil
+                return []
             }
         }
 
         public init?(fileExtension: String) {
             switch fileExtension.lowercased() {
-            case "sln":
+            case "sln", "slnx":
                 self = .solution
-            case "csproj":
+            case "csproj", "fsproj", "vbproj":
                 self = .project
             default:
                 return nil

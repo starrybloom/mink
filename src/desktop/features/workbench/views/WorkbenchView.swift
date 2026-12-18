@@ -298,6 +298,7 @@ public struct WorkbenchView: View {
                         )
                     } else {
                         toolPanel(viewModel.selectedLeftRailTab)
+                            .workbenchRegion(.sidebar)
                             .padding(.top, toolbarHeight - inset)
                     }
                 }
@@ -306,16 +307,6 @@ public struct WorkbenchView: View {
                     if sidebarWidth > 0 && (compact || viewModel.selectedLeftRailTab != .explorer) {
                         WorkbenchPanelDivider.sidebar(viewModel, width: sidebarWidth)
                     }
-                }
-                .workbenchRegion(.sidebar)
-                .onKeyPress(keys: [.upArrow, .downArrow, .return]) { press in
-                    guard keyboardRegion == .sidebar, viewModel.selectedLeftRailTab == .explorer else { return .ignored }
-                    if press.key == .return {
-                        viewModel.openNavigatorSelection()
-                    } else {
-                        viewModel.moveNavigatorSelection(by: press.key == .downArrow ? 1 : -1)
-                    }
-                    return .handled
                 }
                 .offset(x: railWidth, y: inset)
             }

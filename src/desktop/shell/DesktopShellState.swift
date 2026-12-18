@@ -462,11 +462,11 @@ public final class DesktopShellState {
             let launchKind: RecentWorkspace.Kind?
             let launchPickerKind: WorkspacePickerKind
             let launchRecentKind: RecentWorkspace.Kind?
-            if ext == "sln" {
+            if RecentWorkspace.Kind(fileExtension: ext) == .solution {
                 launchKind = .solution
                 launchPickerKind = .projectOrSolution
                 launchRecentKind = .solution
-            } else if ext == "csproj" {
+            } else if RecentWorkspace.Kind(fileExtension: ext) == .project {
                 launchKind = .project
                 launchPickerKind = .projectOrSolution
                 launchRecentKind = .project
@@ -537,7 +537,7 @@ public final class DesktopShellState {
                 openWorkspace(at: path, kind: nil)
             case .missing:
                 let ext = url.pathExtension.lowercased()
-                if ext == "sln" || ext == "csproj" {
+                if RecentWorkspace.Kind(fileExtension: ext) != nil {
                     fileAccessFailure = nil
                     openWorkspace(at: path, kind: nil)
                 } else {
@@ -552,10 +552,10 @@ public final class DesktopShellState {
                 let ext = url.pathExtension.lowercased()
                 let launchKind: RecentWorkspace.Kind?
                 let launchPickerKind: WorkspacePickerKind
-                if ext == "sln" {
+                if RecentWorkspace.Kind(fileExtension: ext) == .solution {
                     launchKind = .solution
                     launchPickerKind = .projectOrSolution
-                } else if ext == "csproj" {
+                } else if RecentWorkspace.Kind(fileExtension: ext) == .project {
                     launchKind = .project
                     launchPickerKind = .projectOrSolution
                 } else {
@@ -1379,7 +1379,7 @@ public final class DesktopShellState {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if rawTitle.isEmpty {
             return "Current workspace"
-        } else if rawTitle.hasSuffix(".sln") || rawTitle.hasSuffix(".csproj") {
+        } else if RecentWorkspace.Kind(fileExtension: (rawTitle as NSString).pathExtension) != nil {
             return rawTitle
         } else {
             return "\(rawTitle).sln"
@@ -1528,7 +1528,7 @@ public final class DesktopShellState {
             return .projectOrSolution
         case nil:
             let ext = url.pathExtension.lowercased()
-            if ext == "sln" || ext == "csproj" {
+            if RecentWorkspace.Kind(fileExtension: ext) != nil {
                 return .projectOrSolution
             }
             return .folder
@@ -1738,26 +1738,9 @@ public final class DesktopShellState {
             fileTree: payload.fileTree,
             documents: [:]
         )
-        var loaders: [String: @Sendable () -> WorkbenchDocument] = [:]
-        for (id, source) in payload.documentSources {
-            loaders[id] = {
-                if let document = try? FileSystemWorkspaceLoader.loadDocumentSync(
-                    at: source.url,
-                    id: source.documentID,
-                    workspaceTitle: source.workspaceTitle,
-                    folderPath: source.folderPath,
-                    iconKind: source.iconKind
-                ) {
-                    return document
-                }
-                return FileSystemWorkspaceLoader.makePlaceholderDocument(
-                    at: source.url,
-                    id: source.documentID
-                )
-            }
-        }
         workbenchViewModel.loadsDocumentsInBackground = openingMode == .asynchronous
-        workbenchViewModel.documentLoaders = loaders
+        workbenchViewModel.documentLoaders = payload.documentSources.mapValues { $0.loader }
+        workbenchViewModel.explorerLoader = FileSystemWorkspaceLoader.branchLoader(for: payload)
         workbenchViewModel.focusedRegion = workbenchViewModel.hasOpenDocuments
             ? .editor
             : .sidebar

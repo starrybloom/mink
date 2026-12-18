@@ -73,12 +73,14 @@ public struct WorkspaceTreeNode: Identifiable, Sendable, Equatable, Hashable {
         self.isBold = isBold
     }
 
-    public var isExpandable: Bool { !children.isEmpty }
+    public var branchURL: URL?
+    public var isExpandable: Bool { branchURL != nil || !children.isEmpty }
 
     /// Whether the row shows a disclosure chevron. Collapsed folders can show
     /// a chevron before their children have been lazily loaded.
     public var showsDisclosure: Bool {
         if isExpandable { return true }
+        if documentId != nil || badge == "Unavailable" { return false }
         switch iconKind {
         case .solution, .project, .dependencies, .folder, .folderOpen,
              .folderCode, .folderCog, .flask, .github, .workflow:

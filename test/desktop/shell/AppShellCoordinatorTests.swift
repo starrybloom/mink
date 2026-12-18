@@ -246,7 +246,7 @@ struct AppShellCoordinatorTests {
     }
 
     @Test("Opening a real folder loads nested directories, UTF-8 syntax-tokenized content, breadcrumbs, and git branch")
-    func openingFolderLoadsNestedDirectoriesAndSourceContents() throws {
+    func openingFolderLoadsNestedDirectoriesAndSourceContents() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("MinkShellNestedTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -311,7 +311,12 @@ struct AppShellCoordinatorTests {
         let rootNode = try #require(state.workbenchViewModel.solutionTree.first)
         #expect(!rootNode.children.contains { $0.name == ".git" || $0.name == "bin" })
 
-        let docsNode = try #require(rootNode.children.first { $0.name == "Docs" })
+        let vm = state.workbenchViewModel
+        for id in ["file.Docs", "file.Docs/Nested"] {
+            vm.setNodeExpanded(true, nodeId: id)
+            while vm.isExplorerLoading { await Task.yield() }
+        }
+        let docsNode = try #require(vm.solutionTree[0].children.first { $0.name == "Docs" })
         #expect(docsNode.id == "file.Docs")
         let guideNode = try #require(docsNode.children.first { $0.name == "Guide.md" })
         #expect(guideNode.id == "file.Docs/Guide.md")
@@ -366,9 +371,9 @@ struct AppShellCoordinatorTests {
         #expect(jsonTokens.contains { $0.kind == .keyword && $0.text == "true" })
         #expect(jsonTokens.contains { $0.kind == .number && $0.text == "3" })
 
-        // Opening an existing .sln file on disk enumerates its parent directory.
+        // The Folders view lists the parent independently of declared membership.
         let solutionURL = root.appendingPathComponent("RealApp.sln")
-        try "Microsoft Visual Studio Solution File\n".write(
+        try "Microsoft Visual Studio Solution File, Format Version 12.00\n".write(
             to: solutionURL,
             atomically: true,
             encoding: .utf8
@@ -378,7 +383,8 @@ struct AppShellCoordinatorTests {
         #expect(solutionState.surface == .workbench)
         #expect(solutionState.workbenchViewModel.workspaceTitle == "RealApp")
         #expect(solutionState.workbenchViewModel.branchName == "feature/disk-loader")
-        let slnRoot = try #require(solutionState.workbenchViewModel.solutionTree.first)
+        #expect(solutionState.workbenchViewModel.solutionTree.first?.children.isEmpty == true)
+        let slnRoot = try #require(solutionState.workbenchViewModel.fileTree.first)
         #expect(slnRoot.children.contains { $0.name == "Program.cs" })
         #expect(slnRoot.children.contains { $0.name == "Docs" })
     }
@@ -746,7 +752,7 @@ struct AppShellCoordinatorTests {
         let sourceFile = root.appendingPathComponent("Note.cs")
         try "public class Note {}\n".write(to: sourceFile, atomically: true, encoding: .utf8)
         let solutionFile = root.appendingPathComponent("App.sln")
-        try "Microsoft Visual Studio Solution File\n".write(
+        try "Microsoft Visual Studio Solution File, Format Version 12.00\n".write(
             to: solutionFile,
             atomically: true,
             encoding: .utf8

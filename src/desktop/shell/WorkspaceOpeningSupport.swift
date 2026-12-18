@@ -148,8 +148,6 @@ public protocol WorkspaceContentLoading: Sendable {
 /// branch resolution, file reading, and standalone tokenization run in a
 /// nonisolated async function so cancellation reaches the enumeration loop.
 public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
-    public static let maximumDirectoryEntries = 200
-    public static let maximumDirectoryDepth = 3
     public static let maximumDocumentByteCount = 256 * 1024
     public static let skippedEntryNames: Set<String> = [
         ".git",
@@ -264,151 +262,114 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
             rootTint = .project
         }
 
-        var documentSources: [String: WorkspaceDocumentSource] = [:]
-        var children: [WorkspaceTreeNode] = []
-
-        if let enumerationRoot {
-            var remainingEntries = maximumDirectoryEntries
+        var sources: [String: WorkspaceDocumentSource] = [:]
+        var files: [WorkspaceTreeNode] = []
+        var members: [WorkspaceTreeNode] = []
+        if let directory = enumerationRoot {
             do {
-                children = try enumerateDirectory(
-                    at: enumerationRoot,
-                    workspaceTitle: title,
-                    folderPath: [],
-                    depth: 1,
-                    remainingEntries: &remainingEntries,
-                    documentSources: &documentSources,
-                    isRoot: true,
-                    failOnUnreadable: failOnUnreadableRoot
-                )
-            } catch let error as WorkspaceOpeningError {
-                throw error
+                files = try directoryChildren(directory, title: title, depth: 1, sources: &sources)
+                switch resolvedKind {
+                case .folder: members = files
+                case .project: members = projectChildren(url, depth: 1)
+                case .solution: members = try SolutionMembership.children(of: url)
+                }
+                prepareMembers(&members, title: title, sources: &sources)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                if failOnUnreadableRoot {
-                    throw WorkspaceOpeningError.unreadable(detail: error.localizedDescription)
-                }
+                if failOnUnreadableRoot { throw WorkspaceOpeningError.unreadable(detail: error.localizedDescription) }
             }
         }
-        try Task.checkCancellation()
-
         let root = WorkspaceTreeNode(
-            id: "workspace.root",
-            name: title,
-            iconKind: rootIconKind,
-            tint: rootTint,
-            depth: 0,
-            isExpanded: true,
-            isBold: true,
-            children: children
+            id: "workspace.root", name: title, iconKind: rootIconKind, tint: rootTint,
+            isExpanded: true, isBold: true, children: members
         )
-        let tree = [root]
+        var fileRoot = root
+        if let directory = enumerationRoot {
+            fileRoot.name = directory.lastPathComponent
+            fileRoot.iconKind = .folderOpen
+            fileRoot.children = files
+        }
         return WorkspaceLoadPayload(
-            title: title,
-            branchName: branch,
-            solutionTree: tree,
-            fileTree: tree,
-            documentSources: documentSources,
-            totalProjects: nil,
-            locationPath: url.standardizedFileURL.path
+            title: title, branchName: branch, solutionTree: [root], fileTree: [fileRoot],
+            documentSources: sources, locationPath: url.standardizedFileURL.path
         )
     }
 
-    private static func enumerateDirectory(
-        at directoryURL: URL,
-        workspaceTitle: String,
-        folderPath: [String],
-        depth: Int,
-        remainingEntries: inout Int,
-        documentSources: inout [String: WorkspaceDocumentSource],
-        isRoot: Bool,
-        failOnUnreadable: Bool
-    ) throws -> [WorkspaceTreeNode] {
-        try Task.checkCancellation()
-        guard depth <= maximumDirectoryDepth, remainingEntries > 0 else { return [] }
-
-        let entries: [DirectoryEntry]
-        do {
-            entries = try directoryEntriesThrowing(at: directoryURL, limit: remainingEntries)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            if failOnUnreadable && isRoot {
-                throw WorkspaceOpeningError.unreadable(detail: error.localizedDescription)
-            }
-            // An unreadable nested folder should not make the whole workspace
-            // unusable; keep the folder row and skip its body.
-            entries = []
+    private static func projectChildren(_ url: URL, depth: Int) -> [WorkspaceTreeNode] {
+        ProjectDeclaration.children(of: url, depth: depth).map { node in
+            WorkspaceTreeNode(id: url.path + ":" + node.id, name: node.name, iconKind: node.iconKind,
+                              tint: node.tint, badge: node.badge, depth: depth, documentId: node.documentId)
         }
-        guard !entries.isEmpty else { return [] }
-        remainingEntries -= entries.count
-        try Task.checkCancellation()
+    }
 
-        var nodes: [WorkspaceTreeNode] = []
-        nodes.reserveCapacity(entries.count)
+    private static func prepareMembers(_ nodes: inout [WorkspaceTreeNode], title: String,
+                                       sources: inout [String: WorkspaceDocumentSource]) {
+        for i in nodes.indices {
+            if nodes[i].iconKind == .project, nodes[i].badge == nil, nodes[i].id.hasPrefix("/") {
+                nodes[i].branchURL = URL(fileURLWithPath: nodes[i].id, isDirectory: false)
+            }
+            if let id = nodes[i].documentId, id.hasPrefix("/") {
+                let url = URL(fileURLWithPath: id, isDirectory: false)
+                sources[id] = WorkspaceDocumentSource(url: url, documentID: id, workspaceTitle: title,
+                    folderPath: [url.deletingLastPathComponent().lastPathComponent], iconKind: fileIconKind(for: url))
+            }
+            if !nodes[i].children.isEmpty { prepareMembers(&nodes[i].children, title: title, sources: &sources) }
+        }
+    }
 
-        for entry in entries {
+    static func branchLoader(for payload: WorkspaceLoadPayload) -> WorkbenchViewModel.ExplorerLoader? {
+        guard !payload.locationPath.isEmpty, let root = payload.solutionTree.first else { return nil }
+        let kind: RecentWorkspace.Kind = root.iconKind == .solution ? .solution : root.iconKind == .project ? .project : .folder
+        let url = URL(fileURLWithPath: payload.locationPath, isDirectory: kind == .folder)
+        let directory = kind == .folder ? url : url.deletingLastPathComponent()
+        let title = payload.title
+        return { mode, node in
+            var sources: [String: WorkspaceDocumentSource] = [:]
+            let nodes: [WorkspaceTreeNode]
+            if let node, let branch = node.branchURL {
+                if node.iconKind == .project {
+                    var members = projectChildren(branch, depth: node.depth + 1)
+                    prepareMembers(&members, title: title, sources: &sources)
+                    nodes = members
+                } else {
+                    nodes = try directoryChildren(branch, title: title,
+                                                  depth: node.depth + 1, sources: &sources)
+                }
+            } else if mode == .fileView {
+                let children = try directoryChildren(directory, title: title, depth: 1, sources: &sources)
+                nodes = [WorkspaceTreeNode(id: "workspace.root", name: directory.lastPathComponent,
+                    iconKind: .folderOpen, isExpanded: true, isBold: true, children: children)]
+            } else {
+                let fresh = try loadWorkspaceSync(at: url, kind: kind, failOnUnreadableRoot: true)
+                nodes = fresh.solutionTree
+                sources = fresh.documentSources
+            }
+            return (nodes, sources.mapValues { $0.loader })
+        }
+    }
+
+    private static func directoryChildren(_ directory: URL, title: String, depth: Int,
+                                          sources: inout [String: WorkspaceDocumentSource]) throws -> [WorkspaceTreeNode] {
+        let folders = Array(directory.pathComponents.suffix(depth - 1))
+        return try directoryEntriesThrowing(at: directory).map { entry in
             try Task.checkCancellation()
             let name = entry.url.lastPathComponent
-            let relativeComponents = folderPath + [name]
-            let relativePath = relativeComponents.joined(separator: "/")
-            let identifier = "file.\(relativePath)"
-
-            if entry.isDirectory {
-                var nestedChildren: [WorkspaceTreeNode] = []
-                if !entry.isSymbolicLink && depth < maximumDirectoryDepth && remainingEntries > 0 {
-                    do {
-                        nestedChildren = try enumerateDirectory(
-                            at: entry.url,
-                            workspaceTitle: workspaceTitle,
-                            folderPath: relativeComponents,
-                            depth: depth + 1,
-                            remainingEntries: &remainingEntries,
-                            documentSources: &documentSources,
-                            isRoot: false,
-                            failOnUnreadable: failOnUnreadable
-                        )
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        nestedChildren = []
-                    }
-                }
-                nodes.append(
-                    WorkspaceTreeNode(
-                        id: identifier,
-                        name: name,
-                        iconKind: .folder,
-                        tint: .project,
-                        depth: depth,
-                        children: nestedChildren
-                    )
-                )
-            } else {
-                let iconKind = fileIconKind(for: entry.url)
-                let tint = fileTint(for: entry.url)
-                let documentID = identifier
-                documentSources[documentID] = WorkspaceDocumentSource(
-                    url: entry.url,
-                    documentID: documentID,
-                    workspaceTitle: workspaceTitle,
-                    folderPath: folderPath,
-                    iconKind: iconKind
-                )
-                nodes.append(
-                    WorkspaceTreeNode(
-                        id: identifier,
-                        name: name,
-                        iconKind: iconKind,
-                        tint: tint,
-                        depth: depth,
-                        documentId: documentID
-                    )
-                )
+            let id = "file." + (folders + [name]).joined(separator: "/")
+            if entry.isSymbolicLink {
+                return WorkspaceTreeNode(id: id, name: name, iconKind: .fileText, badge: "Link", depth: depth)
             }
+            if entry.isDirectory {
+                var node = WorkspaceTreeNode(id: id, name: name, iconKind: .folder, depth: depth)
+                node.branchURL = entry.url
+                return node
+            }
+            let icon = fileIconKind(for: entry.url)
+            sources[id] = WorkspaceDocumentSource(url: entry.url, documentID: id, workspaceTitle: title,
+                                                  folderPath: folders, iconKind: icon)
+            return WorkspaceTreeNode(id: id, name: name, iconKind: icon, tint: fileTint(for: entry.url),
+                                     depth: depth, documentId: id)
         }
-
-        return nodes
     }
 
     private struct DirectoryEntry {
@@ -418,10 +379,8 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
     }
 
     private static func directoryEntriesThrowing(
-        at url: URL,
-        limit: Int
+        at url: URL
     ) throws -> [DirectoryEntry] {
-        guard limit > 0 else { return [] }
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
         let rawEntries = try FileManager.default.contentsOfDirectory(
             at: url,
@@ -460,7 +419,7 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
             }
             return comparison == .orderedAscending
         }
-        return Array(sorted.prefix(limit))
+        return sorted
     }
 
     /// Builds a metadata-only document placeholder used while a standalone
@@ -698,13 +657,13 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
             return .sliders
         }
         switch url.pathExtension.lowercased() {
-        case "sln":
+        case "sln", "slnx":
             return .solution
-        case "csproj":
+        case "csproj", "fsproj", "vbproj":
             return .project
         case "cs":
             return .csharp
-        case "swift", "rs":
+        case "swift", "rs", "fs", "vb":
             return .fileCode
         case "json":
             return .braces
@@ -728,7 +687,7 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
             return .config
         }
         switch url.pathExtension.lowercased() {
-        case "sln", "csproj":
+        case "sln", "slnx", "csproj", "fsproj", "vbproj":
             return .solutionAccent
         case "cs":
             return .csharp
@@ -760,6 +719,10 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
         switch url.pathExtension.lowercased() {
         case "cs":
             return "C#"
+        case "fs":
+            return "F#"
+        case "vb":
+            return "Visual Basic"
         case "swift":
             return "Swift"
         case "rs":
@@ -770,9 +733,9 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
             return "Markdown"
         case "yml", "yaml":
             return "YAML"
-        case "sln":
+        case "sln", "slnx":
             return "Solution"
-        case "csproj":
+        case "csproj", "fsproj", "vbproj":
             return "MSBuild"
         case "props", "targets", "config", "xml":
             return "XML"
@@ -783,7 +746,7 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
 
     private static func sdkLabel(for url: URL) -> String {
         switch url.pathExtension.lowercased() {
-        case "cs", "sln", "csproj", "props", "targets":
+        case "cs", "sln", "slnx", "csproj", "fsproj", "vbproj", "props", "targets":
             return ".NET 9.0"
         case "swift":
             return "Swift"
@@ -791,6 +754,16 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
             return "Rust"
         default:
             return ""
+        }
+    }
+}
+
+extension WorkspaceDocumentSource {
+    var loader: @Sendable () -> WorkbenchDocument {
+        {
+            (try? FileSystemWorkspaceLoader.loadDocumentSync(at: url, id: documentID, workspaceTitle: workspaceTitle,
+                                                            folderPath: folderPath, iconKind: iconKind))
+                ?? FileSystemWorkspaceLoader.makePlaceholderDocument(at: url, id: documentID)
         }
     }
 }

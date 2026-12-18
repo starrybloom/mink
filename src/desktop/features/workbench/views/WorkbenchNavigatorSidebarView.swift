@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import MinkDesignSystem
 import SwiftUI
@@ -119,6 +120,9 @@ public struct WorkbenchNavigatorSidebarView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.minkTextScale) private var environmentTextScale
     @State private var hoveredHeaderAction: String?
+    /// Real keyboard focus for the tree. The whole explorer is one focus area
+    /// with a current row (`#13`).
+    @Environment(\.workbenchFocus) private var keyboardRegion
 
     public init(
         viewModel: WorkbenchViewModel,
@@ -347,7 +351,7 @@ public struct WorkbenchNavigatorSidebarView: View {
 
                 ScrollViewReader { reader in
                     ScrollView(.vertical) {
-                        VStack(alignment: .leading, spacing: 0) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(visibleNodes) { node in
                                 WorkbenchTreeRowView(
                                     node: node,
@@ -360,19 +364,62 @@ public struct WorkbenchNavigatorSidebarView: View {
                                     showsCSharpGlyph: !(isCompact && node.name == "IOrderService.cs"),
                                     isKeyboardFocused: viewModel.focusedRegion == .sidebar
                                         && selectedID == node.id
-                                        && isWindowActive
-                                        && rowStyle == .checkpoint,
+                                        && isWindowActive,
                                     textScale: textScale,
-                                    onSelect: { viewModel.selectNode(node.id) },
-                                    onToggleExpansion: { viewModel.toggleNodeExpansion(node.id) }
+                                    onSelect: {
+                                        focusTree()
+                                        viewModel.selectNode(node.id)
+                                    },
+                                    onToggleExpansion: {
+                                        let selectedBefore = viewModel.selectedNodeId(for: viewModel.explorerMode)
+                                        focusTree()
+                                        viewModel.toggleNodeExpansion(node.id)
+                                        let selectedAfter = viewModel.selectedNodeId(for: viewModel.explorerMode)
+                                        // Relocating selection away from a hidden
+                                        // descendant is announced by onChange below.
+                                        if selectedBefore == selectedAfter,
+                                           selectedAfter == node.id,
+                                           let current = ExplorerKeyboard.node(
+                                               withID: node.id,
+                                               in: viewModel.tree(for: viewModel.explorerMode)
+                                           ) {
+                                            announce(ExplorerKeyboard.positionAnnouncement(for: current))
+                                        }
+                                    }
                                 )
                             }
                         }
                         .padding(.leading, 8)
                         .frame(width: width, alignment: .topLeading)
                     }
-                    .onChange(of: selectedID) { _, id in
-                        if let id, viewModel.focusedRegion == .sidebar { reader.scrollTo(id) }
+                    .simultaneousGesture(
+                        TapGesture().onEnded { _ in focusTree() }
+                    )
+                    .contextMenu {
+                        treeContextMenu
+                    }
+                    .workbenchRegion(.sidebar)
+                    .onKeyPress(phases: [.down, .repeat]) { press in
+                        guard isWindowActive, let command = Self.explorerKeyboardCommand(for: press) else { return .ignored }
+                        let outcome = viewModel.handleExplorerKeyboard(command)
+                        if let text = outcome.announcement { announce(text) }
+                        return outcome.isHandled ? .handled : .ignored
+                    }
+                    .onChange(of: selectedID) { oldID, newID in
+                        guard let newID, viewModel.focusedRegion == .sidebar else { return }
+                        reader.scrollTo(newID)
+                        // A branch collapse can relocate selection away from a
+                        // now-hidden descendant; announce the surviving row.
+                        if let oldID,
+                           let newNode = visibleNodes.first(where: { $0.id == newID }),
+                           !visibleNodes.contains(where: { $0.id == oldID }) {
+                            announce(ExplorerKeyboard.positionAnnouncement(for: newNode))
+                        }
+                    }
+                    .onChange(of: visibleNodes.map(\.id)) { _, ids in
+                        guard let selectedID, ids.contains(selectedID),
+                              viewModel.focusedRegion == .sidebar else { return }
+                        reader.scrollTo(selectedID)
                     }
                 }
                 .scrollIndicators(isCompact ? .never : (treeContentHeight > treeHeight ? .automatic : .never))
@@ -512,6 +559,70 @@ public struct WorkbenchNavigatorSidebarView: View {
             start: UnitPoint(x: 0.5 - dx / (2.0 * safeW), y: 0.5 - dy / (2.0 * safeH)),
             end: UnitPoint(x: 0.5 + dx / (2.0 * safeW), y: 0.5 + dy / (2.0 * safeH))
         )
+    }
+
+    // MARK: - Explorer keyboard, focus, and refresh (#13)
+
+    @ViewBuilder
+    private var treeContextMenu: some View {
+        Button {
+            performExplorerRefresh()
+        } label: {
+            Label("Refresh Explorer", systemImage: "arrow.clockwise")
+        }
+        .keyboardShortcut("r", modifiers: [.command, .shift])
+        .disabled(!viewModel.canRefreshExplorer)
+        .accessibilityIdentifier("workbench.explorer.refresh")
+    }
+
+    private func performExplorerRefresh() {
+        guard viewModel.canRefreshExplorer else { return }
+        focusTree()
+        viewModel.refreshExplorer()
+    }
+
+    private func focusTree() {
+        guard isWindowActive else { return }
+        keyboardRegion?.wrappedValue = .sidebar
+        if viewModel.focusedRegion != .sidebar {
+            viewModel.focusRegion(.sidebar)
+        }
+    }
+
+    static func explorerKeyboardCommand(for press: KeyPress) -> ExplorerKeyboardCommand? {
+        let modifiers = press.modifiers
+        if modifiers == [.command, .shift] {
+            guard press.characters.lowercased() == "r" else {
+                return nil
+            }
+            return .refresh
+        }
+        if !modifiers.intersection([.control, .option, .command]).isEmpty {
+            return nil
+        }
+        switch press.key {
+        case .upArrow:
+            return .moveUp
+        case .downArrow:
+            return .moveDown
+        case .leftArrow:
+            return .collapseOrParent
+        case .rightArrow:
+            return .expand
+        case .return, .space:
+            return .activate
+        case .escape:
+            return .clearPrefix
+        default:
+            guard let character = ExplorerKeyboard.typedCharacter(from: press.characters) else {
+                return nil
+            }
+            return .typeCharacter(character)
+        }
+    }
+
+    private func announce(_ text: String) {
+        AccessibilityNotification.Announcement(text).post()
     }
 
     private func collapseAll() {

@@ -13,7 +13,10 @@ public enum WorkspacePickerKind: Equatable, Hashable, Sendable {
 
 /// Pure validation for workspace picker selections.
 public enum WorkspacePickerValidator {
-    public static let projectOrSolutionExtensions: Set<String> = ["sln", "csproj"]
+    public static let solutionExtensions: Set<String> = ["sln", "slnx"]
+    public static let projectExtensions: Set<String> = ["csproj", "fsproj", "vbproj"]
+    public static let projectOrSolutionExtensions: Set<String> =
+        solutionExtensions.union(projectExtensions)
 
     public static func isAllowed(url: URL, for kind: WorkspacePickerKind) -> Bool {
         switch kind {
@@ -31,9 +34,9 @@ public enum WorkspacePickerValidator {
     public static func isAllowed(url: URL, for kind: RecentWorkspace.Kind) -> Bool {
         switch kind {
         case .solution:
-            return !isDirectory(url) && url.pathExtension.lowercased() == "sln"
+            return !isDirectory(url) && solutionExtensions.contains(url.pathExtension.lowercased())
         case .project:
-            return !isDirectory(url) && url.pathExtension.lowercased() == "csproj"
+            return !isDirectory(url) && projectExtensions.contains(url.pathExtension.lowercased())
         case .folder:
             return isDirectory(url)
         }
@@ -145,10 +148,11 @@ public final class LiveWorkspacePickerService: WorkspacePickerService {
     private static func contentTypes(for kinds: [RecentWorkspace.Kind]) -> [UTType] {
         var types: [UTType] = []
         for kind in kinds {
-            guard let fileExtension = kind.fileExtension else { continue }
-            let type = UTType(filenameExtension: fileExtension) ?? .data
-            if !types.contains(type) {
-                types.append(type)
+            for fileExtension in kind.fileExtensions {
+                let type = UTType(filenameExtension: fileExtension) ?? .data
+                if !types.contains(type) {
+                    types.append(type)
+                }
             }
         }
         return types.isEmpty ? [.data] : types

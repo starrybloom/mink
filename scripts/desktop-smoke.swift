@@ -65,6 +65,24 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
     }
     let startup = ProcessInfo.processInfo.systemUptime - start
     print("\(identifier) ready in \(Int(startup * 1000)) ms")
+    if identifier == "workbench.region.sidebar" {
+        try key(1) // S selects Sources
+        try key(124) // Right loads the directory
+        let child = "file.Sources/Example.swift"
+        try expect("expanded Sources folder") { find("workbench.tree.node." + child, in: $0) != nil }
+        try key(53) // Escape clears the prefix
+        try key(125) // Down highlights the child
+        try expect("accessible Explorer selection without opening a tab") { window in
+            guard let parent = find("workbench.tree.node.file.Sources", in: window),
+                  let selected = find("workbench.tree.node." + child, in: window) else { return false }
+            return read(parent, "AXDescription") as? String == "Sources, level 2, expanded"
+                && read(selected, "AXDescription") as? String == "Example.swift, level 3, selected"
+                && find("workbench.tab." + child, in: window) == nil
+        }
+        try key(36)
+        try expect("activated file") { find("workbench.tab." + child, in: $0) != nil }
+        return
+    }
     if identifier == "home.action.newFile" {
         // Traverse Open Folder and Open File before activating New File.
         for _ in 0..<3 { try key(48) }
@@ -244,6 +262,9 @@ do {
     try check([], title: "Mink", identifier: "home.emptyRecents")
     try check([], title: "Mink", identifier: "home.action.newFile")
     try check([file.path], title: "Note.swift — Mink", identifier: "workbench.standalone.documentMenu")
+    let sources = folder.appendingPathComponent("Sources")
+    try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: false)
+    try "let example = 1".write(to: sources.appendingPathComponent("Example.swift"), atomically: true, encoding: .utf8)
     try check([folder.path], title: folder.lastPathComponent + " — Mink", identifier: "workbench.region.sidebar")
     try check([], title: "Mink", identifier: "home.recentRow.")
     try check(["--demo-harbor"], title: "Mink", identifier: "home.searchField")

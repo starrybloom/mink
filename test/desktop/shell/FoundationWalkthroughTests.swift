@@ -116,6 +116,8 @@ extension DesktopAppKitTestSuite {
             #expect(rootNode.children.map(\.name).sorted() == ["Contracts", "Models", "Program.cs"])
 
             // 4. Cancelled and failed workspace switches preserve the current workspace + dirty edits.
+            workspaceState.workbenchViewModel.setNodeExpanded(true, nodeId: "file.Models", in: .fileView)
+            while workspaceState.workbenchViewModel.isExplorerLoading { await Task.yield() }
             workspaceState.workbenchViewModel.selectNode("file.Models/OrderService.cs", in: .fileView)
             #expect(workspaceState.workbenchViewModel.activeDocument?.fileName == "OrderService.cs")
             workspaceState.workbenchViewModel.markDocumentDirty(true, for: "file.Models/OrderService.cs")
@@ -250,6 +252,9 @@ extension DesktopAppKitTestSuite {
             let contractsID = "file.Contracts/OrderService.cs"
             let programID = "file.Program.cs"
 
+            vm.setNodeExpanded(true, nodeId: "file.Models", in: .fileView)
+            vm.setNodeExpanded(true, nodeId: "file.Contracts", in: .fileView)
+            while vm.isExplorerLoading { await Task.yield() }
             // Open duplicate-named tabs and switch between them.
             vm.selectNode(modelsID, in: .fileView)
             vm.selectNode(contractsID, in: .fileView)

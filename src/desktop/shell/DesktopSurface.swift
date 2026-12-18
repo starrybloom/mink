@@ -1,4 +1,5 @@
 import Foundation
+import MinkFeatures
 
 /// The top-level surface hosted by the desktop shell window.
 public enum DesktopSurface: String, CaseIterable, Hashable, Sendable {
@@ -53,6 +54,6 @@ public enum LaunchRequest: Equatable, Hashable, Sendable {
             return false
         }
         let fileExtension = (expandedPath as NSString).pathExtension.lowercased()
-        return fileExtension != "sln" && fileExtension != "csproj"
+        return RecentWorkspace.Kind(fileExtension: fileExtension) == nil
     }
 }

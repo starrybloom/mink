@@ -252,7 +252,25 @@ public final class WorkbenchViewModel {
 
     // MARK: - Explorer
 
+    public var explorerPrefix = ""
+    public var explorerPrefixDate = Date.distantPast
+    package typealias ExplorerListing = (nodes: [WorkspaceTreeNode], loaders: [String: @Sendable () -> WorkbenchDocument])
+    package typealias ExplorerLoader = @Sendable (WorkspaceExplorerMode, WorkspaceTreeNode?) throws -> ExplorerListing
+    @ObservationIgnored package var explorerLoader: ExplorerLoader?
+    private struct Branch: Hashable {
+        let mode: WorkspaceExplorerMode
+        let id: String
+    }
+    @ObservationIgnored private var branchTasks: [Branch: Task<Void, Never>] = [:]
+    public var canRefreshExplorer: Bool { explorerLoader != nil }
+    public var isExplorerLoading: Bool { !branchTasks.isEmpty }
+
+    public func highlightExplorerNode(_ id: String) {
+        selectedNodeIds[explorerMode] = id
+    }
+
     public func setExplorerMode(_ mode: WorkspaceExplorerMode) {
+        explorerPrefix = ""
         selectedLeftRailTab = .explorer
         isSidebarVisible = true
         explorerMode = mode
@@ -299,24 +317,6 @@ public final class WorkbenchViewModel {
         return result
     }
 
-    func moveNavigatorSelection(by step: Int) {
-        let rows = visibleTreeNodes(for: explorerMode)
-        guard !rows.isEmpty else { return }
-        let current = rows.firstIndex { $0.id == selectedNodeIds[explorerMode] }
-        let next = current.map { min(rows.count - 1, max(0, $0 + step)) } ?? 0
-        selectedNodeIds[explorerMode] = rows[next].id
-    }
-
-    func openNavigatorSelection() {
-        guard let id = selectedNodeIds[explorerMode] ?? visibleTreeNodes(for: explorerMode).first?.id else { return }
-        selectNode(id)
-        if Self.findNode(id, in: tree(for: explorerMode))?.documentId != nil {
-            returnFocusToEditor()
-        } else {
-            toggleNodeExpansion(id)
-        }
-    }
-
     public func selectNode(_ nodeId: String, in mode: WorkspaceExplorerMode? = nil) {
         let targetMode = mode ?? explorerMode
         guard let node = Self.findNode(nodeId, in: tree(for: targetMode)) else { return }
@@ -329,27 +329,113 @@ public final class WorkbenchViewModel {
     public func toggleNodeExpansion(_ nodeId: String, in mode: WorkspaceExplorerMode? = nil) {
         let targetMode = mode ?? explorerMode
         guard let node = Self.findNode(nodeId, in: tree(for: targetMode)) else { return }
-        let newExpanded = !node.isExpanded
-        let updated = Self.updateNode(in: tree(for: targetMode), id: nodeId) { current in
-            var copy = current
-            copy.isExpanded = newExpanded
-            return copy
-        }
-        setTree(updated, for: targetMode)
+        setNodeExpanded(!node.isExpanded, nodeId: nodeId, in: targetMode)
     }
 
-    public func setNodeExpanded(
-        _ expanded: Bool,
-        nodeId: String,
-        in mode: WorkspaceExplorerMode? = nil
-    ) {
-        let targetMode = mode ?? explorerMode
-        let updated = Self.updateNode(in: tree(for: targetMode), id: nodeId) { current in
-            var copy = current
-            copy.isExpanded = expanded
-            return copy
+    public func setNodeExpanded(_ expanded: Bool, nodeId: String, in mode: WorkspaceExplorerMode? = nil) {
+        let mode = mode ?? explorerMode
+        guard let node = Self.findNode(nodeId, in: tree(for: mode)) else { return }
+        if !expanded, let selected = selectedNodeIds[mode], Self.findNode(selected, in: node.children) != nil {
+            selectedNodeIds[mode] = nodeId
         }
-        setTree(updated, for: targetMode)
+        let needsLoad = expanded && node.branchURL != nil && node.children.isEmpty && explorerLoader != nil
+        setTree(Self.updateNode(in: tree(for: mode), id: nodeId) {
+            var copy = $0
+            copy.isExpanded = expanded
+            if needsLoad { copy.badge = "Loading…" }
+            return copy
+        }, for: mode)
+        if needsLoad { loadBranch(node, mode: mode) }
+    }
+
+    public func refreshExplorer() {
+        let mode = explorerMode
+        guard canRefreshExplorer else { return }
+        for key in branchTasks.keys.filter({ $0.mode == mode }) {
+            branchTasks.removeValue(forKey: key)?.cancel()
+        }
+        loadBranch(nil, mode: mode)
+    }
+
+    private func loadBranch(_ node: WorkspaceTreeNode?, mode: WorkspaceExplorerMode) {
+        guard let loader = explorerLoader else { return }
+        let key = Branch(mode: mode, id: node?.id ?? "")
+        guard branchTasks[key] == nil else { return }
+        let previous = node == nil ? tree(for: mode) : []
+        branchTasks[key] = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.branchTasks[key] = nil } }
+            do {
+                let listing = try await Self.reload(loader, mode: mode, parent: node, previous: previous)
+                guard !Task.isCancelled, let self else { return }
+                self.documentLoaders.merge(listing.loaders) { _, new in new }
+                if let node {
+                    self.setTree(Self.updateNode(in: self.tree(for: mode), id: node.id) {
+                        var copy = $0
+                        copy.children = listing.nodes
+                        copy.badge = nil
+                        return copy
+                    }, for: mode)
+                } else {
+                    if let id = self.selectedNodeIds[mode] {
+                        let path = Self.ancestry(id, in: previous)
+                        self.selectedNodeIds[mode] = path.first { Self.findNode($0, in: listing.nodes) != nil }
+                    }
+                    self.setTree(listing.nodes, for: mode)
+                    // Retain pending file loaders shared by either explorer mode.
+                    var live = Set<String>()
+                    func collect(_ nodes: [WorkspaceTreeNode]) {
+                        for row in nodes {
+                            if let id = row.documentId { live.insert(id) }
+                            if !row.children.isEmpty { collect(row.children) }
+                        }
+                    }
+                    collect(self.solutionTree)
+                    collect(self.fileTree)
+                    self.documentLoaders = self.documentLoaders.filter { live.contains($0.key) }
+                }
+            } catch {
+                guard !Task.isCancelled, let self, let id = node?.id ?? self.tree(for: mode).first?.id else { return }
+                self.setTree(Self.updateNode(in: self.tree(for: mode), id: id) {
+                    var copy = $0
+                    copy.badge = "Unavailable"
+                    return copy
+                }, for: mode)
+            }
+        }
+    }
+
+    private static func ancestry(_ id: String, in nodes: [WorkspaceTreeNode]) -> [String] {
+        for node in nodes {
+            if node.id == id { return [id] }
+            let path = ancestry(id, in: node.children)
+            if !path.isEmpty { return path + [node.id] }
+        }
+        return []
+    }
+
+    nonisolated private static func reload(_ loader: ExplorerLoader, mode: WorkspaceExplorerMode,
+                                           parent: WorkspaceTreeNode?, previous: [WorkspaceTreeNode]) async throws -> ExplorerListing {
+        var listing = try loader(mode, parent)
+        guard !previous.isEmpty else { return listing }
+        func restore(_ nodes: inout [WorkspaceTreeNode], from old: [WorkspaceTreeNode]) throws {
+            let prior = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for i in nodes.indices {
+                try Task.checkCancellation()
+                guard let saved = prior[nodes[i].id] else { continue }
+                nodes[i].isExpanded = saved.isExpanded
+                if saved.isExpanded && nodes[i].branchURL != nil {
+                    do {
+                        let children = try loader(mode, nodes[i])
+                        nodes[i].children = children.nodes
+                        listing.loaders.merge(children.loaders) { _, new in new }
+                    } catch { nodes[i].badge = "Unavailable" }
+                }
+                try restore(&nodes[i].children, from: saved.children)
+            }
+        }
+        var nodes = listing.nodes
+        try restore(&nodes, from: previous)
+        return (nodes, listing.loaders)
     }
 
     public func isNodeExpanded(
@@ -1188,6 +1274,10 @@ public final class WorkbenchViewModel {
         selectedRightRailTab = .properties
         pendingDocumentLoad?.cancel()
         pendingDocumentLoad = nil
+        for task in branchTasks.values { task.cancel() }
+        branchTasks.removeAll()
+        explorerLoader = nil
+        explorerPrefix = ""
         documentLoaders.removeAll()
         documents = [:]
         openDocumentIds = []
