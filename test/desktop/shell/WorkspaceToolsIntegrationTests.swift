@@ -37,13 +37,13 @@ struct WorkspaceToolsIntegrationTests {
 
     private func createWorkspaceFolder(named name: String) throws -> URL {
         let root = try makeDirectory()
-        try "fn main() {}\n".write(
-            to: root.appendingPathComponent("main.rs"),
+        try "class Program {}\n".write(
+            to: root.appendingPathComponent("Program.cs"),
             atomically: true,
             encoding: .utf8
         )
-        try "[package]\nname = \"\(name)\"\nversion = \"0.1.0\"\nedition = \"2024\"\n".write(
-            to: root.appendingPathComponent("Cargo.toml"),
+        try #"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"#.write(
+            to: root.appendingPathComponent("\(name).csproj"),
             atomically: true,
             encoding: .utf8
         )
@@ -54,7 +54,8 @@ struct WorkspaceToolsIntegrationTests {
     func fileWorkspaceTrustScope() async throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let state = makeState(provider: FakeWorkspaceToolsProvider(), storage: root.path)
+        let provider = FakeWorkspaceToolsProvider()
+        let state = makeState(provider: provider, storage: root.path)
         defer { state.closeWorkspace() }
         for ext in ["csproj", "sln"] {
             let file = root.appendingPathComponent("Example." + ext)
@@ -64,6 +65,7 @@ struct WorkspaceToolsIntegrationTests {
             let tools = try #require(state.workbenchViewModel.workspaceTools)
             await tools.perform(.build)
             #expect(tools.pendingTrustRequest?.path == root.path)
+            #expect(provider.makeCallPaths.last == file.path)
             #expect(state.workbenchViewModel.workspaceLocationPath == file.path)
         }
     }
@@ -140,8 +142,8 @@ struct WorkspaceToolsIntegrationTests {
         // Open a real file from the workspace and edit it without saving.
         let sourceModel = state.workbenchViewModel
         let fileNode = try #require(
-            sourceModel.fileTree.first?.children.first { $0.name == "main.rs" }
-                ?? sourceModel.solutionTree.first?.children.first { $0.name == "main.rs" }
+            sourceModel.fileTree.first?.children.first { $0.name == "Program.cs" }
+                ?? sourceModel.solutionTree.first?.children.first { $0.name == "Program.cs" }
         )
         let documentID = try #require(fileNode.documentId)
         sourceModel.openDocument(documentID)
@@ -182,7 +184,7 @@ struct WorkspaceToolsIntegrationTests {
         #expect(!reopened.isTrusted)
         #expect(reopened.availability.state == .blocked)
         let reopenedInstance = try #require(provider.instance(for: folder.standardizedFileURL.path))
-        #expect(reopenedInstance.checkToolCalls == 1, "Only the originally trusted session probed Cargo")
+        #expect(reopenedInstance.checkToolCalls == 1, "Only the originally trusted session probed .NET SDK")
         reopenedInstance.setNextStatus(.available)
         state.workbenchViewModel.triggerBuild()
         #expect(await waitForWorkspaceToolsCondition { reopened.pendingTrustRequest != nil })
@@ -190,7 +192,7 @@ struct WorkspaceToolsIntegrationTests {
     }
 
     private func fileNodeURL(folder: URL) -> URL {
-        folder.appendingPathComponent("main.rs")
+        folder.appendingPathComponent("Program.cs")
     }
 
     @Test("Closing or switching workspaces closes owned tools and ignores late output")
@@ -260,7 +262,7 @@ struct WorkspaceToolsIntegrationTests {
         _ = await tools.ensureTrustLoaded()
         await tools.refreshToolAvailability()
         #expect(tools.availability.state == .missing)
-        #expect(tools.availability.message.contains("rustup.rs"))
+        #expect(tools.availability.message.contains("dotnet.microsoft.com/download"))
 
         // Building with a missing tool shows the recovery message and starts nothing.
         state.build()

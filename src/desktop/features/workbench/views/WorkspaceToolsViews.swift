@@ -116,9 +116,9 @@ public struct WorkspaceTrustBarView: View {
         }
         switch tools.availability.state {
         case .unknown:
-            return "Cargo availability has not been checked yet."
+            return ".NET SDK availability has not been checked yet."
         case .checking:
-            return "Checking Cargo availability…"
+            return "Checking .NET SDK availability…"
         default:
             return tools.availability.message
         }

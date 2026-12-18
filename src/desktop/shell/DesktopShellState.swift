@@ -1873,6 +1873,7 @@ public final class DesktopShellState {
             : payload.locationPath
         workbenchViewModel.configureWorkspaceTools(
             path: payload.workspaceDirectory ?? toolPath,
+            selectedPath: toolPath,
             storageDir: workspaceToolsStorageDirectory,
             provider: workspaceToolsProvider,
             workspaceName: payload.title

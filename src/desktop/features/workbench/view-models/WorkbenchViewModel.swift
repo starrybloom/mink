@@ -1465,7 +1465,7 @@ public final class WorkbenchViewModel {
         )
     }
 
-    /// Starts the explicit Check action (`cargo check`) in a trusted,
+    /// Runs the .NET Compile target in a trusted,
     /// available workspace. Untrusted workspaces show the trust prompt.
     public func triggerCheck() {
         guard let workspaceTools else { return }
@@ -1479,6 +1479,7 @@ public final class WorkbenchViewModel {
     /// any previous workspace's tools first.
     public func configureWorkspaceTools(
         path: String,
+        selectedPath: String,
         storageDir: String,
         provider: (any WorkspaceToolsProviding)?,
         workspaceName: String
@@ -1487,6 +1488,7 @@ public final class WorkbenchViewModel {
         guard let provider, !path.isEmpty else { return }
         let controller = WorkspaceToolsController(
             workspacePath: path,
+            selectedPath: selectedPath,
             workspaceName: workspaceName.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : workspaceName,
             storageDirectory: storageDir,
             provider: provider

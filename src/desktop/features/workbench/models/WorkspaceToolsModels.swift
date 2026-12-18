@@ -19,9 +19,9 @@ public enum WorkspaceToolAction: String, Sendable, Hashable, CaseIterable, Ident
     public var commandLine: String {
         switch self {
         case .build:
-            return "cargo build"
+            return "dotnet build"
         case .check:
-            return "cargo check"
+            return "dotnet build -t:Compile"
         }
     }
 
@@ -76,19 +76,19 @@ public enum WorkspaceToolAvailabilityState: String, Sendable, Equatable {
     public var defaultMessage: String {
         switch self {
         case .unknown:
-            return "Check Cargo availability before building or checking."
+            return "Check .NET SDK availability before building or checking."
         case .checking:
-            return "Checking Cargo availability…"
+            return "Checking .NET SDK availability…"
         case .available:
-            return "Cargo is available."
+            return "The .NET SDK is available."
         case .missing:
-            return "Cargo was not found on PATH. Install Rust from https://rustup.rs, then retry."
+            return "dotnet was not found on PATH. Install the .NET SDK from https://dotnet.microsoft.com/download, then retry."
         case .incompatible:
-            return "The installed Cargo version is not compatible. Update Rust, then retry."
+            return "The installed .NET SDK version is not compatible. Check global.json and install a compatible SDK, then retry."
         case .failed:
-            return "Cargo could not be checked. Verify your Rust installation, then retry."
+            return "Mink couldn’t check the .NET SDK. Verify your .NET installation, then retry."
         case .blocked:
-            return "Workspace policy blocks running Cargo here."
+            return "Workspace policy blocks .NET tools here."
         }
     }
 
@@ -214,7 +214,7 @@ public enum WorkspaceTrustScope: Equatable, Sendable {
         case let .action(action):
             return action.commandLine
         case .workspaceTools:
-            return "cargo build and cargo check"
+            return "dotnet build and dotnet build -t:Compile"
         }
     }
 
@@ -252,7 +252,7 @@ public enum WorkspaceTrustScope: Equatable, Sendable {
         case let .action(action):
             return "\(action.title) will run `\(action.commandLine)` in this folder. Trust allows both Build and Check here until revoked. Project code can access your files."
         case .workspaceTools:
-            return "Trust allows `cargo build` and `cargo check` in this folder until revoked. Project code can access your files."
+            return "Trust allows `dotnet build` and `dotnet build -t:Compile` in this folder until revoked. Project code can access your files."
         }
     }
 }

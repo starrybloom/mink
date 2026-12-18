@@ -38,6 +38,7 @@ public final class WorkspaceToolsController {
 
     public init(
         workspacePath: String,
+        selectedPath: String? = nil,
         workspaceName: String,
         storageDirectory: String,
         provider: any WorkspaceToolsProviding,
@@ -50,7 +51,7 @@ public final class WorkspaceToolsController {
         self.probesAutomatically = probesAutomatically
         let bridge = WorkspaceToolListenerBridge()
         self.listenerBridge = bridge
-        let instance = provider.makeWorkspaceTools(path: workspacePath, storageDir: storageDirectory)
+        let instance = provider.makeWorkspaceTools(path: selectedPath ?? workspacePath, storageDir: storageDirectory)
         self.instance = instance
 
         bridge.setHandler { [weak self] id, kind, message in
@@ -267,7 +268,7 @@ public final class WorkspaceToolsController {
 
     // MARK: - Tool availability
 
-    /// Probes Cargo availability off the main actor, only after trust. Never
+    /// Probes .NET SDK availability off the main actor, only after trust. Never
     /// installs anything; awaiting this joins an in-flight probe.
     public func refreshToolAvailability() async {
         _ = await ensureTrustLoaded()

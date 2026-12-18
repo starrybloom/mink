@@ -62,7 +62,7 @@ struct WorkspaceToolsTests {
         #expect(request?.scope == .action(.build))
         #expect(request?.title == "Allow Build in “App”?")
         #expect(request?.actionSummary == "Build")
-        #expect(request?.message.contains("cargo build") == true)
+        #expect(request?.message.contains("dotnet build") == true)
         #expect(instance.startedActions.isEmpty)
         #expect(instance.checkToolCalls == 0)
 
@@ -77,8 +77,8 @@ struct WorkspaceToolsTests {
         #expect(controller.pendingTrustRequest?.scope == .workspaceTools)
         #expect(controller.pendingTrustRequest?.path == path)
         #expect(controller.pendingTrustRequest?.actionSummary == "Build and Check")
-        #expect(controller.pendingTrustRequest?.message.contains("cargo build") == true)
-        #expect(controller.pendingTrustRequest?.message.contains("cargo check") == true)
+        #expect(controller.pendingTrustRequest?.message.contains("dotnet build") == true)
+        #expect(controller.pendingTrustRequest?.message.contains("dotnet build -t:Compile") == true)
         controller.dismissTrustPrompt()
         #expect(controller.pendingTrustRequest == nil)
         #expect(instance.startCalls.isEmpty)
@@ -167,17 +167,17 @@ struct WorkspaceToolsTests {
         #expect(checkID == 2)
         #expect(controller.operations.allSatisfy { $0.state == .running })
 
-        instance.emit(id: buildID, kind: "progress", message: "Compiling harbor-core")
+        instance.emit(id: buildID, kind: "progress", message: "Compiling Harbor.Core")
         #expect(await waitForWorkspaceToolsCondition {
-            controller.operations.first(where: { $0.id == buildID })?.message == "Compiling harbor-core"
+            controller.operations.first(where: { $0.id == buildID })?.message == "Compiling Harbor.Core"
         })
-        #expect(controller.operations.first(where: { $0.id == checkID })?.message != "Compiling harbor-core")
+        #expect(controller.operations.first(where: { $0.id == checkID })?.message != "Compiling Harbor.Core")
 
-        instance.emit(id: checkID, kind: "progress", message: "Checking harbor-api")
+        instance.emit(id: checkID, kind: "progress", message: "Checking Harbor.Api")
         #expect(await waitForWorkspaceToolsCondition {
-            controller.operations.first(where: { $0.id == checkID })?.message == "Checking harbor-api"
+            controller.operations.first(where: { $0.id == checkID })?.message == "Checking Harbor.Api"
         })
-        #expect(controller.operations.first(where: { $0.id == buildID })?.message == "Compiling harbor-core")
+        #expect(controller.operations.first(where: { $0.id == buildID })?.message == "Compiling Harbor.Core")
 
         // Check finishes first; Build is untouched.
         instance.emit(id: checkID, kind: "success", message: "Check succeeded")
@@ -204,8 +204,8 @@ struct WorkspaceToolsTests {
         try? await Task.sleep(for: .milliseconds(40))
         #expect(controller.operations.first(where: { $0.id == buildID })?.state == .failed)
 
-        #expect(lines.contains(where: { $0.contains("Compiling harbor-core") }))
-        #expect(lines.contains(where: { $0.contains("Checking harbor-api") }))
+        #expect(lines.contains(where: { $0.contains("Compiling Harbor.Core") }))
+        #expect(lines.contains(where: { $0.contains("Checking Harbor.Api") }))
         #expect(lines.contains(where: { $0.contains("Build failed with 1 error") }))
         // Terminal events do not append again after the single outcome.
         let terminalOccurrences = lines.filter { $0.contains("Check succeeded") }.count
@@ -518,7 +518,7 @@ struct WorkspaceToolsTests {
             #expect(values.contains(path))
             #expect(values.contains(where: { $0.contains("Allow Build in “Unfamiliar App”") || $0.contains("Allow Build in “Unfamiliar App”?") }))
             #expect(values.contains(where: { $0.contains("Build") }))
-            #expect(values.contains(where: { $0.contains("cargo build") }))
+            #expect(values.contains(where: { $0.contains("dotnet build") }))
             #expect(values.contains(where: { $0 == "Cancel" }))
             #expect(values.contains(where: { $0 == "Trust and Build" }))
         }
@@ -568,7 +568,7 @@ struct WorkspaceToolsTests {
         #expect(identifiers.contains("workspace.tools.check"))
         #expect(identifiers.contains("workspace.trust.revoke"))
         let trustedText = trustedElements.compactMap(\.label) + trustedElements.compactMap(\.value)
-        #expect(trustedText.contains(where: { $0.contains("Cargo was not found on PATH") }))
+        #expect(trustedText.contains(where: { $0.contains("dotnet was not found on PATH") }))
         #expect(trustedText.contains(where: { $0 == "Retry" }))
         #expect(trustedText.contains(where: { $0.localizedCaseInsensitiveContains("Trusted") }))
     }
@@ -580,11 +580,11 @@ struct WorkspaceToolsTests {
         await controller.perform(.check)
         let buildID = controller.operations[0].id
         let checkID = controller.operations[1].id
-        instance.emit(id: buildID, kind: "progress", message: "Compiling harbor-core")
-        instance.emit(id: checkID, kind: "progress", message: "Checking harbor-api")
+        instance.emit(id: buildID, kind: "progress", message: "Compiling Harbor.Core")
+        instance.emit(id: checkID, kind: "progress", message: "Checking Harbor.Api")
         let bothProgressed = await waitForWorkspaceToolsCondition {
-            controller.operations.contains(where: { $0.message == "Compiling harbor-core" })
-                && controller.operations.contains(where: { $0.message == "Checking harbor-api" })
+            controller.operations.contains(where: { $0.message == "Compiling Harbor.Core" })
+                && controller.operations.contains(where: { $0.message == "Checking Harbor.Api" })
         }
         #expect(bothProgressed)
 
@@ -601,8 +601,8 @@ struct WorkspaceToolsTests {
         #expect(identifiers.contains("workspace.tools.cancel.\(buildID)"))
         #expect(identifiers.contains("workspace.tools.cancel.\(checkID)"))
         let labels = elements.compactMap(\.label) + elements.compactMap(\.value)
-        #expect(labels.contains(where: { $0.contains("Compiling harbor-core") }))
-        #expect(labels.contains(where: { $0.contains("Checking harbor-api") }))
+        #expect(labels.contains(where: { $0.contains("Compiling Harbor.Core") }))
+        #expect(labels.contains(where: { $0.contains("Checking Harbor.Api") }))
         #expect(labels.contains(where: { $0 == "Cancel Build" }))
         #expect(labels.contains(where: { $0 == "Cancel Check" }))
     }

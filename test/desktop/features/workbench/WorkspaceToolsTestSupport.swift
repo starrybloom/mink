@@ -63,7 +63,7 @@ final class FakeWorkspaceToolsInstance: WorkspaceToolsInstance, @unchecked Senda
         trustStore: FakeWorkspaceTrustStore? = nil,
         initialStatus: WorkspaceToolStatusPayload = .init(
             state: "available",
-            message: "Cargo 1.90.0 is available."
+            message: ".NET SDK 10.0.402 is available."
         )
     ) {
         self.path = path
@@ -195,7 +195,7 @@ final class FakeWorkspaceToolsInstance: WorkspaceToolsInstance, @unchecked Senda
         semaphore?.signal()
         return handler?(callIndex) ?? WorkspaceToolStatusPayload(
             state: "available",
-            message: "Cargo is available."
+            message: ".NET SDK is available."
         )
     }
 }
@@ -260,23 +260,23 @@ final class FakeWorkspaceToolsProvider: WorkspaceToolsProviding, @unchecked Send
 extension WorkspaceToolStatusPayload {
     static let available = WorkspaceToolStatusPayload(
         state: "available",
-        message: "Cargo 1.90.0 is available."
+        message: ".NET SDK 10.0.402 is available."
     )
     static let missing = WorkspaceToolStatusPayload(
         state: "missing",
-        message: "Cargo was not found on PATH. Install Rust from https://rustup.rs, then retry."
+        message: "dotnet was not found on PATH. Install the .NET SDK from https://dotnet.microsoft.com/download, then retry."
     )
     static let incompatible = WorkspaceToolStatusPayload(
         state: "incompatible",
-        message: "Cargo 1.80.0 is installed, but Cargo 1.85.0 or newer is required. Update Rust, then retry."
+        message: "Install .NET SDK 10.0.402 or update global.json, then retry."
     )
     static let failed = WorkspaceToolStatusPayload(
         state: "failed",
-        message: "Cargo failed to report its version. Verify your Rust installation, then retry."
+        message: ".NET SDK failed to report its version. Verify your .NET installation, then retry."
     )
     static let blocked = WorkspaceToolStatusPayload(
         state: "blocked",
-        message: "Workspace policy blocks running Cargo here. Review workspace policy, then retry."
+        message: "Workspace policy blocks running .NET SDK here. Review workspace policy, then retry."
     )
 }
 

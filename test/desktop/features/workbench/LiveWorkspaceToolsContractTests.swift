@@ -73,23 +73,30 @@ struct LiveWorkspaceToolsContractTests {
         #expect(sameNameSibling.checkTool().state == "blocked")
     }
 
-    @Test("A trusted local crate reports real Cargo progress and completion through UniFFI")
-    func localCargoCheck() async throws {
+    @Test("Check reports C# compiler diagnostics and Build emits the selected assembly through UniFFI")
+    func localDotnetBuild() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
+        try "<configuration><packageSources><clear /></packageSources></configuration>".write(
+            to: root.appendingPathComponent("NuGet.Config"), atomically: true, encoding: .utf8
+        )
         let manifest = """
-        [package]
-        name = "mink_tool_smoke"
-        version = "0.1.0"
-        edition = "2024"
-        [lib]
-        path = "lib.rs"
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <TargetFramework>netstandard2.1</TargetFramework>
+            <NuGetAudit>false</NuGetAudit>
+          </PropertyGroup>
+        </Project>
         """
-        try manifest.write(to: root.appendingPathComponent("Cargo.toml"), atomically: true, encoding: .utf8)
-        try "pub fn example() {}".write(to: root.appendingPathComponent("lib.rs"), atomically: true, encoding: .utf8)
+        let project = root.appendingPathComponent("Example.csproj")
+        try manifest.write(to: project, atomically: true, encoding: .utf8)
+        try manifest.write(to: root.appendingPathComponent("Other.csproj"), atomically: true, encoding: .utf8)
+        let source = root.appendingPathComponent("Example.cs")
+        try "class Example { int x = true; }".write(to: source, atomically: true, encoding: .utf8)
         let controller = WorkspaceToolsController(
             workspacePath: root.path,
-            workspaceName: "Local crate",
+            selectedPath: project.path,
+            workspaceName: "Example",
             storageDirectory: root.appendingPathComponent("storage").path,
             provider: LiveWorkspaceToolsProvider()
         )
@@ -98,10 +105,31 @@ struct LiveWorkspaceToolsContractTests {
         controller.onOutput = { lines.append($0) }
         await controller.perform(.check)
         await controller.grantPendingTrust()
+        if controller.availability.state == .missing {
+            #expect(controller.canRetryToolAvailability)
+            #expect(controller.operations.isEmpty)
+            return
+        }
         try #require(controller.availability.isAvailable, "Availability: \(controller.availability.message)")
-        #expect(await waitForWorkspaceToolsCondition { controller.operations.first?.state.isTerminal == true })
-        #expect(controller.operations.first?.state == .succeeded, "Output: \(lines)")
-        #expect(lines.contains { $0.contains("Checking mink_tool_smoke") })
+        try #require(await waitForWorkspaceToolsCondition { controller.operations.first?.state.isTerminal == true }, "Output: \(lines)")
+        #expect(controller.operations.first?.state == .failed)
+        #expect(lines.contains { $0.contains("CS0029") }, "Output: \(lines)")
+        try "class Example {}".write(to: source, atomically: true, encoding: .utf8)
+        await controller.perform(.build)
+        try #require(await waitForWorkspaceToolsCondition { controller.operations.last?.state.isTerminal == true }, "Output: \(lines)")
+        #expect(controller.operations.last?.state == .succeeded, "Output: \(lines)")
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("bin/Debug/netstandard2.1/Example.dll").path))
+        let pin = root.appendingPathComponent("global.json")
+        try #"{"sdk":{"version":"99.0.100","rollForward":"disable"}}"#.write(
+            to: pin, atomically: true, encoding: .utf8
+        )
+        await controller.refreshToolAvailability()
+        #expect(controller.availability.state == .incompatible)
+        #expect(controller.availability.message.contains("99.0.100"))
+        try FileManager.default.removeItem(at: pin)
+        await controller.retryToolAvailability()
+        #expect(controller.availability.isAvailable)
+        #expect(controller.operations.count == 2)
         controller.close()
         await controller.waitForClose()
     }
