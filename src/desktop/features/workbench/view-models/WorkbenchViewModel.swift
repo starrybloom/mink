@@ -129,11 +129,27 @@ public final class WorkbenchViewModel {
 
     public var onCloseWorkspace: (() -> Void)?
     public var onSearchRequested: (() -> Void)?
+    /// Called after tab/selection/cursor state changes in a way that should be
+    /// recorded in the current workspace session (#23).
+    @ObservationIgnored public var onSessionStateChange: (() -> Void)?
+
+    // MARK: - Workspace session restoration (#23)
+
+    public private(set) var sessionRestoreIssues: [WorkspaceSessionIssue] = []
+    public private(set) var isRestoringSession: Bool = false
+    @ObservationIgnored private var sessionRestoreGeneration = 0
+
+    // MARK: - Recoverable drafts (#24)
+
+    /// Debounced private snapshots of unsaved edits. The shell may replace the
+    /// default shared autosaver with an isolated store during tests.
+    @ObservationIgnored public var draftAutosaver: DraftAutosaver?
 
     // MARK: - Init
 
     public init(propertiesModel: WorkbenchPropertiesModel = .makeEmptyModel()) {
         self.propertiesModel = propertiesModel
+        self.draftAutosaver = DraftAutosaver()
         self.documentChooserState = WorkbenchDocumentChooserState(items: [])
         self.propertiesModel.onCloseInspector = { [weak self] in
             guard let self else { return }
@@ -474,17 +490,51 @@ public final class WorkbenchViewModel {
     }
 
     public func editDocument(_ id: String, text: String) {
-        guard let baseline = documents[id]?.baseline else { return }
+        guard let existing = documents[id], let baseline = existing.baseline else { return }
+        guard existing.editableText?.utf8.elementsEqual(text.utf8) != true else { return }
         let dirty = !text.utf8.elementsEqual(baseline.text.utf8)
-        let changed = documents[id]?.isDirty != dirty
+        let changed = existing.isDirty != dirty
         documents[id]?.editableText = text
         if changed { markDocumentDirty(dirty, for: id) }
+        documents[id]?.recoveryRevision = existing.recoveryRevision + 1
+        if let updated = documents[id] {
+            draftAutosaver?.documentEdited(updated)
+        }
+    }
+
+    package func configureDraftAutosaver(_ autosaver: DraftAutosaver) {
+        draftAutosaver = autosaver
+    }
+
+    package func recoveryDidSave(
+        _ snapshot: WorkbenchDocument,
+        live: WorkbenchDocument? = nil
+    ) async {
+        await draftAutosaver?.documentSaved(snapshot, live: live)
+    }
+
+    package func recoveryDidSaveSync(
+        _ snapshot: WorkbenchDocument,
+        live: WorkbenchDocument? = nil
+    ) {
+        guard let autosaver = draftAutosaver else { return }
+        Task { await autosaver.documentSaved(snapshot, live: live) }
+    }
+
+    package func recoveryDidDiscard(_ document: WorkbenchDocument) {
+        draftAutosaver?.documentDiscarded(document)
+    }
+
+    package func recoveryDidDiscardAndWait(_ document: WorkbenchDocument) async {
+        await draftAutosaver?.documentDiscardedAndWait(document)
     }
 
     package func updateFile(_ document: WorkbenchDocument, reloaded: Bool = false) {
+        let fileLocationChanged = documents[document.id]?.fileURL != document.fileURL
         if reloaded { sessions.removeValue(forKey: document.id) }
         documents[document.id] = document
         syncDocumentDerivedState()
+        if fileLocationChanged { notifySessionStateChange() }
     }
 
     package func presentDocument(_ input: WorkbenchDocument) {
@@ -492,7 +542,11 @@ public final class WorkbenchViewModel {
             activateDocument(existing.id)
         } else {
             var document = input
-            if documents[input.id] != nil { document.id = UUID().uuidString }
+            if documents[input.id] != nil {
+                document.id = UUID().uuidString
+                document.recoveryID = UUID().uuidString
+                document.recoveryRevision = 0
+            }
             documents[document.id] = document
             showDocument(document.id)
         }
@@ -533,6 +587,7 @@ public final class WorkbenchViewModel {
         }
         activeDocumentId = documentId
         syncDocumentDerivedState()
+        notifySessionStateChange()
     }
 
     public func cycleDocument(backwards: Bool) {
@@ -549,6 +604,7 @@ public final class WorkbenchViewModel {
         pendingDocumentLoad = nil
         activeDocumentId = documentId
         syncDocumentDerivedState()
+        notifySessionStateChange()
     }
 
     public func closeTab(_ documentId: String) {
@@ -572,6 +628,7 @@ public final class WorkbenchViewModel {
             restoreFocusIfHidden()
         }
         syncDocumentDerivedState()
+        notifySessionStateChange()
     }
 
     /// Requests closing a tab, intercepting dirty documents with a window-owned
@@ -632,6 +689,9 @@ public final class WorkbenchViewModel {
     /// records the save, dismisses the dialog, and closes the tab.
     public func confirmSaveAndCloseTab() {
         guard case let .saveBeforeClosing(documentId, _) = pendingTransition else { return }
+        if let closing = documents[documentId] {
+            recoveryDidDiscard(closing)
+        }
         if var doc = documents[documentId] {
             doc.isDirty = false
             documents[documentId] = doc
@@ -647,6 +707,9 @@ public final class WorkbenchViewModel {
     /// pending edits, dismisses the dialog, and closes the tab.
     public func confirmDontSaveAndCloseTab() {
         guard case let .saveBeforeClosing(documentId, _) = pendingTransition else { return }
+        if let closing = documents[documentId] {
+            recoveryDidDiscard(closing)
+        }
         if var doc = documents[documentId] {
             doc.isDirty = false
             documents[documentId] = doc
@@ -724,6 +787,9 @@ public final class WorkbenchViewModel {
     /// Discards interrupted edits and dismisses the recovery dialog.
     public func discardRecoveredEdits() {
         guard case let .recoverUnsavedEdits(documentId, _, _) = pendingTransition else { return }
+        if let document = documents[documentId] {
+            recoveryDidDiscard(document)
+        }
         discardedRecoveryDocumentIds.insert(documentId)
         pendingTransition = nil
     }
@@ -811,6 +877,7 @@ public final class WorkbenchViewModel {
         guard orderedIds.count == openDocumentIds.count, Set(orderedIds) == Set(openDocumentIds) else { return false }
         openDocumentIds = orderedIds
         syncDocumentDerivedState()
+        notifySessionStateChange()
         return true
     }
 
@@ -820,6 +887,7 @@ public final class WorkbenchViewModel {
         let destination = max(0, min(toIndex, openDocumentIds.count))
         openDocumentIds.insert(id, at: destination)
         syncDocumentDerivedState()
+        notifySessionStateChange()
     }
 
     /// Moves a tab one slot toward the leading edge while staying strictly
@@ -834,6 +902,7 @@ public final class WorkbenchViewModel {
         guard (documents[neighbor]?.isPinned == true) == isPinned else { return false }
         openDocumentIds.swapAt(index, index - 1)
         syncDocumentDerivedState()
+        notifySessionStateChange()
         return true
     }
 
@@ -850,6 +919,7 @@ public final class WorkbenchViewModel {
         guard (documents[neighbor]?.isPinned == true) == isPinned else { return false }
         openDocumentIds.swapAt(index, index + 1)
         syncDocumentDerivedState()
+        notifySessionStateChange()
         return true
     }
 
@@ -862,6 +932,7 @@ public final class WorkbenchViewModel {
         let unpinned = openDocumentIds.filter { documents[$0]?.isPinned != true }
         openDocumentIds = pinned + unpinned
         syncDocumentDerivedState()
+        notifySessionStateChange()
     }
 
     /// Closes every open tab except `keepingDocumentId`, routing dirty tabs
@@ -919,9 +990,36 @@ public final class WorkbenchViewModel {
         guard let targetId = documentId ?? activeDocumentId,
               var document = documents[targetId] else { return }
         guard document.cursorLine != line || document.cursorColumn != column else { return }
+        document.selection = nil
         document.cursorLine = line
         document.cursorColumn = column
         documents[targetId] = document
+        notifySessionStateChange()
+    }
+
+    /// Records the editor's UTF-16 selection and keeps the caret line/column in
+    /// step with the selection head so workspace sessions restore both.
+    public func updateSelection(
+        _ range: NSRange?,
+        cursorAlreadyReported: Bool = false,
+        for documentId: String? = nil
+    ) {
+        guard let targetId = documentId ?? activeDocumentId,
+              var document = documents[targetId] else { return }
+        let selection = range.map { WorkbenchSelection($0) }
+        guard document.selection != selection else { return }
+        document.selection = selection
+        if !cursorAlreadyReported, let selection, let text = Self.restorableText(for: document) {
+            let clamped = selection.clamped(toUTF16Length: text.utf16.count)
+            let position = DocumentEditorText.lineColumn(
+                forUTF16Location: clamped.location + clamped.length,
+                in: text
+            )
+            document.cursorLine = position.line
+            document.cursorColumn = position.column
+        }
+        documents[targetId] = document
+        notifySessionStateChange()
     }
 
     public func updateScrollOffset(
@@ -933,12 +1031,201 @@ public final class WorkbenchViewModel {
         guard document.scrollOffset != offset else { return }
         document.scrollOffset = offset
         documents[targetId] = document
+        notifySessionStateChange()
     }
 
     public func updateDocument(_ document: WorkbenchDocument) {
         guard documents[document.id] != nil else { return }
         documents[document.id] = document
         syncDocumentDerivedState()
+    }
+
+    // MARK: - Workspace session restoration (#23)
+
+    private struct LoadedSessionDocument: Sendable {
+        let item: WorkbenchSessionRestoreItem
+        let document: WorkbenchDocument
+    }
+
+    private struct SessionRestoreLoadResult: Sendable {
+        let loaded: [LoadedSessionDocument]
+        let issues: [WorkspaceSessionIssue]
+        let wasCancelled: Bool
+    }
+
+    /// Restores saved tabs for a newly opened workspace. Documents are loaded
+    /// first (off the main actor in asynchronous workspaces); saved caret,
+    /// selection and active-tab state is applied only to documents that loaded.
+    /// Missing files become session issues and never block the other tabs.
+    package func restoreSession(
+        _ items: [WorkbenchSessionRestoreItem],
+        loaders: [String: @Sendable () throws -> WorkbenchDocument]
+    ) {
+        pendingDocumentLoad?.cancel()
+        pendingDocumentLoad = nil
+        sessionRestoreGeneration += 1
+        let generation = sessionRestoreGeneration
+        sessionRestoreIssues = []
+        guard !items.isEmpty else {
+            isRestoringSession = false
+            return
+        }
+        isRestoringSession = true
+        if loadsDocumentsInBackground {
+            pendingDocumentLoad = Task { [weak self] in
+                let load = Task.detached(priority: .userInitiated) {
+                    Self.loadSessionDocuments(items: items, loaders: loaders)
+                }
+                let result = await withTaskCancellationHandler {
+                    await load.value
+                } onCancel: { load.cancel() }
+                guard let self else { return }
+                if self.sessionRestoreGeneration == generation {
+                    self.isRestoringSession = false
+                }
+                guard !Task.isCancelled, !result.wasCancelled,
+                      self.sessionRestoreGeneration == generation else { return }
+                self.pendingDocumentLoad = nil
+                self.sessionRestoreIssues = result.issues
+                self.installRestoredSession(result.loaded)
+                self.notifySessionStateChange()
+            }
+            return
+        }
+        let result = Self.loadSessionDocuments(items: items, loaders: loaders)
+        sessionRestoreIssues = result.issues
+        installRestoredSession(result.loaded)
+        isRestoringSession = false
+        notifySessionStateChange()
+    }
+
+    public func clearSessionRestoreIssues() {
+        sessionRestoreIssues = []
+    }
+
+    nonisolated private static func loadSessionDocuments(
+        items: [WorkbenchSessionRestoreItem],
+        loaders: [String: @Sendable () throws -> WorkbenchDocument]
+    ) -> SessionRestoreLoadResult {
+        var loaded: [LoadedSessionDocument] = []
+        var issues: [WorkspaceSessionIssue] = []
+        for item in items {
+            if Task.isCancelled {
+                return SessionRestoreLoadResult(loaded: loaded, issues: issues, wasCancelled: true)
+            }
+            guard let loader = loaders[item.documentID] else {
+                issues.append(WorkspaceSessionIssue(
+                    documentID: item.documentID,
+                    fileName: item.fileName,
+                    message: DocumentFileError.missing.localizedDescription
+                ))
+                continue
+            }
+            do {
+                var document = try loader()
+                if let text = Self.restorableText(for: document) {
+                    let cursor = Self.clampedCursor(
+                        line: item.cursorLine,
+                        column: item.cursorColumn,
+                        in: text
+                    )
+                    document.cursorLine = cursor.line
+                    document.cursorColumn = cursor.column
+                    if let selection = item.selection {
+                        document.selection = selection.clamped(toUTF16Length: text.utf16.count)
+                    } else {
+                        document.selection = nil
+                    }
+                } else {
+                    document.selection = nil
+                }
+                document.scrollOffset = item.scrollOffset.isFinite
+                    ? max(0, item.scrollOffset)
+                    : 0
+                document.isPinned = item.isPinned
+                loaded.append(LoadedSessionDocument(item: item, document: document))
+            } catch {
+                let description = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+                issues.append(WorkspaceSessionIssue(
+                    documentID: item.documentID,
+                    fileName: item.fileName,
+                    message: description.isEmpty
+                        ? "The file could not be opened."
+                        : description
+                ))
+            }
+        }
+        return SessionRestoreLoadResult(
+            loaded: loaded,
+            issues: issues,
+            wasCancelled: false
+        )
+    }
+
+    private func installRestoredSession(
+        _ loaded: [LoadedSessionDocument]
+    ) {
+        guard !loaded.isEmpty else {
+            if openDocumentIds.isEmpty { focusedRegion = .sidebar }
+            syncDocumentDerivedState()
+            return
+        }
+        var activeID: String?
+        for entry in loaded {
+            let document = entry.document
+            let item = entry.item
+            guard documents[document.id] == nil else { continue }
+            documents[document.id] = document
+            if !openDocumentIds.contains(document.id) {
+                openDocumentIds.append(document.id)
+            }
+            if item.isActive { activeID = document.id }
+        }
+        if let activeID, openDocumentIds.contains(activeID) {
+            activeDocumentId = activeID
+        } else if activeDocumentId == nil {
+            activeDocumentId = openDocumentIds.first
+        }
+        syncDocumentDerivedState()
+        if !openDocumentIds.isEmpty { focusedRegion = .editor }
+    }
+
+    nonisolated private static func restorableText(for document: WorkbenchDocument) -> String? {
+        if let text = document.editableText { return text }
+        guard !document.codeLines.isEmpty else { return nil }
+        let ending = DocumentEditorText.resolveLineEnding(
+            named: document.lineEnding,
+            text: ""
+        )
+        return document.codeLines.map(\.text).joined(separator: ending)
+    }
+
+    /// Clamps a saved 1-based line/grapheme column to a valid position in
+    /// `text`, including when the file has become shorter since it was saved.
+    nonisolated private static func clampedCursor(
+        line: Int,
+        column: Int,
+        in text: String
+    ) -> (line: Int, column: Int) {
+        let starts = DocumentEditorText.lineStarts(in: text)
+        let lineCount = max(1, starts.count)
+        let clampedLine = min(max(1, line), lineCount)
+        let location = DocumentEditorText.utf16Location(
+            line: clampedLine,
+            column: max(1, column),
+            in: text
+        )
+        return DocumentEditorText.lineColumn(
+            forUTF16Location: location,
+            in: text,
+            cachedStarts: starts
+        )
+    }
+
+    private func notifySessionStateChange() {
+        guard !isRestoringSession else { return }
+        onSessionStateChange?()
     }
 
     // MARK: - Bottom panel
@@ -1329,6 +1616,9 @@ public final class WorkbenchViewModel {
         selectedRightRailTab = .properties
         pendingDocumentLoad?.cancel()
         pendingDocumentLoad = nil
+        sessionRestoreGeneration += 1
+        isRestoringSession = false
+        sessionRestoreIssues = []
         for task in branchTasks.values { task.cancel() }
         branchTasks.removeAll()
         explorerLoader = nil

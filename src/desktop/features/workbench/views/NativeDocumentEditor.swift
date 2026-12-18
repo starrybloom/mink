@@ -231,7 +231,8 @@ public final class DocumentEditorSession {
         initialColumn: Int,
         initialScrollOffset: CGFloat,
         isEditable: Bool,
-        zoomPercent: Int
+        zoomPercent: Int,
+        initialSelection: NSRange? = nil
     ) -> Bool {
         let resolvedEnding = DocumentEditorText.resolveLineEnding(
             named: rawLineEnding,
@@ -250,11 +251,12 @@ public final class DocumentEditorSession {
             undoManager.removeAllActions()
             replaceStoredText(text)
             let selection = DocumentEditorText.clampedSelection(
-                DocumentEditorText.utf16Selection(
-                    line: initialLine,
-                    column: initialColumn,
-                    in: text
-                ),
+                initialSelection
+                    ?? DocumentEditorText.utf16Selection(
+                        line: initialLine,
+                        column: initialColumn,
+                        in: text
+                    ),
                 in: text
             )
             textView.setSelectedRange(selection)
@@ -276,11 +278,12 @@ public final class DocumentEditorSession {
 
         if savedSelection == nil {
             let selection = DocumentEditorText.clampedSelection(
-                DocumentEditorText.utf16Selection(
-                    line: initialLine,
-                    column: initialColumn,
-                    in: text
-                ),
+                initialSelection
+                    ?? DocumentEditorText.utf16Selection(
+                        line: initialLine,
+                        column: initialColumn,
+                        in: text
+                    ),
                 in: text
             )
             textView.setSelectedRange(selection)
@@ -724,6 +727,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
     var onTextChange: ((String, String) -> Void)?
     var onCursorChange: ((String, Int, Int) -> Void)?
+    var onSelectionChange: ((String, NSRange) -> Void)?
     var onScrollChange: ((String, CGFloat) -> Void)?
     var onFocus: (() -> Void)?
 
@@ -740,6 +744,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private var lastSeenDocumentCursor: (line: Int, column: Int)?
     private var lastSeenDocumentScrollOffset: CGFloat?
     private var lastReportedCursor: (line: Int, column: Int)?
+    private var lastReportedSelection: NSRange?
     private var lastReportedScrollY: CGFloat?
 
     override init() {
@@ -753,6 +758,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         }
         onCursorChange = { [weak model] documentId, line, column in
             model?.updateCursor(line: line, column: column, for: documentId)
+        }
+        onSelectionChange = { [weak model] documentId, range in
+            model?.updateSelection(range, cursorAlreadyReported: true, for: documentId)
         }
         onScrollChange = { [weak model] documentId, offset in
             model?.updateScrollOffset(offset, for: documentId)
@@ -809,7 +817,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         cursorColumn: Int,
         scrollOffset: CGFloat,
         zoomPercent: Int,
-        isFocused: Bool
+        isFocused: Bool,
+        selection: WorkbenchSelection? = nil
     ) {
         guard let scrollView else { return }
         let textView = newSession.textView
@@ -842,7 +851,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             initialColumn: cursorColumn,
             initialScrollOffset: scrollOffset,
             isEditable: isEditable,
-            zoomPercent: zoomPercent
+            zoomPercent: zoomPercent,
+            initialSelection: selection?.range
         )
         let scaleChanged = abs(newSession.scale - previousScale) > 0.0001
         if textView.delegate !== self {
@@ -909,6 +919,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         if lastReportedCursor == nil {
             lastReportedCursor = currentCursor
         }
+        if lastReportedSelection == nil {
+            lastReportedSelection = textView.selectedRange()
+        }
         if lastReportedScrollY == nil {
             lastReportedScrollY = newSession.savedScrollOffset.y
         }
@@ -956,6 +969,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         lastSeenDocumentCursor = nil
         lastSeenDocumentScrollOffset = nil
         lastReportedCursor = nil
+        lastReportedSelection = nil
         lastReportedScrollY = nil
     }
 
@@ -1008,6 +1022,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         currentDocumentId = nil
         onTextChange = nil
         onCursorChange = nil
+        onSelectionChange = nil
         onScrollChange = nil
         onFocus = nil
         needsScrollRestore = false
@@ -1046,6 +1061,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         updateRulerCurrentLine()
         onTextChange?(documentId, text)
         reportCursorIfNeeded()
+        reportSelectionIfNeeded()
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
@@ -1055,6 +1071,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         session.savedSelection = textView.selectedRange()
         updateRulerCurrentLine()
         reportCursorIfNeeded()
+        reportSelectionIfNeeded()
     }
 
     // MARK: Scroll/layout
@@ -1184,6 +1201,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         }
         textView.setSelectedRange(targetRange)
         session.savedSelection = targetRange
+        lastReportedSelection = targetRange
         rulerView?.currentLine = DocumentEditorText.lineNumber(
             forUTF16Location: targetLocation,
             lineStarts: DocumentEditorText.lineStarts(in: text)
@@ -1217,6 +1235,16 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         }
         lastReportedCursor = (position.line, position.column)
         onCursorChange?(documentId, position.line, position.column)
+    }
+
+    private func reportSelectionIfNeeded() {
+        guard let session, let documentId = currentDocumentId else { return }
+        let range = session.textView.selectedRange()
+        if let lastReportedSelection, NSEqualRanges(lastReportedSelection, range) {
+            return
+        }
+        lastReportedSelection = range
+        onSelectionChange?(documentId, range)
     }
 
     private func updateRulerCurrentLine() {
@@ -1326,7 +1354,8 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
             cursorColumn: document.cursorColumn,
             scrollOffset: document.scrollOffset,
             zoomPercent: zoomPercent,
-            isFocused: focusedRegion == .editor
+            isFocused: focusedRegion == .editor,
+            selection: document.selection
         )
     }
 }

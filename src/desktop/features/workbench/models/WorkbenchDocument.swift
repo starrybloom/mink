@@ -139,6 +139,17 @@ public struct BreadcrumbSegment: Identifiable, Sendable, Equatable, Hashable {
 /// An open source document with its editor state and source content.
 public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
     public package(set) var id: String
+    /// Identity of this editing lifetime for recoverable-draft storage
+    /// (`#24`). It is unique per created document and stays stable across
+    /// saves/renames. Restoring a recovered draft into a new editing lifetime
+    /// should assign a fresh value, or keep the stored draft's `id` only when
+    /// also starting `recoveryRevision` above that draft's `revision`.
+    public var recoveryID: String
+    /// Monotonic text revision within this editing lifetime. The draft hooks
+    /// increment it on every accepted text change. When restoring a draft
+    /// under the same `recoveryID`, set this to at least the stored draft's
+    /// `revision`; otherwise a later snapshot would be rejected as stale.
+    public var recoveryRevision: Int
     public package(set) var fileURL: URL?
     public package(set) var baseline: DocumentFile?
     public package(set) var editableText: String?
@@ -160,6 +171,9 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
     public var editorGuides: [EditorGuide]
     public var cursorLine: Int
     public var cursorColumn: Int
+    /// UTF-16 text selection for the active editor session, or `nil` when only
+    /// the caret line/column is known.
+    public var selection: WorkbenchSelection?
     public var encoding: String
     public var lineEnding: String
     public var language: String
@@ -181,13 +195,16 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
         editorGuides: [EditorGuide] = [],
         cursorLine: Int = 1,
         cursorColumn: Int = 1,
+        selection: WorkbenchSelection? = nil,
         encoding: String = "UTF-8",
         lineEnding: String = "LF",
         language: String? = nil,
         sdkLabel: String? = nil,
         scrollOffset: CGFloat = 0,
         isDirty: Bool = false,
-        isPinned: Bool = false
+        isPinned: Bool = false,
+        recoveryID: String = UUID().uuidString,
+        recoveryRevision: Int = 0
     ) {
         let resolvedLanguage = language ?? Self.defaultLanguage(
             for: fileName,
@@ -207,6 +224,7 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
         self.editorGuides = editorGuides
         self.cursorLine = cursorLine
         self.cursorColumn = cursorColumn
+        self.selection = selection
         self.encoding = encoding
         self.lineEnding = lineEnding
         self.language = resolvedLanguage
@@ -214,6 +232,8 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
         self.scrollOffset = scrollOffset
         self.isDirty = isDirty
         self.isPinned = isPinned
+        self.recoveryID = recoveryID
+        self.recoveryRevision = recoveryRevision
     }
 
     /// The cursor position formatted for the global status strip.
