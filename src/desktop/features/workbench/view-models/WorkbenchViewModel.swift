@@ -642,6 +642,16 @@ public final class WorkbenchViewModel {
         quickInfoController.setService(service)
     }
 
+    /// Opens the Roslyn language service for the workspace and swaps it into
+    /// the editor-assistance controllers. Keeps the mock when Roslyn is not
+    /// installed, so completion and Quick Info stay available in demos.
+    public func configureWorkspaceLsp(workspaceRoot: String) {
+        guard !workspaceRoot.isEmpty else { return }
+        if let service = RoslynLspService.open(workspaceRoot: workspaceRoot) {
+            setLspService(service)
+        }
+    }
+
     /// Builds the document snapshot sent with LSP completion and hover
     /// requests from the workbench model and live editor text.
     public func lspDocument(for documentId: String, text: String) -> LspDocument {

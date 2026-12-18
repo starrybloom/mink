@@ -1,0 +1,126 @@
+import Foundation
+import MinkLsp
+
+/// Live `LspService` backed by the Roslyn language server through the
+/// generated UniFFI `MinkLsp.CSharpSession`.
+///
+/// This is the adapter the UI seam defers to: it maps generated backend
+/// records onto the feature's domain models and keeps the server's document
+/// buffers in sync before each request. `open(workspaceRoot:)` returns `nil`
+/// when the server cannot be started (for example when Roslyn is not
+/// installed), so callers can keep a mock fallback.
+public struct RoslynLspService: LspService {
+    private let session: MinkLsp.CSharpSession
+
+    public init(session: MinkLsp.CSharpSession) {
+        self.session = session
+    }
+
+    /// Opens a Roslyn session rooted at `workspaceRoot`.
+    public static func open(workspaceRoot: String) -> RoslynLspService? {
+        guard let session = try? MinkLsp.CSharpSession.open(workspaceRoot: workspaceRoot) else {
+            return nil
+        }
+        return RoslynLspService(session: session)
+    }
+
+    public func completion(
+        at line: Int,
+        character: Int,
+        in document: LspDocument
+    ) async throws -> [CompletionItem] {
+        guard let path = Self.path(for: document.uri) else { return [] }
+        try sync(document, path: path)
+        let result = try await session.completion(
+            path: path,
+            line: UInt32(clamping: line),
+            character: UInt32(clamping: character)
+        )
+        return result.items.map(RoslynCompletionMapper.domainItem)
+    }
+
+    public func hover(
+        at line: Int,
+        character: Int,
+        in document: LspDocument
+    ) async throws -> QuickInfo? {
+        guard let path = Self.path(for: document.uri) else { return nil }
+        try sync(document, path: path)
+        let result = try await session.hover(
+            path: path,
+            line: UInt32(clamping: line),
+            character: UInt32(clamping: character)
+        )
+        guard !result.contents.isEmpty else { return nil }
+        return RoslynHoverParser.parse(
+            contents: result.contents,
+            documentURI: document.uri,
+            rangeStartLine: result.range.map { Int($0.start.line) }
+        )
+    }
+
+    public func closeDocument(path: String) throws {
+        try session.closeDocument(path: path)
+    }
+
+    // MARK: - Sync
+
+    /// Sends the latest document text and version before a request. The backend
+    /// deduplicates unchanged buffers and ignores stale versions, so this is a
+    /// cheap no-op once the buffer is current.
+    private func sync(_ document: LspDocument, path: String) throws {
+        try session.syncDocument(path: path, text: document.text, version: Int64(document.version))
+    }
+
+    /// Converts a `file://` URI to a filesystem path. `untitled:` and other
+    /// non-file documents have no server-side buffer and yield `nil`.
+    static func path(for uri: String) -> String? {
+        guard let url = URL(string: uri), url.isFileURL else { return nil }
+        return url.path
+    }
+}
+
+/// Maps generated `MinkLsp` completion records onto the feature's domain
+/// `CompletionItem`. Kept as a pure enum so the mapping is unit-testable
+/// without a running server.
+public enum RoslynCompletionMapper {
+
+    public static func domainItem(_ item: MinkLsp.CompletionItem) -> CompletionItem {
+        CompletionItem(
+            label: item.label,
+            kind: kind(for: item.kind),
+            detail: item.detail,
+            documentation: item.documentation,
+            insertText: item.insertText,
+            replacementRange: domainRange(item.replacementRange),
+            additionalTextEdits: item.additionalTextEdits.map(domainTextEdit)
+        )
+    }
+
+    public static func domainTextEdit(_ edit: MinkLsp.TextEdit) -> TextEdit {
+        TextEdit(range: domainRange(edit.range), newText: edit.newText)
+    }
+
+    public static func domainRange(_ range: MinkLsp.LspRange) -> LspRange {
+        LspRange(
+            start: LspPosition(line: Int(range.start.line), character: Int(range.start.character)),
+            end: LspPosition(line: Int(range.end.line), character: Int(range.end.character))
+        )
+    }
+
+    /// LSP `CompletionItemKind` to the UI's coarser symbol-kind taxonomy.
+    public static func kind(for lspKind: UInt32?) -> CompletionItem.Kind {
+        switch lspKind {
+        case 2, 3, 4: return .method       // Method, Function, Constructor
+        case 5, 20: return .field          // Field, EnumMember
+        case 6, 12: return .variable       // Variable, Value
+        case 7, 8, 13, 22, 25, 17: return .type // Class, Interface, Enum, Struct, TypeParameter, File
+        case 9: return .namespace          // Module
+        case 10: return .property
+        case 14, 15: return .keyword       // Keyword, Snippet
+        case 21: return .constant          // Constant
+        case 23: return .event
+        default: return .other
+        }
+    }
+}
