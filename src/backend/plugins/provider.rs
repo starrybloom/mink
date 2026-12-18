@@ -192,6 +192,14 @@ mod tests {
     }
 
     #[test]
+    fn builtin_csharp_resolves_to_csharp_provider_by_default() {
+        let plugins = crate::plugin::builtin_descriptors();
+        let resolution = resolve_provider("csharp", &plugins, true, None);
+        assert_eq!(resolution, Resolution::Started("csharp".to_owned()));
+        assert_eq!(resolution.provider_id(), Some("csharp"));
+    }
+
+    #[test]
     fn selects_deterministically_first_eligible_provider_only() {
         let disabled = provider("disabled", &["csharp"]).with_default_enabled(false);
         let unavailable = roslyn().unavailable("missing dotnet");

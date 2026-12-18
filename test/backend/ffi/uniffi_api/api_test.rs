@@ -21,5 +21,5 @@ fn uni_ffi_api_covers_every_domain() {
     );
     assert_eq!(lsp_server_command("cobol".to_string()), None);
 
-    assert_eq!(builtin_plugin_count(), 2);
+    assert_eq!(builtin_plugin_count(), 3);
 }

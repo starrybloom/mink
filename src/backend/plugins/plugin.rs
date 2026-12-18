@@ -618,8 +618,11 @@ impl PluginRegistry {
 pub fn builtin_descriptors() -> Vec<PluginDescriptor> {
     vec![
         PluginDescriptor::new("git", "Git"),
+        PluginDescriptor::new("csharp", "C#")
+            .with_languages(["csharp"])
+            .with_default_enabled(true),
         PluginDescriptor::new("lsp", "Language Server Protocol")
-            .with_languages(["csharp", "razor", "typescript", "markdown"]),
+            .with_languages(["razor", "typescript", "markdown"]),
     ]
 }
 
@@ -678,13 +681,20 @@ mod tests {
     }
 
     #[test]
-    fn builtins_include_git_and_lsp_with_languages() {
+    fn builtins_include_csharp_enabled_by_default() {
         let registry = PluginRegistry::with_builtins_and_store(InMemoryStore::new());
-        assert_eq!(registry.len(), 2);
+        assert_eq!(registry.len(), 3);
         assert!(registry.contains("git"));
         assert!(registry.contains("lsp"));
+
+        let csharp = registry.descriptor("csharp").expect("csharp descriptor");
+        assert!(csharp.supports_language("csharp"));
+        assert!(csharp.default_enabled);
+        assert!(csharp.is_enabled());
+        assert!(!csharp.supports_language("typescript"));
+
         let lsp = registry.descriptor("lsp").expect("lsp descriptor");
-        assert!(lsp.supports_language("csharp"));
+        assert!(!lsp.supports_language("csharp"));
         assert!(lsp.supports_language("typescript"));
         assert!(lsp.default_enabled);
     }

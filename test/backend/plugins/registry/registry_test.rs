@@ -18,4 +18,5 @@ fn builtin_registry_is_populated() {
     assert!(!builtins.is_empty());
     assert!(builtins.contains("git"));
     assert!(builtins.contains("lsp"));
+    assert!(builtins.contains("csharp"));
 }
