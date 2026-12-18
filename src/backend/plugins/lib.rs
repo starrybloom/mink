@@ -3,6 +3,7 @@
 uniffi::setup_scaffolding!();
 
 pub mod plugin;
+pub mod provider;
 
 /// Returns the number of plugins bundled with the runtime.
 #[uniffi::export]

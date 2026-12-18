@@ -4,7 +4,6 @@ uniffi::setup_scaffolding!();
 
 pub mod csharp;
 pub mod markdown;
-pub mod provider;
 pub mod razor;
 pub mod roslyn;
 pub mod typescript;
