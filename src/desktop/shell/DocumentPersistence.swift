@@ -38,6 +38,7 @@ extension DesktopShellState {
                 guard let live = model.documents[snapshot.id], live.baseline == baseline,
                       live.editableText?.utf8.elementsEqual(text.utf8) == true else { return false }
                 installRevision(disk, in: live, target: target, reload: true)
+                await model.recoveryDidDiscardAndWait(live)
                 return true
             case .overwrite: break
             }
@@ -54,6 +55,7 @@ extension DesktopShellState {
         guard let live = model.documents[snapshot.id], live.fileURL == snapshot.fileURL,
               live.baseline == baseline else { return false }
         installRevision(saved, in: live, target: target, reload: false)
+        await model.recoveryDidSave(snapshot, live: model.documents[live.id])
         return model.documents[live.id]?.isDirty == false
     }
 

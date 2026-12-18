@@ -416,6 +416,7 @@ private final class WindowKeyObserver: NSObject {
 
     @objc func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
+        shellState?.persistCurrentSession()
         onWindowWillClose?(window)
     }
 

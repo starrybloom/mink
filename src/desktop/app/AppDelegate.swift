@@ -8,7 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func makeCoordinator() -> AppCoordinator {
         // Only the first window consumes the command-line document.
-        let coordinator = AppCoordinator(arguments: didLaunch ? [] : CommandLine.arguments)
+        let coordinator = AppCoordinator(arguments: didLaunch ? [] : CommandLine.arguments, reviewDrafts: !didLaunch)
         didLaunch = true
         coordinators.add(coordinator)
         return coordinator
@@ -42,13 +42,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         guard !isTerminating else { return .terminateNow }
         for coordinator in coordinators.allObjects {
             let state = coordinator.shellState
+            state.persistCurrentSession()
             if !state.canQuitImmediately {
                 state.requestQuit()
                 return .terminateCancel
             }
         }
         isTerminating = true
-        return .terminateNow
+        let removals = coordinators.allObjects.flatMap { coordinator in
+            let shell = coordinator.shellState
+            return [shell.workbenchViewModel.draftAutosaver?.removal, shell.recoveryReviewDiscardTask].compactMap { $0 }
+        }
+        guard !removals.isEmpty else { return .terminateNow }
+        Task {
+            for removal in removals { await removal.value }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationShouldHandleReopen(

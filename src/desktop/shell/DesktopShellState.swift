@@ -176,6 +176,16 @@ public final class DesktopShellState {
     /// Recovery payload for a picker selection rejected after revalidation.
     public private(set) var fileAccessFailure: FileAccessFailure?
 
+    // MARK: - Recovered-draft review (#25)
+
+    /// Drafts found on relaunch, ordered as the store returns them. The first
+    /// item is the draft currently being reviewed.
+    public internal(set) var recoveryReviewItems: [RecoveryReviewItem] = []
+    public internal(set) var recoveryReviewError: String?
+    @ObservationIgnored var recoveryReviewLoadTask: Task<Void, Never>?
+    @ObservationIgnored package var recoveryReviewDiscardTask: Task<Void, Never>?
+    @ObservationIgnored var didStartRecoveryReview = false
+
     /// Unified window-owned transition state rendered by `WorkbenchTransitionDialogHost`.
     public var activeTransition: WorkbenchTransitionState? {
         if let failure = workspaceOpenFailure {
@@ -289,6 +299,8 @@ public final class DesktopShellState {
     @ObservationIgnored public let openingMode: OpeningMode
     @ObservationIgnored private let preferences: DesktopPreferencesStore?
     @ObservationIgnored private let history: WorkspaceHistory?
+    @ObservationIgnored var sessionWrite: Task<Void, Never>?
+    @ObservationIgnored let sessionStore: WorkspaceSessionStore
     @ObservationIgnored private let workspaceLoader: any WorkspaceContentLoading
     @ObservationIgnored private weak var attachedWindow: NSWindow?
     @ObservationIgnored private var lastLaunchRequest: LaunchRequest?
@@ -324,11 +336,14 @@ public final class DesktopShellState {
         openingMode: OpeningMode = .synchronousFixture,
         history: WorkspaceHistory? = nil,
         preferences: DesktopPreferencesStore? = nil,
-        workspaceLoader: any WorkspaceContentLoading = FileSystemWorkspaceLoader()
+        sessionStore: WorkspaceSessionStore? = nil,
+        workspaceLoader: any WorkspaceContentLoading = FileSystemWorkspaceLoader(),
+        draftStore: DraftStore = .shared
     ) {
         self.pickerService = pickerService
         self.homeViewModel = homeViewModel
         self.workbenchViewModel = workbenchViewModel
+        workbenchViewModel.configureDraftAutosaver(DraftAutosaver(store: draftStore))
         self.visibleFrameProvider = visibleFrameProvider
         self.revealInFinder = revealInFinder
         self.onRequestWindowClose = onRequestWindowClose
@@ -338,6 +353,7 @@ public final class DesktopShellState {
         self.workspaceLoader = workspaceLoader
         self.history = history
         self.preferences = preferences
+        self.sessionStore = sessionStore ?? WorkspaceSessionStore(defaults: .standard)
         self.desiredWindowSize = Self.clampedWindowSize(
             for: .home,
             visibleFrame: visibleFrameProvider()
@@ -355,6 +371,14 @@ public final class DesktopShellState {
     }
 
     private func wireCallbacks() {
+        workbenchViewModel.onSessionStateChange = { [weak self] in
+            guard let self, self.sessionWrite == nil,
+                  !self.workbenchViewModel.workspaceLocationPath.isEmpty else { return }
+            self.sessionWrite = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                self?.persistCurrentSession()
+            }
+        }
         if let preferences {
             preferences.bind(workbenchViewModel)
             workbenchViewModel.onAppZoomCommit = { _ = preferences.setAppZoomPercent($0) }
@@ -413,12 +437,15 @@ public final class DesktopShellState {
     /// deduplicated so a workspace is opened once. In live `.asynchronous`
     /// mode the first visible surface is resolved without showing Home first
     /// and filesystem work happens off the main actor (`#804`).
-    public func launch(request: LaunchRequest) {
+    public func launch(request: LaunchRequest, reviewDrafts: Bool = true) {
         if openingMode == .asynchronous {
             startAsyncLaunchIfNeeded(request: request)
-            return
+        } else {
+            launchSynchronously(request: request)
         }
-        launchSynchronously(request: request)
+        if reviewDrafts && request != .demoHarbor {
+            _ = beginRecoveryReviewIfNeeded(after: activeOpeningTask)
+        }
     }
 
     /// Awaits the asynchronous launch path. Returns whether the request was
@@ -431,10 +458,14 @@ public final class DesktopShellState {
             return false
         }
         lastLaunchRequest = request
+        var accepted = true
         if let task = prepareAsyncLaunch(request: request) {
-            return await task.value
+            accepted = await task.value
         }
-        return true
+        if request != .demoHarbor {
+            await beginRecoveryReviewIfNeeded()?.value
+        }
+        return accepted
     }
 
     private func startAsyncLaunchIfNeeded(request: LaunchRequest) {
@@ -726,6 +757,7 @@ public final class DesktopShellState {
     private func openDemoHarborWorkspace() {
         let demo = SampleHarborWorkspace.makeViewModel(for: .debug)
 
+        persistCurrentSession()
         resetWorkbenchState()
         workbenchViewModel.workspaceTitle = demo.workspaceTitle
         workbenchViewModel.workspaceDisplayName = "Harbor.sln"
@@ -796,7 +828,13 @@ public final class DesktopShellState {
             return
         }
         homeSnapshotBeforeOpening = nil
-        installWorkspace(payload, displayName: url.lastPathComponent)
+        installWorkspace(
+            payload,
+            displayName: url.lastPathComponent,
+            sessionPath: payload.locationPath.isEmpty
+                ? url.standardizedFileURL.path
+                : payload.locationPath
+        )
     }
 
     private func captureHomeSnapshotIfNeeded() {
@@ -852,6 +890,7 @@ public final class DesktopShellState {
 
     /// Opens a targetless empty workspace window (`#775–776`).
     public func openEmptyWorkspace() {
+        persistCurrentSession()
         resetWorkbenchState()
         workbenchViewModel.windowMode = .emptyWorkspace
         workbenchViewModel.isSidebarVisible = false
@@ -881,6 +920,7 @@ public final class DesktopShellState {
         saveFailure = nil
         reviewQueueDocumentIds.removeAll()
         homeSnapshotBeforeOpening = nil
+        persistCurrentSession()
         resetWorkbenchState()
         savedDocumentIds.removeAll()
         if surface != .home {
@@ -1011,13 +1051,16 @@ public final class DesktopShellState {
             }
             guard saveDocument(document) else { return }
         } else if case .switchWorkspace = activeReviewIntent {
-            // Leave edits intact until the destination actually opens.
+            // Keep edits and drafts intact until the destination actually opens.
         } else if workbenchViewModel.documents[documentID]?.editableText == nil {
             workbenchViewModel.markDocumentDirty(false, for: documentID)
         }
         reviewQueueDocumentIds.removeFirst()
         guard reviewQueueDocumentIds.isEmpty else { return }
         let intent = activeReviewIntent
+        if intent == .quit || intent == .closeWindow || intent == .closeWorkspace {
+            discardReviewedDrafts()
+        }
         if intent == .quit || intent == .closeWindow {
             for id in dirtyDocumentIDsForReview() { workbenchViewModel.markDocumentDirty(false, for: id) }
         }
@@ -1029,11 +1072,21 @@ public final class DesktopShellState {
         }
     }
 
+    @ObservationIgnored private var reviewedSwitchRevisions: [String: Int] = [:]
+
+    private func discardReviewedDrafts() {
+        for document in workbenchViewModel.openDocuments where document.isDirty {
+            workbenchViewModel.recoveryDidDiscard(document)
+        }
+    }
+
     private func executeReviewIntent(_ intent: ReviewIntent) {
         switch intent {
         case .quit:
+            persistCurrentSession()
             onQuitConfirmed?()
         case .closeWindow:
+            persistCurrentSession()
             if let onRequestWindowClose {
                 onRequestWindowClose()
             } else if let attachedWindow {
@@ -1042,6 +1095,8 @@ public final class DesktopShellState {
         case .closeWorkspace:
             closeWorkspace()
         case let .switchWorkspace(targetPath, kind):
+            reviewedSwitchRevisions = Dictionary(uniqueKeysWithValues:
+                workbenchViewModel.openDocuments.filter(\.isDirty).map { ($0.recoveryID, $0.recoveryRevision) })
             if openingMode == .asynchronous {
                 let expandedPath = (targetPath as NSString).expandingTildeInPath
                 let url = URL(fileURLWithPath: expandedPath)
@@ -1114,6 +1169,10 @@ public final class DesktopShellState {
         }
         savedDocumentIds.insert(document.id)
         workbenchViewModel.markDocumentDirty(false, for: document.id)
+        workbenchViewModel.recoveryDidSaveSync(
+            document,
+            live: workbenchViewModel.documents[document.id]
+        )
         return true
     }
 
@@ -1136,6 +1195,10 @@ public final class DesktopShellState {
     /// recovery state or delegating to Home (`#801`).
     @discardableResult
     public func handleEscape() -> Bool {
+        if !recoveryReviewItems.isEmpty {
+            dismissActiveRecoveryDraft()
+            return true
+        }
         if isReviewActive || workbenchViewModel.pendingTransition != nil {
             cancelReview()
             return true
@@ -1205,6 +1268,10 @@ public final class DesktopShellState {
         guard openingMode != .asynchronous || onSaveDocumentAs != nil else { return false }
         workbenchViewModel.markDocumentDirty(false, for: document.id)
         savedDocumentIds.insert(document.id)
+        workbenchViewModel.recoveryDidSaveSync(
+            document,
+            live: workbenchViewModel.documents[document.id]
+        )
         onSaveDocumentAs?(document)
         onSaveActiveDocumentAs?()
         return true
@@ -1750,13 +1817,29 @@ public final class DesktopShellState {
         fileAccessFailure = nil
         homeSnapshotBeforeOpening = nil
 
-        installWorkspace(payload, displayName: name)
+        installWorkspace(
+            payload,
+            displayName: name,
+            sessionPath: payload.locationPath.isEmpty
+                ? url.standardizedFileURL.path
+                : payload.locationPath
+        )
         if let kind, !isDemoHarborSession {
             history?.record(url, kind: kind, in: homeViewModel)
         }
     }
 
-    private func installWorkspace(_ payload: WorkspaceLoadPayload, displayName: String?) {
+    private func installWorkspace(
+        _ payload: WorkspaceLoadPayload,
+        displayName: String?,
+        sessionPath: String? = nil
+    ) {
+        persistCurrentSession()
+        for document in workbenchViewModel.openDocuments
+            where reviewedSwitchRevisions[document.recoveryID] == document.recoveryRevision {
+            workbenchViewModel.recoveryDidDiscard(document)
+        }
+        reviewedSwitchRevisions.removeAll()
         resetWorkbenchState()
         workbenchViewModel.workspaceTitle = payload.title
         workbenchViewModel.workspaceLocationPath = payload.locationPath
@@ -1779,6 +1862,9 @@ public final class DesktopShellState {
             ? .editor
             : .sidebar
         surface = .workbench
+        if let sessionPath {
+            restoreSessionIfAvailable(for: sessionPath, payload: payload)
+        }
     }
 
     private func failAsyncOpening(
@@ -2157,7 +2243,7 @@ public final class DesktopShellState {
         )
     }
 
-    private func resetWorkbenchState() {
+    func resetWorkbenchState() {
         workbenchViewModel.consoleDraft = ""
         workbenchViewModel.clearDocumentState()
         workbenchViewModel.propertiesModel.cancelKeyboardResize()

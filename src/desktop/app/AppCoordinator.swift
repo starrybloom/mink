@@ -18,7 +18,8 @@ final class AppCoordinator: ObservableObject {
 
     init(
         dependencies: DependencyContainer = .live,
-        arguments: [String] = CommandLine.arguments
+        arguments: [String] = CommandLine.arguments,
+        reviewDrafts: Bool = true
     ) {
         self.dependencies = dependencies
         _ = Self.runtimeDiagnostic
@@ -34,7 +35,8 @@ final class AppCoordinator: ObservableObject {
             homeViewModel: home,
             openingMode: .asynchronous,
             history: request == .demoHarbor ? nil : WorkspaceHistory(defaults: defaults),
-            preferences: request == .demoHarbor ? nil : Self.preferences
+            preferences: request == .demoHarbor ? nil : Self.preferences,
+            sessionStore: WorkspaceSessionStore(defaults: defaults)
         )
         self.shellState = shellState
 
@@ -49,6 +51,6 @@ final class AppCoordinator: ObservableObject {
         // Live launches resolve the first visible surface synchronously via the
         // shell's async opening engine and perform filesystem work off the
         // main actor (`#804–#809`).
-        shellState.launch(request: request)
+        shellState.launch(request: request, reviewDrafts: reviewDrafts)
     }
 }
