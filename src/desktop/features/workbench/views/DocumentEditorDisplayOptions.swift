@@ -1,0 +1,217 @@
+import AppKit
+import MinkDesignSystem
+
+// #53: Display-only editor options (soft wrapping and visible whitespace).
+// Everything in this file affects drawing/layout of the existing text view
+// without touching text storage, undo history, or the document model.
+
+/// The kind of whitespace a visible-whitespace marker represents.
+enum DocumentWhitespaceKind: Equatable, Hashable, Sendable {
+    case space
+    case tab
+
+    /// Distinct marker glyph/description used to distinguish tabs from spaces.
+    var symbol: String {
+        switch self {
+        case .space: return "·"
+        case .tab: return "→"
+        }
+    }
+
+    static func kind(for character: unichar) -> DocumentWhitespaceKind? {
+        switch character {
+        case 0x0020: return .space
+        case 0x0009: return .tab
+        default: return nil
+        }
+    }
+}
+
+/// One invisible-character marker laid out over a whitespace glyph.
+struct DocumentWhitespaceMarker: Equatable {
+    let kind: DocumentWhitespaceKind
+    let characterRange: NSRange
+    let glyphRange: NSRange
+    /// Bounding rect in text-container coordinates.
+    let rect: NSRect
+}
+
+/// Layout manager that paints visible whitespace in `drawBackground` so the
+/// underlying characters, layout metrics, undo stack, and save state are never
+/// modified (`#53`).
+final class DocumentEditorLayoutManager: NSLayoutManager {
+    /// Pure display flag: when false, `drawBackground` paints nothing extra.
+    var showsWhitespaceMarkers = false
+
+    /// Computes the whitespace markers for the laid-out glyphs in `glyphRange`.
+    /// This never changes the text storage; callers use it for drawing and
+    /// tests can inspect the marker geometry directly.
+    func whitespaceMarkers(inGlyphRange glyphRange: NSRange) -> [DocumentWhitespaceMarker] {
+        guard let textStorage,
+              let container = textContainers.first,
+              numberOfGlyphs > 0 else {
+            return []
+        }
+        let string = textStorage.string as NSString
+        let clampedLocation = min(max(0, glyphRange.location), numberOfGlyphs)
+        let clampedEnd = min(max(clampedLocation, NSMaxRange(glyphRange)), numberOfGlyphs)
+        guard clampedLocation < clampedEnd else { return [] }
+
+        var actualGlyphRange = NSRange(location: 0, length: 0)
+        let characterRange = characterRange(
+            forGlyphRange: NSRange(location: clampedLocation, length: clampedEnd - clampedLocation),
+            actualGlyphRange: &actualGlyphRange
+        )
+        let start = min(max(0, characterRange.location), string.length)
+        let end = min(max(start, NSMaxRange(characterRange)), string.length)
+        guard start < end else { return [] }
+
+        var markers: [DocumentWhitespaceMarker] = []
+        var location = start
+        while location < end {
+            if let kind = DocumentWhitespaceKind.kind(for: string.character(at: location)) {
+                let glyphIndex = glyphIndexForCharacter(at: location)
+                if glyphIndex != NSNotFound, glyphIndex < numberOfGlyphs {
+                    let glyphRange = NSRange(location: glyphIndex, length: 1)
+                    let rect = markerRect(
+                        forGlyphAt: glyphIndex,
+                        kind: kind,
+                        container: container
+                    )
+                    markers.append(
+                        DocumentWhitespaceMarker(
+                            kind: kind,
+                            characterRange: NSRange(location: location, length: 1),
+                            glyphRange: glyphRange,
+                            rect: rect
+                        )
+                    )
+                }
+            }
+            location += 1
+        }
+        return markers
+    }
+
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        guard showsWhitespaceMarkers,
+              let textStorage,
+              textStorage.length > 0 else {
+            return
+        }
+        let color = MinkPalette.gutter.dynamicNSColor
+        for marker in whitespaceMarkers(inGlyphRange: glyphsToShow) {
+            draw(marker, at: origin, color: color)
+        }
+    }
+
+    private func markerRect(
+        forGlyphAt glyphIndex: Int,
+        kind: DocumentWhitespaceKind,
+        container: NSTextContainer
+    ) -> NSRect {
+        var rect = boundingRect(
+            forGlyphRange: NSRange(location: glyphIndex, length: 1),
+            in: container
+        )
+        let glyphOrigin = location(forGlyphAt: glyphIndex)
+        // Ensure tab rects span the full tab stop so the arrow width reflects
+        // the tab advance even when boundingRect reports only the glyph cell.
+        if kind == .tab {
+            var advance: CGFloat = rect.width
+            if glyphIndex + 1 < numberOfGlyphs {
+                let nextOrigin = location(forGlyphAt: glyphIndex + 1)
+                if abs(nextOrigin.y - glyphOrigin.y) < 0.5, nextOrigin.x > glyphOrigin.x {
+                    advance = nextOrigin.x - glyphOrigin.x
+                }
+            } else {
+                let lineRect = lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+                let trailing = lineRect.maxX - glyphOrigin.x
+                if trailing > advance { advance = trailing }
+            }
+            if advance > 0 {
+                rect.origin.x = glyphOrigin.x
+                rect.size.width = max(rect.width, advance)
+            }
+        } else if rect.width < 0.5 {
+            // Some layout configurations report a zero-width bounding rect for
+            // blank space glyphs; derive its advance from the next glyph.
+            if glyphIndex + 1 < numberOfGlyphs {
+                let nextOrigin = location(forGlyphAt: glyphIndex + 1)
+                if abs(nextOrigin.y - glyphOrigin.y) < 0.5, nextOrigin.x > glyphOrigin.x {
+                    rect.origin.x = glyphOrigin.x
+                    rect.size.width = nextOrigin.x - glyphOrigin.x
+                }
+            } else {
+                let lineRect = lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+                let trailing = lineRect.maxX - glyphOrigin.x
+                if trailing > 0 {
+                    rect.origin.x = glyphOrigin.x
+                    rect.size.width = trailing
+                }
+            }
+        }
+        return rect
+    }
+
+    private func draw(_ marker: DocumentWhitespaceMarker, at origin: NSPoint, color: NSColor) {
+        let rect = marker.rect.offsetBy(dx: origin.x, dy: origin.y)
+        guard rect.width > 0, rect.height > 0 else { return }
+        color.setFill()
+        color.setStroke()
+
+        switch marker.kind {
+        case .space:
+            // Middot-like dot centered in the space advance.
+            let diameter = max(1.5, min(rect.height * 0.15, 3.2))
+            let dotRect = NSRect(
+                x: rect.midX - diameter / 2,
+                y: rect.midY - diameter / 2,
+                width: diameter,
+                height: diameter
+            )
+            NSBezierPath(ovalIn: dotRect).fill()
+
+        case .tab:
+            // Small arrow spanning the tab stop, clearly distinct from a dot.
+            let lineWidth = max(1, rect.height * 0.065)
+            let inset = min(max(1, rect.width * 0.12), max(1, rect.width * 0.25))
+            let startX = rect.minX + inset
+            let endX = rect.maxX - inset
+            let midY = rect.midY
+            guard endX > startX else { return }
+            let headLength = min(rect.height * 0.22, (endX - startX) * 0.45)
+            let headHalfHeight = min(rect.height * 0.16, headLength * 0.75)
+            let path = NSBezierPath()
+            path.lineWidth = lineWidth
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            path.move(to: NSPoint(x: startX, y: midY))
+            path.line(to: NSPoint(x: endX, y: midY))
+            path.move(to: NSPoint(x: endX - headLength, y: midY + headHalfHeight))
+            path.line(to: NSPoint(x: endX, y: midY))
+            path.line(to: NSPoint(x: endX - headLength, y: midY - headHalfHeight))
+            path.stroke()
+        }
+    }
+}
+
+extension DocumentEditorText {
+    /// Returns the logical line number for a visual line fragment only when the
+    /// fragment begins at the logical line's first character. Continuation
+    /// fragments produced by soft wrapping return `nil`, so the gutter keeps
+    /// one number per source line (`#53`).
+    static func rulerLineNumber(
+        forVisualFragmentAtUTF16Location location: Int,
+        lineStarts: [Int]
+    ) -> Int? {
+        guard !lineStarts.isEmpty else { return nil }
+        let clamped = max(0, location)
+        let index = lineIndex(forUTF16Location: clamped, lineStarts: lineStarts)
+        guard lineStarts.indices.contains(index), lineStarts[index] == clamped else {
+            return nil
+        }
+        return index + 1
+    }
+}

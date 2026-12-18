@@ -1,6 +1,88 @@
 import CoreGraphics
 import Foundation
 
+/// The single source of truth for a document's language (`#47`).
+///
+/// Both the document's displayed `language` string and the syntax tokenizer's
+/// lexer are derived from this resolver so they can never disagree. Resolution
+/// is case-insensitive on the file name and falls back to Plain Text for
+/// unknown formats.
+public enum DocumentLanguage: String, Sendable, Hashable, CaseIterable {
+    case csharp = "C#"
+    case swift = "Swift"
+    case rust = "Rust"
+    case json = "JSON"
+    case yaml = "YAML"
+    case markdown = "Markdown"
+    case xml = "XML"
+    case msbuild = "MSBuild"
+    case solution = "Solution"
+    case plainText = "Plain Text"
+    case git = "Git"
+    case editorConfig = "EditorConfig"
+    case fsharp = "F#"
+    case visualBasic = "Visual Basic"
+
+    public var displayName: String { rawValue }
+
+    /// Resolves a language from a file name (extension is matched
+    /// case-insensitively). Dotfiles such as `.gitignore` and
+    /// `.editorconfig` are recognized by name. Unknown extensions resolve to
+    /// Plain Text; when there is no extension at all, the workspace icon kind
+    /// supplies a conservative C#/JSON hint.
+    public init(fileName: String, iconKind: WorkspaceTreeIconKind? = nil) {
+        let baseName = (fileName as NSString).lastPathComponent.lowercased()
+        if baseName == ".gitignore" || baseName == ".gitattributes" {
+            self = .git
+            return
+        }
+        if baseName == ".editorconfig" {
+            self = .editorConfig
+            return
+        }
+        let ext = (baseName as NSString).pathExtension
+        if let resolved = Self.language(forExtension: ext) {
+            self = resolved
+            return
+        }
+        if ext.isEmpty {
+            switch iconKind {
+            case .csharp:
+                self = .csharp
+            case .braces:
+                self = .json
+            default:
+                self = .plainText
+            }
+            return
+        }
+        self = .plainText
+    }
+
+    /// Resolves a language for a URL using its last path component.
+    public init(url: URL) {
+        self.init(fileName: url.lastPathComponent)
+    }
+
+    private static func language(forExtension ext: String) -> DocumentLanguage? {
+        switch ext {
+        case "cs": return .csharp
+        case "swift": return .swift
+        case "rs": return .rust
+        case "json": return .json
+        case "yml", "yaml": return .yaml
+        case "md", "markdown": return .markdown
+        case "xml", "props", "targets", "config": return .xml
+        case "csproj", "fsproj", "vbproj": return .msbuild
+        case "sln", "slnx": return .solution
+        case "fs": return .fsharp
+        case "vb": return .visualBasic
+        case "txt", "text": return .plainText
+        default: return nil
+        }
+    }
+}
+
 /// A colored token in a C# source line.
 public struct SyntaxToken: Sendable, Equatable, Hashable {
     public enum Kind: String, Sendable, Hashable {
@@ -241,6 +323,11 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
         "Ln \(cursorLine), Col \(cursorColumn)"
     }
 
+    /// Resolved language shared with the syntax tokenizer (`#47`).
+    public var documentLanguage: DocumentLanguage {
+        DocumentLanguage(fileName: fileName, iconKind: iconKind)
+    }
+
     public var lineCount: Int { codeLines.count }
 
     // MARK: - Document-derived metadata (#772, #777)
@@ -368,29 +455,7 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
         for fileName: String,
         iconKind: WorkspaceTreeIconKind
     ) -> String {
-        let name = fileName.lowercased()
-        let ext = (fileName as NSString).pathExtension.lowercased()
-        if name == ".gitignore" || name == ".gitattributes" { return "Git" }
-        if name == ".editorconfig" { return "EditorConfig" }
-        switch ext {
-        case "cs": return "C#"
-        case "swift": return "Swift"
-        case "rs": return "Rust"
-        case "json": return "JSON"
-        case "md", "markdown": return "Markdown"
-        case "yml", "yaml": return "YAML"
-        case "sln": return "Solution"
-        case "csproj": return "MSBuild"
-        case "props", "targets", "config", "xml": return "XML"
-        case "txt", "text": return "Plain Text"
-        default: break
-        }
-        switch iconKind {
-        case .csharp: return "C#"
-        case .braces: return "JSON"
-        case .fileText, .fileCode: return "Plain Text"
-        default: return "Plain Text"
-        }
+        DocumentLanguage(fileName: fileName, iconKind: iconKind).displayName
     }
 
     private static func defaultSDKLabel(for fileName: String) -> String {

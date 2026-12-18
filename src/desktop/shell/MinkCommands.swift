@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private struct DesktopShellStateFocusedValueKey: FocusedValueKey {
@@ -98,6 +99,34 @@ public struct MinkCommands: Commands {
             .disabled(shellState?.commandAvailability.canSaveAs != true || shellState?.isSaving == true)
         }
 
+        // #50 #51 #52: editor interaction commands, routed to the active
+        // native document text view as single undoable edits.
+        CommandGroup(after: .pasteboard) {
+            Button("Toggle Line Comment") {
+                shellState?.workbenchViewModel.toggleLineComment()
+            }
+            .keyboardShortcut("/", modifiers: .command)
+            .disabled(!canEditActiveDocument)
+
+            Button("Move Line Up") {
+                shellState?.workbenchViewModel.moveLineUp()
+            }
+            .keyboardShortcut(.upArrow, modifiers: .option)
+            .disabled(!canEditActiveDocument)
+
+            Button("Move Line Down") {
+                shellState?.workbenchViewModel.moveLineDown()
+            }
+            .keyboardShortcut(.downArrow, modifiers: .option)
+            .disabled(!canEditActiveDocument)
+
+            Button("Duplicate Line") {
+                shellState?.workbenchViewModel.duplicateLine()
+            }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(!canEditActiveDocument)
+        }
+
         CommandGroup(after: .sidebar) {
             Button("Reveal in Explorer") { shellState?.workbenchViewModel.revealActiveDocument() }
                 .disabled(shellState?.workbenchViewModel.activeDocument?.fileURL == nil ||
@@ -154,6 +183,21 @@ public struct MinkCommands: Commands {
                     .disabled((shellState?.workbenchViewModel.openDocumentIds.count ?? 0) < 2)
             }
             .disabled(shellState?.surface != .workbench || shellState?.activeTransition != nil)
+
+            Divider()
+
+            // #53: Display-only editor toggles; neither edits nor dirties files.
+            Toggle("Soft Wrap", isOn: Binding(
+                get: { shellState?.workbenchViewModel.editorSoftWrap ?? false },
+                set: { shellState?.setEditorSoftWrap($0) }
+            ))
+            .disabled(!(shellState?.commandAvailability.canToggleSoftWrap ?? false))
+
+            Toggle("Show Whitespace", isOn: Binding(
+                get: { shellState?.workbenchViewModel.editorShowWhitespace ?? false },
+                set: { shellState?.setEditorShowWhitespace($0) }
+            ))
+            .disabled(!(shellState?.commandAvailability.canToggleShowWhitespace ?? false))
 
             Divider()
 
@@ -249,6 +293,11 @@ public struct MinkCommands: Commands {
 
     private var toggleFullScreenTitle: String {
         shellState?.commandAvailability.toggleFullScreenTitle ?? "Enter Full Screen"
+    }
+
+    private var canEditActiveDocument: Bool {
+        guard let shellState, shellState.surface == .workbench else { return false }
+        return shellState.workbenchViewModel.canUseEditorEditingCommands
     }
 
     private var runTitle: String {

@@ -13,6 +13,9 @@ public enum DesktopPreferenceDefaults {
     public static let defaultZoomPercent: Int = 100
     public static let sidebarWidthRange: ClosedRange<Double> = 200...420
     public static let defaultSidebarWidth: Double = Double(MinkMetrics.navigatorWidth)
+    // #53: Display-only editor options default to the prior behavior.
+    public static let defaultEditorSoftWrap: Bool = false
+    public static let defaultEditorShowWhitespace: Bool = false
 }
 
 /// Stable identifiers for preferences stored in the user's defaults domain.
@@ -23,6 +26,9 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
     case appZoomPercent
     case editorZoomPercent
     case sidebarWidth
+    // #53: visual-only editor display toggles.
+    case editorSoftWrap
+    case editorShowWhitespace
 
     public static let storageKeyPrefix = "mink.preferences."
 
@@ -38,6 +44,10 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
             return "Editor zoom"
         case .sidebarWidth:
             return "Sidebar width"
+        case .editorSoftWrap:
+            return "Soft wrap"
+        case .editorShowWhitespace:
+            return "Show whitespace"
         }
     }
 
@@ -47,6 +57,10 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
             return "\(DesktopPreferenceDefaults.defaultZoomPercent)%"
         case .sidebarWidth:
             return "\(Int(DesktopPreferenceDefaults.defaultSidebarWidth)) pt"
+        case .editorSoftWrap:
+            return DesktopPreferenceDefaults.defaultEditorSoftWrap ? "On" : "Off"
+        case .editorShowWhitespace:
+            return DesktopPreferenceDefaults.defaultEditorShowWhitespace ? "On" : "Off"
         }
     }
 
@@ -58,6 +72,8 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
         case .sidebarWidth:
             let range = DesktopPreferenceDefaults.sidebarWidthRange
             return "\(Int(range.lowerBound))–\(Int(range.upperBound)) pt"
+        case .editorSoftWrap, .editorShowWhitespace:
+            return "On or Off"
         }
     }
 }
@@ -101,6 +117,7 @@ public enum DesktopPreferenceIssueReason: String, Equatable, Sendable {
     case notAWholeNumber
     case outOfRange
     case notFinite
+    case notABoolean
 }
 
 /// A readable warning for one damaged saved preference.
@@ -136,6 +153,8 @@ public struct DesktopPreferenceIssue: Identifiable, Equatable, Sendable {
             return "The saved \(name) \(storedValueSummary) is outside the valid range of \(preference.validRangeDescription). Using the default of \(fallbackDescription)."
         case .notFinite:
             return "The saved \(name) isn’t a finite number. Using the default of \(fallbackDescription)."
+        case .notABoolean:
+            return "The saved \(name) \(storedValueSummary) isn’t on or off. Using the default of \(fallbackDescription)."
         }
     }
 }
@@ -161,6 +180,9 @@ public final class DesktopPreferencesStore {
     public private(set) var appZoomPercent: Int
     public private(set) var editorZoomPercent: Int
     public private(set) var sidebarWidth: Double
+    // #53: Visual-only editor display options.
+    public private(set) var editorSoftWrap: Bool
+    public private(set) var editorShowWhitespace: Bool
     public private(set) var issues: [DesktopPreferenceIssue]
     public private(set) var sources: [DesktopPreferenceID: DesktopPreferenceSource]
 
@@ -176,19 +198,35 @@ public final class DesktopPreferencesStore {
         let appZoom = Self.loadZoom(.appZoomPercent, defaults: defaults)
         let editorZoom = Self.loadZoom(.editorZoomPercent, defaults: defaults)
         let width = Self.loadSidebarWidth(defaults: defaults)
+        let softWrap = Self.loadBoolean(
+            .editorSoftWrap,
+            defaultValue: DesktopPreferenceDefaults.defaultEditorSoftWrap,
+            defaults: defaults
+        )
+        let showWhitespace = Self.loadBoolean(
+            .editorShowWhitespace,
+            defaultValue: DesktopPreferenceDefaults.defaultEditorShowWhitespace,
+            defaults: defaults
+        )
 
         self.appZoomPercent = appZoom.value
         self.editorZoomPercent = editorZoom.value
         self.sidebarWidth = width.value
+        self.editorSoftWrap = softWrap.value
+        self.editorShowWhitespace = showWhitespace.value
 
         var loadedSources: [DesktopPreferenceID: DesktopPreferenceSource] = [:]
         var loadedIssues: [DesktopPreferenceIssue] = []
         loadedSources[.appZoomPercent] = appZoom.source
         loadedSources[.editorZoomPercent] = editorZoom.source
         loadedSources[.sidebarWidth] = width.source
+        loadedSources[.editorSoftWrap] = softWrap.source
+        loadedSources[.editorShowWhitespace] = showWhitespace.source
         if let issue = appZoom.issue { loadedIssues.append(issue) }
         if let issue = editorZoom.issue { loadedIssues.append(issue) }
         if let issue = width.issue { loadedIssues.append(issue) }
+        if let issue = softWrap.issue { loadedIssues.append(issue) }
+        if let issue = showWhitespace.issue { loadedIssues.append(issue) }
         self.sources = loadedSources
         self.issues = loadedIssues
     }
@@ -221,6 +259,21 @@ public final class DesktopPreferencesStore {
         DesktopPreferenceResolution(
             value: sidebarWidth,
             source: source(for: .sidebarWidth)
+        )
+    }
+
+    // #53
+    public var editorSoftWrapResolution: DesktopPreferenceResolution<Bool> {
+        DesktopPreferenceResolution(
+            value: editorSoftWrap,
+            source: source(for: .editorSoftWrap)
+        )
+    }
+
+    public var editorShowWhitespaceResolution: DesktopPreferenceResolution<Bool> {
+        DesktopPreferenceResolution(
+            value: editorShowWhitespace,
+            source: source(for: .editorShowWhitespace)
         )
     }
 
@@ -265,6 +318,23 @@ public final class DesktopPreferencesStore {
         return true
     }
 
+    // #53
+    @discardableResult
+    public func setEditorSoftWrap(_ isOn: Bool) -> Bool {
+        defaults.set(isOn, forKey: DesktopPreferenceID.editorSoftWrap.storageKey)
+        editorSoftWrap = isOn
+        markExplicit(.editorSoftWrap)
+        return true
+    }
+
+    @discardableResult
+    public func setEditorShowWhitespace(_ isOn: Bool) -> Bool {
+        defaults.set(isOn, forKey: DesktopPreferenceID.editorShowWhitespace.storageKey)
+        editorShowWhitespace = isOn
+        markExplicit(.editorShowWhitespace)
+        return true
+    }
+
     /// Removes one saved choice so the documented default applies again. Other
     /// preferences are left untouched.
     public func resetToDefault(_ id: DesktopPreferenceID) {
@@ -276,6 +346,10 @@ public final class DesktopPreferencesStore {
             editorZoomPercent = DesktopPreferenceDefaults.defaultZoomPercent
         case .sidebarWidth:
             sidebarWidth = DesktopPreferenceDefaults.defaultSidebarWidth
+        case .editorSoftWrap:
+            editorSoftWrap = DesktopPreferenceDefaults.defaultEditorSoftWrap
+        case .editorShowWhitespace:
+            editorShowWhitespace = DesktopPreferenceDefaults.defaultEditorShowWhitespace
         }
 
         var updatedSources = sources
@@ -310,6 +384,9 @@ public final class DesktopPreferencesStore {
         viewModel.appZoomPercent = appZoomPercent
         viewModel.editorZoomPercent = editorZoomPercent
         viewModel.setSidebarWidth(CGFloat(sidebarWidth))
+        // #53
+        viewModel.editorSoftWrap = editorSoftWrap
+        viewModel.editorShowWhitespace = editorShowWhitespace
     }
 
     /// Applies one changed preference to the live workbench.
@@ -321,6 +398,10 @@ public final class DesktopPreferencesStore {
             viewModel.editorZoomPercent = editorZoomPercent
         case .sidebarWidth:
             viewModel.setSidebarWidth(CGFloat(sidebarWidth))
+        case .editorSoftWrap:
+            viewModel.editorSoftWrap = editorSoftWrap
+        case .editorShowWhitespace:
+            viewModel.editorShowWhitespace = editorShowWhitespace
         }
     }
 
@@ -342,6 +423,15 @@ public final class DesktopPreferencesStore {
         }
         let width = Double(viewModel.preferredSidebarWidth)
         if width.isFinite, width != sidebarWidth, setSidebarWidth(width) {
+            didRecord = true
+        }
+        // #53
+        if viewModel.editorSoftWrap != editorSoftWrap,
+           setEditorSoftWrap(viewModel.editorSoftWrap) {
+            didRecord = true
+        }
+        if viewModel.editorShowWhitespace != editorShowWhitespace,
+           setEditorShowWhitespace(viewModel.editorShowWhitespace) {
             didRecord = true
         }
         return didRecord
@@ -403,6 +493,29 @@ public final class DesktopPreferencesStore {
             .invalidFallback,
             issue
         )
+    }
+
+    // #53: Boolean preferences accept only real stored booleans; anything else
+    // falls back to the documented default with a readable warning.
+    private static func loadBoolean(
+        _ id: DesktopPreferenceID,
+        defaultValue: Bool,
+        defaults: UserDefaults
+    ) -> (value: Bool, source: DesktopPreferenceSource, issue: DesktopPreferenceIssue?) {
+        guard let raw = defaults.object(forKey: id.storageKey) else {
+            return (defaultValue, .absent, nil)
+        }
+        let summary = storedValueDescription(raw)
+        if let number = raw as? NSNumber, isBoolean(number) {
+            return (number.boolValue, .explicit, nil)
+        }
+        let issue = DesktopPreferenceIssue(
+            preference: id,
+            reason: .notABoolean,
+            storedValueSummary: summary,
+            fallbackDescription: id.defaultDescription
+        )
+        return (defaultValue, .invalidFallback, issue)
     }
 
     private static func loadSidebarWidth(

@@ -103,6 +103,29 @@ public struct PreferencesSettingsView: View {
                     source: preferences.source(for: .sidebarWidth),
                     onReset: { preferences.resetToDefault(.sidebarWidth) }
                 )
+                // #53: Display-only editor options.
+                rowDivider
+                PreferenceToggleRow(
+                    id: .editorSoftWrap,
+                    helpText: "Wraps long source lines at the editor width without inserting line breaks.",
+                    isOn: Binding(
+                        get: { preferences.editorSoftWrap },
+                        set: { _ = preferences.setEditorSoftWrap($0) }
+                    ),
+                    source: preferences.source(for: .editorSoftWrap),
+                    onReset: { preferences.resetToDefault(.editorSoftWrap) }
+                )
+                rowDivider
+                PreferenceToggleRow(
+                    id: .editorShowWhitespace,
+                    helpText: "Shows dots for spaces and arrows for tabs without changing the source text.",
+                    isOn: Binding(
+                        get: { preferences.editorShowWhitespace },
+                        set: { _ = preferences.setEditorShowWhitespace($0) }
+                    ),
+                    source: preferences.source(for: .editorShowWhitespace),
+                    onReset: { preferences.resetToDefault(.editorShowWhitespace) }
+                )
             }
             .background(
                 RoundedRectangle(
@@ -192,6 +215,53 @@ public struct PreferencesSettingsView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(preferences.warningTitle). \(preferences.warningMessage ?? "")")
         .accessibilityIdentifier("settings.preferences.warning")
+    }
+}
+
+// #53: Boolean preference row matching the slider row's layout and metadata.
+@MainActor
+private struct PreferenceToggleRow: View {
+    let id: DesktopPreferenceID
+    let helpText: String
+    let isOn: Binding<Bool>
+    let source: DesktopPreferenceSource
+    let onReset: () -> Void
+
+    private var valueText: String {
+        isOn.wrappedValue ? "On" : "Off"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: MinkMetrics.spacingSM) {
+                Toggle(isOn: isOn) {
+                    Text(id.displayName)
+                        .font(MinkTypography.font(for: .rowTitle))
+                        .foregroundStyle(MinkPalette.homeTextPrimary.color)
+                }
+                .toggleStyle(.switch)
+                .accessibilityLabel(id.displayName)
+                .accessibilityIdentifier("settings.preferences.\(id.rawValue).toggle")
+                Spacer(minLength: MinkMetrics.spacingSM)
+                Text(valueText)
+                    .font(MinkTypography.font(for: .control))
+                    .foregroundStyle(MinkPalette.homeTextPrimary.color)
+                    .accessibilityIdentifier("settings.preferences.\(id.rawValue).value")
+                Button("Reset", action: onReset)
+                    .controlSize(.small)
+                    .disabled(source == .absent)
+                    .accessibilityLabel("Reset \(id.displayName)")
+                    .accessibilityIdentifier("settings.preferences.\(id.rawValue).reset")
+            }
+            Text("\(helpText) \(source.displayName).")
+                .font(MinkTypography.font(for: .meta))
+                .foregroundStyle(MinkPalette.homeTextSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("settings.preferences.\(id.rawValue).source")
+        }
+        .padding(.horizontal, MinkMetrics.spacingMD)
+        .padding(.vertical, MinkMetrics.spacingSM)
+        .frame(minHeight: MinkMetrics.settingsRowWithHelpHeight, alignment: .leading)
     }
 }
 

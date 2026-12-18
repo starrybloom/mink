@@ -390,6 +390,9 @@ public final class DesktopShellState {
             workbenchViewModel.onAppZoomCommit = { _ = preferences.setAppZoomPercent($0) }
             workbenchViewModel.onEditorZoomCommit = { _ = preferences.setEditorZoomPercent($0) }
             workbenchViewModel.onSidebarCommit = { _ = preferences.setSidebarWidth($0) }
+            // #53: display-only editor options persist independently.
+            workbenchViewModel.onEditorSoftWrapCommit = { _ = preferences.setEditorSoftWrap($0) }
+            workbenchViewModel.onEditorShowWhitespaceCommit = { _ = preferences.setEditorShowWhitespace($0) }
         }
         if let history {
             homeViewModel.onRetryUnavailable = { [weak self] in self?.openWorkspace($0) }
@@ -2295,6 +2298,9 @@ public final class DesktopShellState {
         workbenchViewModel.issues = []
         workbenchViewModel.appZoomPercent = 100
         workbenchViewModel.editorZoomPercent = 100
+        // #53: reset display toggles to defaults, then reapply saved preferences.
+        workbenchViewModel.editorSoftWrap = false
+        workbenchViewModel.editorShowWhitespace = false
         preferences?.apply(to: workbenchViewModel)
         workbenchViewModel.setRunAvailable(openingMode == .synchronousFixture, reason: "No runnable target")
         workbenchViewModel.showsActiveCleanTabCloseButton = true
@@ -2782,6 +2788,28 @@ public final class DesktopShellState {
     public func toggleTerminalPanel() {
         guard commandAvailability.canShowTerminal else { return }
         workbenchViewModel.togglePanel(.terminal)
+    }
+
+    // MARK: - Editor display options (#53)
+
+    public func toggleEditorSoftWrap() {
+        guard commandAvailability.canToggleSoftWrap else { return }
+        workbenchViewModel.toggleEditorSoftWrap()
+    }
+
+    public func setEditorSoftWrap(_ isOn: Bool) {
+        guard commandAvailability.canToggleSoftWrap else { return }
+        workbenchViewModel.setEditorSoftWrap(isOn)
+    }
+
+    public func toggleEditorShowWhitespace() {
+        guard commandAvailability.canToggleShowWhitespace else { return }
+        workbenchViewModel.toggleEditorShowWhitespace()
+    }
+
+    public func setEditorShowWhitespace(_ isOn: Bool) {
+        guard commandAvailability.canToggleShowWhitespace else { return }
+        workbenchViewModel.setEditorShowWhitespace(isOn)
     }
 
     public func toggleFullScreen() {

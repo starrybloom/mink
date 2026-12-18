@@ -109,6 +109,9 @@ public final class WorkbenchViewModel {
 
     public var appZoomPercent: Int = 100
     public var editorZoomPercent: Int = 100
+    // #53: Visual-only editor display options (persisted via DesktopPreferences).
+    public var editorSoftWrap: Bool = false
+    public var editorShowWhitespace: Bool = false
     public var isZoomPopoverOpen: Bool = false
     public var isStatusDetailOpen: Bool = false
     public var statusDetailText: String { activeDocument?.statusDetailText ?? "" }
@@ -512,6 +515,43 @@ public final class WorkbenchViewModel {
         }
     }
 
+    // MARK: - Editor interaction commands (#49–#52)
+
+    /// Returns the bound editor text view for the active editable document,
+    /// if one is mounted. Commands are no-ops for read-only documents.
+    private func activeEditorTextView() -> NativeDocumentTextView? {
+        guard let id = activeDocumentId,
+              documents[id]?.editableText != nil,
+              let session = sessions[id],
+              session.boundDocumentId == id else {
+            return nil
+        }
+        return session.textView
+    }
+
+    // #50: Toggle line comments on the current selection.
+    public func toggleLineComment() {
+        activeEditorTextView()?.toggleLineComment(nil)
+    }
+
+    // #51: Move the selected lines up or down.
+    public func moveLineUp() {
+        activeEditorTextView()?.moveLineUp(nil)
+    }
+
+    public func moveLineDown() {
+        activeEditorTextView()?.moveLineDown(nil)
+    }
+
+    // #52: Duplicate the current line or selected block.
+    public func duplicateLine() {
+        activeEditorTextView()?.duplicateLine(nil)
+    }
+
+    public var canUseEditorEditingCommands: Bool {
+        activeDocument?.editableText != nil
+    }
+
     package func configureDraftAutosaver(_ autosaver: DraftAutosaver) {
         draftAutosaver = autosaver
     }
@@ -539,10 +579,19 @@ public final class WorkbenchViewModel {
         await draftAutosaver?.documentDiscardedAndWait(document)
     }
 
+    /// Single resolver for the document's active language (`#47`).
+    private static func resolvedLanguage(for document: WorkbenchDocument) -> String {
+        DocumentLanguage(fileName: document.fileName, iconKind: document.iconKind).displayName
+    }
+
     package func updateFile(_ document: WorkbenchDocument, reloaded: Bool = false) {
-        let fileLocationChanged = documents[document.id]?.fileURL != document.fileURL
+        // #47: recoveries and Save As can change the document's name; always
+        // recompute the active language from the shared resolver.
+        var updated = document
+        updated.language = Self.resolvedLanguage(for: updated)
+        let fileLocationChanged = documents[document.id]?.fileURL != updated.fileURL
         if reloaded { sessions.removeValue(forKey: document.id) }
-        documents[document.id] = document
+        documents[document.id] = updated
         syncDocumentDerivedState()
         if fileLocationChanged { notifySessionStateChange() }
     }
@@ -552,6 +601,9 @@ public final class WorkbenchViewModel {
             activateDocument(existing.id)
         } else {
             var document = input
+            // #47: derive the language on open regardless of what a loader
+            // supplied, including extension case and unknown formats.
+            document.language = Self.resolvedLanguage(for: document)
             if documents[input.id] != nil {
                 document.id = UUID().uuidString
                 document.recoveryID = UUID().uuidString
@@ -777,7 +829,8 @@ public final class WorkbenchViewModel {
             cursorColumn: source?.cursorColumn ?? 1,
             encoding: source?.encoding ?? "UTF-8",
             lineEnding: source?.lineEnding ?? "LF",
-            language: source?.language ?? "C#",
+            // #47: the recovered copy's language is resolved from its name.
+            language: nil,
             sdkLabel: source?.sdkLabel ?? "",
             isDirty: true,
             isPinned: false
@@ -1046,7 +1099,10 @@ public final class WorkbenchViewModel {
 
     public func updateDocument(_ document: WorkbenchDocument) {
         guard documents[document.id] != nil else { return }
-        documents[document.id] = document
+        // #47: renaming a document recomputes its language.
+        var updated = document
+        updated.language = Self.resolvedLanguage(for: updated)
+        documents[updated.id] = updated
         syncDocumentDerivedState()
     }
 
@@ -1349,6 +1405,9 @@ public final class WorkbenchViewModel {
     @ObservationIgnored package var onAppZoomCommit: ((Int) -> Void)?
     @ObservationIgnored package var onEditorZoomCommit: ((Int) -> Void)?
     @ObservationIgnored package var onSidebarCommit: ((CGFloat) -> Void)?
+    // #53
+    @ObservationIgnored package var onEditorSoftWrapCommit: ((Bool) -> Void)?
+    @ObservationIgnored package var onEditorShowWhitespaceCommit: ((Bool) -> Void)?
 
     public func stepAppZoom(delta: Int) {
         appZoomPercent = Self.clampedZoom(appZoomPercent + delta)
@@ -1368,6 +1427,31 @@ public final class WorkbenchViewModel {
     public func resetEditorZoom() {
         editorZoomPercent = 100
         onEditorZoomCommit?(editorZoomPercent)
+    }
+
+    // MARK: - Editor display options (#53)
+
+    /// Toggles soft wrapping. Display-only: never edits or dirties documents.
+    public func setEditorSoftWrap(_ isOn: Bool) {
+        guard editorSoftWrap != isOn else { return }
+        editorSoftWrap = isOn
+        onEditorSoftWrapCommit?(isOn)
+    }
+
+    public func toggleEditorSoftWrap() {
+        setEditorSoftWrap(!editorSoftWrap)
+    }
+
+    /// Toggles visible whitespace markers. Display-only: never edits or dirties
+    /// documents or registers undo actions.
+    public func setEditorShowWhitespace(_ isOn: Bool) {
+        guard editorShowWhitespace != isOn else { return }
+        editorShowWhitespace = isOn
+        onEditorShowWhitespaceCommit?(isOn)
+    }
+
+    public func toggleEditorShowWhitespace() {
+        setEditorShowWhitespace(!editorShowWhitespace)
     }
 
     public func applyZoomStep(delta: Int, isTextEditorScope: Bool) {

@@ -39,6 +39,10 @@ public struct ShellCommandAvailability: Equatable, Sendable {
     public var toggleTerminalTitle: String
     public var toggleFullScreenTitle: String
 
+    // #53: Display-only editor toggles.
+    public var canToggleSoftWrap: Bool
+    public var canToggleShowWhitespace: Bool
+
     /// Preset used when Mink has zero open windows: creation/opening commands
     /// stay available from the menu bar while close, save, View, and Run
     /// commands are disabled.
@@ -72,7 +76,9 @@ public struct ShellCommandAvailability: Equatable, Sendable {
         toggleInspectorTitle: "Show Properties",
         toggleOutputTitle: "Show Output",
         toggleTerminalTitle: "Show Terminal",
-        toggleFullScreenTitle: "Enter Full Screen"
+        toggleFullScreenTitle: "Enter Full Screen",
+        canToggleSoftWrap: false,
+        canToggleShowWhitespace: false
     )
 
     public init(
@@ -106,7 +112,9 @@ public struct ShellCommandAvailability: Equatable, Sendable {
         toggleInspectorTitle: String = "Show Properties",
         toggleOutputTitle: String = "Show Output",
         toggleTerminalTitle: String = "Show Terminal",
-        toggleFullScreenTitle: String = "Enter Full Screen"
+        toggleFullScreenTitle: String = "Enter Full Screen",
+        canToggleSoftWrap: Bool = false,
+        canToggleShowWhitespace: Bool = false
     ) {
         self.canNewProject = canNewProject
         self.canOpenProjectOrSolution = canOpenProjectOrSolution
@@ -139,6 +147,8 @@ public struct ShellCommandAvailability: Equatable, Sendable {
         self.toggleOutputTitle = toggleOutputTitle
         self.toggleTerminalTitle = toggleTerminalTitle
         self.toggleFullScreenTitle = toggleFullScreenTitle
+        self.canToggleSoftWrap = canToggleSoftWrap
+        self.canToggleShowWhitespace = canToggleShowWhitespace
     }
 
     @MainActor
@@ -206,7 +216,9 @@ public struct ShellCommandAvailability: Equatable, Sendable {
             toggleTerminalTitle: terminalVisible ? "Hide Terminal" : "Show Terminal",
             toggleFullScreenTitle: fullScreenActive
                 ? "Exit Full Screen"
-                : "Enter Full Screen"
+                : "Enter Full Screen",
+            canToggleSoftWrap: hasActiveDocument,
+            canToggleShowWhitespace: hasActiveDocument
         )
     }
 }

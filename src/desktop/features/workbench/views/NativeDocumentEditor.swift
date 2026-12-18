@@ -202,6 +202,9 @@ public final class DocumentEditorSession {
     let textView: NativeDocumentTextView
     var boundDocumentId: String?
     var lineEnding: String = "\n"
+    // Active document language used for line-comment conventions (`#50`) and
+    // syntax highlighting (`#47`/`#48`).
+    var language: DocumentLanguage = .plainText
     private(set) var scale: CGFloat = 1
     private(set) var currentFont: NSFont = MinkTypography.nsFont(for: .source)
     var zoomPercent: Int = 100
@@ -209,12 +212,20 @@ public final class DocumentEditorSession {
     var savedSelection: NSRange?
     var savedScrollOffset: NSPoint = .zero
     var hasSavedScrollOffset: Bool = false
+    // #53: Display-only editor options. Toggling these reconfigures drawing or
+    // layout but never edits text storage, undo history, or the model.
+    private(set) var softWrap: Bool = false
+    private(set) var showsWhitespace: Bool = false
+
+    /// Incremental syntax highlighter owned by this session (`#48`).
+    let syntaxHighlighter = NativeEditorSyntaxHighlighter()
 
     public init() {
         let view = NativeDocumentTextView(frame: .zero)
         self.textView = view
         configureBaseTextView()
         applyFont(scale: 1, force: true)
+        syntaxHighlighter.attach(to: view)
     }
 
     var undoManager: UndoManager { textView.sessionUndoManager }
@@ -232,7 +243,8 @@ public final class DocumentEditorSession {
         initialScrollOffset: CGFloat,
         isEditable: Bool,
         zoomPercent: Int,
-        initialSelection: NSRange? = nil
+        initialSelection: NSRange? = nil,
+        language: DocumentLanguage = .plainText
     ) -> Bool {
         let resolvedEnding = DocumentEditorText.resolveLineEnding(
             named: rawLineEnding,
@@ -242,6 +254,8 @@ public final class DocumentEditorSession {
         let previousScale = scale
         self.lineEnding = resolvedEnding
         textView.lineEnding = resolvedEnding
+        self.language = language
+        textView.language = language
         self.zoomPercent = Self.clampedZoomPercent(zoomPercent)
         applyFont(scale: newScale, force: abs(newScale - previousScale) > 0.0001)
         applyEditable(isEditable)
@@ -250,6 +264,9 @@ public final class DocumentEditorSession {
             boundDocumentId = documentId
             undoManager.removeAllActions()
             replaceStoredText(text)
+            // #47 / #48: derive the tokenizer language from the document's
+            // resolved language whenever a document is opened or rebound.
+            syntaxHighlighter.reset(text: text, language: language)
             let selection = DocumentEditorText.clampedSelection(
                 initialSelection
                     ?? DocumentEditorText.utf16Selection(
@@ -270,10 +287,18 @@ public final class DocumentEditorSession {
             undoManager.removeAllActions()
             let previousSelection = savedSelection ?? textView.selectedRange()
             replaceStoredText(text)
+            // #48: external reloads re-tokenize from scratch.
+            syntaxHighlighter.reset(text: text, language: language)
             let selection = DocumentEditorText.clampedSelection(previousSelection, in: text)
             textView.setSelectedRange(selection)
             savedSelection = selection
             return true
+        }
+
+        if !syntaxHighlighter.hasHighlighted || syntaxHighlighter.language != language {
+            // #47: a rename / Save As changed the language without changing
+            // the text; retire the previous language's colors and commands.
+            syntaxHighlighter.reset(text: text, language: language)
         }
 
         if savedSelection == nil {
@@ -348,6 +373,10 @@ public final class DocumentEditorSession {
             )
             container.lineFragmentPadding = 0
         }
+        // #53: Install the display-options layout manager for visual-only
+        // whitespace markers before any text is loaded.
+        let layoutManager = DocumentEditorLayoutManager()
+        textView.textContainer?.replaceLayoutManager(layoutManager)
         textView.layoutManager?.usesFontLeading = true
         textView.layoutManager?.allowsNonContiguousLayout = false
     }
@@ -371,14 +400,20 @@ public final class DocumentEditorSession {
         textView.font = font
         if let storage = textView.textStorage, storage.length > 0 {
             storage.beginEditing()
-            storage.addAttributes(
-                attributes,
+            // #48: only update the font so syntax token colors survive zoom.
+            storage.addAttribute(
+                .font,
+                value: font,
                 range: NSRange(location: 0, length: storage.length)
             )
             storage.endEditing()
         }
         textView.typingAttributes = attributes
-        textView.textColor = MinkPalette.code.dynamicNSColor
+        // #48: `textColor` recolors the entire storage, so only use it for an
+        // empty view; token colors must survive font/zoom updates.
+        if textView.string.isEmpty {
+            textView.textColor = MinkPalette.code.dynamicNSColor
+        }
         textView.insertionPointColor = MinkPalette.link.dynamicNSColor
         textView.textContainerInset = NSSize(
             width: ceil(12 * clamped),
@@ -390,6 +425,81 @@ public final class DocumentEditorSession {
         isEditable = editable
         textView.isEditable = editable
         textView.isSelectable = true
+    }
+
+    // MARK: Display options (#53)
+
+    /// Switches between horizontal scrolling (`false`) and wrapping at the text
+    /// view's width (`true`). Only the container/scroll configuration changes;
+    /// text storage, selection, and undo history are untouched. Returns true
+    /// when the setting actually changed so the coordinator can re-measure.
+    @discardableResult
+    func applySoftWrap(_ enabled: Bool) -> Bool {
+        guard softWrap != enabled else { return false }
+        softWrap = enabled
+        guard let container = textView.textContainer else { return true }
+        // #53: Toggle AppKit wrapping via container width tracking.
+        if enabled {
+            textView.isHorizontallyResizable = false
+            textView.autoresizingMask = [.width]
+            container.widthTracksTextView = true
+            container.containerSize = NSSize(
+                width: max(textView.frame.width, 1),
+                height: CGFloat.greatestFiniteMagnitude
+            )
+        } else {
+            textView.isHorizontallyResizable = true
+            textView.autoresizingMask = []
+            container.widthTracksTextView = false
+            container.containerSize = NSSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+        }
+        if let layoutManager = textView.layoutManager {
+            // Changing wrap width necessarily reflows glyphs; this invalidates
+            // layout fragments only, not the text storage or undo stack.
+            let length = (textView.string as NSString).length
+            if length > 0 {
+                let range = NSRange(location: 0, length: length)
+                layoutManager.invalidateLayout(
+                    forCharacterRange: range,
+                    actualCharacterRange: nil
+                )
+                layoutManager.invalidateDisplay(forCharacterRange: range)
+            }
+        }
+        textView.needsDisplay = true
+        return true
+    }
+
+    /// Shows or hides visual whitespace markers. This flips a layout-manager
+    /// drawing flag and invalidates only the visible display; there is no text
+    /// mutation, layout change, undo registration, or dirty flag.
+    @discardableResult
+    func applyShowWhitespace(_ enabled: Bool) -> Bool {
+        guard showsWhitespace != enabled else { return false }
+        showsWhitespace = enabled
+        guard let layoutManager = textView.layoutManager as? DocumentEditorLayoutManager else {
+            return true
+        }
+        layoutManager.showsWhitespaceMarkers = enabled
+        if let container = textView.textContainer {
+            let visibleRect = textView.visibleRect
+            let containerRect = visibleRect.offsetBy(
+                dx: -textView.textContainerOrigin.x,
+                dy: -textView.textContainerOrigin.y
+            )
+            let glyphRange = layoutManager.glyphRange(
+                forBoundingRect: containerRect,
+                in: container
+            )
+            if glyphRange.length > 0 {
+                layoutManager.invalidateDisplay(forGlyphRange: glyphRange)
+            }
+        }
+        textView.needsDisplay = true
+        return true
     }
 
     private func replaceStoredText(_ text: String) {
@@ -418,7 +528,12 @@ public final class DocumentEditorSession {
 final class NativeDocumentTextView: NSTextView {
     let sessionUndoManager = UndoManager()
     var lineEnding: String = "\n"
+    // Display language for line-comment toggling (`#50`).
+    var language: DocumentLanguage = .plainText
     var onFocusGained: (() -> Void)?
+    // #49: transient bracket highlight state (never stored in text storage).
+    private(set) var bracketMatch: DocumentBracketMatch?
+    private(set) var bracketHighlightRanges: [NSRange] = []
 
     override var undoManager: UndoManager? { sessionUndoManager }
 
@@ -428,6 +543,28 @@ final class NativeDocumentTextView: NSTextView {
             onFocusGained?()
         }
         return became
+    }
+
+    override func setSelectedRange(
+        _ charRange: NSRange,
+        affinity: NSSelectionAffinity,
+        stillSelecting stillSelectingFlag: Bool
+    ) {
+        super.setSelectedRange(
+            charRange,
+            affinity: affinity,
+            stillSelecting: stillSelectingFlag
+        )
+        if !hasMarkedText() {
+            refreshBracketHighlight()
+        }
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        if !hasMarkedText() {
+            refreshBracketHighlight()
+        }
     }
 
     override func insertNewline(_ sender: Any?) {
@@ -474,6 +611,187 @@ final class NativeDocumentTextView: NSTextView {
         sessionUndoManager.redo()
     }
 
+    // MARK: - #49 Bracket highlight
+
+    /// Recomputes the transient bracket highlight from the current caret
+    /// position. Uses layout-manager temporary attributes only, so selection,
+    /// text storage and undo history stay untouched. Reads the storage's
+    /// mutable string without copying the document and skips work entirely
+    /// unless the caret is adjacent to a delimiter.
+    func refreshBracketHighlight() {
+        let selection = selectedRange()
+        guard selection.length == 0, let storageText = textStorage else {
+            applyBracketHighlight(nil, textLength: textStorage?.length ?? 0)
+            return
+        }
+        let ns: NSString = storageText.mutableString
+        let match = DocumentBracketMatcher.match(
+            in: ns,
+            caretUTF16Location: selection.location
+        )
+        applyBracketHighlight(match, textLength: storageText.length)
+    }
+
+    func clearBracketHighlight() {
+        applyBracketHighlight(nil, textLength: textStorage?.length ?? 0)
+    }
+
+    private func applyBracketHighlight(
+        _ match: DocumentBracketMatch?,
+        textLength length: Int
+    ) {
+        guard let layoutManager else {
+            bracketMatch = nil
+            bracketHighlightRanges = []
+            return
+        }
+        for range in bracketHighlightRanges {
+            guard range.location < length else { continue }
+            let clampedLength = min(range.length, length - range.location)
+            guard clampedLength > 0 else { continue }
+            let clamped = NSRange(location: range.location, length: clampedLength)
+            layoutManager.removeTemporaryAttribute(
+                .backgroundColor,
+                forCharacterRange: clamped
+            )
+            layoutManager.removeTemporaryAttribute(
+                .underlineColor,
+                forCharacterRange: clamped
+            )
+            layoutManager.removeTemporaryAttribute(
+                .underlineStyle,
+                forCharacterRange: clamped
+            )
+        }
+        guard let match else {
+            bracketMatch = nil
+            bracketHighlightRanges = []
+            return
+        }
+        let ranges = [match.openingRange, match.closingRange]
+        let highlight = MinkPalette.link.dynamicNSColor
+        let background = highlight.withAlphaComponent(0.20)
+        for range in ranges where range.location >= 0 && range.location < length {
+            layoutManager.addTemporaryAttribute(
+                .backgroundColor,
+                value: background,
+                forCharacterRange: range
+            )
+            layoutManager.addTemporaryAttribute(
+                .underlineColor,
+                value: highlight,
+                forCharacterRange: range
+            )
+            layoutManager.addTemporaryAttribute(
+                .underlineStyle,
+                value: NSUnderlineStyle.single.rawValue,
+                forCharacterRange: range
+            )
+        }
+        bracketMatch = match
+        bracketHighlightRanges = ranges
+    }
+
+    // MARK: - #50 Toggle line comment
+
+    @objc func toggleLineComment(_ sender: Any?) {
+        guard isEditable, !hasMarkedText() else { return }
+        guard let edit = DocumentLineEditing.toggleLineComment(
+            in: string,
+            selection: selectedRange(),
+            language: language.rawValue
+        ) else {
+            return
+        }
+        applyLineEdit(edit)
+    }
+
+    // MARK: - #51 Move selected lines
+
+    @objc func moveLineUp(_ sender: Any?) {
+        moveSelectedLines(.up)
+    }
+
+    @objc func moveLineDown(_ sender: Any?) {
+        moveSelectedLines(.down)
+    }
+
+    private func moveSelectedLines(_ direction: DocumentLineMoveDirection) {
+        guard isEditable, !hasMarkedText() else { return }
+        guard let edit = DocumentLineEditing.moveLines(
+            in: string,
+            selection: selectedRange(),
+            direction: direction
+        ) else {
+            return
+        }
+        applyLineEdit(edit)
+    }
+
+    // MARK: - #52 Duplicate line or block
+
+    @objc func duplicateLine(_ sender: Any?) {
+        guard isEditable, !hasMarkedText() else { return }
+        guard let edit = DocumentLineEditing.duplicateLines(
+            in: string,
+            selection: selectedRange(),
+            lineEnding: lineEnding
+        ) else {
+            return
+        }
+        applyLineEdit(edit)
+    }
+
+    /// Applies a line transformation as exactly one undoable text edit. Only
+    /// the affected region is replaced so edits stay cheap for large files.
+    private func applyLineEdit(_ edit: DocumentLineEdit) {
+        let current = string
+        if edit.text == current {
+            let clamped = DocumentEditorText.clampedSelection(
+                edit.selection,
+                in: current
+            )
+            if selectedRange() != clamped {
+                setSelectedRange(clamped)
+            }
+            return
+        }
+        breakUndoCoalescing()
+        guard let replacementRange = edit.replacementRange,
+              let replacementString = edit.replacementString else {
+            let oldRange = NSRange(location: 0, length: (current as NSString).length)
+            guard shouldChangeText(in: oldRange, replacementString: edit.text) else {
+                return
+            }
+            textStorage?.replaceCharacters(in: oldRange, with: edit.text)
+            setSelectedRange(DocumentEditorText.clampedSelection(
+                edit.selection,
+                in: string
+            ))
+            didChangeText()
+            breakUndoCoalescing()
+            return
+        }
+        guard shouldChangeText(
+            in: replacementRange,
+            replacementString: replacementString
+        ) else {
+            return
+        }
+        textStorage?.replaceCharacters(
+            in: replacementRange,
+            with: replacementString
+        )
+        setSelectedRange(DocumentEditorText.clampedSelection(
+            edit.selection,
+            in: string
+        ))
+        didChangeText()
+        breakUndoCoalescing()
+    }
+
+    // MARK: - Editor shortcuts
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if window?.firstResponder === self,
            !hasMarkedText(),
@@ -496,8 +814,52 @@ final class NativeDocumentTextView: NSTextView {
                     return true
                 }
             }
+            if handleEditorShortcut(event) {
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if handleEditorShortcut(event) {
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    private func handleEditorShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, !hasMarkedText() else { return false }
+        let flags = event.modifierFlags.intersection([
+            .command, .option, .control, .shift,
+        ])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        let keyCode = event.keyCode
+        if flags == [.command] {
+            if key == "/" || keyCode == 44 {
+                toggleLineComment(nil)
+                return true
+            }
+        } else if flags == [.command, .shift] {
+            if key == "7" || keyCode == 26 {
+                toggleLineComment(nil)
+                return true
+            }
+            if key == "d" || keyCode == 2 {
+                duplicateLine(nil)
+                return true
+            }
+        } else if flags == [.option] {
+            if keyCode == 126 {
+                moveLineUp(nil)
+                return true
+            }
+            if keyCode == 125 {
+                moveLineDown(nil)
+                return true
+            }
+        }
+        return false
     }
 }
 
@@ -577,6 +939,18 @@ final class LineNumberRulerView: NSRulerView {
         hasCachedCharacterLength = true
         updateRuleThickness()
         needsDisplay = true
+    }
+
+    /// Returns line starts that are guaranteed valid for `text`'s length.
+    /// Undo/redo can post a selection notification before the text-change
+    /// notification refreshes the ruler, so this guards cursor mapping from
+    /// using stale offsets from a longer document.
+    func lineStarts(matching text: String) -> [Int] {
+        let length = (text as NSString).length
+        if !hasCachedCharacterLength || cachedCharacterLength != length {
+            refreshLineStarts(for: text)
+        }
+        return lineStarts
     }
 
     func lineNumber(atUTF16Location location: Int) -> Int {
@@ -695,11 +1069,14 @@ final class LineNumberRulerView: NSRulerView {
                     forGlyphRange: effectiveRange,
                     actualGlyphRange: nil
                 )
-                let number = DocumentEditorText.lineNumber(
-                    forUTF16Location: characterRange.location,
+                // #53: With soft wrap, only the first visual fragment of each
+                // logical line draws a number; continuation rows stay blank.
+                if let number = DocumentEditorText.rulerLineNumber(
+                    forVisualFragmentAtUTF16Location: characterRange.location,
                     lineStarts: lineStarts
-                )
-                drawNumber(number, lineRect: lineRect)
+                ) {
+                    drawNumber(number, lineRect: lineRect)
+                }
                 let nextIndex = NSMaxRange(effectiveRange)
                 guard nextIndex > glyphIndex else { break }
                 glyphIndex = nextIndex
@@ -731,6 +1108,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     var onScrollChange: ((String, CGFloat) -> Void)?
     var onFocus: (() -> Void)?
 
+    private weak var configuredViewModel: WorkbenchViewModel?
     private var isApplyingState = false
     private var isApplyingScroll = false
     private var needsScrollRestore = false
@@ -753,6 +1131,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
     func configureCallbacks(for viewModel: WorkbenchViewModel) {
         let model = viewModel
+        configuredViewModel = model
         onTextChange = { [weak model] documentId, text in
             model?.editDocument(documentId, text: text)
         }
@@ -818,13 +1197,19 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         scrollOffset: CGFloat,
         zoomPercent: Int,
         isFocused: Bool,
-        selection: WorkbenchSelection? = nil
+        selection: WorkbenchSelection? = nil,
+        language: DocumentLanguage? = nil,
+        softWrap: Bool = false,
+        showsWhitespace: Bool = false
     ) {
         guard let scrollView else { return }
         let textView = newSession.textView
         if textView.hasMarkedText() {
             // Keep IME composition untouched until it commits or cancels.
             return
+        }
+        if let language {
+            newSession.language = language
         }
 
         let needsAttach = session !== newSession
@@ -842,6 +1227,11 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         isEditorFocused = isFocused
         let previousScale = newSession.scale
 
+        // #47: resolve the language from the document name via the shared
+        // resolver; explicit callers and the view model both feed this path.
+        let resolvedLanguage = language
+            ?? configuredViewModel?.documents[documentId]?.documentLanguage
+            ?? DocumentLanguage(fileName: documentId)
         isApplyingState = true
         let textChanged = newSession.loadIfNeeded(
             documentId: documentId,
@@ -852,9 +1242,25 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             initialScrollOffset: scrollOffset,
             isEditable: isEditable,
             zoomPercent: zoomPercent,
-            initialSelection: selection?.range
+            initialSelection: selection?.range,
+            language: resolvedLanguage
         )
         let scaleChanged = abs(newSession.scale - previousScale) > 0.0001
+        // #53: Apply display-only options after loading text. Neither path
+        // touches text storage, selection, undo, or the document model.
+        let softWrapChanged = newSession.applySoftWrap(softWrap)
+        let whitespaceChanged = newSession.applyShowWhitespace(showsWhitespace)
+        scrollView.hasHorizontalScroller = !newSession.softWrap
+        scrollView.horizontalScrollElasticity = newSession.softWrap ? .none : .allowed
+        if softWrapChanged {
+            // Re-wrap at the viewport width and clamp horizontal scroll to 0
+            // while preserving the saved vertical offset.
+            self.needsScrollRestore = true
+            rulerView?.needsDisplay = true
+        }
+        if whitespaceChanged {
+            rulerView?.needsDisplay = true
+        }
         if textView.delegate !== self {
             textView.delegate = self
         }
@@ -907,7 +1313,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             }
         }
 
-        if needsScrollRestore || textChanged || scaleChanged || needsAttach {
+        if needsScrollRestore || textChanged || scaleChanged || needsAttach || softWrapChanged {
             updateDocumentViewSize()
         }
         if self.needsScrollRestore {
@@ -931,6 +1337,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         lastSeenDocumentScrollOffset = scrollOffset
         isApplyingState = false
 
+        // #49: reflect the restored caret/selection in the bracket highlight.
+        textView.refreshBracketHighlight()
         syncFocusIfNeeded()
     }
 
@@ -1059,6 +1467,11 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         session.savedSelection = textView.selectedRange()
         rulerView?.refreshLineStarts(for: text)
         updateRulerCurrentLine()
+        // #48: incremental syntax coloring. Only foreground attributes change;
+        // the text, caret and document dirty state are left untouched.
+        session.syntaxHighlighter.highlightAfterEdit(in: textView)
+        // #49: text changes can create or remove a matching bracket.
+        textView.refreshBracketHighlight()
         onTextChange?(documentId, text)
         reportCursorIfNeeded()
         reportSelectionIfNeeded()
@@ -1070,6 +1483,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         guard !textView.hasMarkedText() else { return }
         session.savedSelection = textView.selectedRange()
         updateRulerCurrentLine()
+        // #49: recompute the transient highlight without touching selection.
+        textView.refreshBracketHighlight()
         reportCursorIfNeeded()
         reportSelectionIfNeeded()
     }
@@ -1126,17 +1541,36 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         }
         isSizingDocumentView = true
         defer { isSizingDocumentView = false }
-        layoutManager.ensureLayout(for: textContainer)
-        let usedRect = layoutManager.usedRect(for: textContainer)
         let inset = textView.textContainerInset
         let clipSize = scrollView.contentView.bounds.size
-        let contentWidth = ceil(usedRect.maxX + inset.width * 2)
-        let contentHeight = ceil(usedRect.maxY + inset.height * 2)
-        let width = max(clipSize.width, contentWidth, 1)
-        let height = max(clipSize.height, contentHeight, 1)
-        if abs(textView.frame.width - width) > 0.5
-            || abs(textView.frame.height - height) > 0.5 {
-            textView.setFrameSize(NSSize(width: width, height: height))
+        if session.softWrap {
+            // #53: Wrapped text tracks the viewport width so lines reflow
+            // instead of widening the document view horizontally.
+            let width = max(clipSize.width, 1)
+            if abs(textView.frame.width - width) > 0.5 {
+                textView.setFrameSize(
+                    NSSize(width: width, height: max(textView.frame.height, clipSize.height, 1))
+                )
+            }
+            layoutManager.ensureLayout(for: textContainer)
+            let usedRect = layoutManager.usedRect(for: textContainer)
+            let contentHeight = ceil(usedRect.maxY + inset.height * 2)
+            let height = max(clipSize.height, contentHeight, 1)
+            if abs(textView.frame.width - width) > 0.5
+                || abs(textView.frame.height - height) > 0.5 {
+                textView.setFrameSize(NSSize(width: width, height: height))
+            }
+        } else {
+            layoutManager.ensureLayout(for: textContainer)
+            let usedRect = layoutManager.usedRect(for: textContainer)
+            let contentWidth = ceil(usedRect.maxX + inset.width * 2)
+            let contentHeight = ceil(usedRect.maxY + inset.height * 2)
+            let width = max(clipSize.width, contentWidth, 1)
+            let height = max(clipSize.height, contentHeight, 1)
+            if abs(textView.frame.width - width) > 0.5
+                || abs(textView.frame.height - height) > 0.5 {
+                textView.setFrameSize(NSSize(width: width, height: height))
+            }
         }
     }
 
@@ -1222,7 +1656,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         let length = (text as NSString).length
         let range = textView.selectedRange()
         let location = min(max(0, range.location + range.length), length)
-        return DocumentEditorText.lineColumn(forUTF16Location: location, in: text, cachedStarts: rulerView?.lineStarts)
+        let starts = rulerView?.lineStarts(matching: text)
+        return DocumentEditorText.lineColumn(forUTF16Location: location, in: text, cachedStarts: starts)
     }
 
     private func reportCursorIfNeeded() {
@@ -1251,6 +1686,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         guard let rulerView, let session else { return }
         let textView = session.textView
         let text = textView.string
+        _ = rulerView.lineStarts(matching: text)
         let length = (text as NSString).length
         let range = textView.selectedRange()
         let location = min(max(0, range.location + range.length), length)
@@ -1304,7 +1740,9 @@ public struct NativeDocumentEditor: View {
             document: document,
             session: session,
             zoomPercent: viewModel.editorZoomPercent,
-            focusedRegion: viewModel.focusedRegion
+            focusedRegion: viewModel.focusedRegion,
+            softWrap: viewModel.editorSoftWrap, // #53
+            showsWhitespace: viewModel.editorShowWhitespace // #53
         )
     }
 }
@@ -1318,6 +1756,9 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
     let session: DocumentEditorSession
     let zoomPercent: Int
     let focusedRegion: WorkbenchRegionFocus
+    // #53: Display-only editor options.
+    let softWrap: Bool
+    let showsWhitespace: Bool
 
     func makeCoordinator() -> Coordinator {
         DocumentEditorCoordinator()
@@ -1355,7 +1796,10 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
             scrollOffset: document.scrollOffset,
             zoomPercent: zoomPercent,
             isFocused: focusedRegion == .editor,
-            selection: document.selection
+            selection: document.selection,
+            language: document.documentLanguage,
+            softWrap: softWrap, // #53
+            showsWhitespace: showsWhitespace // #53
         )
     }
 }
