@@ -202,7 +202,11 @@ pub struct Worker<'a> {
 
 impl Worker<'_> {
     fn run_attempt(&mut self) -> LoopEnd {
-        let command = match resolve_command_with(&self.options.log_dir, self.options.auto_load()) {
+        let command = match resolve_command_with(
+            &self.options.log_dir,
+            self.options.auto_load(),
+            self.options.roslyn_dir.as_deref(),
+        ) {
             Ok(command) => command,
             Err(error) => return LoopEnd::Fatal(error),
         };

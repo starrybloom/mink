@@ -676,14 +676,17 @@ open class CSharpSession: CSharpSessionProtocol, @unchecked Sendable {
 
     
     /**
-     * Start a Roslyn session rooted at `workspace_root`. Commands queue while
+     * Start a Roslyn session rooted at `workspace_root`. `roslyn_dir` is the
+     * optional directory where Roslyn is bundled inside the app; when present
+     * it is searched before any user-local install. Commands queue while
      * Roslyn initializes.
      */
-public static func `open`(workspaceRoot: String)throws  -> CSharpSession  {
+public static func `open`(workspaceRoot: String, roslynDir: String?)throws  -> CSharpSession  {
     return try  FfiConverterTypeCSharpSession_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
         uniffiCallStatus in
     uniffi_mink_lsp_fn_constructor_csharpsession_open(
-        FfiConverterString.lower(workspaceRoot),uniffiCallStatus
+        FfiConverterString.lower(workspaceRoot),
+        FfiConverterOptionString.lower(roslynDir),uniffiCallStatus
     )
 })
 }

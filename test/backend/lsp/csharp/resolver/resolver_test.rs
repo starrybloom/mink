@@ -61,8 +61,22 @@ fn resolver_prefers_path_over_installed_locations() {
     let path_exe = tree.file("bin/Microsoft.CodeAnalysis.LanguageServer");
     let home = tree.root.join("home");
     tree.file("home/.mink/tools/roslyn-language-server/Microsoft.CodeAnalysis.LanguageServer");
-    let resolved = resolve_program(&env(vec![path_dir], Some(home))).unwrap();
+    let resolved = resolve_program(&env(vec![path_dir], Some(home)), None).unwrap();
     assert_eq!(resolved, path_exe);
+}
+
+#[test]
+fn resolver_prefers_bundled_directory_over_installed_locations() {
+    let tree = TempTree::new("bundled");
+    let bundled_dir = tree.root.join("bundle/roslyn-language-server");
+    let bundled_exe = tree.file("bundle/roslyn-language-server/Microsoft.CodeAnalysis.LanguageServer");
+    let path_dir = tree.root.join("bin");
+    tree.file("bin/Microsoft.CodeAnalysis.LanguageServer");
+    let home = tree.root.join("home");
+    tree.file("home/.mink/tools/roslyn-language-server/Microsoft.CodeAnalysis.LanguageServer");
+
+    let resolved = resolve_program(&env(vec![path_dir], Some(home)), Some(&bundled_dir)).unwrap();
+    assert_eq!(resolved, bundled_exe);
 }
 
 #[test]
@@ -74,7 +88,7 @@ fn resolver_finds_mink_provisioned_net10_layout() {
          Microsoft.CodeAnalysis.LanguageServer",
     );
     assert_eq!(
-        resolve_program(&env(Vec::new(), Some(home))).unwrap(),
+        resolve_program(&env(Vec::new(), Some(home)), None).unwrap(),
         expected
     );
 }
@@ -85,7 +99,7 @@ fn resolver_falls_back_to_dotnet_global_tool_shim() {
     let home = tree.root.join("home");
     let expected = tree.file("home/.dotnet/tools/roslyn-language-server");
     assert_eq!(
-        resolve_program(&env(Vec::new(), Some(home))).unwrap(),
+        resolve_program(&env(Vec::new(), Some(home)), None).unwrap(),
         expected
     );
 }
@@ -99,7 +113,7 @@ fn resolver_finds_nuget_package_layout() {
          tools/net10.0/osx-arm64/Microsoft.CodeAnalysis.LanguageServer",
     );
     assert_eq!(
-        resolve_program(&env(Vec::new(), Some(home))).unwrap(),
+        resolve_program(&env(Vec::new(), Some(home)), None).unwrap(),
         expected
     );
 }
@@ -110,10 +124,10 @@ fn resolver_returns_none_when_nothing_is_installed() {
     let empty_path = tree.root.join("empty-bin");
     fs::create_dir_all(&empty_path).unwrap();
     assert_eq!(
-        resolve_program(&env(vec![empty_path], Some(tree.root.join("empty-home")))),
+        resolve_program(&env(vec![empty_path], Some(tree.root.join("empty-home"))), None),
         None
     );
-    assert_eq!(resolve_program(&env(Vec::new(), None)), None);
+    assert_eq!(resolve_program(&env(Vec::new(), None), None), None);
 }
 
 #[test]
@@ -147,13 +161,13 @@ fn resolved_command_carries_program_and_args() {
     let home = tree.root.join("home");
     let expected = tree.file("home/.dotnet/tools/roslyn-language-server");
     let command =
-        resolve_command_in(&env(Vec::new(), Some(home)), Path::new("/tmp/logs"), true).unwrap();
+        resolve_command_in(&env(Vec::new(), Some(home)), Path::new("/tmp/logs"), true, None).unwrap();
     assert_eq!(command.program, expected);
     assert_eq!(command.args[0], "--stdio");
     assert!(command.args.iter().any(|arg| arg == "--autoLoadProjects"));
 
     let error =
-        resolve_command_in(&env(Vec::new(), None), Path::new("/tmp/logs"), false).unwrap_err();
+        resolve_command_in(&env(Vec::new(), None), Path::new("/tmp/logs"), false, None).unwrap_err();
     assert!(error.contains(ROSLYN_EXECUTABLE), "{error}");
 }
 

@@ -57,14 +57,20 @@ impl CSharpSession {
 
 #[uniffi::export]
 impl CSharpSession {
-    /// Start a Roslyn session rooted at `workspace_root`. Commands queue while
+    /// Start a Roslyn session rooted at `workspace_root`. `roslyn_dir` is the
+    /// optional directory where Roslyn is bundled inside the app; when present
+    /// it is searched before any user-local install. Commands queue while
     /// Roslyn initializes.
     #[uniffi::constructor]
-    pub fn open(workspace_root: String) -> Result<Arc<Self>, LspError> {
-        let handle = RoslynHandle::start(RoslynOptions::new(workspace_root)).map_err(|error| {
-            LspError::Unavailable {
-                message: format!("Could not start Roslyn language server: {error}"),
-            }
+    pub fn open(workspace_root: String, roslyn_dir: Option<String>) -> Result<Arc<Self>, LspError> {
+        let options = roslyn_dir
+            .filter(|dir| !dir.trim().is_empty())
+            .map_or_else(
+                || RoslynOptions::new(&workspace_root),
+                |dir| RoslynOptions::new(&workspace_root).with_roslyn_dir(dir),
+            );
+        let handle = RoslynHandle::start(options).map_err(|error| LspError::Unavailable {
+            message: format!("Could not start Roslyn language server: {error}"),
         })?;
         Ok(Arc::new(Self {
             handle: Arc::new(handle),

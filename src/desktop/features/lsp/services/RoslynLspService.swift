@@ -16,12 +16,28 @@ public struct RoslynLspService: LspService {
         self.session = session
     }
 
-    /// Opens a Roslyn session rooted at `workspaceRoot`.
+    /// Opens a Roslyn session rooted at `workspaceRoot`, using the Roslyn
+    /// language server bundled inside the app when it is present.
     public static func open(workspaceRoot: String) -> RoslynLspService? {
-        guard let session = try? MinkLsp.CSharpSession.open(workspaceRoot: workspaceRoot) else {
+        guard let session = try? MinkLsp.CSharpSession.open(
+            workspaceRoot: workspaceRoot,
+            roslynDir: bundledRoslynDirectory
+        ) else {
             return nil
         }
         return RoslynLspService(session: session)
+    }
+
+    /// Directory where the Roslyn language server is bundled inside the app
+    /// (`Contents/Resources/roslyn-language-server`, populated by
+    /// `scripts/provision-roslyn.sh`). Returns `nil` when the tool has not been
+    /// provisioned, in which case the resolver falls back to a user-local
+    /// install (PATH / `~/.mink/tools`) for development.
+    static var bundledRoslynDirectory: String? {
+        guard let resourceURL = Bundle.module.resourceURL else { return nil }
+        let directory = resourceURL.appendingPathComponent("roslyn-language-server", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
+        return directory.path
     }
 
     public func completion(

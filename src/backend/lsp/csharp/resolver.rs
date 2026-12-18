@@ -38,19 +38,22 @@ pub fn roslyn_args(log_dir: &Path, auto_load_projects: bool) -> Vec<String> {
 }
 
 /// Resolve the Roslyn command using the process environment, with automatic
-/// project discovery disabled.
+/// project discovery disabled and no bundled Roslyn directory.
 pub fn resolve_command() -> Result<RoslynCommand, String> {
-    resolve_command_with(&roslyn_log_dir(), false)
+    resolve_command_with(&roslyn_log_dir(), false, None)
 }
 
-/// Resolve the Roslyn command using the process environment and an explicit
-/// log directory / project auto-load setting.
+/// Resolve the Roslyn command using the process environment, an explicit log
+/// directory / project auto-load setting, and an optional bundled Roslyn
+/// directory (searched first, so a shipped app never depends on a user-local
+/// install).
 pub fn resolve_command_with(
     log_dir: &Path,
     auto_load_projects: bool,
+    roslyn_dir: Option<&Path>,
 ) -> Result<RoslynCommand, String> {
     let env = ResolveEnv::from_process();
-    resolve_command_in(&env, log_dir, auto_load_projects)
+    resolve_command_in(&env, log_dir, auto_load_projects, roslyn_dir)
 }
 
 // exposed for integration tests
@@ -58,8 +61,9 @@ pub fn resolve_command_in(
     env: &ResolveEnv,
     log_dir: &Path,
     auto_load_projects: bool,
+    roslyn_dir: Option<&Path>,
 ) -> Result<RoslynCommand, String> {
-    let program = resolve_program(env).ok_or_else(|| {
+    let program = resolve_program(env, roslyn_dir).ok_or_else(|| {
         format!(
             "Roslyn language server is not installed; add {ROSLYN_EXECUTABLE} to PATH or install \
              the roslyn-language-server .NET tool (and the .NET 10+ runtime)"
@@ -204,6 +208,7 @@ pub fn find_in_nuget_package(env: &ResolveEnv, name: &str) -> Option<PathBuf> {
 }
 
 /// Resolve the executable in priority order:
+/// 0. the directory bundled inside the app (if supplied);
 /// 1. `Microsoft.CodeAnalysis.LanguageServer` (then the `roslyn-language-server`
 ///    shim) on `PATH`;
 /// 2. Mink's provisioned tool directories (`~/.mink/tools/roslyn-language-server*`,
@@ -211,7 +216,12 @@ pub fn find_in_nuget_package(env: &ResolveEnv, name: &str) -> Option<PathBuf> {
 /// 3. the dotnet global tool (`~/.dotnet/tools/roslyn-language-server`);
 /// 4. the NuGet global package cache (`microsoft.codeanalysis.languageserver`).
 // exposed for integration tests
-pub fn resolve_program(env: &ResolveEnv) -> Option<PathBuf> {
+pub fn resolve_program(env: &ResolveEnv, roslyn_dir: Option<&Path>) -> Option<PathBuf> {
+    // 0. Bundled in the app.
+    if let Some(path) = roslyn_dir.and_then(|dir| find_in_tool_dir(dir, env)) {
+        return Some(path);
+    }
+
     // 1. PATH.
     for name in [ROSLYN_EXECUTABLE, ROSLYN_SHIM] {
         if let Some(path) = find_in_path_dirs(env, name) {
@@ -229,14 +239,8 @@ pub fn resolve_program(env: &ResolveEnv) -> Option<PathBuf> {
             )),
         ];
         for tool_dir in &tool_dirs {
-            for name in [ROSLYN_EXECUTABLE, ROSLYN_SHIM] {
-                let direct = tool_dir.join(env.exe(name));
-                if direct.is_file() {
-                    return Some(direct);
-                }
-                if let Some(path) = find_in_net10_tree(tool_dir, env, name) {
-                    return Some(path);
-                }
+            if let Some(path) = find_in_tool_dir(tool_dir, env) {
+                return Some(path);
             }
         }
 
@@ -257,5 +261,20 @@ pub fn resolve_program(env: &ResolveEnv) -> Option<PathBuf> {
         }
     }
 
+    None
+}
+
+/// Finds the Roslyn apphost (or shim) directly inside `dir`, then in the NuGet
+/// `tools/net10.0/<rid>/` layout beneath it.
+fn find_in_tool_dir(dir: &Path, env: &ResolveEnv) -> Option<PathBuf> {
+    for name in [ROSLYN_EXECUTABLE, ROSLYN_SHIM] {
+        let direct = dir.join(env.exe(name));
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if let Some(path) = find_in_net10_tree(dir, env, name) {
+            return Some(path);
+        }
+    }
     None
 }

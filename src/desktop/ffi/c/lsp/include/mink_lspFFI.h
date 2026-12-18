@@ -255,7 +255,7 @@ void uniffi_mink_lsp_fn_free_csharpsession(uint64_t handle, RustCallStatus *_Non
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CONSTRUCTOR_CSHARPSESSION_OPEN
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CONSTRUCTOR_CSHARPSESSION_OPEN
-uint64_t uniffi_mink_lsp_fn_constructor_csharpsession_open(RustBuffer workspace_root, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_mink_lsp_fn_constructor_csharpsession_open(RustBuffer workspace_root, RustBuffer roslyn_dir, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_CLOSE_DOCUMENT

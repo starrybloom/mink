@@ -15,6 +15,10 @@ pub struct RoslynOptions {
     pub projects: Vec<PathBuf>,
     pub auto_load_projects: bool,
     pub log_dir: PathBuf,
+    /// Directory where the Roslyn language server is bundled inside the app
+    /// (`Contents/Resources/roslyn-language-server`). Searched before any
+    /// user-local install so a shipped app is self-contained.
+    pub roslyn_dir: Option<PathBuf>,
 }
 
 impl RoslynOptions {
@@ -30,6 +34,7 @@ impl RoslynOptions {
             projects: Vec::new(),
             auto_load_projects: false,
             log_dir: roslyn_log_dir(),
+            roslyn_dir: None,
         }
     }
 
@@ -50,6 +55,11 @@ impl RoslynOptions {
 
     pub fn with_log_dir(mut self, log_dir: impl Into<PathBuf>) -> Self {
         self.log_dir = log_dir.into();
+        self
+    }
+
+    pub fn with_roslyn_dir(mut self, roslyn_dir: impl Into<PathBuf>) -> Self {
+        self.roslyn_dir = Some(roslyn_dir.into());
         self
     }
 
