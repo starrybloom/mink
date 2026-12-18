@@ -13,3 +13,11 @@ uniffi = "0.33.0"
 [[test]]
 name = "plugins_registry"
 path = "../../../test/backend/plugins/registry/registry_test.rs"
+
+[[test]]
+name = "plugin"
+path = "../../../test/backend/plugins/plugin/plugin_test.rs"
+
+[[test]]
+name = "provider"
+path = "../../../test/backend/plugins/provider/provider_test.rs"

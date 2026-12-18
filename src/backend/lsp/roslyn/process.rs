@@ -31,7 +31,8 @@ use super::requests::{file_uri, initialize_params, project_open_params, solution
 use super::session::{LanguageSession, RequestSpec};
 
 pub const LANGUAGE: &str = "csharp";
-const PROVIDER: &str = "roslyn";
+// exposed for integration tests
+pub const PROVIDER: &str = "roslyn";
 const SERVICE_QUEUE: usize = 32;
 
 /// Deadline for one background pull-diagnostics request. The first pull can
@@ -128,7 +129,8 @@ impl RoslynOptions {
         self
     }
 
-    fn auto_load(&self) -> bool {
+    // exposed for integration tests
+    pub fn auto_load(&self) -> bool {
         self.auto_load_projects || (self.solution.is_none() && self.projects.is_empty())
     }
 
@@ -151,7 +153,8 @@ impl RoslynOptions {
     }
 }
 
-enum CommandMessage {
+// exposed for integration tests
+pub enum CommandMessage {
     Sync {
         path: PathBuf,
         text: String,
@@ -173,7 +176,8 @@ enum CommandMessage {
     Shutdown,
 }
 
-enum Incoming {
+// exposed for integration tests
+pub enum Incoming {
     Command(CommandMessage),
     Server {
         generation: u64,
@@ -458,7 +462,8 @@ enum LoopEnd {
     Shutdown,
 }
 
-enum CommandControl {
+// exposed for integration tests
+pub enum CommandControl {
     Continue,
     Restart,
     Shutdown,
@@ -470,13 +475,14 @@ enum InitializeControl {
     Shutdown,
 }
 
-struct Worker<'a> {
-    options: &'a RoslynOptions,
-    commands: &'a Receiver<Incoming>,
-    inbound: &'a SyncSender<Incoming>,
-    capabilities: &'a Arc<RwLock<Option<LanguageCapabilities>>>,
-    session: &'a mut LanguageSession,
-    reconciler: &'a mut DiagnosticsReconciler,
+// exposed for integration tests
+pub struct Worker<'a> {
+    pub options: &'a RoslynOptions,
+    pub commands: &'a Receiver<Incoming>,
+    pub inbound: &'a SyncSender<Incoming>,
+    pub capabilities: &'a Arc<RwLock<Option<LanguageCapabilities>>>,
+    pub session: &'a mut LanguageSession,
+    pub reconciler: &'a mut DiagnosticsReconciler,
 }
 
 impl Worker<'_> {
@@ -747,7 +753,8 @@ impl Worker<'_> {
         next.map(|at| at.saturating_duration_since(now))
     }
 
-    fn handle_command<W: Write>(
+    // exposed for integration tests
+    pub fn handle_command<W: Write>(
         &mut self,
         writer: &mut W,
         command: CommandMessage,
@@ -880,7 +887,8 @@ impl Worker<'_> {
         Ok(())
     }
 
-    fn handle_server_message<W: Write>(
+    // exposed for integration tests
+    pub fn handle_server_message<W: Write>(
         &mut self,
         writer: &mut W,
         message: Message,
@@ -1106,19 +1114,28 @@ fn runtime_env(program: &Path) -> Vec<(String, String)> {
 /// Pull-diagnostics scheduling for one server generation. Pulls are debounced,
 /// yield to interactive work, are cancelled when an interactive request
 /// arrives, and are retried on failure or timeout.
-struct PullSchedule {
+// exposed for integration tests
+pub struct PullSchedule {
     enabled: bool,
     debounce: Duration,
     retry_delay: Duration,
     quiet_delay: Duration,
     timeout: Duration,
     due: BTreeMap<PathBuf, Instant>,
-    in_flight: BTreeMap<PathBuf, Instant>,
+    // exposed for integration tests
+    pub in_flight: BTreeMap<PathBuf, Instant>,
     last_interactive: Option<Instant>,
 }
 
+impl Default for PullSchedule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PullSchedule {
-    fn new() -> Self {
+    // exposed for integration tests
+    pub fn new() -> Self {
         Self {
             enabled: false,
             debounce: DIAGNOSTIC_PULL_DEBOUNCE,
@@ -1131,25 +1148,29 @@ impl PullSchedule {
         }
     }
 
-    fn enabled(&self) -> bool {
+    // exposed for integration tests
+    pub fn enabled(&self) -> bool {
         self.enabled
     }
 
-    fn set_enabled(&mut self, enabled: bool) {
+    // exposed for integration tests
+    pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         if !enabled {
             self.clear_all();
         }
     }
 
-    fn schedule(&mut self, path: PathBuf, now: Instant) {
+    // exposed for integration tests
+    pub fn schedule(&mut self, path: PathBuf, now: Instant) {
         if !self.enabled {
             return;
         }
         self.due.entry(path).or_insert(now + self.debounce);
     }
 
-    fn schedule_all(&mut self, paths: impl Iterator<Item = PathBuf>, now: Instant) {
+    // exposed for integration tests
+    pub fn schedule_all(&mut self, paths: impl Iterator<Item = PathBuf>, now: Instant) {
         if !self.enabled {
             return;
         }
@@ -1158,27 +1179,32 @@ impl PullSchedule {
         }
     }
 
-    fn note_interactive(&mut self, now: Instant) {
+    // exposed for integration tests
+    pub fn note_interactive(&mut self, now: Instant) {
         self.last_interactive = Some(now);
     }
 
-    fn clear_interactive_quiet(&mut self) {
+    // exposed for integration tests
+    pub fn clear_interactive_quiet(&mut self) {
         self.last_interactive = None;
     }
 
-    fn may_pull(&self, now: Instant) -> bool {
+    // exposed for integration tests
+    pub fn may_pull(&self, now: Instant) -> bool {
         self.enabled
             && self
                 .last_interactive
                 .is_none_or(|at| now.saturating_duration_since(at) >= self.quiet_delay)
     }
 
-    fn requeue(&mut self, path: PathBuf, now: Instant) {
+    // exposed for integration tests
+    pub fn requeue(&mut self, path: PathBuf, now: Instant) {
         self.in_flight.remove(&path);
         self.due.entry(path).or_insert(now + self.debounce);
     }
 
-    fn due_now(&mut self, now: Instant) -> Vec<PathBuf> {
+    // exposed for integration tests
+    pub fn due_now(&mut self, now: Instant) -> Vec<PathBuf> {
         if !self.enabled {
             return Vec::new();
         }
@@ -1194,22 +1220,26 @@ impl PullSchedule {
         due
     }
 
-    fn mark_submitted(&mut self, path: &Path, now: Instant) {
+    // exposed for integration tests
+    pub fn mark_submitted(&mut self, path: &Path, now: Instant) {
         self.in_flight.insert(path.to_path_buf(), now);
     }
 
-    fn finished(&mut self, path: &Path) {
+    // exposed for integration tests
+    pub fn finished(&mut self, path: &Path) {
         self.in_flight.remove(path);
     }
 
-    fn retry(&mut self, path: PathBuf, now: Instant) {
+    // exposed for integration tests
+    pub fn retry(&mut self, path: PathBuf, now: Instant) {
         self.in_flight.remove(&path);
         self.due.insert(path, now + self.retry_delay);
     }
 
     /// In-flight pulls past the timeout are rescheduled rather than silently
     /// dropping coverage.
-    fn watchdog(&mut self, now: Instant) {
+    // exposed for integration tests
+    pub fn watchdog(&mut self, now: Instant) {
         let expired: Vec<PathBuf> = self
             .in_flight
             .iter()
@@ -1221,18 +1251,21 @@ impl PullSchedule {
         }
     }
 
-    fn clear_path(&mut self, path: &Path) {
+    // exposed for integration tests
+    pub fn clear_path(&mut self, path: &Path) {
         self.due.remove(path);
         self.in_flight.remove(path);
     }
 
-    fn clear_all(&mut self) {
+    // exposed for integration tests
+    pub fn clear_all(&mut self) {
         self.due.clear();
         self.in_flight.clear();
         self.last_interactive = None;
     }
 
-    fn next_deadline(&self, now: Instant) -> Option<Instant> {
+    // exposed for integration tests
+    pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
         if !self.enabled {
             return None;
         }
@@ -1250,381 +1283,5 @@ impl PullSchedule {
             next = Some(next.map_or(expired, |existing| existing.min(expired)));
         }
         next
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::roslyn::capabilities::{LSP_METHOD_DIAGNOSTIC, LSP_METHOD_HOVER};
-    use crate::roslyn::protocol::read_message;
-    use crate::roslyn::session::{LanguageSession, RequestSpec};
-    use std::sync::{Mutex, mpsc};
-    use std::time::Duration;
-
-    use crate::roslyn::capabilities::MAX_RESTARTS_PER_MINUTE;
-
-    #[test]
-    fn restart_budget_allows_three_per_minute_and_manual_reset() {
-        let now = Instant::now();
-        let mut budget = RestartBudget::new();
-        assert!(budget.can_restart(now));
-        assert_eq!(budget.remaining(now), MAX_RESTARTS_PER_MINUTE);
-
-        for attempt in 0..MAX_RESTARTS_PER_MINUTE {
-            assert!(budget.can_restart(now), "attempt {attempt} is allowed");
-            budget.note_restart(now);
-        }
-        assert!(!budget.can_restart(now));
-        assert_eq!(budget.remaining(now), 0);
-
-        // Retrying after the rolling window is allowed again.
-        let later = now + MAX_RESTARTS_WINDOW + Duration::from_secs(1);
-        assert!(budget.can_restart(later));
-        assert_eq!(budget.remaining(later), MAX_RESTARTS_PER_MINUTE);
-
-        // Manual retry resets an exhausted budget immediately.
-        budget.reset();
-        assert!(budget.can_restart(now));
-    }
-
-    #[test]
-    fn options_build_workspace_open_notifications() {
-        let root = Path::new("/w/project");
-        let solution = RoslynOptions::new(root).with_solution("/w/project/Demo.sln");
-        assert!(!solution.auto_load());
-        match solution.workspace_open_notification().unwrap() {
-            Message::Notification { method, params } => {
-                assert_eq!(method, "solution/open");
-                assert_eq!(
-                    params["solution"],
-                    file_uri(Path::new("/w/project/Demo.sln"))
-                );
-            }
-            other => panic!("expected notification, got {other:?}"),
-        }
-
-        let projects =
-            RoslynOptions::new(root).with_projects(["/w/project/A.csproj", "/w/project/B.csproj"]);
-        match projects.workspace_open_notification().unwrap() {
-            Message::Notification { method, params } => {
-                assert_eq!(method, "project/open");
-                assert_eq!(
-                    params["projects"],
-                    json!([
-                        file_uri(Path::new("/w/project/A.csproj")),
-                        file_uri(Path::new("/w/project/B.csproj"))
-                    ])
-                );
-            }
-            other => panic!("expected notification, got {other:?}"),
-        }
-
-        let auto = RoslynOptions::new(root);
-        assert!(auto.auto_load());
-        assert!(auto.workspace_open_notification().is_none());
-    }
-
-    #[test]
-    fn pull_schedule_debounces_yields_and_retries() {
-        let now = Instant::now();
-        let mut schedule = PullSchedule::new();
-        assert!(!schedule.may_pull(now));
-        schedule.set_enabled(true);
-        assert!(schedule.may_pull(now));
-
-        let path = PathBuf::from("/w/a.cs");
-        schedule.schedule(path.clone(), now);
-        assert!(schedule.due_now(now).is_empty(), "debounced");
-        assert_eq!(
-            schedule.due_now(now + DIAGNOSTIC_PULL_DEBOUNCE),
-            vec![path.clone()]
-        );
-
-        // Interactive work blocks pulls for the quiet window; the scheduler's
-        // deadline must be the quiet boundary, never a zero-delay spin.
-        schedule.schedule(path.clone(), now);
-        schedule.note_interactive(now);
-        assert!(!schedule.may_pull(now));
-        assert_eq!(
-            schedule.next_deadline(now),
-            Some(now + DIAGNOSTIC_PULL_QUIET)
-        );
-        assert!(schedule.may_pull(now + DIAGNOSTIC_PULL_QUIET));
-
-        // Requeue after cancellation waits for another debounce.
-        schedule.requeue(path.clone(), now);
-        assert!(schedule.due_now(now).is_empty());
-        assert_eq!(
-            schedule.due_now(now + DIAGNOSTIC_PULL_DEBOUNCE),
-            vec![path.clone()]
-        );
-
-        // An in-flight pull past the timeout is rescheduled once.
-        schedule.mark_submitted(&path, now);
-        schedule.watchdog(now + DIAGNOSTIC_PULL_TIMEOUT);
-        assert!(
-            schedule
-                .due_now(now + DIAGNOSTIC_PULL_TIMEOUT + DIAGNOSTIC_PULL_RETRY_DELAY)
-                .contains(&path)
-        );
-    }
-
-    fn test_session() -> LanguageSession {
-        let mut session = LanguageSession::new();
-        session
-            .set_capabilities(json!({
-                "capabilities": {
-                    "positionEncoding": "utf-16",
-                    "textDocumentSync": 2,
-                    "diagnosticProvider": {}
-                }
-            }))
-            .unwrap();
-        session
-    }
-
-    #[test]
-    fn server_requests_are_answered_and_update_negotiated_capabilities() {
-        let options = RoslynOptions::new("/w");
-        let (inbound, commands) = mpsc::sync_channel(8);
-        let capabilities = Arc::new(RwLock::new(None));
-        let mut session = LanguageSession::new();
-        session
-            .set_capabilities(json!({ "capabilities": { "positionEncoding": "utf-16" } }))
-            .unwrap();
-        let mut reconciler = DiagnosticsReconciler::new("csharp-test-process-caps", PROVIDER);
-        let mut pulls = PullSchedule::new();
-        let mut writer = Vec::new();
-        {
-            let mut worker = Worker {
-                options: &options,
-                commands: &commands,
-                inbound: &inbound,
-                capabilities: &capabilities,
-                session: &mut session,
-                reconciler: &mut reconciler,
-            };
-            worker
-                .handle_server_message(
-                    &mut writer,
-                    Message::Request {
-                        id: 7,
-                        method: "workspace/configuration".into(),
-                        params: json!({ "items": [{ "section": "a" }, { "section": "b" }] }),
-                    },
-                    &mut pulls,
-                )
-                .unwrap();
-            worker
-                .handle_server_message(
-                    &mut writer,
-                    Message::Request {
-                        id: 8,
-                        method: "client/registerCapability".into(),
-                        params: json!({
-                            "registrations": [
-                                { "method": "textDocument/diagnostic", "registerOptions": {} },
-                                { "method": "textDocument/didChange", "registerOptions": { "syncKind": 2 } }
-                            ]
-                        }),
-                    },
-                    &mut pulls,
-                )
-                .unwrap();
-            assert!(pulls.enabled());
-        }
-        assert!(session.capabilities().unwrap().pull_diagnostics);
-        assert!(session.capabilities().unwrap().incremental_sync);
-        assert!(capabilities.read().unwrap().is_some());
-        let mut reader = std::io::Cursor::new(writer);
-        assert_eq!(
-            read_message(&mut reader).unwrap(),
-            Message::Response {
-                id: 7,
-                result: json!([null, null]),
-            }
-        );
-        assert_eq!(
-            read_message(&mut reader).unwrap(),
-            Message::Response {
-                id: 8,
-                result: Value::Null,
-            }
-        );
-    }
-
-    #[test]
-    fn pull_response_reaches_reconciler_and_dispatches_diagnostics_event() {
-        use mink_runtime::events::{Event, subscribe, unsubscribe};
-        let language = "csharp-test-process-pull";
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&events);
-        let subscription = subscribe(move |event| {
-            sink.lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(event.clone());
-        });
-
-        let options = RoslynOptions::new("/w");
-        let (inbound, commands) = mpsc::sync_channel(8);
-        let capabilities = Arc::new(RwLock::new(None));
-        let mut session = test_session();
-        session.sync(Path::new("/w/a.cs"), "class A {}", 1);
-        let (reply, response) = mpsc::channel();
-        let out = session.submit(
-            RequestSpec {
-                path: PathBuf::from("/w/a.cs"),
-                text: "class A {}".into(),
-                version: 1,
-                method: LSP_METHOD_DIAGNOSTIC.into(),
-                params: json!({}),
-                timeout: Duration::from_secs(5),
-                cancel_key: Some("diagnostics:/w/a.cs".into()),
-                supersede: true,
-                reply,
-            },
-            Instant::now(),
-        );
-        let pull_id = out
-            .iter()
-            .find_map(|message| match message {
-                Message::Request { id, .. } => Some(*id),
-                _ => None,
-            })
-            .unwrap();
-        let mut reconciler = DiagnosticsReconciler::new(language, PROVIDER);
-        let mut pulls = PullSchedule::new();
-        pulls.set_enabled(true);
-        pulls.mark_submitted(Path::new("/w/a.cs"), Instant::now());
-        let mut writer = Vec::new();
-        {
-            let mut worker = Worker {
-                options: &options,
-                commands: &commands,
-                inbound: &inbound,
-                capabilities: &capabilities,
-                session: &mut session,
-                reconciler: &mut reconciler,
-            };
-            worker
-                .handle_server_message(
-                    &mut writer,
-                    Message::Response {
-                        id: pull_id,
-                        result: json!({
-                            "kind": "full",
-                            "resultId": "r1",
-                            "items": [{
-                                "range": {
-                                    "start": { "line": 0, "character": 0 },
-                                    "end": { "line": 0, "character": 5 }
-                                },
-                                "severity": 1,
-                                "message": "boom"
-                            }]
-                        }),
-                    },
-                    &mut pulls,
-                )
-                .unwrap();
-        }
-        assert!(writer.is_empty(), "responses do not write frames");
-        assert!(response.recv().unwrap().is_ok());
-        assert!(!pulls.in_flight.contains_key(Path::new("/w/a.cs")));
-        let events = events.lock().unwrap();
-        let updated: Vec<&mink_runtime::events::LspDiagnosticsUpdated> = events
-            .iter()
-            .filter_map(|event| match event {
-                Event::LspDiagnosticsUpdated(payload) if payload.language == language => {
-                    Some(payload)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(updated.len(), 1);
-        assert_eq!(updated[0].uri, file_uri(Path::new("/w/a.cs")));
-        assert_eq!(updated[0].error_count, 1);
-        assert_eq!(updated[0].warning_count, 0);
-        unsubscribe(subscription);
-    }
-
-    #[test]
-    fn hover_request_is_forwarded_and_answered() {
-        // Guards the generic request path: no subprocess, in-memory writer.
-        let options = RoslynOptions::new("/w");
-        let (inbound, commands) = mpsc::sync_channel(8);
-        let capabilities = Arc::new(RwLock::new(None));
-        let mut session = test_session();
-        let mut reconciler = DiagnosticsReconciler::new("csharp-test-process-hover", PROVIDER);
-        let mut pulls = PullSchedule::new();
-        let (reply, response) = mpsc::channel();
-        let mut writer = Vec::new();
-        {
-            let mut worker = Worker {
-                options: &options,
-                commands: &commands,
-                inbound: &inbound,
-                capabilities: &capabilities,
-                session: &mut session,
-                reconciler: &mut reconciler,
-            };
-            let control = worker
-                .handle_command(
-                    &mut writer,
-                    CommandMessage::Request(RequestSpec {
-                        path: PathBuf::from("/w/a.cs"),
-                        text: "class A {}".into(),
-                        version: 1,
-                        method: LSP_METHOD_HOVER.into(),
-                        params: json!({ "position": { "line": 0, "character": 1 } }),
-                        timeout: Duration::from_secs(5),
-                        cancel_key: None,
-                        supersede: true,
-                        reply,
-                    }),
-                    &mut pulls,
-                )
-                .unwrap();
-            assert!(matches!(control, CommandControl::Continue));
-        }
-        let mut reader = std::io::Cursor::new(writer);
-        // First frame opens the document, second is the hover request.
-        let open = read_message(&mut reader).unwrap();
-        assert!(matches!(
-            open,
-            Message::Notification { method, .. } if method == LSP_METHOD_DID_OPEN
-        ));
-        let request = read_message(&mut reader).unwrap();
-        let id = match request {
-            Message::Request { id, method, .. } => {
-                assert_eq!(method, LSP_METHOD_HOVER);
-                id
-            }
-            other => panic!("expected request, got {other:?}"),
-        };
-        let mut sink = Vec::new();
-        {
-            let mut worker = Worker {
-                options: &options,
-                commands: &commands,
-                inbound: &inbound,
-                capabilities: &capabilities,
-                session: &mut session,
-                reconciler: &mut reconciler,
-            };
-            worker
-                .handle_server_message(
-                    &mut sink,
-                    Message::Response {
-                        id,
-                        result: json!({ "contents": "class A" }),
-                    },
-                    &mut pulls,
-                )
-                .unwrap();
-        }
-        assert!(sink.is_empty(), "responses do not write frames");
-        assert_eq!(response.recv().unwrap().unwrap()["contents"], "class A");
     }
 }
