@@ -8,6 +8,10 @@ all: backend desktop
 bindings:
     ./scripts/build-bindings.sh
 
+# Bundle the self-contained Roslyn language server into the app resources
+roslyn:
+    ./scripts/provision-roslyn.sh
+
 # Build libmink_backend.a (staticlib) + libmink_backend.dylib (cdylib) and bindings
 backend: bindings
 

@@ -17,3 +17,7 @@ Styles/.gen/
 .brilliant/trash/
 test/desktop/visual/artifacts/*
 !test/desktop/visual/artifacts/.gitkeep
+
+# Provisioned Roslyn language server (bundled into the app, not kept in git)
+src/desktop/features/Resources/roslyn-language-server/*
+!src/desktop/features/Resources/roslyn-language-server/.gitkeep
