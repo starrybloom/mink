@@ -8,6 +8,7 @@ publish = false
 path = "lib.rs"
 
 [dependencies]
+libc = "0.2"
 uniffi = "0.33.0"
 
 [[test]]
@@ -17,3 +18,7 @@ path = "../../../test/backend/runtime/info/info_test.rs"
 [[test]]
 name = "runtime_events"
 path = "../../../test/backend/runtime/events/events_test.rs"
+
+[[test]]
+name = "runtime_tools"
+path = "../../../test/backend/runtime/tools/tools_test.rs"

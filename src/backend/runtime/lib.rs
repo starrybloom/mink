@@ -2,12 +2,17 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod capability;
 pub mod events;
 pub mod info;
+pub mod tools;
 
 use std::sync::Arc;
 
 use events::Event;
+
+pub use capability::ToolStatus;
+pub use tools::{ToolListener, WorkspaceTools};
 
 /// Listener implemented by the foreign side (Swift) to receive typed backend
 /// events.

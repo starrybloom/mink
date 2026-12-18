@@ -1,0 +1,912 @@
+//! Workspace-scoped external tool execution with trust gates, tracked
+//! operations, process-group cancellation and persistent per-workspace trust
+//! decisions.
+//!
+//! Workspaces open restricted: nothing executes until `grant()` is explicitly
+//! called for that exact canonical workspace path. Trust decisions persist in
+//! the workspace's storage directory, so reopening a workspace keeps the last
+//! decision (including a revocation) until another explicit grant.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
+use std::thread::{self, JoinHandle, ThreadId};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub use crate::capability::ToolStatus;
+use crate::capability::probe_cargo;
+
+const SUPPORTED_ACTIONS: [&str; 2] = ["build", "check"];
+const MAX_PROGRESS_BYTES: usize = 4096;
+const MAX_TAIL_CHARS: usize = 400;
+const GROUP_GONE_TIMEOUT: Duration = Duration::from_millis(300);
+const TRUST_FILE_NAME: &str = "workspace-trust";
+
+/// Listener for a workspace tool operation.
+///
+/// Kinds are `progress`, `success`, `failure` and `cancelled`. A blocked
+/// `start` reports a `failure` with id `0` explaining what is required and
+/// launches nothing. Every accepted operation delivers exactly one terminal
+/// event (`success`, `failure` or `cancelled`) to its listener.
+#[uniffi::export(with_foreign)]
+pub trait ToolListener: Send + Sync {
+    fn on_tool_event(&self, id: u64, kind: String, message: String);
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Handle to one workspace's trust state and tool operations.
+#[derive(uniffi::Object)]
+pub struct WorkspaceTools {
+    workspace: PathBuf,
+    storage_dir: PathBuf,
+    inner: Arc<Mutex<Inner>>,
+}
+
+// Policy changes reach every window, while process ownership stays per visit.
+type Sessions = HashMap<(PathBuf, PathBuf), Vec<Weak<Mutex<Inner>>>>;
+static SESSIONS: LazyLock<Mutex<Sessions>> = LazyLock::new(Mutex::default);
+
+struct Inner {
+    probe: Option<Arc<Mutex<Option<Child>>>>,
+    trusted: bool,
+    closed: bool,
+    next_id: u64,
+    ops: BTreeMap<u64, Arc<Operation>>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Revocation {
+    pub interrupted: Vec<String>,
+    pub persisted: bool,
+}
+
+enum StartOutcome {
+    Started(u64),
+    Rejected { id: u64, message: String },
+}
+
+#[uniffi::export]
+impl WorkspaceTools {
+    #[uniffi::constructor]
+    pub fn new(path: String, storage_dir: String) -> Arc<Self> {
+        let workspace = canonical_workspace(&path);
+        let storage_dir = PathBuf::from(storage_dir);
+        let mut sessions = lock(&SESSIONS);
+        sessions.retain(|_, visits| {
+            visits.retain(|visit| visit.strong_count() > 0);
+            !visits.is_empty()
+        });
+        let inner = Arc::new(Mutex::new(Inner {
+            trusted: workspace.is_dir() && is_persistently_trusted(&storage_dir, &workspace),
+            closed: false,
+            probe: None,
+            next_id: 1,
+            ops: BTreeMap::new(),
+        }));
+        sessions
+            .entry((storage_dir.clone(), workspace.clone()))
+            .or_default()
+            .push(Arc::downgrade(&inner));
+        Arc::new(Self {
+            workspace,
+            storage_dir,
+            inner,
+        })
+    }
+
+    /// Whether this canonical workspace is currently trusted. New workspaces
+    /// default to restricted.
+    pub fn is_trusted(&self) -> bool {
+        lock(&self.inner).trusted
+    }
+
+    /// Persists explicit trust for this canonical workspace. Returns `false`
+    /// if the decision could not be persisted or the workspace is closed.
+    pub fn grant(&self) -> bool {
+        let sessions = lock(&SESSIONS);
+        if lock(&self.inner).closed
+            || !self.valid_workspace()
+            || persist_decision(&self.storage_dir, &self.workspace, true).is_err()
+        {
+            return false;
+        }
+        for visit in self.visits(&sessions) {
+            let mut inner = lock(&visit);
+            inner.trusted = !inner.closed;
+        }
+        true
+    }
+
+    /// Revokes trust immediately, stops all active operations owned by this
+    /// workspace and returns the names of interrupted operations.
+    pub fn revoke(&self) -> Revocation {
+        let (result, claimed) = {
+            let sessions = lock(&SESSIONS);
+            let visits: Vec<_> = self.visits(&sessions).collect();
+            let mut windows: Vec<_> = visits.iter().map(|visit| lock(visit)).collect();
+            let mut interrupted = Vec::new();
+            let mut claimed = Vec::new();
+            for inner in &mut windows {
+                inner.trusted = false;
+                stop_probe(inner);
+                for op in inner.ops.values() {
+                    if op.emission.claim() {
+                        interrupted.push(op.action.clone());
+                        claimed.push(Arc::clone(op));
+                    }
+                }
+            }
+            drop(windows);
+            for op in &claimed {
+                op.signal_group(SIGKILL);
+            }
+            let persisted = persist_decision(&self.storage_dir, &self.workspace, false).is_ok();
+            (
+                Revocation {
+                    interrupted,
+                    persisted,
+                },
+                claimed,
+            )
+        };
+
+        for op in &claimed {
+            wait_group_gone(op.pgid, GROUP_GONE_TIMEOUT);
+        }
+        for op in claimed {
+            op.emit_cancelled(" because workspace trust was revoked");
+        }
+        result
+    }
+
+    /// Stops all owned processes and ignores late output. The trust decision
+    /// is left untouched; reopening the workspace reads the persisted value.
+    pub fn close(&self) {
+        let (ops, claimed) = {
+            let mut inner = lock(&self.inner);
+            if inner.closed {
+                return;
+            }
+            inner.closed = true;
+            inner.trusted = false;
+            stop_probe(&mut inner);
+            let ops: Vec<Arc<Operation>> = inner.ops.values().cloned().collect();
+            let mut claimed = Vec::new();
+            for op in &ops {
+                if op.emission.claim() {
+                    claimed.push(Arc::clone(op));
+                }
+            }
+            // Workers finish their own cleanup; nothing new can enter.
+            inner.ops.clear();
+            (ops, claimed)
+        };
+
+        for op in &ops {
+            op.terminate_now();
+        }
+        for op in claimed {
+            op.emit_cancelled(" because the workspace was closed");
+        }
+    }
+
+    /// Cancels a single operation and its entire process group.
+    pub fn cancel(&self, id: u64) {
+        let op = {
+            let inner = lock(&self.inner);
+            inner.ops.get(&id).cloned()
+        };
+        let Some(op) = op else {
+            return;
+        };
+        if !op.emission.claim() {
+            // Already finished or already cancelled; never publish a second
+            // outcome.
+            return;
+        }
+        op.terminate_now();
+        op.emit_cancelled("");
+    }
+
+    /// Starts `cargo build` or `cargo check` in this workspace once trusted.
+    /// Returns the operation id, or `0` if the workspace is restricted,
+    /// closed, or the action is unsupported.
+    pub fn start(&self, action: String, listener: Arc<dyn ToolListener>) -> u64 {
+        let outcome = {
+            let mut inner = lock(&self.inner);
+            if inner.closed {
+                StartOutcome::Rejected {
+                    id: 0,
+                    message: self.closed_message(Some(&action)),
+                }
+            } else if !inner.trusted || !self.valid_workspace() {
+                StartOutcome::Rejected {
+                    id: 0,
+                    message: self.restricted_message(Some(&action)),
+                }
+            } else if !SUPPORTED_ACTIONS.contains(&action.as_str()) {
+                StartOutcome::Rejected {
+                    id: 0,
+                    message: format!(
+                        "Unsupported tool action '{action}'. Supported actions are 'build' and 'check'."
+                    ),
+                }
+            } else {
+                let id = inner.next_id;
+                inner.next_id = id + 1;
+                // Spawn while holding the state lock so a concurrent revoke
+                // either rejects this launch completely or cancels it.
+                match self.spawn_operation_locked(&mut inner, id, &action, Arc::clone(&listener)) {
+                    Ok(()) => StartOutcome::Started(id),
+                    Err(message) => StartOutcome::Rejected { id, message },
+                }
+            }
+        };
+
+        match outcome {
+            StartOutcome::Started(id) => id,
+            StartOutcome::Rejected { id, message } => {
+                listener.on_tool_event(id, "failure".to_string(), message);
+                id
+            }
+        }
+    }
+
+    /// Checks Cargo availability only for a trusted, open workspace.
+    /// Restricted or closed workspaces return `state = "blocked"` without
+    /// launching or probing anything.
+    pub fn check_tool(&self) -> ToolStatus {
+        let mut inner = lock(&self.inner);
+        if inner.closed {
+            return ToolStatus {
+                state: "blocked".to_string(),
+                message: self.closed_message(None),
+            };
+        }
+        if !inner.trusted {
+            return ToolStatus {
+                state: "blocked".to_string(),
+                message: self.restricted_message(None),
+            };
+        }
+        let slot = Arc::new(Mutex::new(None));
+        stop_probe(&mut inner);
+        inner.probe = Some(slot.clone());
+        probe_cargo(&slot, || drop(inner))
+    }
+}
+
+impl WorkspaceTools {
+    fn visits<'a>(
+        &self,
+        sessions: &'a Sessions,
+    ) -> impl Iterator<Item = Arc<Mutex<Inner>>> + use<'a> {
+        sessions[&(self.storage_dir.clone(), self.workspace.clone())]
+            .iter()
+            .filter_map(Weak::upgrade)
+    }
+
+    fn valid_workspace(&self) -> bool {
+        self.workspace.is_dir()
+            && fs::canonicalize(&self.workspace).is_ok_and(|path| path == self.workspace)
+    }
+
+    fn restricted_message(&self, action: Option<&str>) -> String {
+        match action {
+            Some(action) => format!(
+                "Workspace {} is restricted. Grant trust for this workspace before running '{action}'.",
+                self.workspace.display()
+            ),
+            None => format!(
+                "Workspace {} is restricted. Grant trust for this workspace before checking developer tools.",
+                self.workspace.display()
+            ),
+        }
+    }
+
+    fn closed_message(&self, action: Option<&str>) -> String {
+        match action {
+            Some(action) => format!(
+                "Workspace {} is closed. Reopen it before running '{action}'.",
+                self.workspace.display()
+            ),
+            None => format!(
+                "Workspace {} is closed. Reopen it before checking developer tools.",
+                self.workspace.display()
+            ),
+        }
+    }
+
+    /// Spawns the process group and its worker threads while the caller holds
+    /// the state lock. Any failure here produces no lingering process.
+    fn spawn_operation_locked(
+        &self,
+        inner: &mut Inner,
+        id: u64,
+        action: &str,
+        listener: Arc<dyn ToolListener>,
+    ) -> Result<(), String> {
+        let child = spawn_cargo(&self.workspace, action)
+            .map_err(|error| spawn_error_message(&self.workspace, action, &error))?;
+        let pgid = child.id() as i32;
+        let op = Arc::new(Operation::new(id, action, listener, pgid));
+
+        // Move the child through a slot so a failed thread spawn can still
+        // reap and kill it.
+        let child_slot = Arc::new(Mutex::new(Some(child)));
+        let worker_slot = Arc::clone(&child_slot);
+        let worker_op = Arc::clone(&op);
+        let worker_inner = Arc::clone(&self.inner);
+
+        let spawned = thread::Builder::new()
+            .name(format!("mink-cargo-{id}"))
+            .spawn(move || {
+                let child = lock(&worker_slot).take();
+                if let Some(child) = child {
+                    run_worker(worker_inner, worker_op, child);
+                }
+            });
+
+        match spawned {
+            Ok(_) => {
+                inner.ops.insert(id, op);
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(mut child) = lock(&child_slot).take() {
+                    // Ensure the whole process group is stopped and reaped.
+                    notify_process_group(pgid, SIGKILL);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                Err(format!(
+                    "Could not start cargo {action} ({error}). Verify your system resources, then retry."
+                ))
+            }
+        }
+    }
+}
+
+impl Drop for WorkspaceTools {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Operations and event delivery
+// ---------------------------------------------------------------------------
+
+struct Operation {
+    id: u64,
+    action: String,
+    listener: Arc<dyn ToolListener>,
+    emission: Emission,
+    pgid: i32,
+    tail: Mutex<OutputTail>,
+}
+
+#[derive(Default)]
+struct OutputTail {
+    stderr: String,
+    stdout: String,
+}
+
+impl Operation {
+    fn new(id: u64, action: &str, listener: Arc<dyn ToolListener>, pgid: i32) -> Self {
+        Self {
+            id,
+            action: action.to_string(),
+            listener,
+            emission: Emission::new(),
+            pgid,
+            tail: Mutex::new(OutputTail::default()),
+        }
+    }
+
+    fn record_output(&self, message: &str, is_stderr: bool) {
+        let bounded: String = message.chars().take(MAX_TAIL_CHARS).collect();
+        let mut tail = lock(&self.tail);
+        if is_stderr {
+            tail.stderr = bounded;
+        } else {
+            tail.stdout = bounded;
+        }
+    }
+
+    fn failure_detail(&self) -> Option<String> {
+        let tail = lock(&self.tail);
+        if !tail.stderr.is_empty() {
+            Some(tail.stderr.clone())
+        } else if !tail.stdout.is_empty() {
+            Some(tail.stdout.clone())
+        } else {
+            None
+        }
+    }
+
+    fn signal_group(&self, signal: i32) {
+        notify_process_group(self.pgid, signal);
+    }
+
+    /// Kills the whole process group immediately and waits briefly until the
+    /// group is gone so cancellation reports only after children stopped.
+    fn terminate_now(&self) {
+        if self.pgid <= 0 {
+            return;
+        }
+        notify_process_group(self.pgid, SIGKILL);
+        wait_group_gone(self.pgid, GROUP_GONE_TIMEOUT);
+    }
+
+    fn emit_cancelled(&self, reason: &str) {
+        let message = format!("{} was cancelled{}.", self.action, reason);
+        self.emission
+            .emit_terminal(&self.listener, self.id, "cancelled", message);
+    }
+}
+
+struct Emission {
+    state: Mutex<EmitState>,
+    changed: Condvar,
+}
+
+struct EmitState {
+    terminal_claimed: bool,
+    in_flight: HashMap<ThreadId, usize>,
+}
+
+impl Emission {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(EmitState {
+                terminal_claimed: false,
+                in_flight: HashMap::new(),
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Atomically claims the single terminal outcome. Only the winner may
+    /// publish success, failure or cancellation.
+    fn claim(&self) -> bool {
+        let mut state = lock(&self.state);
+        if state.terminal_claimed {
+            false
+        } else {
+            state.terminal_claimed = true;
+            true
+        }
+    }
+
+    fn emit_progress(&self, listener: &Arc<dyn ToolListener>, id: u64, message: String) {
+        let current = thread::current().id();
+        {
+            let mut state = lock(&self.state);
+            if state.terminal_claimed {
+                return;
+            }
+            *state.in_flight.entry(current).or_insert(0) += 1;
+        }
+        let _guard = InFlightGuard {
+            emission: self,
+            thread: current,
+        };
+        listener.on_tool_event(id, "progress".to_string(), message);
+    }
+
+    /// Publishes the already-claimed terminal event, waiting for any progress
+    /// callbacks that started before the claim so no event follows it. The
+    /// calling thread's own nested callbacks are not awaited (a listener may
+    /// synchronously cancel from inside progress).
+    fn emit_terminal(
+        &self,
+        listener: &Arc<dyn ToolListener>,
+        id: u64,
+        kind: &str,
+        message: String,
+    ) {
+        let current = thread::current().id();
+        {
+            let mut state = lock(&self.state);
+            loop {
+                let has_other = state
+                    .in_flight
+                    .iter()
+                    .any(|(thread, count)| *thread != current && *count > 0);
+                if !has_other {
+                    break;
+                }
+                state = match self.changed.wait(state) {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+            }
+        }
+        listener.on_tool_event(id, kind.to_string(), message);
+    }
+}
+
+struct InFlightGuard<'a> {
+    emission: &'a Emission,
+    thread: ThreadId,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.emission.state);
+        if let Some(count) = state.in_flight.get_mut(&self.thread) {
+            *count -= 1;
+            if *count == 0 {
+                state.in_flight.remove(&self.thread);
+            }
+        }
+        self.emission.changed.notify_all();
+    }
+}
+
+fn stop_probe(inner: &mut Inner) {
+    if let Some(slot) = inner.probe.take()
+        && let Some(mut child) = lock(&slot).take()
+    {
+        notify_process_group(child.id() as i32, SIGKILL);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn spawn_cargo(workspace: &Path, action: &str) -> std::io::Result<Child> {
+    let mut command = Command::new("cargo");
+    command
+        .arg(action)
+        .current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Never install toolchains or touch the network to check versions.
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .env("RUSTUP_NO_UPDATE_CHECK", "1")
+        .env("CARGO_TERM_COLOR", "never")
+        .env("CARGO_TERM_PROGRESS_WHEN", "never");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command.spawn()
+}
+
+fn spawn_error_message(workspace: &Path, action: &str, error: &std::io::Error) -> String {
+    if error.kind() == ErrorKind::NotFound && workspace.is_dir() {
+        "Cargo was not found on PATH: the cargo command is missing. Install Rust from https://rustup.rs or your system package manager, then retry.".to_string()
+    } else if !workspace.is_dir() {
+        format!(
+            "Workspace directory {} is not accessible. Reopen the folder, then retry '{action}'.",
+            workspace.display()
+        )
+    } else {
+        format!(
+            "Cargo could not be started for '{action}' ({error}). Verify your Rust installation and PATH, then retry."
+        )
+    }
+}
+
+fn run_worker(inner: Arc<Mutex<Inner>>, op: Arc<Operation>, mut child: Child) {
+    let stdout = child
+        .stdout
+        .take()
+        .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>);
+    let stderr = child
+        .stderr
+        .take()
+        .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>);
+    let stdout_handle = spawn_stream(Arc::clone(&op), stdout, false);
+    let stderr_handle = spawn_stream(Arc::clone(&op), stderr, true);
+
+    let wait_result = child.wait();
+
+    // The leader exited (or was killed). Stop any remaining descendants in
+    // this operation's group so inherited pipes close and nothing lingers.
+    op.signal_group(SIGKILL);
+
+    if let Some(handle) = stdout_handle {
+        let _ = handle.join();
+    }
+    if let Some(handle) = stderr_handle {
+        let _ = handle.join();
+    }
+
+    match wait_result {
+        Ok(status) if status.success() => {
+            if op.emission.claim() {
+                op.emission.emit_terminal(
+                    &op.listener,
+                    op.id,
+                    "success",
+                    format!("cargo {} completed successfully.", op.action),
+                );
+            }
+        }
+        Ok(status) => {
+            let reason = describe_exit(status);
+            let message = match op.failure_detail() {
+                Some(detail) if !detail.is_empty() => {
+                    format!("cargo {} failed ({reason}): {detail}", op.action)
+                }
+                _ => format!("cargo {} failed ({reason}).", op.action),
+            };
+            if op.emission.claim() {
+                op.emission
+                    .emit_terminal(&op.listener, op.id, "failure", message);
+            }
+        }
+        Err(error) => {
+            if op.emission.claim() {
+                op.emission.emit_terminal(
+                    &op.listener,
+                    op.id,
+                    "failure",
+                    format!(
+                        "cargo {} could not be waited on ({error}). Retry the action.",
+                        op.action
+                    ),
+                );
+            }
+        }
+    }
+
+    lock(&inner).ops.remove(&op.id);
+}
+
+fn spawn_stream(
+    op: Arc<Operation>,
+    pipe: Option<Box<dyn Read + Send>>,
+    is_stderr: bool,
+) -> Option<JoinHandle<()>> {
+    let pipe = pipe?;
+    let name = format!(
+        "mink-cargo-{}-{}",
+        op.id,
+        if is_stderr { "err" } else { "out" }
+    );
+    thread::Builder::new()
+        .name(name)
+        .spawn(move || {
+            let mut reader = BufReader::new(pipe);
+            let mut buffer = Vec::new();
+            loop {
+                buffer.clear();
+                match reader
+                    .by_ref()
+                    .take(MAX_PROGRESS_BYTES as u64)
+                    .read_until(b'\n', &mut buffer)
+                {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let mut slice = buffer.as_slice();
+                        if slice.ends_with(b"\n") {
+                            slice = &slice[..slice.len() - 1];
+                        }
+                        if slice.ends_with(b"\r") {
+                            slice = &slice[..slice.len() - 1];
+                        }
+                        if slice.is_empty() {
+                            continue;
+                        }
+                        let text = String::from_utf8_lossy(slice);
+                        let trimmed = text.trim_end();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let message = truncate_bytes(trimmed, MAX_PROGRESS_BYTES);
+                        op.record_output(&message, is_stderr);
+                        op.emission.emit_progress(&op.listener, op.id, message);
+                    }
+                }
+            }
+        })
+        .ok()
+}
+
+fn truncate_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+fn describe_exit(status: std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(code) = status.code() {
+            return format!("exit code {code}");
+        }
+        if let Some(signal) = status.signal() {
+            return format!("signal {signal}");
+        }
+    }
+    format!("status {status}")
+}
+
+// ---------------------------------------------------------------------------
+// Process-group signals
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+const SIGKILL: i32 = libc::SIGKILL;
+#[cfg(not(unix))]
+const SIGKILL: i32 = 9;
+
+#[cfg(unix)]
+fn notify_process_group(pgid: i32, signal: i32) {
+    if pgid <= 0 {
+        return;
+    }
+    unsafe {
+        libc::kill(-pgid, signal);
+    }
+}
+
+#[cfg(not(unix))]
+fn notify_process_group(_pgid: i32, _signal: i32) {}
+
+#[cfg(unix)]
+fn wait_group_gone(pgid: i32, timeout: Duration) {
+    if pgid <= 0 {
+        return;
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        let rc = unsafe { libc::kill(-pgid, 0) };
+        if rc != 0 {
+            let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if error == libc::ESRCH {
+                return;
+            }
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_group_gone(_pgid: i32, _timeout: Duration) {}
+
+// ---------------------------------------------------------------------------
+// Canonical workspace paths and persistent trust decisions
+// ---------------------------------------------------------------------------
+
+static TRUST_TMP_COUNTER: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(0));
+
+fn canonical_workspace(path: &str) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_default()
+}
+
+fn trust_file(storage_dir: &Path) -> PathBuf {
+    storage_dir.join(TRUST_FILE_NAME)
+}
+
+fn is_persistently_trusted(storage_dir: &Path, workspace: &Path) -> bool {
+    read_trusted_paths(&trust_file(storage_dir)).contains(workspace)
+}
+
+fn persist_decision(storage_dir: &Path, workspace: &Path, trusted: bool) -> std::io::Result<()> {
+    fs::create_dir_all(storage_dir)?;
+    let file = trust_file(storage_dir);
+    let mut paths = read_trusted_paths(&file);
+    if trusted {
+        paths.insert(workspace.to_path_buf());
+    } else {
+        paths.remove(workspace);
+    }
+
+    let mut lines: Vec<String> = paths.iter().map(|path| encode_path(path)).collect();
+    lines.sort();
+    let mut content = lines.join("\n");
+    if !content.is_empty() {
+        content.push('\n');
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let counter = TRUST_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = storage_dir.join(format!(
+        ".{TRUST_FILE_NAME}.{}.{counter}.{nanos}.tmp",
+        std::process::id()
+    ));
+
+    let write_result = (|| -> std::io::Result<()> {
+        let mut handle = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        handle.write_all(content.as_bytes())?;
+        handle.flush()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&tmp, &file) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn read_trusted_paths(file: &Path) -> HashSet<PathBuf> {
+    let Ok(content) = fs::read_to_string(file) else {
+        return HashSet::new();
+    };
+    content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter_map(decode_path)
+        .collect()
+}
+
+fn encode_path(path: &Path) -> String {
+    #[cfg(unix)]
+    let bytes = {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().to_vec()
+    };
+    #[cfg(not(unix))]
+    let bytes = path.to_string_lossy().into_owned().into_bytes();
+
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(&mut encoded, "{byte:02x}");
+    }
+    encoded
+}
+
+fn decode_path(line: &str) -> Option<PathBuf> {
+    if !line.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(line.len() / 2);
+    for pair in line.as_bytes().chunks_exact(2) {
+        let high = hex_value(pair[0])?;
+        let low = hex_value(pair[1])?;
+        bytes.push((high << 4) | low);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(PathBuf::from(OsString::from_vec(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(PathBuf::from(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
