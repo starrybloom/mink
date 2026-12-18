@@ -14,6 +14,7 @@ public struct ShellCommandAvailability: Equatable, Sendable {
     public var canToggleBottomPanel: Bool
     public var canSwitchExplorerMode: Bool
     public var canBuild: Bool
+    public var canCheck: Bool
     public var canRun: Bool
     public var canStop: Bool
     public var canShowSolutionView: Bool
@@ -85,6 +86,7 @@ public struct ShellCommandAvailability: Equatable, Sendable {
         canToggleBottomPanel: Bool = false,
         canSwitchExplorerMode: Bool = false,
         canBuild: Bool = false,
+        canCheck: Bool = false,
         canRun: Bool = false,
         canStop: Bool = false,
         canShowSolutionView: Bool? = nil,
@@ -116,6 +118,7 @@ public struct ShellCommandAvailability: Equatable, Sendable {
         self.canToggleBottomPanel = canToggleBottomPanel
         self.canSwitchExplorerMode = canSwitchExplorerMode
         self.canBuild = canBuild
+        self.canCheck = canCheck
         self.canRun = canRun
         self.canStop = canStop
         self.canShowSolutionView = canShowSolutionView ?? canSwitchExplorerMode
@@ -174,7 +177,8 @@ public struct ShellCommandAvailability: Equatable, Sendable {
             canToggleSidebar: isWorkbench,
             canToggleBottomPanel: isWorkbench,
             canSwitchExplorerMode: isWorkbench,
-            canBuild: isWorkbench && workbench.isRunAvailable,
+            canBuild: isWorkbench && (workbench.isRunAvailable || workbench.managesWorkspaceTools),
+            canCheck: isWorkbench && workbench.managesWorkspaceTools,
             canRun: isWorkbench && workbench.isRunAvailable && workbench.runState != .running,
             canStop: isWorkbench && workbench.runState != .ready,
             canShowSolutionView: isWorkbench,

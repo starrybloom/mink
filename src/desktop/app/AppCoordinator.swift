@@ -36,7 +36,8 @@ final class AppCoordinator: ObservableObject {
             openingMode: .asynchronous,
             history: request == .demoHarbor ? nil : WorkspaceHistory(defaults: defaults),
             preferences: request == .demoHarbor ? nil : Self.preferences,
-            sessionStore: WorkspaceSessionStore(defaults: defaults)
+            sessionStore: WorkspaceSessionStore(defaults: defaults),
+            workspaceToolsProvider: request == .demoHarbor ? nil : WorkspaceToolsRuntime.defaultProvider
         )
         self.shellState = shellState
 

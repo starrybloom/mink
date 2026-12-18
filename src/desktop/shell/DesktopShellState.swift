@@ -309,6 +309,8 @@ public final class DesktopShellState {
         (searchQuery: String, selectedWorkspaceID: RecentWorkspace.ID?)?
     @ObservationIgnored private var activeOpeningTask: Task<Bool, Never>?
     @ObservationIgnored private var openingContext: OpeningContext?
+    @ObservationIgnored private let workspaceToolsProvider: (any WorkspaceToolsProviding)?
+    @ObservationIgnored private let workspaceToolsStorageDirectory: String
 
     private struct OpeningContext {
         var sourceSurface: DesktopSurface
@@ -338,7 +340,9 @@ public final class DesktopShellState {
         preferences: DesktopPreferencesStore? = nil,
         sessionStore: WorkspaceSessionStore? = nil,
         workspaceLoader: any WorkspaceContentLoading = FileSystemWorkspaceLoader(),
-        draftStore: DraftStore = .shared
+        draftStore: DraftStore = .shared,
+        workspaceToolsProvider: (any WorkspaceToolsProviding)? = nil,
+        workspaceToolsStorageDirectory: String = WorkspaceToolsEnvironment.defaultStorageDirectory
     ) {
         self.pickerService = pickerService
         self.homeViewModel = homeViewModel
@@ -354,6 +358,8 @@ public final class DesktopShellState {
         self.history = history
         self.preferences = preferences
         self.sessionStore = sessionStore ?? WorkspaceSessionStore(defaults: .standard)
+        self.workspaceToolsProvider = workspaceToolsProvider
+        self.workspaceToolsStorageDirectory = workspaceToolsStorageDirectory
         self.desiredWindowSize = Self.clampedWindowSize(
             for: .home,
             visibleFrame: visibleFrameProvider()
@@ -1087,6 +1093,7 @@ public final class DesktopShellState {
             onQuitConfirmed?()
         case .closeWindow:
             persistCurrentSession()
+            workbenchViewModel.closeWorkspaceTools()
             if let onRequestWindowClose {
                 onRequestWindowClose()
             } else if let attachedWindow {
@@ -1213,6 +1220,9 @@ public final class DesktopShellState {
         }
         if fileAccessFailure != nil {
             dismissFileAccessFailure()
+            return true
+        }
+        if workbenchViewModel.dismissWorkspaceTrustPromptIfNeeded() {
             return true
         }
         if surface == .home {
@@ -1858,6 +1868,15 @@ public final class DesktopShellState {
         workbenchViewModel.loadsDocumentsInBackground = openingMode == .asynchronous
         workbenchViewModel.documentLoaders = payload.documentSources.mapValues { $0.loader }
         workbenchViewModel.explorerLoader = FileSystemWorkspaceLoader.branchLoader(for: payload)
+        let toolPath = payload.locationPath.isEmpty
+            ? (sessionPath ?? "")
+            : payload.locationPath
+        workbenchViewModel.configureWorkspaceTools(
+            path: payload.workspaceDirectory ?? toolPath,
+            storageDir: workspaceToolsStorageDirectory,
+            provider: workspaceToolsProvider,
+            workspaceName: payload.title
+        )
         workbenchViewModel.focusedRegion = workbenchViewModel.hasOpenDocuments
             ? .editor
             : .sidebar
@@ -2790,6 +2809,11 @@ public final class DesktopShellState {
     public func build() {
         guard commandAvailability.canBuild else { return }
         workbenchViewModel.triggerBuild()
+    }
+
+    public func check() {
+        guard commandAvailability.canCheck else { return }
+        workbenchViewModel.triggerCheck()
     }
 
     public func run() {

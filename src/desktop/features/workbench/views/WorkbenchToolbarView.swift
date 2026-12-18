@@ -568,8 +568,13 @@ public struct WorkbenchToolbarView: View {
         !viewModel.targetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var areBuildActionsAvailable: Bool {
+    private var areRunActionsAvailable: Bool {
         viewModel.isRunAvailable && hasBuildTarget
+    }
+
+    private var areBuildActionsAvailable: Bool {
+        if viewModel.managesWorkspaceTools { return true }
+        return areRunActionsAvailable
     }
 
     private var buildUnavailableReason: String {
@@ -577,7 +582,7 @@ public struct WorkbenchToolbarView: View {
     }
 
     private var runStatusTitle: String {
-        areBuildActionsAvailable ? viewModel.runState.statusTitle : "Unavailable"
+        areRunActionsAvailable ? viewModel.runState.statusTitle : "Unavailable"
     }
 
     private var statusColor: Color {
@@ -619,11 +624,12 @@ public struct WorkbenchToolbarView: View {
     private func runAndDebugControls(xOffset: CGFloat, yShift: CGFloat) -> some View {
         let state = viewModel.runState
         let stepsOpacity: Double = state == .running ? 0.35 : 1.0
-        let available = areBuildActionsAvailable
-        let statusTint: Color = available ? statusColor : WorkbenchColors.checkpointWarning
+        let runAvailable = areRunActionsAvailable
+        let buildAvailable = areBuildActionsAvailable
+        let statusTint: Color = runAvailable ? statusColor : WorkbenchColors.checkpointWarning
         let statusTitle = runStatusTitle
-        let actionTint: Color = available ? MinkPalette.ink.color : MinkPalette.checkpointDisabledText.color
-        let runTint: Color = available ? statusColor : MinkPalette.checkpointDisabledText.color
+        let actionTint: Color = buildAvailable ? MinkPalette.ink.color : MinkPalette.checkpointDisabledText.color
+        let runTint: Color = runAvailable ? statusColor : MinkPalette.checkpointDisabledText.color
 
         ZStack(alignment: .topLeading) {
             hoverHighlight(id: "build", x: 100, y: 14, width: 26, height: 24)
@@ -635,7 +641,7 @@ public struct WorkbenchToolbarView: View {
                 hoverHighlight(id: "hotReload", x: 268, y: 13, width: 28, height: 26)
             }
 
-            if available {
+            if runAvailable {
                 WorkbenchIcon(
                     statusIcon,
                     x: 10,
@@ -726,8 +732,8 @@ public struct WorkbenchToolbarView: View {
                 height: 24,
                 label: "Build",
                 identifier: "workbench.toolbar.build",
-                isEnabled: available,
-                disabledReason: available ? nil : buildUnavailableReason
+                isEnabled: buildAvailable,
+                disabledReason: buildAvailable ? nil : buildUnavailableReason
             ) {
                 viewModel.triggerBuild()
             }
@@ -740,8 +746,8 @@ public struct WorkbenchToolbarView: View {
                 height: 26,
                 label: runControlLabel,
                 identifier: runControlIdentifier,
-                isEnabled: available,
-                disabledReason: available ? nil : buildUnavailableReason
+                isEnabled: runAvailable,
+                disabledReason: runAvailable ? nil : buildUnavailableReason
             ) {
                 viewModel.toggleRunPause()
             }

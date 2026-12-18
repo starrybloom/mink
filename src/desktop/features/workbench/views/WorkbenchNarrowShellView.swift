@@ -909,13 +909,16 @@ public struct WorkbenchCheckpointNarrowShellView: View {
             let width = proxy.size.width
             let height = proxy.size.height
             let toolbarHeight: CGFloat = WorkbenchCheckpointCompactToolbarView.height
+            let toolsBarHeight: CGFloat = viewModel.workspaceTools == nil ? 0 : WorkspaceTrustBarView.height
+            let operationsHeight = min(84, CGFloat(viewModel.workspaceTools?.operations.count ?? 0) * 28)
+            let contentTop = toolbarHeight + toolsBarHeight + operationsHeight
             let tabHeight: CGFloat = MinkMetrics.tabStripHeight
             let statusHeight: CGFloat = MinkMetrics.checkpointStatusStripHeight
             let showsNavigator = viewModel.isSidebarVisible
             let navigatorWidth: CGFloat = showsNavigator ? MinkMetrics.navigatorWidth : 0
             let tabStartX = navigatorWidth
             let tabStripWidth = max(0, width - tabStartX)
-            let editorTop = toolbarHeight + tabHeight
+            let editorTop = contentTop + tabHeight
             let editorHeight = max(0, height - editorTop - statusHeight)
             let statusY = height - statusHeight
             let document = activeDocument
@@ -952,13 +955,24 @@ public struct WorkbenchCheckpointNarrowShellView: View {
                 .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                 .frame(width: width, height: toolbarHeight)
 
+                if let tools = viewModel.workspaceTools {
+                    WorkspaceTrustBarView(tools: tools)
+                        .frame(width: tabStripWidth, height: toolsBarHeight)
+                        .offset(x: tabStartX, y: toolbarHeight)
+                    if operationsHeight > 0 {
+                        WorkspaceToolOperationsView(tools: tools)
+                            .frame(width: tabStripWidth, height: operationsHeight)
+                            .offset(x: tabStartX, y: toolbarHeight + toolsBarHeight)
+                    }
+                }
+
                 checkpointTabStrip(
                     width: tabStripWidth,
                     height: tabHeight
                 )
                 .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                 .frame(width: tabStripWidth, height: tabHeight)
-                .offset(x: tabStartX, y: toolbarHeight)
+                .offset(x: tabStartX, y: contentTop)
 
                 WorkbenchShellSourceEditorCanvas(
                     document: document,

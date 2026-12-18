@@ -194,6 +194,12 @@ public struct MinkCommands: Commands {
             .keyboardShortcut("b", modifiers: .command)
             .disabled(!(shellState?.commandAvailability.canBuild ?? false))
 
+            Button("Check") {
+                shellState?.check()
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
+            .disabled(!(shellState?.commandAvailability.canCheck ?? false))
+
             Button(runTitle) {
                 shellState?.run()
             }

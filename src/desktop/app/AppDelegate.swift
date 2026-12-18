@@ -49,12 +49,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
         isTerminating = true
+        let tools = coordinators.allObjects.compactMap { $0.shellState.workbenchViewModel.workspaceTools }
+        for coordinator in coordinators.allObjects {
+            coordinator.shellState.workbenchViewModel.closeWorkspaceTools()
+        }
         let removals = coordinators.allObjects.flatMap { coordinator in
             let shell = coordinator.shellState
             return [shell.workbenchViewModel.draftAutosaver?.removal, shell.recoveryReviewDiscardTask].compactMap { $0 }
         }
-        guard !removals.isEmpty else { return .terminateNow }
+        guard !removals.isEmpty || !tools.isEmpty else { return .terminateNow }
         Task {
+            for controller in tools { await controller.waitForClose() }
             for removal in removals { await removal.value }
             sender.reply(toApplicationShouldTerminate: true)
         }

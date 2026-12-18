@@ -79,6 +79,7 @@ public struct WorkbenchCompactToolbarView: View {
     public let toolbarHeight: CGFloat
     public let isRunAvailable: Bool
     public let runUnavailableReason: String?
+    public let canBuildWithWorkspaceTools: Bool
     public let onToggleSidebar: (() -> Void)?
     public let onSelectTarget: (() -> Void)?
     public let onSelectConfiguration: (() -> Void)?
@@ -112,7 +113,8 @@ public struct WorkbenchCompactToolbarView: View {
         onRun: (() -> Void)? = nil,
         onSearch: (() -> Void)? = nil,
         onToggleOverflow: (() -> Void)? = nil,
-        onExitFullScreen: (() -> Void)? = nil
+        onExitFullScreen: (() -> Void)? = nil,
+        canBuildWithWorkspaceTools: Bool = false
     ) {
         self.workspaceTitle = workspaceTitle
         self.locationPath = locationPath
@@ -128,6 +130,7 @@ public struct WorkbenchCompactToolbarView: View {
         self.toolbarHeight = toolbarHeight
         self.isRunAvailable = isRunAvailable
         self.runUnavailableReason = runUnavailableReason
+        self.canBuildWithWorkspaceTools = canBuildWithWorkspaceTools
         self.onToggleSidebar = onToggleSidebar
         self.onSelectTarget = onSelectTarget
         self.onSelectConfiguration = onSelectConfiguration
@@ -177,7 +180,8 @@ public struct WorkbenchCompactToolbarView: View {
             onRun: { viewModel.toggleRunPause() },
             onSearch: { viewModel.requestSearch() },
             onToggleOverflow: onToggleOverflow,
-            onExitFullScreen: onExitFullScreen
+            onExitFullScreen: onExitFullScreen,
+            canBuildWithWorkspaceTools: viewModel.managesWorkspaceTools
         )
     }
 
@@ -211,8 +215,9 @@ public struct WorkbenchCompactToolbarView: View {
             let overflowX = max(628, width - 43)
             let sidebarToggleX: CGFloat = isFullScreen ? 56 : 94
             let available = buildActionsAvailable
+            let buildEnabled = available || canBuildWithWorkspaceTools
             let statusTint: Color = available ? statusColor : WorkbenchColors.checkpointWarning
-            let actionTint: Color = available
+            let actionTint: Color = buildEnabled
                 ? MinkPalette.ink.color
                 : MinkPalette.checkpointDisabledText.color
             let runTint: Color = available ? statusColor : MinkPalette.checkpointDisabledText.color
@@ -442,8 +447,8 @@ public struct WorkbenchCompactToolbarView: View {
                     height: 24,
                     label: "Build",
                     identifier: "workbench.compactToolbar.build",
-                    isEnabled: available,
-                    disabledReason: available ? nil : buildUnavailableExplanation
+                    isEnabled: buildEnabled,
+                    disabledReason: buildEnabled ? nil : buildUnavailableExplanation
                 ) {
                     onBuild?()
                 }
@@ -1005,6 +1010,7 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let available = buildActionsAvailable
+            let buildEnabled = available || viewModel.managesWorkspaceTools
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -1168,7 +1174,7 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                     y: 12,
                     width: 16,
                     height: 16,
-                    tint: available ? MinkPalette.sub.color : MinkPalette.checkpointDisabledText.color
+                    tint: buildEnabled ? MinkPalette.sub.color : MinkPalette.checkpointDisabledText.color
                 )
                 workbenchToolbarIcon(
                     .play,
@@ -1246,8 +1252,8 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                     height: 28,
                     label: "Build",
                     identifier: "workbench.compactToolbar.build",
-                    isEnabled: available,
-                    disabledReason: available ? nil : buildUnavailableExplanation
+                    isEnabled: buildEnabled,
+                    disabledReason: buildEnabled ? nil : buildUnavailableExplanation
                 ) {
                     if let onBuild {
                         onBuild()

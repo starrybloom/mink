@@ -813,10 +813,7 @@ public struct WorkbenchBottomPanelView: View {
                         scale: scale
                     )
                 case .build:
-                    adaptiveEmptyTabBody(
-                        icon: .hammer,
-                        title: "No build output yet",
-                        subtitle: "Run a build to inspect compiler diagnostics and timing.",
+                    adaptiveStandardBuildBody(
                         width: width,
                         height: height,
                         metrics: metrics,
@@ -1097,6 +1094,66 @@ public struct WorkbenchBottomPanelView: View {
     }
 
     @ViewBuilder
+    private func adaptiveStandardBuildBody(
+        width: CGFloat,
+        height: CGFloat,
+        metrics: LayoutMetrics,
+        scale: CGFloat
+    ) -> some View {
+        let tools = viewModel.workspaceTools
+        let operationCount = tools?.operations.count ?? 0
+        let hasOutput = !viewModel.outputLines.isEmpty
+        if operationCount == 0 && !hasOutput {
+            adaptiveEmptyTabBody(
+                icon: .hammer,
+                title: "No build output yet",
+                subtitle: "Run a build to inspect compiler diagnostics and timing.",
+                width: width,
+                height: height,
+                metrics: metrics,
+                scale: scale
+            )
+        } else {
+            let contentTop = metrics.headerHeight
+            let contentHeight = max(0, height - contentTop)
+            let operationsHeight: CGFloat = operationCount > 0
+                ? min(CGFloat(operationCount) * 28, max(0, contentHeight * 0.55))
+                : 0
+            let font = MinkTypography.nsFont(size: 13 * scale, weight: .regular, family: .monospaced)
+            VStack(alignment: .leading, spacing: 0) {
+                if let tools, operationCount > 0 {
+                    WorkspaceToolOperationsView(tools: tools)
+                        .frame(height: operationsHeight, alignment: .topLeading)
+                        .clipped()
+                }
+                if hasOutput {
+                    ScrollView(.vertical) {
+                        LazyVStack(alignment: .leading, spacing: ceil(4 * scale)) {
+                            ForEach(viewModel.outputLines.indices, id: \.self) { index in
+                                let line = viewModel.outputLines[index]
+                                MinkCrispText(
+                                    line,
+                                    font: font,
+                                    color: checkpointOutputLineColor(line),
+                                    horizontalAlignment: .leading,
+                                    lineLimit: nil,
+                                    truncationMode: .tail,
+                                    accessibilityHidden: true
+                                )
+                            }
+                        }
+                        .padding(.horizontal, ceil(18 * scale))
+                        .padding(.vertical, ceil(10 * scale))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(width: width, height: contentHeight, alignment: .topLeading)
+            .offset(x: 0, y: contentTop)
+        }
+    }
+
+    @ViewBuilder
     private func adaptiveCheckpointBuildContent(
         width: CGFloat,
         height: CGFloat,
@@ -1104,10 +1161,23 @@ public struct WorkbenchBottomPanelView: View {
         scale: CGFloat
     ) -> some View {
         let contentTop = metrics.headerHeight
+        let tools = viewModel.workspaceTools
+        let operationCount = tools?.operations.count ?? 0
+        let contentHeight = max(0, height - contentTop)
+        let operationsHeight: CGFloat = operationCount > 0
+            ? min(CGFloat(operationCount) * 28, max(0, contentHeight * 0.55))
+            : 0
         Rectangle()
             .fill(MinkPalette.console.color)
-            .frame(width: width, height: max(0, height - contentTop))
+            .frame(width: width, height: contentHeight)
             .offset(x: 0, y: contentTop)
+
+        if let tools, operationCount > 0 {
+            WorkspaceToolOperationsView(tools: tools)
+                .frame(width: width, height: operationsHeight, alignment: .topLeading)
+                .offset(x: 0, y: contentTop)
+                .clipped()
+        }
 
         if viewModel.activeBottomPanelTab == .build {
             let font = MinkTypography.nsFont(size: 13 * scale, weight: .regular, family: .monospaced)
@@ -1116,7 +1186,7 @@ public struct WorkbenchBottomPanelView: View {
                 MinkTypography.lineHeight(for: font) + ceil(4 * scale)
             )
             let inset = ceil(18 * scale)
-            let firstY = contentTop + ceil(13 * scale)
+            let firstY = contentTop + operationsHeight + ceil((operationCount > 0 ? 8 : 13) * scale)
             ForEach(Array(viewModel.outputLines.enumerated()), id: \.offset) { index, line in
                 WorkbenchLabel(
                     text: line,

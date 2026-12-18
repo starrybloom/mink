@@ -125,6 +125,16 @@ public final class WorkbenchViewModel {
     public var runUnavailableReason: String? = nil
     public var isRunUnavailablePopoverOpen: Bool = false
 
+    // MARK: - Workspace trust & external tools (#26–#29)
+
+    /// Trust-scoped workspace tooling for the current real workspace folder.
+    /// `nil` for fixture, demo and standalone sessions that do not own a
+    /// workspace location.
+    public private(set) var workspaceTools: WorkspaceToolsController?
+    private let workspaceToolsLineLimit = 2000
+
+    public var managesWorkspaceTools: Bool { workspaceTools != nil }
+
     // MARK: - Callbacks
 
     public var onCloseWorkspace: (() -> Void)?
@@ -1438,6 +1448,11 @@ public final class WorkbenchViewModel {
     }
 
     public func triggerBuild() {
+        if let workspaceTools {
+            guard windowMode != .standalone, windowMode != .emptyWorkspace else { return }
+            Task { await workspaceTools.perform(.build) }
+            return
+        }
         guard isRunAvailable else {
             isRunUnavailablePopoverOpen = true
             return
@@ -1448,6 +1463,64 @@ public final class WorkbenchViewModel {
             message: "Build succeeded (\(target) • \(buildConfiguration.title)).",
             isEmphasized: true
         )
+    }
+
+    /// Starts the explicit Check action (`cargo check`) in a trusted,
+    /// available workspace. Untrusted workspaces show the trust prompt.
+    public func triggerCheck() {
+        guard let workspaceTools else { return }
+        guard windowMode != .standalone, windowMode != .emptyWorkspace else { return }
+        Task { await workspaceTools.perform(.check) }
+    }
+
+    // MARK: - Workspace tools lifecycle
+
+    /// Installs trust-scoped tooling for the exact workspace folder and closes
+    /// any previous workspace's tools first.
+    public func configureWorkspaceTools(
+        path: String,
+        storageDir: String,
+        provider: (any WorkspaceToolsProviding)?,
+        workspaceName: String
+    ) {
+        closeWorkspaceTools()
+        guard let provider, !path.isEmpty else { return }
+        let controller = WorkspaceToolsController(
+            workspacePath: path,
+            workspaceName: workspaceName.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : workspaceName,
+            storageDirectory: storageDir,
+            provider: provider
+        )
+        controller.onOutput = { [weak self] line in
+            guard let self else { return }
+            let pieces = line.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            for piece in pieces {
+                self.outputLines.append(piece)
+            }
+            if self.outputLines.count > self.workspaceToolsLineLimit {
+                self.outputLines.removeFirst(self.outputLines.count - self.workspaceToolsLineLimit)
+            }
+        }
+        controller.onOperationStarted = { [weak self] in
+            guard let self else { return }
+            self.bottomPanelVisible = true
+            self.activeBottomPanelTab = .build
+        }
+        workspaceTools = controller
+    }
+
+    /// Stops all processes owned by the current workspace visit. Safe to call
+    /// during teardown and repeated resets.
+    public func closeWorkspaceTools() {
+        workspaceTools?.close()
+        workspaceTools = nil
+        isRunUnavailablePopoverOpen = false
+    }
+
+    /// Escape dismisses a window-owned trust prompt before other handlers.
+    @discardableResult
+    public func dismissWorkspaceTrustPromptIfNeeded() -> Bool {
+        workspaceTools?.dismissTrustPromptIfPresent() ?? false
     }
 
     public func stepOver() {
@@ -1612,6 +1685,7 @@ public final class WorkbenchViewModel {
     }
 
     package func clearDocumentState() {
+        closeWorkspaceTools()
         widePanels = nil
         selectedRightRailTab = .properties
         pendingDocumentLoad?.cancel()

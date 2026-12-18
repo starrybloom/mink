@@ -231,6 +231,22 @@ public struct WorkbenchView: View {
         .onChange(of: keyboardRegion) { _, region in
             if let region { viewModel.focusRegion(region) }
         }
+        .overlay {
+            if let tools = viewModel.workspaceTools,
+               let request = tools.pendingTrustRequest {
+                WorkspaceTrustPromptView(
+                    request: request,
+                    isGranting: tools.isGrantingTrust,
+                    errorMessage: tools.lastErrorMessage,
+                    onTrust: {
+                        Task { await tools.grantPendingTrust() }
+                    },
+                    onCancel: {
+                        tools.dismissTrustPrompt()
+                    }
+                )
+            }
+        }
     }
 
     @ViewBuilder
@@ -251,6 +267,8 @@ public struct WorkbenchView: View {
             ? WorkbenchCheckpointCompactToolbarView.height
             : WorkbenchToolbarView.liveToolbarHeight
         let toolbarHeight = usesLiveResponsiveLayout ? liveToolbarHeight : MinkMetrics.toolbarHeight
+        let toolsBarHeight: CGFloat = viewModel.workspaceTools == nil ? 0 : WorkspaceTrustBarView.height
+        let contentTop = toolbarHeight + toolsBarHeight
         let statusHeight = statusStripHeight
         let contentBottom = height - statusHeight
         let railHeight = max(0, contentBottom - toolbarHeight)
@@ -265,7 +283,7 @@ public struct WorkbenchView: View {
         )
         let editorColumnWidth = max(0, centralWidth - inspectorWidth)
         let inspectorX = centralX + editorColumnWidth
-        let editorTop = toolbarHeight + (viewModel.hasOpenDocuments ? tabHeight + breadcrumbHeight : 0)
+        let editorTop = contentTop + (viewModel.hasOpenDocuments ? tabHeight + breadcrumbHeight : 0)
         let availableEditorAndPanelHeight = max(0, contentBottom - editorTop)
         let showsCollapsedStrip = showsCollapsedBottomStrip
             && viewModel.hasOpenDocuments
@@ -367,6 +385,12 @@ public struct WorkbenchView: View {
                 .offset(x: 0, y: 0)
             }
 
+            if let tools = viewModel.workspaceTools {
+                WorkspaceTrustBarView(tools: tools)
+                    .frame(width: editorColumnWidth, height: toolsBarHeight)
+                    .offset(x: centralX, y: toolbarHeight)
+            }
+
             if viewModel.hasOpenDocuments {
                 if showsShellToggles || usesCheckpointChrome {
                     WorkbenchTabStripView(
@@ -387,7 +411,7 @@ public struct WorkbenchView: View {
                     )
                     .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: editorColumnWidth, height: tabHeight)
-                    .offset(x: centralX, y: toolbarHeight)
+                    .offset(x: centralX, y: contentTop)
                 } else {
                     WorkbenchTabStripView(
                         viewModel: viewModel,
@@ -397,14 +421,14 @@ public struct WorkbenchView: View {
                     )
                     .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                     .frame(width: editorColumnWidth, height: tabHeight)
-                    .offset(x: centralX, y: toolbarHeight)
+                    .offset(x: centralX, y: contentTop)
                 }
 
                 if let document = viewModel.activeDocument {
                     if usesCheckpointChrome {
                         WorkbenchCheckpointBreadcrumbBarView(document: document)
                             .frame(width: editorColumnWidth, height: breadcrumbHeight)
-                            .offset(x: centralX, y: toolbarHeight + tabHeight)
+                            .offset(x: centralX, y: contentTop + tabHeight)
 
                         WorkbenchShellSourceEditorCanvas(
                             document: document,
@@ -421,7 +445,7 @@ public struct WorkbenchView: View {
                     } else {
                         WorkbenchBreadcrumbBarView(document: document)
                             .frame(width: editorColumnWidth, height: breadcrumbHeight)
-                            .offset(x: centralX, y: toolbarHeight + tabHeight)
+                            .offset(x: centralX, y: contentTop + tabHeight)
 
                         Group {
                             if document.editableText != nil, usesLiveResponsiveLayout {
@@ -484,7 +508,7 @@ public struct WorkbenchView: View {
                 )
                     .frame(width: editorColumnWidth, height: editorHeight)
                     .workbenchRegion(.editor)
-                    .offset(x: centralX, y: toolbarHeight)
+                    .offset(x: centralX, y: contentTop)
             }
 
             if viewModel.bottomPanelVisible && effectivePanelHeight > 0 {
@@ -603,7 +627,7 @@ public struct WorkbenchView: View {
                             viewModel.dismissDocumentChooser()
                         }
                     )
-                    .offset(x: chooserX, y: toolbarHeight + tabHeight - 1)
+                    .offset(x: chooserX, y: contentTop + tabHeight - 1)
                 } else {
                     let chooserX = max(16, rightRailX - WorkbenchDocumentChooserView.width - 8)
                     WorkbenchDocumentChooserView(
@@ -617,7 +641,7 @@ public struct WorkbenchView: View {
                             viewModel.dismissDocumentChooser()
                         }
                     )
-                    .offset(x: chooserX, y: toolbarHeight + tabHeight - 3)
+                    .offset(x: chooserX, y: contentTop + tabHeight - 3)
                 }
             }
 
@@ -636,7 +660,7 @@ public struct WorkbenchView: View {
                 )
                 .offset(
                     x: centralX + menuLayout.x + 28,
-                    y: toolbarHeight + tabHeight - 4
+                    y: contentTop + tabHeight - 4
                 )
             }
 
@@ -662,7 +686,7 @@ public struct WorkbenchView: View {
                 )
                 .offset(
                     x: centralX + closeLayout.x + closeLayout.width - 63,
-                    y: toolbarHeight + tabHeight + 1
+                    y: contentTop + tabHeight + 1
                 )
             }
 

@@ -94,6 +94,7 @@ public struct WorkspaceLoadPayload: Sendable, Equatable {
     /// folder itself for folder workspaces), kept distinct from `title` so the
     /// shell can show both the name and where it lives (`#2`).
     public let locationPath: String
+    let workspaceDirectory: String?
     public let solutionTree: [WorkspaceTreeNode]
     public let fileTree: [WorkspaceTreeNode]
     public let documentSources: [String: WorkspaceDocumentSource]
@@ -110,13 +111,15 @@ public struct WorkspaceLoadPayload: Sendable, Equatable {
         fileTree: [WorkspaceTreeNode],
         documentSources: [String: WorkspaceDocumentSource] = [:],
         totalProjects: Int? = nil,
-        locationPath: String = ""
+        locationPath: String = "",
+        workspaceDirectory: String? = nil
     ) {
         self.title = title
         self.branchName = branchName
         self.targetName = targetName
         self.destinationName = destinationName
         self.locationPath = locationPath
+        self.workspaceDirectory = workspaceDirectory
         self.solutionTree = solutionTree
         self.fileTree = fileTree
         self.documentSources = documentSources
@@ -291,7 +294,8 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
         }
         return WorkspaceLoadPayload(
             title: title, branchName: branch, solutionTree: [root], fileTree: [fileRoot],
-            documentSources: sources, locationPath: url.standardizedFileURL.path
+            documentSources: sources, locationPath: url.standardizedFileURL.path,
+            workspaceDirectory: enumerationRoot?.standardizedFileURL.path
         )
     }
 
