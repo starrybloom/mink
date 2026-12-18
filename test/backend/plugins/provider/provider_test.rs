@@ -28,7 +28,6 @@ fn builtin_language_plugins_resolve_to_their_provider() {
         ("csharp", "csharp"),
         ("razor", "razor"),
         ("markdown", "markdown"),
-        ("typescript", "typescript"),
     ] {
         let resolution = resolve_provider(language, &plugins, true, None);
         assert_eq!(
@@ -37,6 +36,12 @@ fn builtin_language_plugins_resolve_to_their_provider() {
             "{language} resolves to {provider}"
         );
     }
+
+    // TypeScript is disabled by default and resolves local-only.
+    assert_eq!(
+        resolve_provider("typescript", &plugins, true, None),
+        Resolution::LocalOnly(format!("{}: '{}'", reason::PROVIDER_DISABLED, "typescript"))
+    );
 }
 
 #[test]

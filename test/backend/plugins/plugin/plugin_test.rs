@@ -61,12 +61,18 @@ fn builtin_language_plugins_are_enabled_by_default() {
     assert!(!registry.contains("git"));
     assert!(!registry.contains("lsp"));
 
-    for id in ["csharp", "razor", "markdown", "typescript"] {
+    for id in ["csharp", "razor", "markdown"] {
         let plugin = registry.descriptor(id).unwrap_or_else(|| panic!("{id} descriptor"));
         assert!(plugin.supports_language(id), "{id} supports its language");
         assert!(plugin.default_enabled, "{id} enabled by default");
         assert!(plugin.is_enabled(), "{id} enabled");
     }
+
+    // TypeScript ships but is opt-in.
+    let typescript = registry.descriptor("typescript").expect("typescript descriptor");
+    assert!(typescript.supports_language("typescript"));
+    assert!(!typescript.default_enabled);
+    assert!(!typescript.is_enabled());
 
     let csharp = registry.descriptor("csharp").expect("csharp descriptor");
     assert!(!csharp.supports_language("typescript"));

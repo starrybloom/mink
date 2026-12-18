@@ -631,6 +631,6 @@ pub fn builtin_descriptors() -> Vec<PluginDescriptor> {
             .with_default_enabled(true),
         PluginDescriptor::new("typescript", "TypeScript")
             .with_languages(["typescript"])
-            .with_default_enabled(true),
+            .with_default_enabled(false),
     ]
 }
