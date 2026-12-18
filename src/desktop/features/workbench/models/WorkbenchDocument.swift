@@ -138,7 +138,10 @@ public struct BreadcrumbSegment: Identifiable, Sendable, Equatable, Hashable {
 
 /// An open source document with its editor state and source content.
 public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
-    public let id: String
+    public package(set) var id: String
+    public package(set) var fileURL: URL?
+    public package(set) var baseline: DocumentFile?
+    public package(set) var editableText: String?
     public var fileName: String
     public var iconKind: WorkspaceTreeIconKind
     public var breadcrumbs: [BreadcrumbSegment]

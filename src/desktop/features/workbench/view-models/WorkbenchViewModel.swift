@@ -48,7 +48,7 @@ public final class WorkbenchViewModel {
 
     public private(set) var solutionTree: [WorkspaceTreeNode] = []
     public private(set) var fileTree: [WorkspaceTreeNode] = []
-    @ObservationIgnored package var documentLoaders: [String: @Sendable () -> WorkbenchDocument] = [:]
+    @ObservationIgnored package var documentLoaders: [String: @Sendable () throws -> WorkbenchDocument] = [:]
     @ObservationIgnored package var loadsDocumentsInBackground = false
     @ObservationIgnored package private(set) var pendingDocumentLoad: Task<Void, Never>?
     public private(set) var documents: [String: WorkbenchDocument] = [:]
@@ -254,7 +254,7 @@ public final class WorkbenchViewModel {
 
     public var explorerPrefix = ""
     public var explorerPrefixDate = Date.distantPast
-    package typealias ExplorerListing = (nodes: [WorkspaceTreeNode], loaders: [String: @Sendable () -> WorkbenchDocument])
+    package typealias ExplorerListing = (nodes: [WorkspaceTreeNode], loaders: [String: @Sendable () throws -> WorkbenchDocument])
     package typealias ExplorerLoader = @Sendable (WorkspaceExplorerMode, WorkspaceTreeNode?) throws -> ExplorerListing
     @ObservationIgnored package var explorerLoader: ExplorerLoader?
     private struct Branch: Hashable {
@@ -357,6 +357,12 @@ public final class WorkbenchViewModel {
         loadBranch(nil, mode: mode)
     }
 
+    // Resolve membership without expanding unrelated projects or moving selection.
+    func loadForReveal(_ node: WorkspaceTreeNode, mode: WorkspaceExplorerMode) async {
+        loadBranch(node, mode: mode)
+        await branchTasks[Branch(mode: mode, id: node.id)]?.value
+    }
+
     private func loadBranch(_ node: WorkspaceTreeNode?, mode: WorkspaceExplorerMode) {
         guard let loader = explorerLoader else { return }
         let key = Branch(mode: mode, id: node?.id ?? "")
@@ -457,24 +463,71 @@ public final class WorkbenchViewModel {
 
     // MARK: - Documents and tabs
 
+    @ObservationIgnored package var onDocumentReadFailure: ((String, Error) -> Void)?
+    @ObservationIgnored private var sessions: [String: DocumentEditorSession] = [:]
+
+    func editorSession(for id: String) -> DocumentEditorSession {
+        if let existing = sessions[id] { return existing }
+        let session = DocumentEditorSession()
+        sessions[id] = session
+        return session
+    }
+
+    public func editDocument(_ id: String, text: String) {
+        guard let baseline = documents[id]?.baseline else { return }
+        let dirty = !text.utf8.elementsEqual(baseline.text.utf8)
+        let changed = documents[id]?.isDirty != dirty
+        documents[id]?.editableText = text
+        if changed { markDocumentDirty(dirty, for: id) }
+    }
+
+    package func updateFile(_ document: WorkbenchDocument, reloaded: Bool = false) {
+        if reloaded { sessions.removeValue(forKey: document.id) }
+        documents[document.id] = document
+        syncDocumentDerivedState()
+    }
+
+    package func presentDocument(_ input: WorkbenchDocument) {
+        if let url = input.fileURL, let existing = openDocuments.first(where: { $0.fileURL == url }) {
+            activateDocument(existing.id)
+        } else {
+            var document = input
+            if documents[input.id] != nil { document.id = UUID().uuidString }
+            documents[document.id] = document
+            showDocument(document.id)
+        }
+        returnFocusToEditor()
+    }
+
     public func openDocument(_ documentId: String) {
         pendingDocumentLoad?.cancel()
         pendingDocumentLoad = nil
-        if loadsDocumentsInBackground, documents[documentId] == nil, let load = documentLoaders[documentId] {
-            pendingDocumentLoad = Task { [weak self] in
-                let document = await Task.detached(priority: .userInitiated, operation: load).value
-                guard !Task.isCancelled, let self else { return }
-                self.pendingDocumentLoad = nil
-                self.documentLoaders.removeValue(forKey: documentId)
-                self.documents[documentId] = document
-                self.openDocument(documentId)
+        if let load = documentLoaders[documentId] {
+            if let existing = openDocuments.first(where: { $0.fileURL?.path == documentId }) {
+                activateDocument(existing.id)
+                return
+            }
+            if loadsDocumentsInBackground {
+                pendingDocumentLoad = Task { [weak self] in
+                    let result = await Task.detached(priority: .userInitiated, operation: load).result
+                    guard let self, !Task.isCancelled else { return }
+                    self.pendingDocumentLoad = nil
+                    switch result {
+                    case let .success(document): self.presentDocument(document)
+                    case let .failure(error): self.onDocumentReadFailure?(documentId, error)
+                    }
+                }
+            } else {
+                do { presentDocument(try load()) }
+                catch { onDocumentReadFailure?(documentId, error) }
             }
             return
         }
-        if documents[documentId] == nil {
-            documents[documentId] = documentLoaders.removeValue(forKey: documentId)?()
-                ?? Self.makePlaceholderDocument(id: documentId)
-        }
+        if documents[documentId] == nil { documents[documentId] = Self.makePlaceholderDocument(id: documentId) }
+        showDocument(documentId)
+    }
+
+    private func showDocument(_ documentId: String) {
         if !openDocumentIds.contains(documentId) {
             openDocumentIds.append(documentId)
         }
@@ -501,6 +554,8 @@ public final class WorkbenchViewModel {
     public func closeTab(_ documentId: String) {
         guard let index = openDocumentIds.firstIndex(of: documentId) else { return }
         openDocumentIds.remove(at: index)
+        sessions.removeValue(forKey: documentId)
+        if documents[documentId]?.editableText != nil { documents.removeValue(forKey: documentId) }
 
         if activeDocumentId == documentId {
             if openDocumentIds.isEmpty {
@@ -1278,6 +1333,7 @@ public final class WorkbenchViewModel {
         branchTasks.removeAll()
         explorerLoader = nil
         explorerPrefix = ""
+        sessions.removeAll()
         documentLoaders.removeAll()
         documents = [:]
         openDocumentIds = []

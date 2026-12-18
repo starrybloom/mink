@@ -451,14 +451,14 @@ struct AsyncWorkspaceOpeningTests {
         try "// standalone note\n".write(to: standalone, atomically: true, encoding: .utf8)
         let fileOpened = await state.openStandaloneDocumentAsync(at: standalone)
         #expect(fileOpened)
-        #expect(state.workbenchViewModel.windowMode == .standalone)
+        #expect(state.workbenchViewModel.windowMode == .windowed)
         #expect(state.workbenchViewModel.activeDocument?.fileName == "Note.cs")
         #expect(state.workbenchViewModel.activeDocument?.codeLines.first?.text == "// standalone note")
-        #expect(state.workbenchViewModel.solutionTree.isEmpty)
-        #expect(state.workbenchViewModel.fileTree.isEmpty)
+        #expect(!state.workbenchViewModel.solutionTree.isEmpty)
+        #expect(!state.workbenchViewModel.fileTree.isEmpty)
         #expect(state.workbenchViewModel.focusedRegion == .editor)
         #expect(state.workspaceOpeningSession == nil)
-        #expect(state.activeWindowTitle == "Note.cs — Mink")
+        #expect(state.activeWindowTitle == "\(root.lastPathComponent) — Mink")
     }
 
     // MARK: - #805 / #806 cancellation, progress, stale completion

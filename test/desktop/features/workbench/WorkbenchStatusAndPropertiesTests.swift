@@ -189,8 +189,7 @@ struct WorkbenchStatusAndPropertiesTests {
             id: "standalone.Note.md",
             workspaceTitle: root.lastPathComponent,
             folderPath: [],
-            iconKind: FileSystemWorkspaceLoader.fileIconKind(for: mdURL),
-            failOnReadError: true
+            iconKind: FileSystemWorkspaceLoader.fileIconKind(for: mdURL)
         )
         #expect(note.language == "Markdown")
         #expect(note.sdkLabel.isEmpty)
@@ -204,8 +203,7 @@ struct WorkbenchStatusAndPropertiesTests {
             id: "standalone.Program.cs",
             workspaceTitle: root.lastPathComponent,
             folderPath: [],
-            iconKind: FileSystemWorkspaceLoader.fileIconKind(for: csURL),
-            failOnReadError: true
+            iconKind: FileSystemWorkspaceLoader.fileIconKind(for: csURL)
         )
         #expect(program.language == "C#")
         #expect(program.sdkLabel == ".NET 9.0")

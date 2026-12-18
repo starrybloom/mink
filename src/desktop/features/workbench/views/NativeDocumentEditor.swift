@@ -1,0 +1,1332 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import MinkDesignSystem
+import SwiftUI
+
+// MARK: - Text mapping helpers
+
+/// Pure text/line-ending helpers shared by the native editor and its tests.
+/// All offsets are UTF-16 offsets so they map directly onto TextKit ranges.
+enum DocumentEditorText {
+    /// Resolves the line ending used for new Return presses. A recognized
+    /// document line-ending name wins; otherwise the first line break in the
+    /// text is used, falling back to LF for empty/unknown documents.
+    static func resolveLineEnding(named name: String, text: String) -> String {
+        switch name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "CRLF", "CR+LF":
+            return "\r\n"
+        case "CR":
+            return "\r"
+        case "LF", "UNIX":
+            return "\n"
+        default:
+            return detectedLineEnding(in: text)
+        }
+    }
+
+    static func detectedLineEnding(in text: String) -> String {
+        let ns = text as NSString
+        var index = 0
+        while index < ns.length {
+            let unit = ns.character(at: index)
+            if unit == 0x000D {
+                if index + 1 < ns.length, ns.character(at: index + 1) == 0x000A {
+                    return "\r\n"
+                }
+                return "\r"
+            }
+            if unit == 0x000A {
+                return "\n"
+            }
+            index += 1
+        }
+        return "\n"
+    }
+
+    static func fallbackText(for document: WorkbenchDocument) -> String {
+        let ending = resolveLineEnding(named: document.lineEnding, text: "")
+        return document.codeLines.map(\.text).joined(separator: ending)
+    }
+
+    /// Resolves the text the native editor should show. Documents with a
+    /// non-nil `editableText` are editable; otherwise the display-only source
+    /// lines are reconstructed from the document model.
+    static func resolvedText(for document: WorkbenchDocument) -> (text: String, isEditable: Bool) {
+        if let editableText = document.editableText {
+            return (editableText, true)
+        }
+        return (fallbackText(for: document), false)
+    }
+
+    /// UTF-16 start offset of every logical line. CRLF counts as one break,
+    /// standalone CR and LF each count as one break, and a trailing break
+    /// yields a final empty line.
+    static func lineStarts(in text: String) -> [Int] {
+        let ns = text as NSString
+        let length = ns.length
+        var starts = [0]
+        var index = 0
+        while index < length {
+            let unit = ns.character(at: index)
+            if unit == 0x000D {
+                index += 1
+                if index < length, ns.character(at: index) == 0x000A {
+                    index += 1
+                }
+                starts.append(index)
+            } else if unit == 0x000A {
+                index += 1
+                starts.append(index)
+            } else {
+                index += 1
+            }
+        }
+        return starts
+    }
+
+    static func lineIndex(forUTF16Location location: Int, lineStarts: [Int]) -> Int {
+        guard !lineStarts.isEmpty else { return 0 }
+        let clamped = max(0, location)
+        var low = 0
+        var high = lineStarts.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if lineStarts[mid] <= clamped {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return max(0, min(lineStarts.count - 1, low - 1))
+    }
+
+    static func lineNumber(forUTF16Location location: Int, lineStarts: [Int]) -> Int {
+        lineIndex(forUTF16Location: location, lineStarts: lineStarts) + 1
+    }
+
+    /// 1-based line and grapheme-based column for a UTF-16 location.
+    static func lineColumn(
+        forUTF16Location location: Int,
+        in text: String, cachedStarts: [Int]? = nil
+    ) -> (line: Int, column: Int) {
+        let ns = text as NSString
+        let starts = cachedStarts ?? lineStarts(in: text)
+        let index = lineIndex(forUTF16Location: location, lineStarts: starts)
+        let lineStart = starts[index]
+        let nextStart = index + 1 < starts.count ? starts[index + 1] : ns.length
+        let contentEnd = lineContentEnd(
+            lineStart: lineStart,
+            nextLineStart: nextStart,
+            in: ns
+        )
+        let clampedLocation = min(max(location, lineStart), contentEnd)
+        let prefixLength = max(0, clampedLocation - lineStart)
+        let prefix = prefixLength > 0
+            ? ns.substring(with: NSRange(location: lineStart, length: prefixLength))
+            : ""
+        return (index + 1, prefix.count + 1)
+    }
+
+    /// UTF-16 location for a 1-based line and grapheme-based column, clamped
+    /// to the line's content (before its line ending).
+    static func utf16Location(line: Int, column: Int, in text: String) -> Int {
+        let ns = text as NSString
+        let starts = lineStarts(in: text)
+        guard !starts.isEmpty else { return 0 }
+        let index = min(max(line - 1, 0), starts.count - 1)
+        let lineStart = starts[index]
+        let nextStart = index + 1 < starts.count ? starts[index + 1] : ns.length
+        let contentEnd = lineContentEnd(
+            lineStart: lineStart,
+            nextLineStart: nextStart,
+            in: ns
+        )
+        let contentLength = max(0, contentEnd - lineStart)
+        let content = contentLength > 0
+            ? ns.substring(with: NSRange(location: lineStart, length: contentLength))
+            : ""
+        let targetColumn = min(max(column - 1, 0), content.count)
+        guard targetColumn > 0 else { return lineStart }
+        let boundary = content.index(content.startIndex, offsetBy: targetColumn)
+        return lineStart + content[..<boundary].utf16.count
+    }
+
+    static func clampedSelection(_ range: NSRange, in text: String) -> NSRange {
+        let length = (text as NSString).length
+        if range.location == NSNotFound {
+            return NSRange(location: length, length: 0)
+        }
+        let location = min(max(0, range.location), length)
+        let maxLength = length - location
+        let selectionLength = min(max(0, range.length), maxLength)
+        return NSRange(location: location, length: selectionLength)
+    }
+
+    static func utf16Selection(line: Int, column: Int, in text: String) -> NSRange {
+        NSRange(
+            location: utf16Location(line: line, column: column, in: text),
+            length: 0
+        )
+    }
+
+    private static func lineContentEnd(
+        lineStart: Int,
+        nextLineStart: Int,
+        in ns: NSString
+    ) -> Int {
+        guard nextLineStart > lineStart else { return nextLineStart }
+        var end = nextLineStart
+        if end - 2 >= lineStart,
+           ns.character(at: end - 2) == 0x000D,
+           ns.character(at: end - 1) == 0x000A {
+            end -= 2
+        } else if end - 1 >= lineStart {
+            let last = ns.character(at: end - 1)
+            if last == 0x000A || last == 0x000D {
+                end -= 1
+            }
+        }
+        return end
+    }
+}
+
+// MARK: - Session
+
+/// Per-tab editor state. The workbench retains one session per open tab so
+/// undo history, selection, scroll position, and the persistent native text
+/// view survive tab switches and SwiftUI remounts. Dropping the session
+/// resets the document's edit history (for example after an external reload).
+@MainActor
+public final class DocumentEditorSession {
+    let textView: NativeDocumentTextView
+    var boundDocumentId: String?
+    var lineEnding: String = "\n"
+    private(set) var scale: CGFloat = 1
+    private(set) var currentFont: NSFont = MinkTypography.nsFont(for: .source)
+    var zoomPercent: Int = 100
+    var isEditable: Bool = true
+    var savedSelection: NSRange?
+    var savedScrollOffset: NSPoint = .zero
+    var hasSavedScrollOffset: Bool = false
+
+    public init() {
+        let view = NativeDocumentTextView(frame: .zero)
+        self.textView = view
+        configureBaseTextView()
+        applyFont(scale: 1, force: true)
+    }
+
+    var undoManager: UndoManager { textView.sessionUndoManager }
+
+    /// Loads or synchronizes the session with a document snapshot.
+    /// Returns true when the displayed text was replaced (initial bind or an
+    /// external reload), which leaves undo history cleared.
+    @discardableResult
+    func loadIfNeeded(
+        documentId: String,
+        text: String,
+        lineEnding rawLineEnding: String,
+        initialLine: Int,
+        initialColumn: Int,
+        initialScrollOffset: CGFloat,
+        isEditable: Bool,
+        zoomPercent: Int
+    ) -> Bool {
+        let resolvedEnding = DocumentEditorText.resolveLineEnding(
+            named: rawLineEnding,
+            text: text
+        )
+        let newScale = Self.scale(forZoomPercent: zoomPercent)
+        let previousScale = scale
+        self.lineEnding = resolvedEnding
+        textView.lineEnding = resolvedEnding
+        self.zoomPercent = Self.clampedZoomPercent(zoomPercent)
+        applyFont(scale: newScale, force: abs(newScale - previousScale) > 0.0001)
+        applyEditable(isEditable)
+
+        if boundDocumentId != documentId {
+            boundDocumentId = documentId
+            undoManager.removeAllActions()
+            replaceStoredText(text)
+            let selection = DocumentEditorText.clampedSelection(
+                DocumentEditorText.utf16Selection(
+                    line: initialLine,
+                    column: initialColumn,
+                    in: text
+                ),
+                in: text
+            )
+            textView.setSelectedRange(selection)
+            savedSelection = selection
+            savedScrollOffset = NSPoint(x: 0, y: max(0, initialScrollOffset))
+            hasSavedScrollOffset = true
+            return true
+        }
+
+        if textView.string != text {
+            undoManager.removeAllActions()
+            let previousSelection = savedSelection ?? textView.selectedRange()
+            replaceStoredText(text)
+            let selection = DocumentEditorText.clampedSelection(previousSelection, in: text)
+            textView.setSelectedRange(selection)
+            savedSelection = selection
+            return true
+        }
+
+        if savedSelection == nil {
+            let selection = DocumentEditorText.clampedSelection(
+                DocumentEditorText.utf16Selection(
+                    line: initialLine,
+                    column: initialColumn,
+                    in: text
+                ),
+                in: text
+            )
+            textView.setSelectedRange(selection)
+            savedSelection = selection
+            if !hasSavedScrollOffset {
+                savedScrollOffset = NSPoint(x: 0, y: max(0, initialScrollOffset))
+                hasSavedScrollOffset = true
+            }
+        }
+        return false
+    }
+
+    // MARK: Private configuration
+
+    private static func clampedZoomPercent(_ percent: Int) -> Int {
+        min(max(percent, 50), 200)
+    }
+
+    private static func scale(forZoomPercent percent: Int) -> CGFloat {
+        CGFloat(clampedZoomPercent(percent)) / 100
+    }
+
+    private func configureBaseTextView() {
+        let canvas = MinkPalette.canvas.dynamicNSColor
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.allowsUndo = true
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.drawsBackground = true
+        textView.backgroundColor = canvas
+        textView.textColor = MinkPalette.code.dynamicNSColor
+        textView.insertionPointColor = MinkPalette.link.dynamicNSColor
+        textView.selectedTextAttributes = [
+            .backgroundColor: MinkPalette.selection.dynamicNSColor,
+        ]
+        textView.focusRingType = .none
+        textView.smartInsertDeleteEnabled = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isAutomaticTextCompletionEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.isAutomaticDataDetectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.isGrammarCheckingEnabled = false
+        textView.textContainerInset = NSSize(width: 12, height: 8)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = true
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.autoresizingMask = []
+        if let container = textView.textContainer {
+            container.widthTracksTextView = false
+            container.containerSize = NSSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+            container.lineFragmentPadding = 0
+        }
+        textView.layoutManager?.usesFontLeading = true
+        textView.layoutManager?.allowsNonContiguousLayout = false
+    }
+
+    private func baseTextAttributes(font: NSFont) -> [NSAttributedString.Key: Any] {
+        [
+            .font: font,
+            .foregroundColor: MinkPalette.code.dynamicNSColor,
+        ]
+    }
+
+    private func applyFont(scale newScale: CGFloat, force: Bool) {
+        let clamped = min(max(newScale, 0.5), 3.0)
+        if !force, abs(clamped - scale) < 0.0001 {
+            return
+        }
+        scale = clamped
+        let font = MinkTypography.nsFont(for: .source, scale: clamped)
+        currentFont = font
+        let attributes = baseTextAttributes(font: font)
+        textView.font = font
+        if let storage = textView.textStorage, storage.length > 0 {
+            storage.beginEditing()
+            storage.addAttributes(
+                attributes,
+                range: NSRange(location: 0, length: storage.length)
+            )
+            storage.endEditing()
+        }
+        textView.typingAttributes = attributes
+        textView.textColor = MinkPalette.code.dynamicNSColor
+        textView.insertionPointColor = MinkPalette.link.dynamicNSColor
+        textView.textContainerInset = NSSize(
+            width: ceil(12 * clamped),
+            height: ceil(8 * clamped)
+        )
+    }
+
+    private func applyEditable(_ editable: Bool) {
+        isEditable = editable
+        textView.isEditable = editable
+        textView.isSelectable = true
+    }
+
+    private func replaceStoredText(_ text: String) {
+        let attributes = baseTextAttributes(font: currentFont)
+        textView.breakUndoCoalescing()
+        if let storage = textView.textStorage {
+            storage.beginEditing()
+            storage.setAttributedString(
+                NSAttributedString(string: text, attributes: attributes)
+            )
+            storage.endEditing()
+        } else {
+            textView.string = text
+        }
+        textView.font = currentFont
+        textView.typingAttributes = attributes
+    }
+}
+
+// MARK: - Native text view
+
+/// NSTextView subclass that owns its per-session undo manager, inserts the
+/// document's exact line ending on Return, and gives undo/redo shortcuts a
+/// direct responder target without depending on the window's shared manager.
+@MainActor
+final class NativeDocumentTextView: NSTextView {
+    let sessionUndoManager = UndoManager()
+    var lineEnding: String = "\n"
+    var onFocusGained: (() -> Void)?
+
+    override var undoManager: UndoManager? { sessionUndoManager }
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became {
+            onFocusGained?()
+        }
+        return became
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            super.insertNewline(sender)
+            return
+        }
+        insertDocumentNewline()
+    }
+
+    override func insertNewlineIgnoringFieldEditor(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            super.insertNewlineIgnoringFieldEditor(sender)
+            return
+        }
+        insertDocumentNewline()
+    }
+
+    override func insertParagraphSeparator(_ sender: Any?) {
+        guard !hasMarkedText() else {
+            super.insertParagraphSeparator(sender)
+            return
+        }
+        insertDocumentNewline()
+    }
+
+    private func insertDocumentNewline() {
+        guard isEditable else { return }
+        if lineEnding == "\n" {
+            super.insertNewline(nil)
+            return
+        }
+        breakUndoCoalescing()
+        insertText(lineEnding, replacementRange: selectedRange())
+    }
+
+    @objc func undo(_ sender: Any?) {
+        guard sessionUndoManager.canUndo else { return }
+        sessionUndoManager.undo()
+    }
+
+    @objc func redo(_ sender: Any?) {
+        guard sessionUndoManager.canRedo else { return }
+        sessionUndoManager.redo()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self,
+           !hasMarkedText(),
+           event.type == .keyDown {
+            let flags = event.modifierFlags.intersection([
+                .command, .option, .control, .shift,
+            ])
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if flags.contains(.command),
+               !flags.contains(.option),
+               !flags.contains(.control),
+               key == "z" {
+                if flags.contains(.shift) {
+                    if sessionUndoManager.canRedo {
+                        sessionUndoManager.redo()
+                        return true
+                    }
+                } else if sessionUndoManager.canUndo {
+                    sessionUndoManager.undo()
+                    return true
+                }
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+// MARK: - Scroll view and ruler
+
+@MainActor
+final class NativeEditorScrollView: NSScrollView {
+    var onLayout: (() -> Void)?
+    var onWindowChange: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onWindowChange?()
+    }
+}
+
+/// Gutter line numbers drawn in the scroll view's vertical ruler. The ruler
+/// paints the canvas background, a hairline separator, and right-aligned
+/// monospaced numbers aligned to each line fragment.
+@MainActor
+final class LineNumberRulerView: NSRulerView {
+    private(set) var font: NSFont
+    private(set) var scale: CGFloat
+    private(set) var lineStarts: [Int] = [0]
+    private var cachedCharacterLength = 0
+    private var hasCachedCharacterLength = false
+
+    var currentLine: Int? {
+        didSet {
+            if currentLine != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
+
+    init(scrollView: NSScrollView?, scale: CGFloat) {
+        let clamped = min(max(scale, 0.5), 3.0)
+        self.scale = clamped
+        self.font = MinkTypography.nsFont(for: .gutter, scale: clamped)
+        super.init(scrollView: scrollView, orientation: .verticalRuler)
+        reservedThicknessForMarkers = 0
+        reservedThicknessForAccessoryView = 0
+        focusRingType = .none
+        updateRuleThickness()
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isOpaque: Bool { true }
+
+    override var acceptsFirstResponder: Bool { false }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    func updateScale(_ newScale: CGFloat) {
+        let clamped = min(max(newScale, 0.5), 3.0)
+        guard abs(clamped - scale) > 0.0001 else { return }
+        scale = clamped
+        font = MinkTypography.nsFont(for: .gutter, scale: clamped)
+        updateRuleThickness()
+        needsDisplay = true
+    }
+
+    func refreshLineStarts(for text: String) {
+        lineStarts = DocumentEditorText.lineStarts(in: text)
+        cachedCharacterLength = (text as NSString).length
+        hasCachedCharacterLength = true
+        updateRuleThickness()
+        needsDisplay = true
+    }
+
+    func lineNumber(atUTF16Location location: Int) -> Int {
+        DocumentEditorText.lineNumber(
+            forUTF16Location: location,
+            lineStarts: lineStarts
+        )
+    }
+
+    private func updateRuleThickness() {
+        let lineCount = max(1, lineStarts.count)
+        let digits = max(2, String(lineCount).count)
+        let sample = String(repeating: "8", count: digits)
+        let measured = MinkTypography.measuredTextWidth(sample, font: font)
+        let width = max(
+            ceil(48 * scale),
+            ceil(measured + ceil(20 * scale))
+        )
+        if abs(ruleThickness - width) > 0.5 {
+            ruleThickness = width
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if let textView = clientView as? NSTextView, let window = textView.window {
+            window.makeFirstResponder(textView)
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func drawHashMarksAndLabels(in rect: NSRect) {
+        let background = MinkPalette.canvas.dynamicNSColor
+        background.setFill()
+        NSBezierPath(rect: bounds).fill()
+
+        let separator = MinkPalette.line.dynamicNSColor
+        separator.setFill()
+        NSBezierPath(
+            rect: NSRect(
+                x: bounds.maxX - 1,
+                y: bounds.minY,
+                width: 1,
+                height: bounds.height
+            )
+        ).fill()
+
+        guard let textView = clientView as? NSTextView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer,
+              let textStorage = textView.textStorage else {
+            return
+        }
+
+        let text = textStorage.string
+        let characterLength = (text as NSString).length
+        if !hasCachedCharacterLength || cachedCharacterLength != characterLength {
+            lineStarts = DocumentEditorText.lineStarts(in: text)
+            cachedCharacterLength = characterLength
+            hasCachedCharacterLength = true
+            updateRuleThickness()
+        }
+
+        let relativePoint = convert(NSPoint.zero, from: textView)
+        let containerOrigin = textView.textContainerOrigin
+        let baseY = relativePoint.y + containerOrigin.y
+        let normalColor = MinkPalette.gutter.dynamicNSColor
+        let currentColor = MinkPalette.code.dynamicNSColor
+        let rightPadding = ceil(12 * scale)
+
+        func drawNumber(_ number: Int, lineRect: NSRect) {
+            let color = currentLine == number ? currentColor : normalColor
+            let attributed = NSAttributedString(
+                string: "\(number)",
+                attributes: [.font: font, .foregroundColor: color]
+            )
+            let size = attributed.size()
+            let x = max(4, bounds.width - rightPadding - size.width)
+            let y = baseY + lineRect.minY
+                + max(0, (lineRect.height - size.height) / 2)
+            guard y + size.height >= bounds.minY - 1,
+                  y <= bounds.maxY + 1 else { return }
+            attributed.draw(at: NSPoint(x: x, y: y))
+        }
+
+        if characterLength == 0 {
+            let lineHeight = ceil(
+                font.ascender - font.descender + font.leading
+            )
+            drawNumber(
+                1,
+                lineRect: NSRect(x: 0, y: 0, width: 0, height: lineHeight)
+            )
+            return
+        }
+
+        let visibleRect = scrollView?.contentView.bounds ?? textView.visibleRect
+        let containerRect = visibleRect.offsetBy(
+            dx: -containerOrigin.x,
+            dy: -containerOrigin.y
+        )
+        let glyphRange = layoutManager.glyphRange(
+            forBoundingRect: containerRect,
+            in: textContainer
+        )
+        if glyphRange.length > 0 {
+            var glyphIndex = glyphRange.location
+            let glyphEnd = NSMaxRange(glyphRange)
+            while glyphIndex < glyphEnd {
+                var effectiveRange = NSRange(location: 0, length: 0)
+                let lineRect = layoutManager.lineFragmentRect(
+                    forGlyphAt: glyphIndex,
+                    effectiveRange: &effectiveRange
+                )
+                guard effectiveRange.length > 0 else { break }
+                let characterRange = layoutManager.characterRange(
+                    forGlyphRange: effectiveRange,
+                    actualGlyphRange: nil
+                )
+                let number = DocumentEditorText.lineNumber(
+                    forUTF16Location: characterRange.location,
+                    lineStarts: lineStarts
+                )
+                drawNumber(number, lineRect: lineRect)
+                let nextIndex = NSMaxRange(effectiveRange)
+                guard nextIndex > glyphIndex else { break }
+                glyphIndex = nextIndex
+            }
+        }
+
+        let extraLineRect = layoutManager.extraLineFragmentRect
+        if extraLineRect.height > 0 {
+            drawNumber(max(1, lineStarts.count), lineRect: extraLineRect)
+        }
+    }
+}
+
+// MARK: - Coordinator
+
+/// Bridges the persistent text view in a `DocumentEditorSession` to a
+/// scroll view, ruler, and the workbench callbacks. Holds no strong reference
+/// back to the view model, session owner, or SwiftUI view.
+@MainActor
+final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
+    var scrollView: NativeEditorScrollView?
+    private(set) var rulerView: LineNumberRulerView?
+    private(set) var session: DocumentEditorSession?
+    private(set) var currentDocumentId: String?
+
+    var onTextChange: ((String, String) -> Void)?
+    var onCursorChange: ((String, Int, Int) -> Void)?
+    var onScrollChange: ((String, CGFloat) -> Void)?
+    var onFocus: (() -> Void)?
+
+    private var isApplyingState = false
+    private var isApplyingScroll = false
+    private var needsScrollRestore = false
+    private var isReady = false
+    private var isSynchronizingFocus = false
+    private var isHandlingLayout = false
+    private var isSizingDocumentView = false
+    private var isEditorFocused = false
+    private var rulerNeedsLineStarts = true
+    private var lastSeenDocumentId: String?
+    private var lastSeenDocumentCursor: (line: Int, column: Int)?
+    private var lastSeenDocumentScrollOffset: CGFloat?
+    private var lastReportedCursor: (line: Int, column: Int)?
+    private var lastReportedScrollY: CGFloat?
+
+    override init() {
+        super.init()
+    }
+
+    func configureCallbacks(for viewModel: WorkbenchViewModel) {
+        let model = viewModel
+        onTextChange = { [weak model] documentId, text in
+            model?.editDocument(documentId, text: text)
+        }
+        onCursorChange = { [weak model] documentId, line, column in
+            model?.updateCursor(line: line, column: column, for: documentId)
+        }
+        onScrollChange = { [weak model] documentId, offset in
+            model?.updateScrollOffset(offset, for: documentId)
+        }
+        onFocus = { [weak model] in
+            model?.focusRegion(.editor)
+        }
+    }
+
+    func makeScrollView() -> NativeEditorScrollView {
+        let scrollView = NativeEditorScrollView(frame: .zero)
+        install(scrollView: scrollView)
+        return scrollView
+    }
+
+    private func install(scrollView: NativeEditorScrollView) {
+        self.scrollView = scrollView
+        let canvas = MinkPalette.canvas.dynamicNSColor
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = canvas
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.focusRingType = .none
+        scrollView.contentView.focusRingType = .none
+        scrollView.verticalScrollElasticity = .allowed
+        scrollView.horizontalScrollElasticity = .allowed
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsetsZero
+        scrollView.scrollerInsets = NSEdgeInsetsZero
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(clipViewBoundsDidChangeSelector),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
+        scrollView.onLayout = { [weak self] in
+            self?.layoutDidChange()
+        }
+        scrollView.onWindowChange = { [weak self] in
+            self?.windowDidChange()
+        }
+    }
+
+    func update(
+        session newSession: DocumentEditorSession,
+        documentId: String,
+        text: String,
+        isEditable: Bool,
+        lineEnding: String,
+        cursorLine: Int,
+        cursorColumn: Int,
+        scrollOffset: CGFloat,
+        zoomPercent: Int,
+        isFocused: Bool
+    ) {
+        guard let scrollView else { return }
+        let textView = newSession.textView
+        if textView.hasMarkedText() {
+            // Keep IME composition untouched until it commits or cancels.
+            return
+        }
+
+        let needsAttach = session !== newSession
+            || scrollView.documentView !== textView
+            || rulerView == nil
+        if needsAttach {
+            if let oldSession = session, oldSession !== newSession {
+                detachTextView(from: scrollView)
+            }
+            attach(session: newSession, to: scrollView)
+        }
+
+        let previousDocumentId = currentDocumentId
+        currentDocumentId = documentId
+        isEditorFocused = isFocused
+        let previousScale = newSession.scale
+
+        isApplyingState = true
+        let textChanged = newSession.loadIfNeeded(
+            documentId: documentId,
+            text: text,
+            lineEnding: lineEnding,
+            initialLine: cursorLine,
+            initialColumn: cursorColumn,
+            initialScrollOffset: scrollOffset,
+            isEditable: isEditable,
+            zoomPercent: zoomPercent
+        )
+        let scaleChanged = abs(newSession.scale - previousScale) > 0.0001
+        if textView.delegate !== self {
+            textView.delegate = self
+        }
+        if let savedSelection = newSession.savedSelection {
+            let clamped = DocumentEditorText.clampedSelection(
+                savedSelection,
+                in: textView.string
+            )
+            if textView.selectedRange() != clamped {
+                textView.setSelectedRange(clamped)
+                newSession.savedSelection = clamped
+            }
+        }
+        if needsAttach || textChanged {
+            rulerNeedsLineStarts = true
+        }
+
+        if let ruler = rulerView {
+            ruler.updateScale(newSession.scale)
+            if rulerNeedsLineStarts {
+                ruler.refreshLineStarts(for: textView.string)
+                rulerNeedsLineStarts = false
+            }
+            updateRulerCurrentLine()
+        }
+
+        adoptExternalCursorIfNeeded(
+            previousDocumentId: previousDocumentId,
+            documentId: documentId,
+            cursorLine: cursorLine,
+            cursorColumn: cursorColumn,
+            session: newSession,
+            scrollView: scrollView
+        )
+
+        var needsScrollRestore = self.needsScrollRestore
+        if previousDocumentId == documentId,
+           let lastSeenScroll = lastSeenDocumentScrollOffset,
+           abs(scrollOffset - lastSeenScroll) > 0.5 {
+            let originY = scrollView.contentView.bounds.origin.y
+            if abs(scrollOffset - originY) > 0.5
+                || abs(scrollOffset - newSession.savedScrollOffset.y) > 0.5 {
+                newSession.savedScrollOffset = NSPoint(
+                    x: newSession.savedScrollOffset.x,
+                    y: max(0, scrollOffset)
+                )
+                newSession.hasSavedScrollOffset = true
+                needsScrollRestore = true
+                self.needsScrollRestore = true
+            }
+        }
+
+        if needsScrollRestore || textChanged || scaleChanged || needsAttach {
+            updateDocumentViewSize()
+        }
+        if self.needsScrollRestore {
+            restoreScrollIfNeeded()
+        }
+
+        updateRulerCurrentLine()
+        let currentCursor = cursorPosition(in: textView)
+        if lastReportedCursor == nil {
+            lastReportedCursor = currentCursor
+        }
+        if lastReportedScrollY == nil {
+            lastReportedScrollY = newSession.savedScrollOffset.y
+        }
+
+        lastSeenDocumentId = documentId
+        lastSeenDocumentCursor = (cursorLine, cursorColumn)
+        lastSeenDocumentScrollOffset = scrollOffset
+        isApplyingState = false
+
+        syncFocusIfNeeded()
+    }
+
+    private func attach(
+        session newSession: DocumentEditorSession,
+        to scrollView: NativeEditorScrollView
+    ) {
+        session = newSession
+        let textView = newSession.textView
+        if textView.superview != nil {
+            textView.removeFromSuperview()
+        }
+        textView.delegate = self
+        textView.onFocusGained = { [weak self] in
+            self?.textViewDidBecomeFirstResponder()
+        }
+        scrollView.documentView = textView
+
+        let ruler: LineNumberRulerView
+        if let existing = rulerView {
+            ruler = existing
+        } else {
+            ruler = LineNumberRulerView(scrollView: scrollView, scale: newSession.scale)
+            rulerView = ruler
+            scrollView.verticalRulerView = ruler
+            scrollView.hasVerticalRuler = true
+            scrollView.rulersVisible = true
+        }
+        ruler.clientView = textView
+        ruler.updateScale(newSession.scale)
+
+        needsScrollRestore = true
+        isReady = false
+        rulerNeedsLineStarts = true
+        lastSeenDocumentId = nil
+        lastSeenDocumentCursor = nil
+        lastSeenDocumentScrollOffset = nil
+        lastReportedCursor = nil
+        lastReportedScrollY = nil
+    }
+
+    private func detachTextView(from scrollView: NativeEditorScrollView) {
+        saveViewState()
+        isReady = false
+        guard let oldSession = session else { return }
+        let oldTextView = oldSession.textView
+        if oldTextView.delegate === self {
+            oldTextView.delegate = nil
+        }
+        oldTextView.onFocusGained = nil
+        if scrollView.documentView === oldTextView {
+            scrollView.documentView = nil
+        }
+        if oldTextView.superview != nil {
+            oldTextView.removeFromSuperview()
+        }
+        needsScrollRestore = false
+        isReady = false
+    }
+
+    func dismantle(scrollView: NativeEditorScrollView) {
+        saveViewState()
+        isReady = false
+        NotificationCenter.default.removeObserver(self)
+        scrollView.contentView.postsBoundsChangedNotifications = false
+        if let session {
+            let textView = session.textView
+            if textView.delegate === self {
+                textView.delegate = nil
+            }
+            textView.onFocusGained = nil
+            if scrollView.documentView === textView {
+                scrollView.documentView = nil
+            }
+            if textView.superview != nil {
+                textView.removeFromSuperview()
+            }
+        }
+        scrollView.onLayout = nil
+        scrollView.onWindowChange = nil
+        rulerView?.clientView = nil
+        scrollView.verticalRulerView = nil
+        scrollView.hasVerticalRuler = false
+        scrollView.rulersVisible = false
+        rulerView = nil
+        self.scrollView = nil
+        session = nil
+        currentDocumentId = nil
+        onTextChange = nil
+        onCursorChange = nil
+        onScrollChange = nil
+        onFocus = nil
+        needsScrollRestore = false
+        isReady = false
+        isApplyingState = false
+        isApplyingScroll = false
+    }
+
+    func saveViewState() {
+        guard let session, let scrollView else { return }
+        let textView = session.textView
+        if !textView.hasMarkedText() {
+            session.savedSelection = textView.selectedRange()
+        }
+        if !needsScrollRestore {
+            let origin = scrollView.contentView.bounds.origin
+            session.savedScrollOffset = NSPoint(
+                x: max(0, origin.x),
+                y: max(0, origin.y)
+            )
+            session.hasSavedScrollOffset = true
+        }
+    }
+
+    // MARK: NSTextViewDelegate
+
+    func textDidChange(_ notification: Notification) {
+        guard !isApplyingState, let session else { return }
+        let textView = session.textView
+        guard !textView.hasMarkedText(), let documentId = currentDocumentId else {
+            return
+        }
+        let text = textView.string
+        session.savedSelection = textView.selectedRange()
+        rulerView?.refreshLineStarts(for: text)
+        updateRulerCurrentLine()
+        onTextChange?(documentId, text)
+        reportCursorIfNeeded()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard !isApplyingState, !isApplyingScroll, let session else { return }
+        let textView = session.textView
+        guard !textView.hasMarkedText() else { return }
+        session.savedSelection = textView.selectedRange()
+        updateRulerCurrentLine()
+        reportCursorIfNeeded()
+    }
+
+    // MARK: Scroll/layout
+
+    @objc private func clipViewBoundsDidChangeSelector() {
+        clipViewBoundsDidChange()
+    }
+
+    func clipViewBoundsDidChange() {
+        guard !isApplyingState, !isApplyingScroll, isReady,
+              let scrollView, let session else {
+            return
+        }
+        let rawOrigin = scrollView.contentView.bounds.origin
+        let origin = NSPoint(x: max(0, rawOrigin.x), y: max(0, rawOrigin.y))
+        session.savedScrollOffset = origin
+        session.hasSavedScrollOffset = true
+        if let lastReportedScrollY,
+           abs(lastReportedScrollY - origin.y) < 0.5 {
+            return
+        }
+        lastReportedScrollY = origin.y
+        if let documentId = currentDocumentId {
+            onScrollChange?(documentId, origin.y)
+        }
+    }
+
+    func layoutDidChange() {
+        guard !isHandlingLayout, self.scrollView != nil else { return }
+        isHandlingLayout = true
+        defer { isHandlingLayout = false }
+        updateDocumentViewSize()
+        restoreScrollIfNeeded()
+        rulerView?.needsDisplay = true
+    }
+
+    func windowDidChange() {
+        guard let scrollView else { return }
+        if scrollView.window != nil {
+            layoutDidChange()
+            syncFocusIfNeeded()
+        }
+    }
+
+    private func updateDocumentViewSize() {
+        guard !isSizingDocumentView, let scrollView, let session else { return }
+        let textView = session.textView
+        guard scrollView.documentView === textView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else {
+            return
+        }
+        isSizingDocumentView = true
+        defer { isSizingDocumentView = false }
+        layoutManager.ensureLayout(for: textContainer)
+        let usedRect = layoutManager.usedRect(for: textContainer)
+        let inset = textView.textContainerInset
+        let clipSize = scrollView.contentView.bounds.size
+        let contentWidth = ceil(usedRect.maxX + inset.width * 2)
+        let contentHeight = ceil(usedRect.maxY + inset.height * 2)
+        let width = max(clipSize.width, contentWidth, 1)
+        let height = max(clipSize.height, contentHeight, 1)
+        if abs(textView.frame.width - width) > 0.5
+            || abs(textView.frame.height - height) > 0.5 {
+            textView.setFrameSize(NSSize(width: width, height: height))
+        }
+    }
+
+    private func restoreScrollIfNeeded() {
+        guard needsScrollRestore, let scrollView, let session else { return }
+        let clipView = scrollView.contentView
+        let clipSize = clipView.bounds.size
+        guard clipSize.width > 0 || clipSize.height > 0 else { return }
+        let textView = session.textView
+        let documentSize = textView.frame.size
+        let target = session.hasSavedScrollOffset
+            ? session.savedScrollOffset
+            : NSPoint(x: 0, y: 0)
+        let maxX = max(0, documentSize.width - clipSize.width)
+        let maxY = max(0, documentSize.height - clipSize.height)
+        let clamped = NSPoint(
+            x: min(max(0, target.x), maxX),
+            y: min(max(0, target.y), maxY)
+        )
+        isApplyingScroll = true
+        clipView.scroll(to: clamped)
+        scrollView.reflectScrolledClipView(clipView)
+        isApplyingScroll = false
+        session.savedScrollOffset = clamped
+        session.hasSavedScrollOffset = true
+        lastReportedScrollY = clamped.y
+        needsScrollRestore = false
+        isReady = true
+    }
+
+    // MARK: Cursor/ruler
+
+    private func adoptExternalCursorIfNeeded(
+        previousDocumentId: String?,
+        documentId: String,
+        cursorLine: Int,
+        cursorColumn: Int,
+        session: DocumentEditorSession,
+        scrollView: NativeEditorScrollView
+    ) {
+        if let lastReportedCursor, lastReportedCursor.line == cursorLine, lastReportedCursor.column == cursorColumn { return }
+        guard previousDocumentId == documentId,
+              let lastSeenCursor = lastSeenDocumentCursor,
+              lastSeenCursor.line != cursorLine
+                || lastSeenCursor.column != cursorColumn else {
+            return
+        }
+        let textView = session.textView
+        let text = textView.string
+        let targetLocation = DocumentEditorText.utf16Location(
+            line: cursorLine,
+            column: cursorColumn,
+            in: text
+        )
+        let targetRange = DocumentEditorText.clampedSelection(
+            NSRange(location: targetLocation, length: 0),
+            in: text
+        )
+        guard textView.selectedRange() != targetRange else {
+            lastReportedCursor = (cursorLine, cursorColumn)
+            return
+        }
+        textView.setSelectedRange(targetRange)
+        session.savedSelection = targetRange
+        rulerView?.currentLine = DocumentEditorText.lineNumber(
+            forUTF16Location: targetLocation,
+            lineStarts: DocumentEditorText.lineStarts(in: text)
+        )
+        textView.scrollRangeToVisible(targetRange)
+        lastReportedCursor = (cursorLine, cursorColumn)
+        let origin = scrollView.contentView.bounds.origin
+        let clampedOrigin = NSPoint(x: max(0, origin.x), y: max(0, origin.y))
+        session.savedScrollOffset = clampedOrigin
+        session.hasSavedScrollOffset = true
+        lastReportedScrollY = clampedOrigin.y
+    }
+
+    private func cursorPosition(
+        in textView: NSTextView
+    ) -> (line: Int, column: Int) {
+        let text = textView.string
+        let length = (text as NSString).length
+        let range = textView.selectedRange()
+        let location = min(max(0, range.location + range.length), length)
+        return DocumentEditorText.lineColumn(forUTF16Location: location, in: text, cachedStarts: rulerView?.lineStarts)
+    }
+
+    private func reportCursorIfNeeded() {
+        guard let session, let documentId = currentDocumentId else { return }
+        let position = cursorPosition(in: session.textView)
+        if let lastReportedCursor,
+           lastReportedCursor.line == position.line,
+           lastReportedCursor.column == position.column {
+            return
+        }
+        lastReportedCursor = (position.line, position.column)
+        onCursorChange?(documentId, position.line, position.column)
+    }
+
+    private func updateRulerCurrentLine() {
+        guard let rulerView, let session else { return }
+        let textView = session.textView
+        let text = textView.string
+        let length = (text as NSString).length
+        let range = textView.selectedRange()
+        let location = min(max(0, range.location + range.length), length)
+        rulerView.currentLine = rulerView.lineNumber(atUTF16Location: location)
+    }
+
+    private func textViewDidBecomeFirstResponder() {
+        guard !isSynchronizingFocus else { return }
+        onFocus?()
+    }
+
+    // MARK: Focus
+
+    private func syncFocusIfNeeded() {
+        guard let scrollView, let session else { return }
+        let textView = session.textView
+        guard let window = scrollView.window else { return }
+        isSynchronizingFocus = true
+        defer { isSynchronizingFocus = false }
+        if isEditorFocused {
+            if window.firstResponder !== textView {
+                window.makeFirstResponder(textView)
+            }
+        } else if window.firstResponder === textView {
+            window.makeFirstResponder(nil)
+        }
+    }
+}
+
+// MARK: - SwiftUI wrapper
+
+@MainActor
+public struct NativeDocumentEditor: View {
+    private let viewModel: WorkbenchViewModel
+    private let document: WorkbenchDocument
+    private let session: DocumentEditorSession
+
+    public init(
+        viewModel: WorkbenchViewModel,
+        document: WorkbenchDocument,
+        session: DocumentEditorSession
+    ) {
+        self.viewModel = viewModel
+        self.document = document
+        self.session = session
+    }
+
+    public var body: some View {
+        NativeDocumentEditorRepresentable(
+            viewModel: viewModel,
+            document: document,
+            session: session,
+            zoomPercent: viewModel.editorZoomPercent,
+            focusedRegion: viewModel.focusedRegion
+        )
+    }
+}
+
+@MainActor
+struct NativeDocumentEditorRepresentable: NSViewRepresentable {
+    typealias Coordinator = DocumentEditorCoordinator
+
+    let viewModel: WorkbenchViewModel
+    let document: WorkbenchDocument
+    let session: DocumentEditorSession
+    let zoomPercent: Int
+    let focusedRegion: WorkbenchRegionFocus
+
+    func makeCoordinator() -> Coordinator {
+        DocumentEditorCoordinator()
+    }
+
+    func makeNSView(context: Context) -> NativeEditorScrollView {
+        let scrollView = context.coordinator.makeScrollView()
+        context.coordinator.configureCallbacks(for: viewModel)
+        apply(to: context.coordinator)
+        return scrollView
+    }
+
+    func updateNSView(_ nsView: NativeEditorScrollView, context: Context) {
+        context.coordinator.configureCallbacks(for: viewModel)
+        apply(to: context.coordinator)
+    }
+
+    static func dismantleNSView(
+        _ nsView: NativeEditorScrollView,
+        coordinator: Coordinator
+    ) {
+        coordinator.dismantle(scrollView: nsView)
+    }
+
+    private func apply(to coordinator: Coordinator) {
+        let resolved = DocumentEditorText.resolvedText(for: document)
+        coordinator.update(
+            session: session,
+            documentId: document.id,
+            text: resolved.text,
+            isEditable: resolved.isEditable,
+            lineEnding: document.lineEnding,
+            cursorLine: document.cursorLine,
+            cursorColumn: document.cursorColumn,
+            scrollOffset: document.scrollOffset,
+            zoomPercent: zoomPercent,
+            isFocused: focusedRegion == .editor
+        )
+    }
+}

@@ -599,10 +599,10 @@ public final class WorkbenchPropertiesModel {
 
         documentFileName = document.fileName
         documentLocationSubtitle = subtitleParts.joined(separator: " / ")
-        fullCopyablePath = "\(projectName)/\(relativeLocation)"
+        fullCopyablePath = document.fileURL?.path ?? "\(projectName)/\(relativeLocation)"
 
-        let lineCount = document.codeLines.count
-        let byteCount = document.codeLines.reduce(0) { $0 + $1.text.utf8.count + 1 }
+        let lineCount = document.baseline?.lineCount ?? document.codeLines.count
+        let byteCount = document.baseline?.data.count ?? document.codeLines.reduce(0) { $0 + $1.text.utf8.count + 1 }
         let symbolTitle = document.breadcrumbs.last(where: { $0.icon == .symbol })?.title
             ?? (document.fileName as NSString).deletingPathExtension
         let trimmedBranch = branchName.trimmingCharacters(in: .whitespacesAndNewlines)

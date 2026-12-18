@@ -140,6 +140,7 @@ public struct WorkbenchView: View {
                 ZStack {
                     WorkbenchStandaloneDocumentView(
                         document: standaloneDocument,
+                        editorModel: viewModel, onNewFile: onNewFile,
                         currentLineNumber: standaloneDocument.cursorLine,
                         showsWindowChrome: showsWindowChrome,
                         isFullScreen: isFullScreen,
@@ -422,19 +423,27 @@ public struct WorkbenchView: View {
                             .frame(width: editorColumnWidth, height: breadcrumbHeight)
                             .offset(x: centralX, y: toolbarHeight + tabHeight)
 
-                        WorkbenchCodeEditorView(
-                            document: document,
-                            openDocumentIds: viewModel.openDocumentIds,
-                            showsCaret: keyboardRegion == .editor && isWindowActive,
-                            onCaretChange: { id, line, column in
-                                keyboardRegion = .editor
-                                viewModel.updateCursor(line: line, column: column, for: id)
-                            },
-                            onScrollChange: { id, offset in viewModel.updateScrollOffset(offset, for: id) },
-                            usesLiveTypography: usesLiveResponsiveLayout,
-                            textScale: editorScale == 1 ? nil : editorScale
-                        )
-                            .environment(\.displayScale, displayScale * appScale)
+                        Group {
+                            if document.editableText != nil, usesLiveResponsiveLayout {
+                                NativeDocumentEditor(viewModel: viewModel, document: document,
+                                                     session: viewModel.editorSession(for: document.id))
+                                    .id(document.id)
+                            } else {
+                                WorkbenchCodeEditorView(
+                                    document: document,
+                                    openDocumentIds: viewModel.openDocumentIds,
+                                    showsCaret: keyboardRegion == .editor && isWindowActive,
+                                    onCaretChange: { id, line, column in
+                                        keyboardRegion = .editor
+                                        viewModel.updateCursor(line: line, column: column, for: id)
+                                    },
+                                    onScrollChange: { id, offset in viewModel.updateScrollOffset(offset, for: id) },
+                                    usesLiveTypography: usesLiveResponsiveLayout,
+                                    textScale: editorScale == 1 ? nil : editorScale
+                                )
+                                    .environment(\.displayScale, displayScale * appScale)
+                            }
+                        }
                             .frame(width: editorColumnWidth, height: editorHeight, alignment: .topLeading)
                             .clipped()
                             .workbenchRegion(.editor)

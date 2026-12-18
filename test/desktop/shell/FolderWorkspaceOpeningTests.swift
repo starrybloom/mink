@@ -234,7 +234,12 @@ struct FolderWorkspaceOpeningTests {
         // anything until the retry succeeds.
         access.status = .accessible
         let retried = await state.retryFileAccessFailureAsync()
-        #expect(retried)
+        #expect(!retried)
+        #expect(state.pendingReviewDocumentId == "file.Note.cs")
+        state.confirmReviewDontSave()
+        for _ in 0..<500 where state.workspaceOpeningSession != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(state.fileAccessFailure == nil)
         #expect(state.workspaceOpenFailure == nil)
         #expect(state.surface == .workbench)

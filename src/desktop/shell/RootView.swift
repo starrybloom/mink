@@ -21,7 +21,7 @@ public struct RootView: View {
     }
 
     public var body: some View {
-        let transition = shellState.saveFailure == nil ? shellState.activeTransition : nil
+        let transition = shellState.saveFailure == nil && !shellState.isSaving ? shellState.activeTransition : nil
         let actions = shellState.makeTransitionActions()
         let usesCompactToolbar = shellState.surface == .workbench
             && !shellState.isFullScreen
@@ -120,6 +120,11 @@ public struct RootView: View {
             Button("OK") { shellState.dismissSaveFailure() }
         } message: {
             Text(shellState.saveFailure ?? "")
+        }
+        .task(id: [shellState.workbenchViewModel.activeDocumentId,
+                   shellState.workbenchViewModel.activeDocument?.fileURL?.path,
+                   String(shellState.isWindowActive)]) {
+            if shellState.isWindowActive { await shellState.observeActiveFile() }
         }
         .focusedSceneValue(\.desktopShellState, shellState)
     }

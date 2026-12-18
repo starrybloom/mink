@@ -1,5 +1,6 @@
 import Accessibility
 import AppKit
+import Combine
 import MinkDesignSystem
 import SwiftUI
 
@@ -120,6 +121,7 @@ public struct WorkbenchNavigatorSidebarView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.minkTextScale) private var environmentTextScale
     @State private var hoveredHeaderAction: String?
+    @State private var pendingRevealScrollNodeID: String?
     /// Real keyboard focus for the tree. The whole explorer is one focus area
     /// with a current row (`#13`).
     @Environment(\.workbenchFocus) private var keyboardRegion
@@ -211,6 +213,7 @@ public struct WorkbenchNavigatorSidebarView: View {
                 ? max(0, segmentY - treeTop)
                 : max(0, filterY - 8 - treeTop)
             let rowWidth = max(width - 16, 0)
+            let revealX = max(width - 84, 104)
             let plusX = max(width - 57, 130)
             let foldX = max(width - 30, 157)
             let rowStyle: WorkbenchTreeRowStyle = layoutStyle == .standard ? .legacy : .checkpoint
@@ -279,9 +282,15 @@ public struct WorkbenchNavigatorSidebarView: View {
                     y: headerY,
                     font: headerFont,
                     color: WorkbenchColors.sidebarHeaderText,
-                    width: max(0, plusX - 24)
+                    width: max(0, revealX - 24)
                 )
 
+                if hoveredHeaderAction == "reveal" {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(MinkPalette.hoverHighlightFill.color)
+                        .frame(width: 22, height: 22)
+                        .offset(x: revealX - 4, y: headerControlY)
+                }
                 if hoveredHeaderAction == "new" {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(MinkPalette.hoverHighlightFill.color)
@@ -295,6 +304,16 @@ public struct WorkbenchNavigatorSidebarView: View {
                         .offset(x: foldX - 4, y: headerControlY)
                 }
 
+                if !isCompact {
+                    WorkbenchIcon(
+                        .circleDot,
+                        x: revealX,
+                        y: headerIconY,
+                        width: 15,
+                        height: 15,
+                        tint: WorkbenchColors.sidebarHeaderText
+                    )
+                }
                 WorkbenchIcon(
                     .plus,
                     x: plusX,
@@ -311,6 +330,23 @@ public struct WorkbenchNavigatorSidebarView: View {
                     height: 15,
                     tint: WorkbenchColors.sidebarHeaderText
                 )
+                if !isCompact {
+                    Button {
+                        performRevealActiveDocument()
+                    } label: {
+                        Color.clear.frame(width: 22, height: 22).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: revealX - 4, y: headerControlY)
+                    .onHover { hovering in
+                        hoveredHeaderAction = hovering
+                            ? "reveal"
+                            : (hoveredHeaderAction == "reveal" ? nil : hoveredHeaderAction)
+                    }
+                    .accessibilityLabel("Reveal in Explorer")
+                    .help("Reveal in Explorer")
+                    .accessibilityIdentifier("workbench.sidebar.reveal")
+                }
                 Button { onNewFile?() } label: {
                     Color.clear.frame(width: 22, height: 22).contentShape(Rectangle())
                 }
@@ -416,7 +452,31 @@ public struct WorkbenchNavigatorSidebarView: View {
                             announce(ExplorerKeyboard.positionAnnouncement(for: newNode))
                         }
                     }
+                    .onReceive(
+                        NotificationCenter.default.publisher(
+                            for: ExplorerRevealNotification.didRevealNode
+                        )
+                    ) { notification in
+                        guard let source = notification.object as? WorkbenchViewModel,
+                              source === viewModel,
+                              let mode = notification.userInfo?[ExplorerRevealNotification.modeKey] as? String,
+                              mode == viewModel.explorerMode.rawValue,
+                              let nodeID = notification.userInfo?[ExplorerRevealNotification.nodeIDKey] as? String else {
+                            return
+                        }
+                        if visibleNodes.contains(where: { $0.id == nodeID }) {
+                            pendingRevealScrollNodeID = nil
+                            reader.scrollTo(nodeID, anchor: .center)
+                        } else {
+                            pendingRevealScrollNodeID = nodeID
+                        }
+                    }
                     .onChange(of: visibleNodes.map(\.id)) { _, ids in
+                        if let pending = pendingRevealScrollNodeID,
+                           ids.contains(pending) {
+                            pendingRevealScrollNodeID = nil
+                            reader.scrollTo(pending, anchor: .center)
+                        }
                         guard let selectedID, ids.contains(selectedID),
                               viewModel.focusedRegion == .sidebar else { return }
                         reader.scrollTo(selectedID)
@@ -566,6 +626,14 @@ public struct WorkbenchNavigatorSidebarView: View {
     @ViewBuilder
     private var treeContextMenu: some View {
         Button {
+            performRevealActiveDocument()
+        } label: {
+            Label("Reveal in Explorer", systemImage: "scope")
+        }
+        .disabled(viewModel.activeDocument == nil)
+        .accessibilityIdentifier("workbench.explorer.reveal")
+        Divider()
+        Button {
             performExplorerRefresh()
         } label: {
             Label("Refresh Explorer", systemImage: "arrow.clockwise")
@@ -573,6 +641,12 @@ public struct WorkbenchNavigatorSidebarView: View {
         .keyboardShortcut("r", modifiers: [.command, .shift])
         .disabled(!viewModel.canRefreshExplorer)
         .accessibilityIdentifier("workbench.explorer.refresh")
+    }
+
+    private func performRevealActiveDocument() {
+        guard viewModel.activeDocument != nil else { return }
+        focusTree()
+        viewModel.revealActiveDocument()
     }
 
     private func performExplorerRefresh() {

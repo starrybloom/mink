@@ -89,16 +89,20 @@ public struct MinkCommands: Commands {
                 shellState?.saveActiveDocument()
             }
             .keyboardShortcut("s", modifiers: .command)
-            .disabled(shellState?.commandAvailability.canSave != true || shellState?.onSaveDocument == nil)
+            .disabled(shellState?.commandAvailability.canSave != true || shellState?.isSaving == true)
 
             Button("Save As…") {
                 shellState?.saveActiveDocumentAs()
             }
             .keyboardShortcut("s", modifiers: [.command, .shift])
-            .disabled(shellState?.commandAvailability.canSaveAs != true || shellState?.onSaveDocumentAs == nil)
+            .disabled(shellState?.commandAvailability.canSaveAs != true || shellState?.isSaving == true)
         }
 
         CommandGroup(after: .sidebar) {
+            Button("Reveal in Explorer") { shellState?.workbenchViewModel.revealActiveDocument() }
+                .disabled(shellState?.workbenchViewModel.activeDocument?.fileURL == nil ||
+                          shellState?.workbenchViewModel.windowMode == .standalone)
+
             Button(toggleSidebarTitle) {
                 shellState?.toggleSidebar()
             }

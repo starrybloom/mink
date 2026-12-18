@@ -269,6 +269,13 @@ public final class DesktopShellState {
     public var onSaveDocument: ((WorkbenchDocument) throws -> Void)?
     public var requestToolStop: (() -> Bool)?
     public private(set) var saveFailure: String?
+    var chooseEncoding = DocumentDialogs.chooseWindows1252
+    var chooseDestination = DocumentDialogs.destination
+    var resolveConflict = DocumentDialogs.conflict
+    var writeBytes: @Sendable (Data, URL, Data?) throws -> Void = DocumentFile.write
+    public private(set) var isSaving = false
+    @ObservationIgnored var savingTask: Task<Void, Never>?
+
     private var queuedReviews: [ReviewIntent] = []
     public var onSaveDocumentAs: ((WorkbenchDocument) -> Void)?
     public var onSaveActiveDocument: (() -> Void)?
@@ -335,6 +342,14 @@ public final class DesktopShellState {
             for: .home,
             visibleFrame: visibleFrameProvider()
         )
+        workbenchViewModel.onDocumentReadFailure = { [weak self] _, error in
+            guard let self else { return }
+            if let ambiguous = error as? AmbiguousDocument {
+                self.openStandaloneDocument(at: ambiguous.url)
+            } else {
+                DocumentDialogs.error(error.localizedDescription)
+            }
+        }
         wireCallbacks()
         history?.restore(into: homeViewModel)
     }
@@ -677,6 +692,10 @@ public final class DesktopShellState {
         at path: String,
         kind: RecentWorkspace.Kind? = nil
     ) async -> Bool {
+        if workbenchViewModel.openDocuments.contains(where: { $0.isDirty && $0.editableText != nil }) {
+            _ = requestSwitchWorkspace(to: path, kind: kind)
+            return false
+        }
         let expandedPath = (path as NSString).expandingTildeInPath
         let url = URL(fileURLWithPath: expandedPath)
         let pickerKind = Self.pickerKind(for: url, kind: kind)
@@ -791,52 +810,24 @@ public final class DesktopShellState {
     /// Creates a new untitled standalone file (`#780`) or opens an empty
     /// standalone C# buffer when invoked from Home or an empty workspace.
     public func newFile() {
-        let existingCount = workbenchViewModel.documents.keys.filter { $0.hasPrefix("untitled.") }.count
-        let suffix = existingCount == 0 ? "" : " \(existingCount + 1)"
-        let fileName = "Untitled\(suffix).cs"
-        let docID = "untitled.\(existingCount + 1)"
-        let doc = WorkbenchDocument(
-            id: docID,
-            fileName: fileName,
-            iconKind: .csharp,
-            breadcrumbs: [
-                BreadcrumbSegment(id: "\(docID)-file", icon: .fileCode, title: fileName, isCurrent: true),
-            ],
-            codeLines: [
-                CodeLine(number: 1, tokens: [
-                    SyntaxToken("// ", .comment),
-                    SyntaxToken(fileName, .comment),
-                ]),
-            ],
-            cursorLine: 1,
-            cursorColumn: 1,
-            encoding: "UTF-8",
-            lineEnding: "LF",
-            language: "C#",
-            sdkLabel: ""
-        )
+        var number = 1
+        while workbenchViewModel.documents["untitled.\(number)"] != nil { number += 1 }
+        let name = number == 1 ? "Untitled.cs" : "Untitled \(number).cs"
+        var document = WorkbenchDocument(id: "untitled.\(number)", fileName: name,
+            breadcrumbs: [BreadcrumbSegment(id: "name", icon: .fileCode, title: name, isCurrent: true)])
+        document.baseline = try? DocumentFile(data: Data())
+        document.editableText = ""
+        presentFile(document)
+    }
 
+    private func presentFile(_ document: WorkbenchDocument) {
         if surface == .home || workbenchViewModel.windowMode == .emptyWorkspace {
             resetWorkbenchState()
             workbenchViewModel.windowMode = .standalone
-            workbenchViewModel.configureWorkspace(
-                solutionTree: [],
-                fileTree: [],
-                documents: [docID: doc]
-            )
-            workbenchViewModel.openDocument(docID)
             workbenchViewModel.bottomPanelVisible = false
-            surface = .workbench
-        } else {
-            var docs = workbenchViewModel.documents
-            docs[docID] = doc
-            workbenchViewModel.configureWorkspace(
-                solutionTree: workbenchViewModel.solutionTree,
-                fileTree: workbenchViewModel.fileTree,
-                documents: docs
-            )
-            workbenchViewModel.openDocument(docID)
         }
+        workbenchViewModel.presentDocument(document)
+        surface = .workbench
     }
 
     /// Opens a single file without a solution (`#772`, `#777`, `#780`, `#804`).
@@ -855,18 +846,8 @@ public final class DesktopShellState {
             iconKind: iconKind
         ) else { return }
 
-        resetWorkbenchState()
         fileAccessFailure = nil
-        workbenchViewModel.windowMode = .standalone
-        workbenchViewModel.configureWorkspace(
-            solutionTree: [],
-            fileTree: [],
-            documents: [docID: doc]
-        )
-        workbenchViewModel.openDocument(docID)
-        workbenchViewModel.bottomPanelVisible = false
-        workbenchViewModel.focusedRegion = .editor
-        surface = .workbench
+        presentFile(doc)
     }
 
     /// Opens a targetless empty workspace window (`#775–776`).
@@ -982,7 +963,7 @@ public final class DesktopShellState {
     }
 
     private var hasBlockingTransitionForReview: Bool {
-        workspaceOpenFailure != nil
+        isSaving || workspaceOpenFailure != nil
             || workspaceOpeningSession != nil
             || workbenchViewModel.pendingTransition != nil
     }
@@ -1018,16 +999,28 @@ public final class DesktopShellState {
 
     private func advanceReview(save: Bool) {
         guard isReviewActive, let documentID = reviewQueueDocumentIds.first else { return }
+        guard !isSaving else { return }
         if save {
-            guard let document = workbenchViewModel.documents[documentID], saveDocument(document) else { return }
+            guard let document = workbenchViewModel.documents[documentID] else { return }
+            if usesFilePersistence(document) {
+                _ = startSave(document) { [weak self] in
+                    guard let self, self.pendingReviewDocumentId == documentID else { return }
+                    self.advanceReview(save: false)
+                }
+                return
+            }
+            guard saveDocument(document) else { return }
         } else if case .switchWorkspace = activeReviewIntent {
-            // Keep the dirty flag until the replacement workspace actually commits.
-        } else {
+            // Leave edits intact until the destination actually opens.
+        } else if workbenchViewModel.documents[documentID]?.editableText == nil {
             workbenchViewModel.markDocumentDirty(false, for: documentID)
         }
         reviewQueueDocumentIds.removeFirst()
         guard reviewQueueDocumentIds.isEmpty else { return }
         let intent = activeReviewIntent
+        if intent == .quit || intent == .closeWindow {
+            for id in dirtyDocumentIDsForReview() { workbenchViewModel.markDocumentDirty(false, for: id) }
+        }
         // A successful close or switch retires requests for this same workspace.
         queuedReviews.removeAll()
         activeReviewIntent = nil
@@ -1065,6 +1058,45 @@ public final class DesktopShellState {
             } else {
                 openWorkspace(at: targetPath, kind: kind)
             }
+        }
+    }
+
+    private func usesFilePersistence(_ document: WorkbenchDocument) -> Bool {
+        openingMode == .asynchronous && document.editableText != nil && onSaveDocument == nil
+    }
+
+    private func startSave(_ document: WorkbenchDocument, asNew: Bool = false,
+                           completion: @escaping () -> Void = {}) -> Bool {
+        guard !isSaving else { return false }
+        isSaving = true
+        saveFailure = nil
+        savingTask = Task { [weak self] in
+            guard let self else { return }
+            let url = (asNew || document.fileURL == nil)
+                ? self.chooseDestination(document.fileName, document.fileURL) : document.fileURL
+            guard let url else {
+                self.isSaving = false
+                self.cancelSaveReview()
+                return
+            }
+            do {
+                let success = try await self.persist(document, to: url.standardizedFileURL)
+                self.isSaving = false
+                guard success else { self.cancelSaveReview(); return }
+                self.savedDocumentIds.insert(document.id)
+                completion()
+            } catch {
+                self.isSaving = false
+                self.saveFailure = error.localizedDescription
+            }
+        }
+        return true
+    }
+
+    private func cancelSaveReview() {
+        if isReviewActive { cancelReview() }
+        else if case .saveBeforeClosing = workbenchViewModel.pendingTransition {
+            workbenchViewModel.cancelPendingTransition()
         }
     }
 
@@ -1154,6 +1186,7 @@ public final class DesktopShellState {
             return saveFailure == nil
         }
         guard let document = workbenchViewModel.activeDocument else { return false }
+        if usesFilePersistence(document) { return startSave(document) }
         guard saveDocument(document) else { return false }
         onSaveActiveDocument?()
         return true
@@ -1167,8 +1200,9 @@ public final class DesktopShellState {
             advanceReview(save: true)
             return saveFailure == nil
         }
-        guard let document = workbenchViewModel.activeDocument,
-              openingMode != .asynchronous || onSaveDocumentAs != nil else { return false }
+        guard let document = workbenchViewModel.activeDocument else { return false }
+        if usesFilePersistence(document), onSaveDocumentAs == nil { return startSave(document, asNew: true) }
+        guard openingMode != .asynchronous || onSaveDocumentAs != nil else { return false }
         workbenchViewModel.markDocumentDirty(false, for: document.id)
         savedDocumentIds.insert(document.id)
         onSaveDocumentAs?(document)
@@ -1923,11 +1957,21 @@ public final class DesktopShellState {
             self?.updateOpeningStage(stage, operationId: operationId)
         }
         do {
-            let document = try await workspaceLoader.loadStandaloneDocument(
-                at: url,
-                id: documentID,
-                progress: progress
-            )
+            let document: WorkbenchDocument
+            do {
+                document = try await workspaceLoader.loadStandaloneDocument(at: url, id: documentID, progress: progress)
+            } catch DocumentFileError.ambiguousEncoding {
+                guard isCurrentOpening(operationId) else { return false }
+                guard chooseEncoding(url) else {
+                    cancelOpeningWorkspace()
+                    return false
+                }
+                document = try await Task.detached {
+                    try FileSystemWorkspaceLoader.loadDocumentSync(at: url, id: documentID,
+                        workspaceTitle: url.deletingLastPathComponent().lastPathComponent,
+                        folderPath: [], iconKind: FileSystemWorkspaceLoader.fileIconKind(for: url), windows1252: true)
+                }.value
+            }
             guard !Task.isCancelled, isCurrentOpening(operationId) else { return false }
             commitAsyncStandaloneOpen(operationId: operationId, document: document)
             return true
@@ -1962,6 +2006,7 @@ public final class DesktopShellState {
         document: WorkbenchDocument
     ) {
         guard isCurrentOpening(operationId) else { return }
+        let fromHome = openingContext?.sourceSurface == .home
         workspaceOpeningSession = nil
         openingContext = nil
         activeOpeningTask = nil
@@ -1969,17 +2014,12 @@ public final class DesktopShellState {
         fileAccessFailure = nil
         homeSnapshotBeforeOpening = nil
 
-        resetWorkbenchState()
-        workbenchViewModel.windowMode = .standalone
-        workbenchViewModel.configureWorkspace(
-            solutionTree: [],
-            fileTree: [],
-            documents: [document.id: document]
-        )
-        workbenchViewModel.openDocument(document.id)
-        workbenchViewModel.bottomPanelVisible = false
-        workbenchViewModel.focusedRegion = .editor
-        surface = .workbench
+        if fromHome {
+            resetWorkbenchState()
+            workbenchViewModel.windowMode = .standalone
+            workbenchViewModel.bottomPanelVisible = false
+        }
+        presentFile(document)
     }
 
     private func failAsyncStandalone(
@@ -2026,7 +2066,15 @@ public final class DesktopShellState {
             return
         }
         if case let .saveBeforeClosing(documentId, _) = workbenchViewModel.pendingTransition {
-            guard let document = workbenchViewModel.documents[documentId], saveDocument(document) else { return }
+            guard let document = workbenchViewModel.documents[documentId] else { return }
+            if usesFilePersistence(document) {
+                _ = startSave(document) { [weak self] in
+                    guard let self, case .saveBeforeClosing(documentId, _) = self.workbenchViewModel.pendingTransition else { return }
+                    self.workbenchViewModel.confirmSaveAndCloseTab()
+                }
+                return
+            }
+            guard saveDocument(document) else { return }
         }
         workbenchViewModel.confirmSaveAndCloseTab()
     }
@@ -2229,7 +2277,7 @@ public final class DesktopShellState {
     /// True when a live Workbench can switch immediately (including replacing
     /// an in-progress opening) without a dirty-document or pending-sheet review.
     private var canStartCleanAsyncSwitch: Bool {
-        !isReviewActive
+        !isReviewActive && !isSaving
             && workbenchViewModel.runState == .ready
             && workbenchViewModel.pendingTransition == nil
             && dirtyDocumentIDsForReview().isEmpty

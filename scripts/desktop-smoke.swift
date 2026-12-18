@@ -65,6 +65,24 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
     }
     let startup = ProcessInfo.processInfo.systemUptime - start
     print("\(identifier) ready in \(Int(startup * 1000)) ms")
+    if identifier == "workbench.standalone.documentMenu" {
+        let file = URL(fileURLWithPath: arguments[0])
+        try Data("external".utf8).write(to: file, options: .atomic)
+        try expect("clean editor reloaded after atomic replacement") { _ in
+            guard let focus = read(app, "AXFocusedUIElement") else { return false }
+            return read(focus as! AXUIElement, "AXValue") as? String == "external"
+        }
+        try key(0, .maskCommand) // Select All
+        try key(7) // X
+        try key(6, .maskCommand) // Undo
+        try key(6, [.maskCommand, .maskShift]) // Redo
+        guard try Data(contentsOf: file) == Data("external".utf8) else {
+            throw Failure("Editing wrote to disk before Save")
+        }
+        try key(1, .maskCommand)
+        try expect("saved replacement text") { _ in (try? Data(contentsOf: file)) == Data("x".utf8) }
+        return
+    }
     if identifier == "workbench.region.sidebar" {
         try key(1) // S selects Sources
         try key(124) // Right loads the directory

@@ -13,6 +13,8 @@ public struct WorkbenchStandaloneDocumentView: View {
     /// native title bar.
     public static let liveToolbarHeight: CGFloat = MinkMetrics.toolbarHeight
 
+    private let onNewFile: (() -> Void)?
+    private let editorModel: WorkbenchViewModel?
     public let document: WorkbenchDocument
     public let currentLineNumber: Int?
     public let showsWindowChrome: Bool
@@ -31,6 +33,8 @@ public struct WorkbenchStandaloneDocumentView: View {
 
     public init(
         document: WorkbenchDocument = WorkbenchShellDocumentFixtures.orderDocument(),
+        editorModel: WorkbenchViewModel? = nil,
+        onNewFile: (() -> Void)? = nil,
         currentLineNumber: Int? = 8,
         showsWindowChrome: Bool = true,
         isFullScreen: Bool = false,
@@ -42,6 +46,8 @@ public struct WorkbenchStandaloneDocumentView: View {
         onOverflowTapped: (() -> Void)? = nil,
         onExitFullScreen: (() -> Void)? = nil
     ) {
+        self.onNewFile = onNewFile
+        self.editorModel = editorModel
         self.document = document
         self.currentLineNumber = currentLineNumber
         self.showsWindowChrome = showsWindowChrome
@@ -74,17 +80,46 @@ public struct WorkbenchStandaloneDocumentView: View {
                     .frame(width: width, height: toolbarHeight)
                     .workbenchRegion(.toolbar)
 
-                WorkbenchShellSourceEditorCanvas(
-                    document: document,
-                    codeFontSize: 15,
-                    lineHeight: 22,
-                    characterAdvance: 9,
-                    currentLineNumber: currentLineNumber,
-                    showsCodeLens: true
-                )
-                .frame(width: width, height: editorHeight)
-                .workbenchRegion(.editor)
-                .offset(x: 0, y: toolbarHeight)
+                if let model = editorModel, document.editableText != nil {
+                    VStack(spacing: 0) {
+                        WorkbenchTabStripView(
+                            viewModel: model,
+                            presentationState: .enhanced(TabStripEnhancedConfiguration(
+                                scrollsToActiveTab: true, showsCheckpointPinnedBoundary: false
+                            )),
+                            onNewDocument: onNewFile,
+                            onToggleChooser: { model.toggleDocumentChooser() },
+                            onCloseDocument: { model.requestCloseTab($0.id) },
+                            height: WorkbenchTabStripView.liveHeight
+                        )
+                        .frame(height: WorkbenchTabStripView.liveHeight)
+                        NativeDocumentEditor(viewModel: model, document: document,
+                                             session: model.editorSession(for: document.id))
+                            .id(document.id)
+                            .workbenchRegion(.editor)
+                    }
+                    .frame(width: width, height: editorHeight)
+                    .offset(y: toolbarHeight)
+                    if model.isDocumentChooserOpen {
+                        WorkbenchDocumentChooserView(state: model.documentChooserState, showsInitialFocusRing: true,
+                            onSelectDocument: { model.activateDocument($0); model.dismissDocumentChooser() },
+                            onDismiss: { model.dismissDocumentChooser() })
+                            .offset(x: max(0, width - WorkbenchDocumentChooserView.width - 8),
+                                    y: toolbarHeight + WorkbenchTabStripView.liveHeight)
+                    }
+                } else {
+                    WorkbenchShellSourceEditorCanvas(
+                        document: document,
+                        codeFontSize: 15,
+                        lineHeight: 22,
+                        characterAdvance: 9,
+                        currentLineNumber: currentLineNumber,
+                        showsCodeLens: true
+                    )
+                    .frame(width: width, height: editorHeight)
+                    .workbenchRegion(.editor)
+                    .offset(x: 0, y: toolbarHeight)
+                }
 
                 standaloneStatusStrip(width: width)
                     .frame(width: width, height: statusHeight)

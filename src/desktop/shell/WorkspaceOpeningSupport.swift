@@ -195,8 +195,7 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
             id: id,
             workspaceTitle: url.deletingLastPathComponent().lastPathComponent,
             folderPath: [],
-            iconKind: Self.fileIconKind(for: url),
-            failOnReadError: true
+            iconKind: Self.fileIconKind(for: url)
         )
         try Task.checkCancellation()
         await progress(.preparing)
@@ -453,7 +452,7 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
         workspaceTitle: String,
         folderPath: [String],
         iconKind: WorkspaceTreeIconKind,
-        failOnReadError: Bool = false
+        windows1252: Bool = false
     ) throws -> WorkbenchDocument {
         let fileName = url.lastPathComponent
         let breadcrumbs = makeBreadcrumbs(
@@ -464,80 +463,22 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
             fileURL: url
         )
 
-        var codeLines: [CodeLine] = []
-        var lineEnding = "LF"
-        var encoding = "UTF-8"
-
-        let resourceValues = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        let isRegularFile = resourceValues?.isRegularFile ?? false
-        let fileSize = resourceValues?.fileSize ?? (maximumDocumentByteCount + 1)
-
-        if isRegularFile, fileSize <= maximumDocumentByteCount {
-            var data = Data()
-            do {
-                data = try Data(contentsOf: url)
-            } catch {
-                if failOnReadError {
-                    throw WorkspaceOpeningError.unreadable(detail: error.localizedDescription)
-                }
-            }
-            if data.count <= maximumDocumentByteCount {
-                let decoded = Self.decodeDocumentData(data)
-                encoding = decoded.encoding
-                if let text = decoded.text {
-                    lineEnding = Self.detectLineEnding(in: text)
-                    codeLines = SourceSyntaxTokenizer.tokenize(
-                        text: text,
-                        fileExtension: url.pathExtension
-                    )
-                }
-            }
-        }
-
-        return WorkbenchDocument(
-            id: id,
-            fileName: fileName,
-            iconKind: iconKind,
-            breadcrumbs: breadcrumbs,
-            codeLines: codeLines,
-            encoding: encoding,
-            lineEnding: lineEnding,
-            language: language(for: url),
-            sdkLabel: sdkLabel(for: url)
+        let location = url.standardizedFileURL.resolvingSymlinksInPath()
+        let file = try DocumentFile.read(location, windows1252: windows1252)
+        var document = WorkbenchDocument(
+            id: id, fileName: fileName, iconKind: iconKind, breadcrumbs: breadcrumbs,
+            codeLines: file.data.count <= maximumDocumentByteCount
+                ? SourceSyntaxTokenizer.tokenize(text: file.text, fileExtension: url.pathExtension) : [],
+            encoding: file.encodingLabel, lineEnding: file.lineEndingLabel,
+            language: language(for: url), sdkLabel: sdkLabel(for: url)
         )
+        document.fileURL = location
+        document.baseline = file
+        document.editableText = file.text
+        return document
     }
 
-    /// Decodes document bytes without assuming a specific encoding and reports
-    /// the encoding actually used so Properties and the status strip describe
-    /// the real file.
-    private static func decodeDocumentData(_ data: Data) -> (text: String?, encoding: String) {
-        let bytes = [UInt8](data.prefix(4))
-        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
-            let body = Data(data.dropFirst(3))
-            if body.contains(0) { return (nil, "UTF-8 with BOM") }
-            return (String(data: body, encoding: .utf8), "UTF-8 with BOM")
-        }
-        if bytes.starts(with: [0xFF, 0xFE]),
-           let decoded = String(data: Data(data.dropFirst(2)), encoding: .utf16LittleEndian) {
-            return (decoded, "UTF-16")
-        }
-        if bytes.starts(with: [0xFE, 0xFF]),
-           let decoded = String(data: Data(data.dropFirst(2)), encoding: .utf16BigEndian) {
-            return (decoded, "UTF-16")
-        }
-        if data.contains(0) {
-            return (nil, "UTF-8")
-        }
-        return (String(data: data, encoding: .utf8), "UTF-8")
-    }
-
-    private static func detectLineEnding(in text: String) -> String {
-        if text.contains("\r\n") { return "CRLF" }
-        if text.contains("\r") { return "CR" }
-        return "LF"
-    }
-
-    private static func makeBreadcrumbs(
+    static func makeBreadcrumbs(
         documentID: String,
         workspaceTitle: String,
         folderPath: [String],
@@ -708,7 +649,7 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
         }
     }
 
-    private static func language(for url: URL) -> String {
+    static func language(for url: URL) -> String {
         let name = url.lastPathComponent.lowercased()
         if name == ".gitignore" || name == ".gitattributes" {
             return "Git"
@@ -758,12 +699,15 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
     }
 }
 
+struct AmbiguousDocument: Error { let url: URL }
+
 extension WorkspaceDocumentSource {
-    var loader: @Sendable () -> WorkbenchDocument {
+    var loader: @Sendable () throws -> WorkbenchDocument {
         {
-            (try? FileSystemWorkspaceLoader.loadDocumentSync(at: url, id: documentID, workspaceTitle: workspaceTitle,
-                                                            folderPath: folderPath, iconKind: iconKind))
-                ?? FileSystemWorkspaceLoader.makePlaceholderDocument(at: url, id: documentID)
+            do {
+                return try FileSystemWorkspaceLoader.loadDocumentSync(at: url, id: documentID,
+                    workspaceTitle: workspaceTitle, folderPath: folderPath, iconKind: iconKind)
+            } catch DocumentFileError.ambiguousEncoding { throw AmbiguousDocument(url: url) }
         }
     }
 }

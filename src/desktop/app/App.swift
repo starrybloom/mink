@@ -33,5 +33,14 @@ private struct MinkWindow: View {
 
     var body: some View {
         RootView(shellState: coordinator.shellState)
+            .onOpenURL { url in
+                guard url.isFileURL else { return }
+                let state = coordinator.shellState
+                if case .workspace = LaunchRequest.parse(arguments: ["Mink", url.path]) {
+                    _ = state.requestSwitchWorkspace(to: url.path)
+                } else {
+                    state.openStandaloneDocument(at: url)
+                }
+            }
     }
 }
