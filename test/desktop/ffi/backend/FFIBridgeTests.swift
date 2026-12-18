@@ -36,9 +36,10 @@ struct FFIBridgeTests {
         #expect(lspServerCommand(language: "cobol") == nil)
     }
 
-    @Test func builtinPluginCountReturnsTwo() {
+    @Test func builtinPluginCountReturnsFour() {
+        // csharp, razor and markdown ship enabled; typescript ships opt-in.
         let count = builtinPluginCount()
-        #expect(count == 2)
+        #expect(count == 4)
     }
 
     @Test func swiftListenerReceivesBackendEvents() {
