@@ -8,6 +8,7 @@ import Observation
 public final class HomeViewModel {
     public enum FocusTarget: Hashable, Sendable {
         case primaryAction
+        case launchAction(HomeLaunchAction)
         case searchField
         case workspace(UUID)
         case list
@@ -34,6 +35,12 @@ public final class HomeViewModel {
         case showInFinder
         case copyPath
         case removeFromRecents
+    }
+
+    /// Buttons in the Clear Recent History confirmation dialog.
+    public enum ClearHistoryAction: String, Hashable, Sendable {
+        case cancel
+        case clearAll
     }
 
     private var storedRecents: [RecentWorkspace] = []
@@ -87,6 +94,9 @@ public final class HomeViewModel {
 
     /// Clear Recent History confirmation state.
     public var isClearHistoryConfirmationOpen: Bool = false
+    /// Keyboard-highlighted dialog button. Destructive confirmation starts on
+    /// Cancel so a stray Return never clears saved history.
+    public var clearHistoryHighlightedAction: ClearHistoryAction = .cancel
 
     /// Section 32 search field interaction state: IME marked text, active
     /// selection, focus chrome, and design variant text styling.
@@ -100,6 +110,7 @@ public final class HomeViewModel {
 
     // MARK: - Callbacks for shell/root wiring
 
+    package var onRetryUnavailable: ((RecentWorkspace) -> Void)?
     public var onOpenWorkspace: ((RecentWorkspace) -> Void)?
     public var onNewProject: (() -> Void)?
     public var onNewFile: (() -> Void)?
@@ -112,6 +123,13 @@ public final class HomeViewModel {
     public var onShowInFinder: ((RecentWorkspace) -> Void)?
     public var onCopyPath: ((RecentWorkspace) -> Void)?
     public var onRetryHistory: (() -> Void)?
+    /// Called with the entries removed from Home history by a single removal,
+    /// missing-item cleanup, or a confirmed clear all.
+    public var onHistoryRemoved: (([RecentWorkspace]) -> Void)?
+    /// Called when the person explicitly confirms clearing the entire history,
+    /// including pinned entries. Shell persistence can use either this or
+    /// `onHistoryRemoved`, or both.
+    public var onClearAllHistory: (() -> Void)?
 
     @ObservationIgnored private let fileExists: @Sendable (String) -> Bool
     @ObservationIgnored private let pinStore: (any HomePinStore)?
@@ -261,6 +279,10 @@ public final class HomeViewModel {
     /// highlighted menu/popover item before opening the selected workspace.
     @discardableResult
     public func handleReturnKey() -> Bool {
+        if isClearHistoryConfirmationOpen {
+            activateHighlightedClearHistoryAction()
+            return true
+        }
         if activeContextMenuWorkspaceID != nil {
             return performHighlightedContextMenuAction()
         }
@@ -284,6 +306,9 @@ public final class HomeViewModel {
             return false
         }
         guard let workspace = selectedWorkspace else { return false }
+        if workspace.isMissing {
+            return retryWorkspace(id: workspace.id)
+        }
         onOpenWorkspace?(workspace)
         return true
     }
@@ -565,10 +590,37 @@ public final class HomeViewModel {
         activeContextMenuWorkspaceID = nil
         contextMenuOrigin = nil
         contextMenuHighlightedAction = nil
+        clearHistoryHighlightedAction = .cancel
         isClearHistoryConfirmationOpen = true
     }
 
+    public func moveClearHistoryHighlight(to action: ClearHistoryAction) {
+        guard isClearHistoryConfirmationOpen else { return }
+        clearHistoryHighlightedAction = action
+    }
+
+    public func moveClearHistoryHighlightLeft() {
+        moveClearHistoryHighlight(to: .cancel)
+    }
+
+    public func moveClearHistoryHighlightRight() {
+        moveClearHistoryHighlight(to: .clearAll)
+    }
+
+    @discardableResult
+    public func activateHighlightedClearHistoryAction() -> Bool {
+        guard isClearHistoryConfirmationOpen else { return false }
+        switch clearHistoryHighlightedAction {
+        case .cancel:
+            cancelClearRecentHistory()
+        case .clearAll:
+            confirmClearRecentHistory()
+        }
+        return true
+    }
+
     public func confirmClearRecentHistory() {
+        let removed = recents
         recents.removeAll()
         selectedWorkspaceID = nil
         highlightedWorkspaceID = nil
@@ -579,12 +631,18 @@ public final class HomeViewModel {
         preFilterSelectedWorkspaceID = nil
         recoveryError = nil
         isClearHistoryConfirmationOpen = false
+        clearHistoryHighlightedAction = .cancel
         persistPinnedPaths()
+        if !removed.isEmpty {
+            onHistoryRemoved?(removed)
+        }
+        onClearAllHistory?()
         requestFocus(.primaryAction)
     }
 
     public func cancelClearRecentHistory() {
         isClearHistoryConfirmationOpen = false
+        clearHistoryHighlightedAction = .cancel
         if historyState.isLoaded, !visibleWorkspaces.isEmpty {
             requestFocus(.list)
         } else {
@@ -630,6 +688,11 @@ public final class HomeViewModel {
         let workspace = recents[index]
         guard workspace.isMissing else { return false }
 
+        if let onRetryUnavailable {
+            recoveryError = nil
+            onRetryUnavailable(workspace)
+            return true
+        }
         let resolvedPath = Self.expandedPath(workspace.fullPath)
         guard fileExists(resolvedPath) else {
             recoveryError = "Still unable to find \(workspace.name)."
@@ -700,7 +763,7 @@ public final class HomeViewModel {
         let wasFocused = focusedWorkspaceID == id
         let wasContextMenuTarget = activeContextMenuWorkspaceID == id
 
-        recents.remove(at: index)
+        let removed = recents.remove(at: index)
 
         if wasSelected {
             let remainingVisible = visibleWorkspaces
@@ -739,12 +802,14 @@ public final class HomeViewModel {
             }
         }
         persistPinnedPaths()
+        onHistoryRemoved?([removed])
     }
 
     /// Removes every workspace currently marked missing from recents.
     public func removeMissingWorkspaces() {
         let missingIDs = Set(recents.filter(\.isMissing).map(\.id))
         guard !missingIDs.isEmpty else { return }
+        let removed = recents.filter { missingIDs.contains($0.id) }
         recents.removeAll { missingIDs.contains($0.id) }
         if let selectedWorkspaceID, missingIDs.contains(selectedWorkspaceID) {
             self.selectedWorkspaceID = nil
@@ -762,6 +827,7 @@ public final class HomeViewModel {
             self.preFilterSelectedWorkspaceID = nil
         }
         persistPinnedPaths()
+        onHistoryRemoved?(removed)
     }
 
     // MARK: - Single-request action intents

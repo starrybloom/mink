@@ -1,0 +1,473 @@
+import CoreFoundation
+import Foundation
+import MinkDesignSystem
+import MinkFeatures
+import Observation
+
+/// Documented defaults and bounds for personal desktop preferences (#35).
+///
+/// Bounds mirror the live Workbench model (`WorkbenchViewModel` zoom and
+/// sidebar limits); `DesktopPreferencesTests` keeps the two in lockstep.
+public enum DesktopPreferenceDefaults {
+    public static let zoomRange: ClosedRange<Int> = 50...200
+    public static let defaultZoomPercent: Int = 100
+    public static let sidebarWidthRange: ClosedRange<Double> = 200...420
+    public static let defaultSidebarWidth: Double = Double(MinkMetrics.navigatorWidth)
+}
+
+/// Stable identifiers for preferences stored in the user's defaults domain.
+///
+/// Each preference has its own key so one damaged entry never invalidates
+/// unrelated personal choices.
+public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
+    case appZoomPercent
+    case editorZoomPercent
+    case sidebarWidth
+
+    public static let storageKeyPrefix = "mink.preferences."
+
+    public var storageKey: String {
+        Self.storageKeyPrefix + rawValue
+    }
+
+    public var displayName: String {
+        switch self {
+        case .appZoomPercent:
+            return "App zoom"
+        case .editorZoomPercent:
+            return "Editor zoom"
+        case .sidebarWidth:
+            return "Sidebar width"
+        }
+    }
+
+    public var defaultDescription: String {
+        switch self {
+        case .appZoomPercent, .editorZoomPercent:
+            return "\(DesktopPreferenceDefaults.defaultZoomPercent)%"
+        case .sidebarWidth:
+            return "\(Int(DesktopPreferenceDefaults.defaultSidebarWidth)) pt"
+        }
+    }
+
+    public var validRangeDescription: String {
+        switch self {
+        case .appZoomPercent, .editorZoomPercent:
+            let range = DesktopPreferenceDefaults.zoomRange
+            return "\(range.lowerBound)–\(range.upperBound)%"
+        case .sidebarWidth:
+            let range = DesktopPreferenceDefaults.sidebarWidthRange
+            return "\(Int(range.lowerBound))–\(Int(range.upperBound)) pt"
+        }
+    }
+}
+
+/// Whether a resolved preference came from an absent key, a valid saved key,
+/// or an invalid saved key that fell back to its documented default.
+public enum DesktopPreferenceSource: String, Equatable, Sendable {
+    /// No value is stored; the documented default is in effect.
+    case absent
+    /// A valid value is stored, even when it equals the documented default.
+    case explicit
+    /// A saved value failed validation; the default is in effect with a warning.
+    case invalidFallback
+
+    public var displayName: String {
+        switch self {
+        case .absent:
+            return "Default"
+        case .explicit:
+            return "Saved"
+        case .invalidFallback:
+            return "Default (saved value invalid)"
+        }
+    }
+}
+
+/// The effective value plus its provenance so the settings UI and shell can
+/// distinguish an absent preference from an explicitly chosen value.
+public struct DesktopPreferenceResolution<Value: Equatable & Sendable>: Equatable, Sendable {
+    public let value: Value
+    public let source: DesktopPreferenceSource
+
+    public init(value: Value, source: DesktopPreferenceSource) {
+        self.value = value
+        self.source = source
+    }
+}
+
+public enum DesktopPreferenceIssueReason: String, Equatable, Sendable {
+    case notANumber
+    case notAWholeNumber
+    case outOfRange
+    case notFinite
+}
+
+/// A readable warning for one damaged saved preference.
+public struct DesktopPreferenceIssue: Identifiable, Equatable, Sendable {
+    public let preference: DesktopPreferenceID
+    public let reason: DesktopPreferenceIssueReason
+    public let storedValueSummary: String
+    public let fallbackDescription: String
+
+    public var id: DesktopPreferenceID { preference }
+    public var storageKey: String { preference.storageKey }
+
+    public init(
+        preference: DesktopPreferenceID,
+        reason: DesktopPreferenceIssueReason,
+        storedValueSummary: String,
+        fallbackDescription: String
+    ) {
+        self.preference = preference
+        self.reason = reason
+        self.storedValueSummary = storedValueSummary
+        self.fallbackDescription = fallbackDescription
+    }
+
+    public var message: String {
+        let name = preference.displayName.lowercased()
+        switch reason {
+        case .notANumber:
+            return "The saved \(name) \(storedValueSummary) isn’t a number. Using the default of \(fallbackDescription)."
+        case .notAWholeNumber:
+            return "The saved \(name) \(storedValueSummary) isn’t a whole number. Using the default of \(fallbackDescription)."
+        case .outOfRange:
+            return "The saved \(name) \(storedValueSummary) is outside the valid range of \(preference.validRangeDescription). Using the default of \(fallbackDescription)."
+        case .notFinite:
+            return "The saved \(name) isn’t a finite number. Using the default of \(fallbackDescription)."
+        }
+    }
+}
+
+/// Loads, validates, persists, and repairs personal desktop preferences in
+/// `UserDefaults` (#35).
+///
+/// Every preference is stored under its own key. A missing key resolves to the
+/// documented default with `.absent`; an explicit choice is always written
+/// even when it equals the default. Damaged entries fall back to the default
+/// with a readable warning, and repair only removes the damaged keys.
+@MainActor
+@Observable
+public final class DesktopPreferencesStore {
+    @ObservationIgnored private let workbenches = NSHashTable<WorkbenchViewModel>.weakObjects()
+
+    func bind(_ model: WorkbenchViewModel) {
+        workbenches.add(model)
+        apply(to: model)
+    }
+
+
+    public private(set) var appZoomPercent: Int
+    public private(set) var editorZoomPercent: Int
+    public private(set) var sidebarWidth: Double
+    public private(set) var issues: [DesktopPreferenceIssue]
+    public private(set) var sources: [DesktopPreferenceID: DesktopPreferenceSource]
+
+    /// Called on the main actor after a preference changes or is reset so a
+    /// live shell can apply the new value immediately.
+    @ObservationIgnored public var onChange: ((DesktopPreferenceID) -> Void)?
+
+    @ObservationIgnored private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+
+        let appZoom = Self.loadZoom(.appZoomPercent, defaults: defaults)
+        let editorZoom = Self.loadZoom(.editorZoomPercent, defaults: defaults)
+        let width = Self.loadSidebarWidth(defaults: defaults)
+
+        self.appZoomPercent = appZoom.value
+        self.editorZoomPercent = editorZoom.value
+        self.sidebarWidth = width.value
+
+        var loadedSources: [DesktopPreferenceID: DesktopPreferenceSource] = [:]
+        var loadedIssues: [DesktopPreferenceIssue] = []
+        loadedSources[.appZoomPercent] = appZoom.source
+        loadedSources[.editorZoomPercent] = editorZoom.source
+        loadedSources[.sidebarWidth] = width.source
+        if let issue = appZoom.issue { loadedIssues.append(issue) }
+        if let issue = editorZoom.issue { loadedIssues.append(issue) }
+        if let issue = width.issue { loadedIssues.append(issue) }
+        self.sources = loadedSources
+        self.issues = loadedIssues
+    }
+
+    // MARK: - Resolution
+
+    public func source(for id: DesktopPreferenceID) -> DesktopPreferenceSource {
+        sources[id] ?? .absent
+    }
+
+    public func issue(for id: DesktopPreferenceID) -> DesktopPreferenceIssue? {
+        issues.first { $0.preference == id }
+    }
+
+    public var appZoomResolution: DesktopPreferenceResolution<Int> {
+        DesktopPreferenceResolution(
+            value: appZoomPercent,
+            source: source(for: .appZoomPercent)
+        )
+    }
+
+    public var editorZoomResolution: DesktopPreferenceResolution<Int> {
+        DesktopPreferenceResolution(
+            value: editorZoomPercent,
+            source: source(for: .editorZoomPercent)
+        )
+    }
+
+    public var sidebarWidthResolution: DesktopPreferenceResolution<Double> {
+        DesktopPreferenceResolution(
+            value: sidebarWidth,
+            source: source(for: .sidebarWidth)
+        )
+    }
+
+    public var warningTitle: String {
+        "Some saved preferences couldn’t be loaded"
+    }
+
+    public var warningMessage: String? {
+        guard !issues.isEmpty else { return nil }
+        return issues.map(\.message).joined(separator: "\n")
+    }
+
+    // MARK: - Mutation
+
+    @discardableResult
+    public func setAppZoomPercent(_ percent: Int) -> Bool {
+        guard DesktopPreferenceDefaults.zoomRange.contains(percent) else { return false }
+        defaults.set(percent, forKey: DesktopPreferenceID.appZoomPercent.storageKey)
+        appZoomPercent = percent
+        markExplicit(.appZoomPercent)
+        return true
+    }
+
+    @discardableResult
+    public func setEditorZoomPercent(_ percent: Int) -> Bool {
+        guard DesktopPreferenceDefaults.zoomRange.contains(percent) else { return false }
+        defaults.set(percent, forKey: DesktopPreferenceID.editorZoomPercent.storageKey)
+        editorZoomPercent = percent
+        markExplicit(.editorZoomPercent)
+        return true
+    }
+
+    @discardableResult
+    public func setSidebarWidth(_ width: Double) -> Bool {
+        guard width.isFinite,
+              DesktopPreferenceDefaults.sidebarWidthRange.contains(width) else {
+            return false
+        }
+        defaults.set(width, forKey: DesktopPreferenceID.sidebarWidth.storageKey)
+        sidebarWidth = width
+        markExplicit(.sidebarWidth)
+        return true
+    }
+
+    /// Removes one saved choice so the documented default applies again. Other
+    /// preferences are left untouched.
+    public func resetToDefault(_ id: DesktopPreferenceID) {
+        defaults.removeObject(forKey: id.storageKey)
+        switch id {
+        case .appZoomPercent:
+            appZoomPercent = DesktopPreferenceDefaults.defaultZoomPercent
+        case .editorZoomPercent:
+            editorZoomPercent = DesktopPreferenceDefaults.defaultZoomPercent
+        case .sidebarWidth:
+            sidebarWidth = DesktopPreferenceDefaults.defaultSidebarWidth
+        }
+
+        var updatedSources = sources
+        updatedSources[id] = .absent
+        sources = updatedSources
+        if issues.contains(where: { $0.preference == id }) {
+            issues = issues.filter { $0.preference != id }
+        }
+        for model in workbenches.allObjects { apply(id, to: model) }
+        onChange?(id)
+    }
+
+    /// Repairs one damaged entry without resetting unrelated preferences.
+    public func repairInvalidPreference(_ id: DesktopPreferenceID) {
+        guard issue(for: id) != nil else { return }
+        resetToDefault(id)
+    }
+
+    /// Removes only the damaged entries so every invalid preference returns to
+    /// its documented default; valid saved choices remain effective.
+    public func repairInvalidPreferences() {
+        for id in issues.map(\.preference) {
+            resetToDefault(id)
+        }
+    }
+
+    // MARK: - Workbench wiring
+
+    /// Loads every effective preference into the workbench model before its
+    /// controls are presented. Call again after workspace state resets.
+    public func apply(to viewModel: WorkbenchViewModel) {
+        viewModel.appZoomPercent = appZoomPercent
+        viewModel.editorZoomPercent = editorZoomPercent
+        viewModel.setSidebarWidth(CGFloat(sidebarWidth))
+    }
+
+    /// Applies one changed preference to the live workbench.
+    public func apply(_ id: DesktopPreferenceID, to viewModel: WorkbenchViewModel) {
+        switch id {
+        case .appZoomPercent:
+            viewModel.appZoomPercent = appZoomPercent
+        case .editorZoomPercent:
+            viewModel.editorZoomPercent = editorZoomPercent
+        case .sidebarWidth:
+            viewModel.setSidebarWidth(CGFloat(sidebarWidth))
+        }
+    }
+
+    /// Persists user-initiated changes made through existing workbench
+    /// commands or sidebar resizing. Defaults that were never changed stay
+    /// absent instead of becoming explicit choices.
+    ///
+    /// Call after explicit zoom or resize actions, not after workspace resets.
+    @discardableResult
+    public func record(from viewModel: WorkbenchViewModel) -> Bool {
+        var didRecord = false
+        if viewModel.appZoomPercent != appZoomPercent,
+           setAppZoomPercent(viewModel.appZoomPercent) {
+            didRecord = true
+        }
+        if viewModel.editorZoomPercent != editorZoomPercent,
+           setEditorZoomPercent(viewModel.editorZoomPercent) {
+            didRecord = true
+        }
+        let width = Double(viewModel.preferredSidebarWidth)
+        if width.isFinite, width != sidebarWidth, setSidebarWidth(width) {
+            didRecord = true
+        }
+        return didRecord
+    }
+
+    // MARK: - Private
+
+    private func markExplicit(_ id: DesktopPreferenceID) {
+        var updatedSources = sources
+        updatedSources[id] = .explicit
+        sources = updatedSources
+        if issues.contains(where: { $0.preference == id }) {
+            issues = issues.filter { $0.preference != id }
+        }
+        for model in workbenches.allObjects { apply(id, to: model) }
+        onChange?(id)
+    }
+
+    private static func loadZoom(
+        _ id: DesktopPreferenceID,
+        defaults: UserDefaults
+    ) -> (value: Int, source: DesktopPreferenceSource, issue: DesktopPreferenceIssue?) {
+        guard let raw = defaults.object(forKey: id.storageKey) else {
+            return (DesktopPreferenceDefaults.defaultZoomPercent, .absent, nil)
+        }
+        let summary = storedValueDescription(raw)
+        guard let number = raw as? NSNumber, !isBoolean(number) else {
+            return invalidZoom(id, reason: .notANumber, summary: summary)
+        }
+        let doubleValue = number.doubleValue
+        guard doubleValue.isFinite else {
+            return invalidZoom(id, reason: .notFinite, summary: summary)
+        }
+        guard doubleValue == doubleValue.rounded() else {
+            return invalidZoom(id, reason: .notAWholeNumber, summary: summary)
+        }
+        let range = DesktopPreferenceDefaults.zoomRange
+        guard doubleValue >= Double(range.lowerBound),
+              doubleValue <= Double(range.upperBound),
+              let integer = Int(exactly: doubleValue) else {
+            return invalidZoom(id, reason: .outOfRange, summary: summary)
+        }
+        return (integer, .explicit, nil)
+    }
+
+    private static func invalidZoom(
+        _ id: DesktopPreferenceID,
+        reason: DesktopPreferenceIssueReason,
+        summary: String
+    ) -> (value: Int, source: DesktopPreferenceSource, issue: DesktopPreferenceIssue?) {
+        let issue = DesktopPreferenceIssue(
+            preference: id,
+            reason: reason,
+            storedValueSummary: summary,
+            fallbackDescription: id.defaultDescription
+        )
+        return (
+            DesktopPreferenceDefaults.defaultZoomPercent,
+            .invalidFallback,
+            issue
+        )
+    }
+
+    private static func loadSidebarWidth(
+        defaults: UserDefaults
+    ) -> (value: Double, source: DesktopPreferenceSource, issue: DesktopPreferenceIssue?) {
+        let id = DesktopPreferenceID.sidebarWidth
+        guard let raw = defaults.object(forKey: id.storageKey) else {
+            return (DesktopPreferenceDefaults.defaultSidebarWidth, .absent, nil)
+        }
+        let summary = storedValueDescription(raw)
+        let fallback = DesktopPreferenceDefaults.defaultSidebarWidth
+        func invalid(_ reason: DesktopPreferenceIssueReason)
+            -> (value: Double, source: DesktopPreferenceSource, issue: DesktopPreferenceIssue?) {
+            let issue = DesktopPreferenceIssue(
+                preference: id,
+                reason: reason,
+                storedValueSummary: summary,
+                fallbackDescription: id.defaultDescription
+            )
+            return (fallback, .invalidFallback, issue)
+        }
+
+        guard let number = raw as? NSNumber, !isBoolean(number) else {
+            return invalid(.notANumber)
+        }
+        let doubleValue = number.doubleValue
+        guard doubleValue.isFinite else {
+            return invalid(.notFinite)
+        }
+        guard DesktopPreferenceDefaults.sidebarWidthRange.contains(doubleValue) else {
+            return invalid(.outOfRange)
+        }
+        return (doubleValue, .explicit, nil)
+    }
+
+    private static func isBoolean(_ number: NSNumber) -> Bool {
+        CFGetTypeID(number) == CFBooleanGetTypeID()
+    }
+
+    private static func storedValueDescription(_ raw: Any) -> String {
+        if let string = raw as? String {
+            return "“\(sanitized(string))”"
+        }
+        if let number = raw as? NSNumber {
+            if isBoolean(number) {
+                return "“\(number.boolValue ? "true" : "false")”"
+            }
+            return "“\(number.stringValue)”"
+        }
+        if raw is [Any] { return "a list" }
+        if raw is [String: Any] { return "a dictionary" }
+        if raw is Date { return "a date" }
+        if raw is Data { return "binary data" }
+        return "an unsupported value"
+    }
+
+    private static func sanitized(_ text: String) -> String {
+        let collapsed = text
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let limit = 32
+        if collapsed.count > limit {
+            return String(collapsed.prefix(limit)) + "…"
+        }
+        return collapsed
+    }
+}

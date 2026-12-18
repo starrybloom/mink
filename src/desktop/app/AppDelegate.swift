@@ -2,9 +2,18 @@ import AppKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
-    @Published private(set) var windowRequest = 0
     var onRequestHomeWindow: (() -> Void)?
-    weak var coordinator: AppCoordinator?
+    private let coordinators = NSHashTable<AppCoordinator>.weakObjects()
+    private var didLaunch = false
+
+    func makeCoordinator() -> AppCoordinator {
+        // Only the first window consumes the command-line document.
+        let coordinator = AppCoordinator(arguments: didLaunch ? [] : CommandLine.arguments)
+        didLaunch = true
+        coordinators.add(coordinator)
+        return coordinator
+    }
+
     private(set) var isTerminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -15,7 +24,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         if let window = NSApp.windows.first(where: \.canBecomeMain) {
             window.makeKeyAndOrderFront(nil)
         } else {
-            windowRequest += 1
+            DispatchQueue.main.async { [weak self] in
+                guard !NSApp.windows.contains(where: \.canBecomeMain) else { return }
+                self?.onRequestHomeWindow?()
+            }
         }
     }
 
@@ -27,24 +39,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     func applicationShouldTerminate(
         _ sender: NSApplication
     ) -> NSApplication.TerminateReply {
-        if isTerminating || coordinator?.isTerminating == true {
-            isTerminating = true
-            return .terminateNow
+        guard !isTerminating else { return .terminateNow }
+        for coordinator in coordinators.allObjects {
+            let state = coordinator.shellState
+            if !state.canQuitImmediately {
+                state.requestQuit()
+                return .terminateCancel
+            }
         }
-        guard let coordinator else {
-            isTerminating = true
-            return .terminateNow
-        }
-        let reply = coordinator.applicationShouldTerminate()
-        if reply == .terminateNow {
-            isTerminating = true
-        }
-        return reply
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
-        coordinator?.markTerminating()
+        return .terminateNow
     }
 
     func applicationShouldHandleReopen(
@@ -52,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         hasVisibleWindows flag: Bool
     ) -> Bool {
         // Never redirect back to Home while a confirmed quit is tearing down.
-        guard !isTerminating, coordinator?.isTerminating != true else {
+        guard !isTerminating else {
             return true
         }
         guard !flag else { return true }

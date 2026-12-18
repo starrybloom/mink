@@ -5,29 +5,33 @@ import SwiftUI
 @MainActor
 struct MinkApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var coordinator = AppCoordinator()
 
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
+        // A document launch can omit the initial scene. Install the opener
+        // before any window content has been mounted.
+        let _ = appDelegate.onRequestHomeWindow = { [openWindow] in openWindow(id: "main") }
         WindowGroup(id: "main") {
-            RootView(shellState: coordinator.shellState)
-                .task {
-                    appDelegate.coordinator = coordinator
-                    appDelegate.onRequestHomeWindow = { [weak coordinator, openWindow] in
-                        coordinator?.prepareHomeForReopen()
-                        openWindow(id: "main")
-                    }
-                    coordinator.start()
-                }
-        }
-        .onChange(of: appDelegate.windowRequest) { _, _ in
-            openWindow(id: "main")
+            MinkWindow(delegate: appDelegate)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 866, height: 540)
         .commands {
             MinkCommands()
         }
+    }
+}
+
+/// A scene owns its visit, pending work and dirty-document review.
+private struct MinkWindow: View {
+    @StateObject private var coordinator: AppCoordinator
+
+    init(delegate: AppDelegate) {
+        _coordinator = StateObject(wrappedValue: delegate.makeCoordinator())
+    }
+
+    var body: some View {
+        RootView(shellState: coordinator.shellState)
     }
 }

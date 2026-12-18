@@ -2,7 +2,7 @@ import Foundation
 
 /// A workspace that appears in the Home screen's recent projects list.
 public struct RecentWorkspace: Identifiable, Hashable, Sendable {
-    public enum Kind: String, CaseIterable, Hashable, Sendable {
+    public enum Kind: String, CaseIterable, Hashable, Sendable, Codable {
         case solution
         case project
         case folder

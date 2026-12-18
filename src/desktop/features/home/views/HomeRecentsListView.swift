@@ -357,13 +357,15 @@ public struct HomeRecentsListView: View {
                 viewModel.handleEscape()
             },
             onMoveSelectionDown: {
-                guard viewModel.historyState.isLoaded,
+                guard !viewModel.isClearHistoryConfirmationOpen,
+                      viewModel.historyState.isLoaded,
                       !viewModel.visibleWorkspaces.isEmpty else { return false }
                 viewModel.moveSelectionDown()
                 return true
             },
             onMoveSelectionUp: {
-                guard viewModel.historyState.isLoaded,
+                guard !viewModel.isClearHistoryConfirmationOpen,
+                      viewModel.historyState.isLoaded,
                       !viewModel.visibleWorkspaces.isEmpty else { return false }
                 viewModel.moveSelectionUp()
                 return true

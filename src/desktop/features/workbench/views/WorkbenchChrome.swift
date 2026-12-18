@@ -930,6 +930,7 @@ struct WorkbenchPanelDivider: View {
     let range: ClosedRange<CGFloat>
     let setSize: (CGFloat) -> Void
     var properties: WorkbenchPropertiesModel? = nil
+    var onCommit: (() -> Void)? = nil
 
     private struct Session {
         let token: UUID
@@ -948,7 +949,7 @@ struct WorkbenchPanelDivider: View {
     static func sidebar(_ model: WorkbenchViewModel, width: CGFloat) -> Self {
         Self(kind: .sidebar, size: width, preferred: model.sidebarWidth,
              range: WorkbenchViewModel.sidebarMinimumWidth...WorkbenchViewModel.sidebarMaximumWidth,
-             setSize: model.setSidebarWidth)
+             setSize: model.setSidebarWidth, onCommit: { model.onSidebarCommit?(model.sidebarWidth) })
     }
 
     static func inspector(_ model: WorkbenchPropertiesModel, width: CGFloat) -> Self {
@@ -1039,6 +1040,7 @@ struct WorkbenchPanelDivider: View {
         if preferred > size && clamped >= size { return }
         guard preferred != clamped else { return }
         setSize(clamped)
+        if session == nil { onCommit?() }
         if session?.dragStart != nil { properties?.resizeState = .resizing(width: clamped) }
     }
 
@@ -1049,6 +1051,8 @@ struct WorkbenchPanelDivider: View {
         if cancel {
             cancelledDrag = session.dragStart != nil
             setSize(session.original)
+        } else {
+            onCommit?()
         }
         if session.dragStart == nil { properties?.commitKeyboardResize() }
         properties?.resizeState = .idle

@@ -6,9 +6,22 @@ import SwiftUI
 @MainActor
 struct HomeClearHistoryDialogOverlay: View {
     let windowSize: CGSize
+    let highlightedAction: HomeViewModel.ClearHistoryAction
     let onCancel: () -> Void
     let onClearAll: () -> Void
     @State private var hoveredButton: ButtonKind?
+
+    init(
+        windowSize: CGSize,
+        highlightedAction: HomeViewModel.ClearHistoryAction = .cancel,
+        onCancel: @escaping () -> Void,
+        onClearAll: @escaping () -> Void
+    ) {
+        self.windowSize = windowSize
+        self.highlightedAction = highlightedAction
+        self.onCancel = onCancel
+        self.onClearAll = onClearAll
+    }
 
     private enum ButtonKind {
         case cancel
@@ -101,10 +114,12 @@ struct HomeClearHistoryDialogOverlay: View {
             hoveredButton = hovering ? .cancel : (hoveredButton == .cancel ? nil : hoveredButton)
         }
         .overlay(alignment: .topLeading) {
-            HomeOuterFocusRing(cornerRadius: 7, color: HomeColors.focusRing.color)
-                .homePlaced(x: -2, y: -2, width: 98, height: 36)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            if highlightedAction == .cancel {
+                HomeOuterFocusRing(cornerRadius: 7, color: HomeColors.focusRing.color)
+                    .homePlaced(x: -2, y: -2, width: 98, height: 36)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         .accessibilityLabel(Text("Cancel"))
         .accessibilityIdentifier("home.clearHistory.cancel")
@@ -132,6 +147,14 @@ struct HomeClearHistoryDialogOverlay: View {
         .buttonStyle(HomeInteractiveButtonStyle(cornerRadius: 7, isPrimary: false, isHovered: isHovered))
         .onHover { hovering in
             hoveredButton = hovering ? .clearAll : (hoveredButton == .clearAll ? nil : hoveredButton)
+        }
+        .overlay(alignment: .topLeading) {
+            if highlightedAction == .clearAll {
+                HomeOuterFocusRing(cornerRadius: 7, color: HomeColors.focusRing.color)
+                    .homePlaced(x: -2, y: -2, width: 98, height: 36)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         .accessibilityLabel(Text("Clear All"))
         .accessibilityIdentifier("home.clearHistory.clearAll")

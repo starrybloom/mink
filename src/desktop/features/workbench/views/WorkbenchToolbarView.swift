@@ -245,6 +245,20 @@ public struct WorkbenchToolbarView: View {
         )
     }
 
+    private var trimmedWorkspaceLocationPath: String {
+        viewModel.workspaceLocationPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var workspaceTitleAccessibilityLabel: String {
+        let path = trimmedWorkspaceLocationPath
+        return path.isEmpty ? viewModel.workspaceTitle : "\(viewModel.workspaceTitle), \(path)"
+    }
+
+    private var workspaceTitleHelp: String {
+        let path = trimmedWorkspaceLocationPath
+        return path.isEmpty ? viewModel.workspaceTitle : "\(viewModel.workspaceTitle) — \(path)"
+    }
+
     @ViewBuilder
     private func toolbarContent(width: CGFloat) -> some View {
         let layout = computeLayout(width: width)
@@ -252,6 +266,9 @@ public struct WorkbenchToolbarView: View {
         let titleMaxWidth = isWindowToolbar
             ? min(availableTitleWidth, 82)
             : availableTitleWidth
+        let locationPath = trimmedWorkspaceLocationPath
+        let showsLocationPath = !locationPath.isEmpty
+        let showsSecondaryTitleLine = layout.showsBranch || showsLocationPath
         let dy = (toolbarHeight - 52) / 2
         let pillHeight: CGFloat = toolbarHeight >= 52 ? 30 : 28
         let pillY = floor((toolbarHeight - pillHeight) / 2)
@@ -327,18 +344,35 @@ public struct WorkbenchToolbarView: View {
                 WorkbenchLabel(
                     text: viewModel.workspaceTitle,
                     x: layout.titleX,
-                    y: (layout.showsBranch ? 9 : 17) + dy,
+                    y: (showsSecondaryTitleLine ? 9 : 17) + dy,
                     font: WorkbenchNSFonts.ui14Semibold,
                     color: MinkPalette.ink.color,
                     width: titleMaxWidth,
                     alignment: .leading,
                     truncationMode: .tail
                 )
-                .accessibilityLabel(viewModel.workspaceTitle)
+                .accessibilityLabel(workspaceTitleAccessibilityLabel)
                 .accessibilityIdentifier("workbench.toolbar.title")
+                .help(workspaceTitleHelp)
                 .onHover { hovering in
                     guard isCheckpointChrome else { return }
                     viewModel.isWorkspaceTitleTooltipVisible = hovering
+                }
+
+                if showsLocationPath, !layout.showsBranch {
+                    WorkbenchLabel(
+                        text: locationPath,
+                        x: layout.titleX,
+                        y: 28 + dy,
+                        font: WorkbenchNSFonts.ui12Regular,
+                        color: MinkPalette.sub.color,
+                        width: max(24, layout.pillX - layout.titleX - 10),
+                        alignment: .leading,
+                        truncationMode: .tail
+                    )
+                    .accessibilityLabel(locationPath)
+                    .accessibilityIdentifier("workbench.toolbar.locationPath")
+                    .help(locationPath)
                 }
             }
 

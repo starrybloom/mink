@@ -117,6 +117,10 @@ public final class WorkbenchViewModel {
 
     public var isWorkspaceTitleTooltipVisible: Bool = false
     public var workspaceDisplayName: String?
+    /// Full filesystem location of the active workspace (for example the
+    /// folder chosen from Home), shown alongside `workspaceTitle` so people can
+    /// tell where the workspace lives (`#2`).
+    public var workspaceLocationPath: String = ""
     public var isRunAvailable: Bool = true
     public var runUnavailableReason: String? = nil
     public var isRunUnavailablePopoverOpen: Bool = false
@@ -904,20 +908,28 @@ public final class WorkbenchViewModel {
         min(maximumZoomPercent, max(minimumZoomPercent, percent))
     }
 
+    @ObservationIgnored package var onAppZoomCommit: ((Int) -> Void)?
+    @ObservationIgnored package var onEditorZoomCommit: ((Int) -> Void)?
+    @ObservationIgnored package var onSidebarCommit: ((CGFloat) -> Void)?
+
     public func stepAppZoom(delta: Int) {
         appZoomPercent = Self.clampedZoom(appZoomPercent + delta)
+        onAppZoomCommit?(appZoomPercent)
     }
 
     public func resetAppZoom() {
         appZoomPercent = 100
+        onAppZoomCommit?(appZoomPercent)
     }
 
     public func stepEditorZoom(delta: Int) {
         editorZoomPercent = Self.clampedZoom(editorZoomPercent + delta)
+        onEditorZoomCommit?(editorZoomPercent)
     }
 
     public func resetEditorZoom() {
         editorZoomPercent = 100
+        onEditorZoomCommit?(editorZoomPercent)
     }
 
     public func applyZoomStep(delta: Int, isTextEditorScope: Bool) {
@@ -1189,6 +1201,7 @@ public final class WorkbenchViewModel {
         isZoomPopoverOpen = false
         isStatusDetailOpen = false
         isWorkspaceTitleTooltipVisible = false
+        workspaceLocationPath = ""
         isRunUnavailablePopoverOpen = false
         pendingCloseActiveDocumentName = nil
         pendingCloseQueue.removeAll()

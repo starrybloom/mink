@@ -160,6 +160,14 @@ public struct HomeLaunchSidebarView: View {
             : MinkPalette.sub.color
         let titleStyle: MinkTypography.Style = isCompact ? .label : .control
         let titleWidth: CGFloat = isCompact ? 170 : 220
+        let isDisabled = (action == .newProject && viewModel.onNewProject == nil)
+            || (action == .cloneRepository && viewModel.onCloneRepository == nil)
+        let focusValue: HomeFocus? = isDisabled
+            ? nil
+            : (isPrimary ? .primaryAction : .launchAction(action))
+        let showsFocusRing: Bool = isPrimary
+            ? (focus.wrappedValue == .primaryAction || (showsPrimaryFocusRing && focus.wrappedValue == nil))
+            : (focusValue != nil && focus.wrappedValue == focusValue)
 
         return Button {
             viewModel.dismissTypeSelector()
@@ -210,7 +218,7 @@ public struct HomeLaunchSidebarView: View {
             )
         )
         .overlay(alignment: .topLeading) {
-            if isPrimary && showsPrimaryFocusRing {
+            if showsFocusRing {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .strokeBorder(MinkPalette.primaryFocusRing.color, lineWidth: 2)
                     .frame(width: buttonWidth + 8, height: buttonHeight + 8)
@@ -219,10 +227,9 @@ public struct HomeLaunchSidebarView: View {
                     .accessibilityHidden(true)
             }
         }
-        .disabled((action == .newProject && viewModel.onNewProject == nil)
-            || (action == .cloneRepository && viewModel.onCloneRepository == nil))
-        .focusable(isPrimary)
-        .focused(focus, equals: isPrimary ? HomeFocus.primaryAction : nil)
+        .disabled(isDisabled)
+        .focusable(!isDisabled)
+        .focused(focus, equals: focusValue)
         .focusEffectDisabled()
         .onHover { hovering in
             hoveredAction = hovering ? action : (hoveredAction == action ? nil : hoveredAction)
@@ -237,6 +244,9 @@ public struct HomeLaunchSidebarView: View {
         let textColor = isHovered
             ? MinkPalette.homeTextPrimary.color
             : MinkPalette.homeTextSecondary.color
+        let isDisabled = viewModel.onOpenSettings == nil
+        let focusValue: HomeFocus? = isDisabled ? nil : .launchAction(.settings)
+        let showsFocusRing = focusValue != nil && focus.wrappedValue == focusValue
 
         return Button {
             viewModel.dismissTypeSelector()
@@ -265,10 +275,23 @@ public struct HomeLaunchSidebarView: View {
                 isHovered: isHovered
             )
         )
+        .overlay(alignment: .topLeading) {
+            if showsFocusRing {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(HomeColors.focusRing.color, lineWidth: 2)
+                    .frame(width: 168, height: 46)
+                    .offset(x: -4, y: -4)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .onHover { hovering in
             hoveredAction = hovering ? .settings : (hoveredAction == .settings ? nil : hoveredAction)
         }
-        .disabled(viewModel.onOpenSettings == nil)
+        .disabled(isDisabled)
+        .focusable(!isDisabled)
+        .focused(focus, equals: focusValue)
+        .focusEffectDisabled()
         .accessibilityLabel(Text(HomeLaunchAction.settings.title))
         .accessibilityIdentifier("home.settings")
         .homePlaced(x: 16, y: y, width: 160, height: 38)

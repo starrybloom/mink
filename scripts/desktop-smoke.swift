@@ -18,17 +18,23 @@ func find(_ id: String, in element: AXUIElement) -> AXUIElement? {
     guard role != "AXApplication" else { return nil }
     // Skip file listings when locating the picker controls.
     if id == "CancelButton", role == "AXList" || role == "AXOutline" || role == "AXTable" { return nil }
-    if read(element, "AXIdentifier") as? String == id { return element }
+    if let identifier = read(element, "AXIdentifier") as? String,
+       identifier == id || (id == "home.recentRow." && identifier.hasPrefix(id)) { return element }
     for child in read(element, "AXChildren") as? [AXUIElement] ?? [] {
         if let match = find(id, in: child) { return match }
     }
     return nil
 }
 
+let suite = "mink.smoke." + UUID().uuidString
+defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
 func check(_ arguments: [String], title: String, identifier: String) throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
     process.arguments = arguments
+    process.environment = ProcessInfo.processInfo.environment.merging(["MINK_TEST_DEFAULTS_SUITE": suite]) { _, new in new }
+    let start = ProcessInfo.processInfo.systemUptime
     try process.run()
     defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
     let app = AXUIElementCreateApplication(process.processIdentifier)
@@ -57,6 +63,22 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
     try expect(title + " and " + identifier) {
         read($0, "AXTitle") as? String == title && find(identifier, in: $0) != nil
     }
+    let startup = ProcessInfo.processInfo.systemUptime - start
+    print("\(identifier) ready in \(Int(startup * 1000)) ms")
+    if identifier == "home.action.newFile" {
+        // Traverse Open Folder and Open File before activating New File.
+        for _ in 0..<3 { try key(48) }
+        try key(49)
+        try expect("keyboard-created untitled document") {
+            read($0, "AXTitle") as? String == "Untitled.cs — Mink"
+        }
+        return
+    }
+    if identifier == "home.recentRow." {
+        try key(36) // Return opens the restored selection.
+        try expect("restored folder") { find("workbench.region.sidebar", in: $0) != nil }
+        return
+    }
     if arguments.isEmpty {
         try expect("keyboard focus on Open Solution or Project") { _ in
             guard let focus = read(app, "AXFocusedUIElement") else { return false }
@@ -65,7 +87,13 @@ func check(_ arguments: [String], title: String, identifier: String) throws {
         try key(49) // Space activates the focused primary action.
         try cancelPicker()
         try expect("Home after Space") { sheet($0) == nil }
-        return
+        try key(43, .maskCommand) // Settings
+        for _ in 0..<60 {
+            let windows = read(app, "AXWindows") as? [AXUIElement] ?? []
+            if windows.contains(where: { read($0, "AXTitle") as? String == "Settings" }) { return }
+            usleep(50_000)
+        }
+        throw Failure("Settings did not open")
     }
     guard arguments == ["--demo-harbor"] else { return }
     func openHarbor() throws {
@@ -214,8 +242,10 @@ do {
     let file = folder.appendingPathComponent("Note.swift")
     try "let value = 42".write(to: file, atomically: true, encoding: .utf8)
     try check([], title: "Mink", identifier: "home.emptyRecents")
+    try check([], title: "Mink", identifier: "home.action.newFile")
     try check([file.path], title: "Note.swift — Mink", identifier: "workbench.standalone.documentMenu")
     try check([folder.path], title: folder.lastPathComponent + " — Mink", identifier: "workbench.region.sidebar")
+    try check([], title: "Mink", identifier: "home.recentRow.")
     try check(["--demo-harbor"], title: "Mink", identifier: "home.searchField")
     print("Native launch and keyboard walkthrough passed")
 } catch {

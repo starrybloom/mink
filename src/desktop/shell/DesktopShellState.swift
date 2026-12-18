@@ -280,6 +280,8 @@ public final class DesktopShellState {
     @ObservationIgnored private let visibleFrameProvider: @MainActor () -> CGRect
     @ObservationIgnored private let fileAccessChecker: @Sendable (URL) -> FileAccessStatus
     @ObservationIgnored public let openingMode: OpeningMode
+    @ObservationIgnored private let preferences: DesktopPreferencesStore?
+    @ObservationIgnored private let history: WorkspaceHistory?
     @ObservationIgnored private let workspaceLoader: any WorkspaceContentLoading
     @ObservationIgnored private weak var attachedWindow: NSWindow?
     @ObservationIgnored private var lastLaunchRequest: LaunchRequest?
@@ -313,6 +315,8 @@ public final class DesktopShellState {
             FileAccessChecker.defaultStatus(for: url)
         },
         openingMode: OpeningMode = .synchronousFixture,
+        history: WorkspaceHistory? = nil,
+        preferences: DesktopPreferencesStore? = nil,
         workspaceLoader: any WorkspaceContentLoading = FileSystemWorkspaceLoader()
     ) {
         self.pickerService = pickerService
@@ -325,14 +329,32 @@ public final class DesktopShellState {
         self.fileAccessChecker = fileAccessChecker
         self.openingMode = openingMode
         self.workspaceLoader = workspaceLoader
+        self.history = history
+        self.preferences = preferences
         self.desiredWindowSize = Self.clampedWindowSize(
             for: .home,
             visibleFrame: visibleFrameProvider()
         )
         wireCallbacks()
+        history?.restore(into: homeViewModel)
     }
 
     private func wireCallbacks() {
+        if let preferences {
+            preferences.bind(workbenchViewModel)
+            workbenchViewModel.onAppZoomCommit = { _ = preferences.setAppZoomPercent($0) }
+            workbenchViewModel.onEditorZoomCommit = { _ = preferences.setEditorZoomPercent($0) }
+            workbenchViewModel.onSidebarCommit = { _ = preferences.setSidebarWidth($0) }
+        }
+        if let history {
+            homeViewModel.onRetryUnavailable = { [weak self] in self?.openWorkspace($0) }
+            homeViewModel.onHistoryRemoved = { history.remove($0) }
+            homeViewModel.onClearAllHistory = { history.clear() }
+            onRetryHistoryLoad = { [weak self] in
+                guard let self else { return }
+                history.restore(into: self.homeViewModel)
+            }
+        }
         homeViewModel.onOpenWorkspace = { [weak self] workspace in
             self?.openWorkspace(workspace)
         }
@@ -587,7 +609,7 @@ public final class DesktopShellState {
             if let existingIndex {
                 homeViewModel.recents[existingIndex].availability = availability
                 failureWorkspaceID = homeViewModel.recents[existingIndex].id
-            } else {
+            } else if history == nil {
                 let previousSelection = homeViewModel.selectedWorkspaceID
                 let recent = RecentWorkspace(
                     name: name,
@@ -901,6 +923,10 @@ public final class DesktopShellState {
     }
 
     // MARK: - Sequential review flows (#800–#801, #809)
+
+    public var canQuitImmediately: Bool {
+        !isReviewActive && !hasBlockingTransitionForReview && dirtyDocumentIDsForReview().isEmpty
+    }
 
     /// Requests quitting. When no dirty documents block it, the pending quit
     /// action executes immediately and returns `true`; otherwise a FIFO review
@@ -1633,7 +1659,7 @@ public final class DesktopShellState {
                 progress: progress
             )
             guard !Task.isCancelled, isCurrentOpening(operationId) else { return false }
-            commitAsyncWorkspaceOpen(operationId: operationId, payload: payload)
+            commitAsyncWorkspaceOpen(operationId: operationId, payload: payload, url: url, kind: recentKind)
             return true
         } catch is CancellationError {
             return false
@@ -1675,7 +1701,9 @@ public final class DesktopShellState {
 
     private func commitAsyncWorkspaceOpen(
         operationId: UUID,
-        payload: WorkspaceLoadPayload
+        payload: WorkspaceLoadPayload,
+        url: URL,
+        kind: RecentWorkspace.Kind?
     ) {
         guard isCurrentOpening(operationId) else { return }
         // Clear the operation before committing so completion callbacks can
@@ -1689,11 +1717,15 @@ public final class DesktopShellState {
         homeSnapshotBeforeOpening = nil
 
         installWorkspace(payload, displayName: name)
+        if let kind, !isDemoHarborSession {
+            history?.record(url, kind: kind, in: homeViewModel)
+        }
     }
 
     private func installWorkspace(_ payload: WorkspaceLoadPayload, displayName: String?) {
         resetWorkbenchState()
         workbenchViewModel.workspaceTitle = payload.title
+        workbenchViewModel.workspaceLocationPath = payload.locationPath
         workbenchViewModel.workspaceDisplayName = displayName
         if openingMode == .asynchronous {
             workbenchViewModel.setRunAvailable(!payload.targetName.isEmpty, reason: "No runnable target")
@@ -2104,6 +2136,7 @@ public final class DesktopShellState {
         workbenchViewModel.propertiesModel.selectedEntryID = ""
         workbenchViewModel.windowMode = isFullScreen ? .fullScreen : .windowed
         workbenchViewModel.isInspectorVisible = false
+        workbenchViewModel.workspaceLocationPath = ""
         workbenchViewModel.workspaceTitle = ""
         workbenchViewModel.workspaceDisplayName = nil
         workbenchViewModel.branchName = ""
@@ -2125,6 +2158,7 @@ public final class DesktopShellState {
         workbenchViewModel.issues = []
         workbenchViewModel.appZoomPercent = 100
         workbenchViewModel.editorZoomPercent = 100
+        preferences?.apply(to: workbenchViewModel)
         workbenchViewModel.setRunAvailable(openingMode == .synchronousFixture, reason: "No runnable target")
         workbenchViewModel.showsActiveCleanTabCloseButton = true
         workbenchViewModel.configureWorkspace(
@@ -2165,6 +2199,12 @@ public final class DesktopShellState {
 
     public func attachWindow(_ window: NSWindow?) {
         attachedWindow = window
+    }
+
+    func windowDidClose(_ window: NSWindow) {
+        guard attachedWindow === window else { return }
+        attachedWindow = nil
+        closeWorkspace()
     }
 
     public func refreshDesiredWindowSize() {
@@ -2485,7 +2525,7 @@ public final class DesktopShellState {
                 status: status,
                 workspaceID: workspaceID
             )
-            if surface == .home, resolvedWorkspaceID == nil {
+            if history == nil, surface == .home, resolvedWorkspaceID == nil {
                 let previousSelection = homeViewModel.selectedWorkspaceID
                 let availability = status.workspaceAvailability(for: url)
                     ?? .missing(reason: status.recoveryMessage(for: url))

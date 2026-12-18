@@ -7,6 +7,7 @@ public enum HomeFocus: Hashable, Sendable {
     case search
     case list
     case primaryAction
+    case launchAction(HomeLaunchAction)
     case typeSelectorButton
     case typeSelectorPopover
     case moreMenu
@@ -128,6 +129,7 @@ public struct HomeView: View {
             if viewModel.isClearHistoryConfirmationOpen {
                 HomeClearHistoryDialogOverlay(
                     windowSize: CGSize(width: width, height: height),
+                    highlightedAction: viewModel.clearHistoryHighlightedAction,
                     onCancel: { viewModel.cancelClearRecentHistory() },
                     onClearAll: { viewModel.confirmClearRecentHistory() }
                 )
@@ -149,15 +151,32 @@ public struct HomeView: View {
             applyFocusRequest(request)
         }
         .onKeyPress(keys: [.space, .return]) { _ in
-            guard focusedControl == .primaryAction, !viewModel.isClearHistoryConfirmationOpen else {
-                return .ignored
+            if viewModel.isClearHistoryConfirmationOpen {
+                viewModel.activateHighlightedClearHistoryAction()
+                return .handled
             }
-            viewModel.perform(.openProjectOrSolution)
+            switch focusedControl {
+            case .primaryAction: viewModel.perform(.openProjectOrSolution)
+            case let .launchAction(action): viewModel.perform(action)
+            default: return .ignored
+            }
+            return .handled
+        }
+        .onKeyPress(keys: [.tab]) { press in
+            guard !viewModel.isClearHistoryConfirmationOpen,
+                  press.modifiers.isEmpty || press.modifiers == .shift else { return .ignored }
+            let actions: [HomeFocus] = [.primaryAction, .launchAction(.openFolder),
+                                        .launchAction(.openFile), .launchAction(.newFile)]
+            guard let focusedControl, let index = actions.firstIndex(of: focusedControl) else { return .ignored }
+            let next = index + (press.modifiers == .shift ? -1 : 1)
+            guard actions.indices.contains(next) else { return .ignored }
+            self.focusedControl = actions[next]
             return .handled
         }
         .onKeyPress(.downArrow) {
             if viewModel.isClearHistoryConfirmationOpen {
-                return .ignored
+                viewModel.moveClearHistoryHighlightRight()
+                return .handled
             }
             if viewModel.activeContextMenuWorkspaceID != nil {
                 viewModel.moveContextMenuHighlightDown()
@@ -177,7 +196,8 @@ public struct HomeView: View {
         }
         .onKeyPress(.upArrow) {
             if viewModel.isClearHistoryConfirmationOpen {
-                return .ignored
+                viewModel.moveClearHistoryHighlightLeft()
+                return .handled
             }
             if viewModel.activeContextMenuWorkspaceID != nil {
                 viewModel.moveContextMenuHighlightUp()
@@ -197,7 +217,7 @@ public struct HomeView: View {
         }
         .onKeyPress(.return) {
             if viewModel.isClearHistoryConfirmationOpen {
-                return .ignored
+                return viewModel.activateHighlightedClearHistoryAction() ? .handled : .ignored
             }
             if viewModel.activeContextMenuWorkspaceID != nil || viewModel.isTypeSelectorOpen {
                 return viewModel.handleReturnKey() ? .handled : .ignored
@@ -206,6 +226,20 @@ public struct HomeView: View {
                 return .ignored
             }
             return viewModel.handleReturnKey() ? .handled : .ignored
+        }
+        .onKeyPress(.leftArrow) {
+            if viewModel.isClearHistoryConfirmationOpen {
+                viewModel.moveClearHistoryHighlightLeft()
+                return .handled
+            }
+            return .ignored
+        }
+        .onKeyPress(.rightArrow) {
+            if viewModel.isClearHistoryConfirmationOpen {
+                viewModel.moveClearHistoryHighlightRight()
+                return .handled
+            }
+            return .ignored
         }
         .onKeyPress(.escape) {
             viewModel.handleEscape() ? .handled : .ignored
@@ -230,7 +264,7 @@ public struct HomeView: View {
             }
             focusedControl = .list
         case .primaryAction:
-            focusedControl = .primaryAction
+            if !showsWindowChrome || viewModel.recents.isEmpty { focusedControl = .primaryAction }
         default:
             break
         }
@@ -246,6 +280,10 @@ public struct HomeView: View {
             focusedControl = .search
         case .primaryAction:
             focusedControl = .primaryAction
+        case let .launchAction(action):
+            focusedControl = action == .openProjectOrSolution
+                ? .primaryAction
+                : .launchAction(action)
         case .list, .workspace:
             focusedControl = .list
         case .typeSelector:

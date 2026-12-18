@@ -90,6 +90,10 @@ public struct WorkspaceLoadPayload: Sendable, Equatable {
     public let branchName: String
     public let targetName: String
     public let destinationName: String
+    /// Full filesystem location of the chosen workspace boundary (the picked
+    /// folder itself for folder workspaces), kept distinct from `title` so the
+    /// shell can show both the name and where it lives (`#2`).
+    public let locationPath: String
     public let solutionTree: [WorkspaceTreeNode]
     public let fileTree: [WorkspaceTreeNode]
     public let documentSources: [String: WorkspaceDocumentSource]
@@ -105,12 +109,14 @@ public struct WorkspaceLoadPayload: Sendable, Equatable {
         solutionTree: [WorkspaceTreeNode],
         fileTree: [WorkspaceTreeNode],
         documentSources: [String: WorkspaceDocumentSource] = [:],
-        totalProjects: Int? = nil
+        totalProjects: Int? = nil,
+        locationPath: String = ""
     ) {
         self.title = title
         self.branchName = branchName
         self.targetName = targetName
         self.destinationName = destinationName
+        self.locationPath = locationPath
         self.solutionTree = solutionTree
         self.fileTree = fileTree
         self.documentSources = documentSources
@@ -215,6 +221,13 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
         let isDirectory = (existsOnDisk && isDirectoryFlag.boolValue)
             || (!existsOnDisk && url.hasDirectoryPath)
 
+        if failOnUnreadableRoot {
+            guard existsOnDisk else { throw WorkspaceOpeningError.missing }
+            if let kind, (kind == .folder) != isDirectory {
+                throw WorkspaceOpeningError.unreadable(detail: "The location is no longer a \(kind.displayName.lowercased()).")
+            }
+        }
+
         let resolvedKind: RecentWorkspace.Kind
         if isDirectory {
             resolvedKind = .folder
@@ -296,7 +309,8 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
             solutionTree: tree,
             fileTree: tree,
             documentSources: documentSources,
-            totalProjects: nil
+            totalProjects: nil,
+            locationPath: url.standardizedFileURL.path
         )
     }
 

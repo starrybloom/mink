@@ -56,7 +56,13 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
         let coordinator = context.coordinator
         let compact = isCompactToolbar
         view.onMoveToWindow = { [weak coordinator, weak state] window in
-            guard let coordinator, let state else { return }
+            guard let coordinator else { return }
+            guard let window, let state else {
+                // Removing the view from its window releases this window's
+                // AppKit observers without touching any other window.
+                coordinator.tearDown()
+                return
+            }
             coordinator.sync(
                 window: window,
                 shellState: state,
@@ -142,12 +148,40 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             return logicalWidth < threshold
         }
 
+        /// Releases every AppKit subscription owned for the currently
+        /// configured window and restores its close button. Safe to call while
+        /// another window has its own coordinator and state.
+        public func tearDown() {
+            let observer = keyObserver
+            let window = configuredWindow
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            keyObserver = nil
+            if let observer,
+               let close = window?.standardWindowButton(.closeButton),
+               close.target === observer {
+                close.target = nil
+                close.action = nil
+            }
+            configuredWindow = nil
+            lastSurface = nil
+            currentSurface = .home
+            usesCompactToolbar = false
+        }
+
+        private func tearDown(afterClosing window: NSWindow) {
+            guard configuredWindow === window else { return }
+            tearDown()
+            shellState?.windowDidClose(window)
+        }
+
         private func configureIfNeeded(window: NSWindow, shellState: DesktopShellState) {
             guard window.styleMask.contains(.titled) else { return }
             guard configuredWindow !== window else { return }
 
-            if let keyObserver {
-                NotificationCenter.default.removeObserver(keyObserver)
+            if configuredWindow != nil || keyObserver != nil {
+                tearDown()
             }
 
             configuredWindow = window
@@ -169,6 +203,9 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             observer.shellState = shellState
             observer.onWindowDidResize = { [weak self] window in
                 self?.reapplyWindowButtonPositions(in: window)
+            }
+            observer.onWindowWillClose = { [weak self] window in
+                self?.tearDown(afterClosing: window)
             }
             keyObserver = observer
             // Keep SwiftUI's window delegate while routing the traffic light through dirty review.
@@ -206,6 +243,12 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
                 observer,
                 selector: #selector(WindowKeyObserver.windowDidExitFullScreen(_:)),
                 name: NSWindow.didExitFullScreenNotification,
+                object: window
+            )
+            NotificationCenter.default.addObserver(
+                observer,
+                selector: #selector(WindowKeyObserver.windowWillClose(_:)),
+                name: NSWindow.willCloseNotification,
                 object: window
             )
         }
@@ -352,6 +395,7 @@ final class WindowTrackerView: NSView {
 private final class WindowKeyObserver: NSObject {
     weak var shellState: DesktopShellState?
     var onWindowDidResize: ((NSWindow) -> Void)?
+    var onWindowWillClose: ((NSWindow) -> Void)?
 
     @objc func requestClose(_ sender: NSButton) {
         shellState?.requestCloseWindow()
@@ -368,6 +412,11 @@ private final class WindowKeyObserver: NSObject {
     @objc func windowDidResize(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         onWindowDidResize?(window)
+    }
+
+    @objc func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        onWindowWillClose?(window)
     }
 
     @objc func windowDidEnterFullScreen(_ notification: Notification) {

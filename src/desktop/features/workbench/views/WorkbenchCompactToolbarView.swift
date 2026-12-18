@@ -65,6 +65,7 @@ public struct WorkbenchCompactToolbarView: View {
     public static let liveToolbarHeight: CGFloat = 40
 
     public let workspaceTitle: String
+    private let locationPath: String
     public let branchName: String
     public let targetName: String
     public let buildConfiguration: BuildConfiguration
@@ -91,6 +92,7 @@ public struct WorkbenchCompactToolbarView: View {
 
     public init(
         workspaceTitle: String = SampleHarborWorkspace.workspaceTitle,
+        locationPath: String = "",
         branchName: String = SampleHarborWorkspace.branchName,
         targetName: String = SampleHarborWorkspace.targetName,
         buildConfiguration: BuildConfiguration = .debug,
@@ -113,6 +115,7 @@ public struct WorkbenchCompactToolbarView: View {
         onExitFullScreen: (() -> Void)? = nil
     ) {
         self.workspaceTitle = workspaceTitle
+        self.locationPath = locationPath
         self.branchName = branchName
         self.targetName = targetName
         self.buildConfiguration = buildConfiguration
@@ -150,6 +153,7 @@ public struct WorkbenchCompactToolbarView: View {
     ) {
         self.init(
             workspaceTitle: viewModel.workspaceTitle,
+            locationPath: viewModel.workspaceLocationPath,
             branchName: viewModel.branchName,
             targetName: viewModel.targetName,
             buildConfiguration: viewModel.buildConfiguration,
@@ -282,6 +286,8 @@ public struct WorkbenchCompactToolbarView: View {
                     truncationMode: .tail
                 )
                 .accessibilityIdentifier("workbench.compactToolbar.title")
+                .accessibilityLabel(locationPath.isEmpty ? workspaceTitle : "\(workspaceTitle), \(locationPath)")
+                .help(locationPath.isEmpty ? workspaceTitle : locationPath)
 
                 if !branchName.isEmpty {
                     WorkbenchIcon(
