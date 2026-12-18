@@ -179,6 +179,72 @@ adding `mink-<domain> = { path = "src/backend/<domain>" }` to the root
 emits `cargo:warning=` messages if either is missing. After `cargo build`,
 reload the package in Xcode if it is already open so the new target appears.
 
+## Rust file layout
+
+Inside a domain crate, break the code into **small, single-concern files grouped
+into folders by sub-domain**. One file holds one primary type or one specific
+scope (a domain object, a wire protocol, a state machine); a folder groups the
+files that together implement one concern. Keep the UniFFI entry file
+(`<domain>.rs` or `lib.rs`) thin — just `uniffi::setup_scaffolding!()`, the
+`#[uniffi::export]` functions, and the `pub mod` declarations.
+
+Why: small files stay readable and reviewable, each change is scoped to one
+concern, and the tests mirror the same folders so they are trivial to find.
+
+The `mink-lsp` `csharp` module is the reference layout — the C# language service
+(the Roslyn client) is one `csharp` module split by concern:
+
+```
+src/backend/lsp/csharp/
+  mod.rs             declares submodules; re-exports the public types
+  spec.rs            ServerSpec descriptor + server constants
+  resolver.rs        Roslyn launch-command resolution
+  protocol/          LSP wire protocol
+    message.rs       Message enum
+    framing.rs       Content-Length frame reading/writing
+    client.rs        LspClient (request/cancel/poll)
+  session/           language-session state machine
+    session.rs       LanguageSession
+    document.rs      OpenDocument, TextSync
+    request.rs       RequestSpec, PendingRequest
+  capabilities/      server capability negotiation
+    capabilities.rs  LanguageCapabilities + client_capabilities
+    methods.rs       LSP method-name constants
+    limits.rs        request/restart limits
+  requests/          request param builders + position helpers
+    types.rs         Position, Range, Diagnostic
+    params.rs        didOpen/didChange/initialize/… params
+    uri.rs           file_uri / uri_path
+    position.rs      UTF-8 ↔ UTF-16 conversion, incremental diff
+  process/           Roslyn process lifecycle
+    budget.rs        RestartBudget
+    options.rs       RoslynOptions
+    commands.rs      command/event enums
+    handle.rs        RoslynHandle (public entry point)
+    worker.rs        Worker run loop + message handling
+    child.rs         child-process guard + env
+    pull.rs          pull-diagnostics scheduler
+  diagnostics/       diagnostics reconciliation
+    diagnostics.rs   DiagnosticsReconciler
+    events.rs        server-state event dispatch
+```
+
+Rules of thumb:
+
+1. **One primary type or one scope per file.** When a file grows a second
+   distinct responsibility, split it (e.g. `session.rs` was split into
+   `session`, `document`, and `request`).
+2. **Group by sub-domain folders, not by technical layer or one flat directory.**
+   A folder is a cohesive concern (`protocol`, `session`, `process`).
+3. **Each folder has a `mod.rs`** that declares its submodules and re-exports the
+   public types, so callers import a stable path (`csharp::process::RoslynHandle`)
+   rather than reaching into internals.
+4. **Keep the entry file thin** — module declarations and the `#[uniffi::export]`
+   surface only; no engine logic lives there.
+5. **Mirror the layout in tests** — `src/backend/<domain>/<folder>/<file>.rs` has
+   its tests at `test/backend/<domain>/<folder>/<file>_test.rs`, wired with a
+   `[[test]]` entry in the crate's `Cargo.toml` (see [Tests](#tests)).
+
 ## Tests
 
 All tests live under the root `test/` directory, grouped by domain and feature.
