@@ -810,6 +810,487 @@ public func FfiConverterTypeEventListener_lift(_ handle: UInt64) throws -> Event
 
 
 
+
+
+/**
+ * Listener for a workspace tool operation.
+ *
+ * Kinds are `progress`, `success`, `failure` and `cancelled`. A blocked
+ * `start` reports a `failure` with id `0` explaining what is required and
+ * launches nothing. Every accepted operation delivers exactly one terminal
+ * event (`success`, `failure` or `cancelled`) to its listener.
+ */
+public protocol ToolListener: AnyObject, Sendable {
+    
+    func onToolEvent(id: UInt64, kind: String, message: String) 
+    
+}
+/**
+ * Listener for a workspace tool operation.
+ *
+ * Kinds are `progress`, `success`, `failure` and `cancelled`. A blocked
+ * `start` reports a `failure` with id `0` explaining what is required and
+ * launches nothing. Every accepted operation delivers exactly one terminal
+ * event (`success`, `failure` or `cancelled`) to its listener.
+ */
+open class ToolListenerImpl: ToolListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_runtime_fn_clone_toollistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_runtime_fn_free_toollistener(handle, $0) }
+    }
+
+    
+
+    
+open func onToolEvent(id: UInt64, kind: String, message: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_toollistener_on_tool_event(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(id),
+        FfiConverterString.lower(kind),
+        FfiConverterString.lower(message),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceToolListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceToolListener = UniffiVTableCallbackInterfaceToolListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeToolListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface ToolListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeToolListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface ToolListener: handle missing in uniffiClone")
+            }
+        },
+        onToolEvent: { (
+            uniffiHandle: UInt64,
+            id: UInt64,
+            kind: RustBuffer,
+            message: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            nonisolated(unsafe) let kind = kind
+            nonisolated(unsafe) let message = message
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeToolListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onToolEvent(
+                     id: try FfiConverterUInt64.lift(id),
+                     kind: try FfiConverterString.lift(kind),
+                     message: try FfiConverterString.lift(message)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceToolListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceToolListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitToolListener() {
+    uniffi_mink_runtime_fn_init_callback_vtable_toollistener(UniffiCallbackInterfaceToolListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeToolListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<ToolListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = ToolListener
+
+    public static func lift(_ handle: UInt64) throws -> ToolListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return ToolListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: ToolListener) -> UInt64 {
+         if let rustImpl = value as? ToolListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToolListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: ToolListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolListener_lift(_ handle: UInt64) throws -> ToolListener {
+    return try FfiConverterTypeToolListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeToolListener_lower(_ value: ToolListener) -> UInt64 {
+    return FfiConverterTypeToolListener.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Handle to one workspace's trust state and tool operations.
+ */
+public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
+    
+    /**
+     * Cancels a single operation and its entire process group.
+     */
+    func cancel(id: UInt64) 
+    
+    /**
+     * Checks Cargo availability only for a trusted, open workspace.
+     * Restricted or closed workspaces return `state = "blocked"` without
+     * launching or probing anything.
+     */
+    func checkTool()  -> ToolStatus
+    
+    /**
+     * Stops all owned processes and ignores late output. The trust decision
+     * is left untouched; reopening the workspace reads the persisted value.
+     */
+    func close() 
+    
+    /**
+     * Persists explicit trust for this canonical workspace. Returns `false`
+     * if the decision could not be persisted or the workspace is closed.
+     */
+    func grant()  -> Bool
+    
+    /**
+     * Whether this canonical workspace is currently trusted. New workspaces
+     * default to restricted.
+     */
+    func isTrusted()  -> Bool
+    
+    /**
+     * Revokes trust immediately, stops all active operations owned by this
+     * workspace and returns the names of interrupted operations.
+     */
+    func revoke()  -> Revocation
+    
+    /**
+     * Starts `cargo build` or `cargo check` in this workspace once trusted.
+     * Returns the operation id, or `0` if the workspace is restricted,
+     * closed, or the action is unsupported.
+     */
+    func start(action: String, listener: ToolListener)  -> UInt64
+    
+}
+/**
+ * Handle to one workspace's trust state and tool operations.
+ */
+open class WorkspaceTools: WorkspaceToolsProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_runtime_fn_clone_workspacetools(self.handle, $0) }
+    }
+public convenience init(path: String, storageDir: String) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_constructor_workspacetools_new(
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(storageDir),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_runtime_fn_free_workspacetools(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Cancels a single operation and its entire process group.
+     */
+open func cancel(id: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_cancel(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(id),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Checks Cargo availability only for a trusted, open workspace.
+     * Restricted or closed workspaces return `state = "blocked"` without
+     * launching or probing anything.
+     */
+open func checkTool() -> ToolStatus  {
+    return try!  FfiConverterTypeToolStatus_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_check_tool(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Stops all owned processes and ignores late output. The trust decision
+     * is left untouched; reopening the workspace reads the persisted value.
+     */
+open func close()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_close(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Persists explicit trust for this canonical workspace. Returns `false`
+     * if the decision could not be persisted or the workspace is closed.
+     */
+open func grant() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_grant(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether this canonical workspace is currently trusted. New workspaces
+     * default to restricted.
+     */
+open func isTrusted() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_is_trusted(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Revokes trust immediately, stops all active operations owned by this
+     * workspace and returns the names of interrupted operations.
+     */
+open func revoke() -> Revocation  {
+    return try!  FfiConverterTypeRevocation_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_revoke(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Starts `cargo build` or `cargo check` in this workspace once trusted.
+     * Returns the operation id, or `0` if the workspace is restricted,
+     * closed, or the action is unsupported.
+     */
+open func start(action: String, listener: ToolListener) -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_start(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(action),
+        FfiConverterTypeToolListener_lower(listener),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorkspaceTools: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = WorkspaceTools
+
+    public static func lift(_ handle: UInt64) throws -> WorkspaceTools {
+        return WorkspaceTools(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: WorkspaceTools) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorkspaceTools {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: WorkspaceTools, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorkspaceTools_lift(_ handle: UInt64) throws -> WorkspaceTools {
+    return try FfiConverterTypeWorkspaceTools.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorkspaceTools_lower(_ value: WorkspaceTools) -> UInt64 {
+    return FfiConverterTypeWorkspaceTools.lower(value)
+}
+
+
+
+
 /**
  * Escape hatch for dynamic / custom events not yet modelled as a variant.
  */
@@ -1168,6 +1649,129 @@ public func FfiConverterTypePluginEvent_lift(_ buf: RustBuffer) throws -> Plugin
 }
 
 
+public struct Revocation: Equatable, Hashable {
+    public var interrupted: [String]
+    public var persisted: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(interrupted: [String], persisted: Bool) {
+        self.interrupted = interrupted
+        self.persisted = persisted
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Revocation: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRevocation: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Revocation {
+        return
+            try Revocation(
+                interrupted: FfiConverterSequenceString.read(from: &buf), 
+                persisted: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Revocation, into buf: inout [UInt8]) {
+        FfiConverterSequenceString.write(value.interrupted, into: &buf)
+        FfiConverterBool.write(value.persisted, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRevocation_lift(_ buf: RustBuffer) throws -> Revocation {
+    return try FfiConverterTypeRevocation.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRevocation_lower(_ value: Revocation) -> RustBuffer {
+    return FfiConverterTypeRevocation.lower(value)
+}
+
+
+/**
+ * Result of probing an external tool.
+ */
+public struct ToolStatus: Equatable, Hashable {
+    /**
+     * One of `available`, `missing`, `incompatible`, or `failed`.
+     */
+    public var state: String
+    /**
+     * Human-readable explanation with an actionable recovery step.
+     */
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * One of `available`, `missing`, `incompatible`, or `failed`.
+         */state: String, 
+        /**
+         * Human-readable explanation with an actionable recovery step.
+         */message: String) {
+        self.state = state
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ToolStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeToolStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToolStatus {
+        return
+            try ToolStatus(
+                state: FfiConverterString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ToolStatus, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.state, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolStatus_lift(_ buf: RustBuffer) throws -> ToolStatus {
+    return try FfiConverterTypeToolStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeToolStatus_lower(_ value: ToolStatus) -> RustBuffer {
+    return FfiConverterTypeToolStatus.lower(value)
+}
+
+
 /**
  * Payload for [`Event::WorkspaceOpened`].
  */
@@ -1430,6 +2034,31 @@ public func FfiConverterTypeLspServerState_lift(_ buf: RustBuffer) throws -> Lsp
     return FfiConverterTypeLspServerState.lower(value)
 }
 
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]
+
+    public static func write(_ value: [String], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [String]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
 /**
  * Dispatches a typed event to every listener (Rust and Swift) and returns how
  * many listeners were notified.
@@ -1503,6 +2132,7 @@ private let initializationResult: InitializationResult = {
     }
 
     uniffiCallbackInitEventListener()
+    uniffiCallbackInitToolListener()
     return InitializationResult.ok
 }()
 

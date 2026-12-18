@@ -250,6 +250,13 @@ typedef void (*UniffiCallbackInterfaceEventListenerMethod0)(uint64_t, RustBuffer
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_TOOL_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_TOOL_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceToolListenerMethod0)(uint64_t, uint64_t, RustBuffer, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_EVENT_LISTENER
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_EVENT_LISTENER
 typedef struct UniffiVTableCallbackInterfaceEventListener {
@@ -257,6 +264,15 @@ typedef struct UniffiVTableCallbackInterfaceEventListener {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceEventListenerMethod0 _Nonnull onEvent;
 } UniffiVTableCallbackInterfaceEventListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_TOOL_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_TOOL_LISTENER
+typedef struct UniffiVTableCallbackInterfaceToolListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceToolListenerMethod0 _Nonnull onToolEvent;
+} UniffiVTableCallbackInterfaceToolListener;
 
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_CLONE_EVENTLISTENER
@@ -277,6 +293,76 @@ void uniffi_mink_runtime_fn_init_callback_vtable_eventlistener(const UniffiVTabl
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_EVENTLISTENER_ON_EVENT
 #define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_EVENTLISTENER_ON_EVENT
 void uniffi_mink_runtime_fn_method_eventlistener_on_event(uint64_t ptr, RustBuffer event, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_CLONE_TOOLLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_CLONE_TOOLLISTENER
+uint64_t uniffi_mink_runtime_fn_clone_toollistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FREE_TOOLLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FREE_TOOLLISTENER
+void uniffi_mink_runtime_fn_free_toollistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_INIT_CALLBACK_VTABLE_TOOLLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_INIT_CALLBACK_VTABLE_TOOLLISTENER
+void uniffi_mink_runtime_fn_init_callback_vtable_toollistener(const UniffiVTableCallbackInterfaceToolListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_TOOLLISTENER_ON_TOOL_EVENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_TOOLLISTENER_ON_TOOL_EVENT
+void uniffi_mink_runtime_fn_method_toollistener_on_tool_event(uint64_t ptr, uint64_t id, RustBuffer kind, RustBuffer message, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_CLONE_WORKSPACETOOLS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_CLONE_WORKSPACETOOLS
+uint64_t uniffi_mink_runtime_fn_clone_workspacetools(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FREE_WORKSPACETOOLS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FREE_WORKSPACETOOLS
+void uniffi_mink_runtime_fn_free_workspacetools(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_CONSTRUCTOR_WORKSPACETOOLS_NEW
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_CONSTRUCTOR_WORKSPACETOOLS_NEW
+uint64_t uniffi_mink_runtime_fn_constructor_workspacetools_new(RustBuffer path, RustBuffer storage_dir, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_CANCEL
+void uniffi_mink_runtime_fn_method_workspacetools_cancel(uint64_t ptr, uint64_t id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_CHECK_TOOL
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_CHECK_TOOL
+RustBuffer uniffi_mink_runtime_fn_method_workspacetools_check_tool(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_CLOSE
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_CLOSE
+void uniffi_mink_runtime_fn_method_workspacetools_close(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_GRANT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_GRANT
+int8_t uniffi_mink_runtime_fn_method_workspacetools_grant(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_IS_TRUSTED
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_IS_TRUSTED
+int8_t uniffi_mink_runtime_fn_method_workspacetools_is_trusted(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_REVOKE
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_REVOKE
+RustBuffer uniffi_mink_runtime_fn_method_workspacetools_revoke(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_START
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_START
+uint64_t uniffi_mink_runtime_fn_method_workspacetools_start(uint64_t ptr, RustBuffer action, uint64_t listener, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_DISPATCH_EVENT
@@ -599,6 +685,60 @@ uint16_t uniffi_mink_runtime_checksum_func_unsubscribe_events(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_EVENTLISTENER_ON_EVENT
 #define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_EVENTLISTENER_ON_EVENT
 uint16_t uniffi_mink_runtime_checksum_method_eventlistener_on_event(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_TOOLLISTENER_ON_TOOL_EVENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_TOOLLISTENER_ON_TOOL_EVENT
+uint16_t uniffi_mink_runtime_checksum_method_toollistener_on_tool_event(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_CANCEL
+uint16_t uniffi_mink_runtime_checksum_method_workspacetools_cancel(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_CHECK_TOOL
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_CHECK_TOOL
+uint16_t uniffi_mink_runtime_checksum_method_workspacetools_check_tool(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_CLOSE
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_CLOSE
+uint16_t uniffi_mink_runtime_checksum_method_workspacetools_close(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_GRANT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_GRANT
+uint16_t uniffi_mink_runtime_checksum_method_workspacetools_grant(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_IS_TRUSTED
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_IS_TRUSTED
+uint16_t uniffi_mink_runtime_checksum_method_workspacetools_is_trusted(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_REVOKE
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_REVOKE
+uint16_t uniffi_mink_runtime_checksum_method_workspacetools_revoke(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_START
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_METHOD_WORKSPACETOOLS_START
+uint16_t uniffi_mink_runtime_checksum_method_workspacetools_start(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_CONSTRUCTOR_WORKSPACETOOLS_NEW
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_CONSTRUCTOR_WORKSPACETOOLS_NEW
+uint16_t uniffi_mink_runtime_checksum_constructor_workspacetools_new(void
     
 );
 #endif
