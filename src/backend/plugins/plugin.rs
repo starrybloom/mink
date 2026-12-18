@@ -616,14 +616,21 @@ impl PluginRegistry {
     }
 }
 
-/// Descriptors for the plugins bundled with Mink.
+/// Descriptors for the language plugins bundled with Mink. Each is enabled by
+/// default; Git and other essential features are not plugins and so are absent.
 pub fn builtin_descriptors() -> Vec<PluginDescriptor> {
     vec![
-        PluginDescriptor::new("git", "Git"),
         PluginDescriptor::new("csharp", "C#")
             .with_languages(["csharp"])
             .with_default_enabled(true),
-        PluginDescriptor::new("lsp", "Language Server Protocol")
-            .with_languages(["razor", "typescript", "markdown"]),
+        PluginDescriptor::new("razor", "Razor")
+            .with_languages(["razor"])
+            .with_default_enabled(true),
+        PluginDescriptor::new("markdown", "Markdown")
+            .with_languages(["markdown"])
+            .with_default_enabled(true),
+        PluginDescriptor::new("typescript", "TypeScript")
+            .with_languages(["typescript"])
+            .with_default_enabled(true),
     ]
 }

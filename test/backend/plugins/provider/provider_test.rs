@@ -22,11 +22,21 @@ fn starts_enabled_available_provider_in_trusted_workspace() {
 }
 
 #[test]
-fn builtin_csharp_resolves_to_csharp_provider_by_default() {
+fn builtin_language_plugins_resolve_to_their_provider() {
     let plugins = builtin_descriptors();
-    let resolution = resolve_provider("csharp", &plugins, true, None);
-    assert_eq!(resolution, Resolution::Started("csharp".to_owned()));
-    assert_eq!(resolution.provider_id(), Some("csharp"));
+    for (language, provider) in [
+        ("csharp", "csharp"),
+        ("razor", "razor"),
+        ("markdown", "markdown"),
+        ("typescript", "typescript"),
+    ] {
+        let resolution = resolve_provider(language, &plugins, true, None);
+        assert_eq!(
+            resolution,
+            Resolution::Started(provider.to_owned()),
+            "{language} resolves to {provider}"
+        );
+    }
 }
 
 #[test]

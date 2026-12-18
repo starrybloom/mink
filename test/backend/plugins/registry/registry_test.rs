@@ -15,8 +15,10 @@ fn registers_unique_non_empty_plugins() {
 #[test]
 fn builtin_registry_is_populated() {
     let builtins = PluginRegistry::with_builtins();
-    assert!(!builtins.is_empty());
-    assert!(builtins.contains("git"));
-    assert!(builtins.contains("lsp"));
-    assert!(builtins.contains("csharp"));
+    assert_eq!(builtins.len(), 4);
+    for id in ["csharp", "razor", "markdown", "typescript"] {
+        assert!(builtins.contains(id));
+    }
+    assert!(!builtins.contains("git"));
+    assert!(!builtins.contains("lsp"));
 }
