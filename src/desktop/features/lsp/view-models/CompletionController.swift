@@ -58,6 +58,12 @@ public final class CompletionController {
         return active.requestCompleted && !active.filteredItems.isEmpty
     }
 
+    /// True while a trigger session exists, including while the first request
+    /// is still in flight or the prefix has no matches.
+    public var hasActiveSession: Bool {
+        active != nil
+    }
+
     public var receiver: String {
         active?.receiver ?? ""
     }

@@ -178,6 +178,9 @@ public final class QuickInfoController {
 
     /// Clears the popover and cancels any in-flight hover request.
     public func dismiss() {
+        guard requestTask != nil || currentAnchor != nil || presentation != nil else {
+            return
+        }
         requestTask?.cancel()
         requestTask = nil
         generation += 1

@@ -531,6 +531,10 @@ final class NativeDocumentTextView: NSTextView {
     // Display language for line-comment toggling (`#50`).
     var language: DocumentLanguage = .plainText
     var onFocusGained: (() -> Void)?
+    // #67–#69, #71: editor-assistance key routing and pointer tracking.
+    var onAssistanceKey: ((EditorAssistanceKey) -> Bool)?
+    var onAssistanceHoverPoint: ((CGPoint?) -> Void)?
+    private var assistanceTrackingArea: NSTrackingArea?
     // #49: transient bracket highlight state (never stored in text storage).
     private(set) var bracketMatch: DocumentBracketMatch?
     private(set) var bracketHighlightRanges: [NSRange] = []
@@ -543,6 +547,43 @@ final class NativeDocumentTextView: NSTextView {
             onFocusGained?()
         }
         return became
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.acceptsMouseMovedEvents = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let assistanceTrackingArea {
+            removeTrackingArea(assistanceTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        assistanceTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard onAssistanceHoverPoint != nil, !hasMarkedText() else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        onAssistanceHoverPoint?(point)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onAssistanceHoverPoint?(nil)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onAssistanceHoverPoint?(nil)
+        super.mouseDown(with: event)
     }
 
     override func setSelectedRange(
@@ -822,10 +863,30 @@ final class NativeDocumentTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if handleAssistanceKey(event) {
+            return
+        }
         if handleEditorShortcut(event) {
             return
         }
         super.keyDown(with: event)
+    }
+
+    private func handleAssistanceKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, !hasMarkedText(), let onAssistanceKey else {
+            return false
+        }
+        let flags = event.modifierFlags.intersection([
+            .command, .option, .control, .shift,
+        ])
+        guard flags.isEmpty else { return false }
+        switch event.keyCode {
+        case 125: return onAssistanceKey(.moveDown)
+        case 126: return onAssistanceKey(.moveUp)
+        case 36, 76: return onAssistanceKey(.accept)
+        case 53: return onAssistanceKey(.dismiss)
+        default: return false
+        }
     }
 
     private func handleEditorShortcut(_ event: NSEvent) -> Bool {
@@ -836,6 +897,11 @@ final class NativeDocumentTextView: NSTextView {
         let key = event.charactersIgnoringModifiers?.lowercased()
         let keyCode = event.keyCode
         if flags == [.command] {
+            if key == "i" || keyCode == 34 {
+                if onAssistanceKey?(.showQuickInfo) == true {
+                    return true
+                }
+            }
             if key == "/" || keyCode == 44 {
                 toggleLineComment(nil)
                 return true
@@ -1107,8 +1173,13 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     var onSelectionChange: ((String, NSRange) -> Void)?
     var onScrollChange: ((String, CGFloat) -> Void)?
     var onFocus: (() -> Void)?
+    var completionController: CompletionController?
+    var quickInfoController: QuickInfoController?
 
     private weak var configuredViewModel: WorkbenchViewModel?
+    private var lastAssistanceDocumentId: String?
+    private var lastAssistanceText: String?
+    private var lastAssistanceCaret: Int?
     private var isApplyingState = false
     private var isApplyingScroll = false
     private var needsScrollRestore = false
@@ -1132,6 +1203,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     func configureCallbacks(for viewModel: WorkbenchViewModel) {
         let model = viewModel
         configuredViewModel = model
+        completionController = model.completionController
+        quickInfoController = model.quickInfoController
         onTextChange = { [weak model] documentId, text in
             model?.editDocument(documentId, text: text)
         }
@@ -1339,6 +1412,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
         // #49: reflect the restored caret/selection in the bracket highlight.
         textView.refreshBracketHighlight()
+        synchronizeAssistanceAfterUpdate(
+            previousDocumentId: previousDocumentId,
+            documentId: documentId,
+            language: resolvedLanguage,
+            textView: textView
+        )
         syncFocusIfNeeded()
     }
 
@@ -1354,6 +1433,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         textView.delegate = self
         textView.onFocusGained = { [weak self] in
             self?.textViewDidBecomeFirstResponder()
+        }
+        textView.onAssistanceKey = { [weak self] key in
+            self?.handleAssistanceKey(key) ?? false
+        }
+        textView.onAssistanceHoverPoint = { [weak self] point in
+            self?.handleAssistanceHover(point)
         }
         scrollView.documentView = textView
 
@@ -1390,6 +1475,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             oldTextView.delegate = nil
         }
         oldTextView.onFocusGained = nil
+        oldTextView.onAssistanceKey = nil
+        oldTextView.onAssistanceHoverPoint = nil
         if scrollView.documentView === oldTextView {
             scrollView.documentView = nil
         }
@@ -1411,6 +1498,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 textView.delegate = nil
             }
             textView.onFocusGained = nil
+            textView.onAssistanceKey = nil
+            textView.onAssistanceHoverPoint = nil
             if scrollView.documentView === textView {
                 scrollView.documentView = nil
             }
@@ -1433,6 +1522,13 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         onSelectionChange = nil
         onScrollChange = nil
         onFocus = nil
+        completionController?.dismiss()
+        quickInfoController?.dismiss()
+        completionController = nil
+        quickInfoController = nil
+        lastAssistanceDocumentId = nil
+        lastAssistanceText = nil
+        lastAssistanceCaret = nil
         needsScrollRestore = false
         isReady = false
         isApplyingState = false
@@ -1455,6 +1551,346 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         }
     }
 
+    // MARK: - Editor assistance (#67–#69, #71)
+
+    private func synchronizeAssistanceAfterUpdate(
+        previousDocumentId: String?,
+        documentId: String,
+        language: DocumentLanguage,
+        textView: NSTextView
+    ) {
+        let text = textView.string
+        let caret = currentCaretOffset(in: textView)
+        let documentChanged = previousDocumentId != documentId
+        if documentChanged {
+            completionController?.dismiss()
+            quickInfoController?.dismiss()
+        }
+        let textChanged = lastAssistanceText != text
+        let caretChanged = lastAssistanceCaret != caret
+        guard documentChanged || textChanged || caretChanged
+            || lastAssistanceDocumentId != documentId else {
+            updateAssistanceGeometry()
+            return
+        }
+        if textChanged, !documentChanged {
+            quickInfoController?.textDidChange()
+        }
+        if language == .csharp {
+            let document = lspDocument(for: documentId, text: text)
+            completionController?.update(document: document, caretUTF16Location: caret)
+        } else {
+            completionController?.dismiss()
+            quickInfoController?.dismiss()
+        }
+        lastAssistanceDocumentId = documentId
+        lastAssistanceText = text
+        lastAssistanceCaret = caret
+        updateAssistanceGeometry()
+    }
+
+    private func synchronizeAssistanceAfterTextChange() {
+        guard let session, let documentId = currentDocumentId else { return }
+        let textView = session.textView
+        let text = textView.string
+        let caret = currentCaretOffset(in: textView)
+        quickInfoController?.textDidChange()
+        if session.language == .csharp {
+            let document = lspDocument(for: documentId, text: text)
+            completionController?.update(document: document, caretUTF16Location: caret)
+        } else {
+            completionController?.dismiss()
+        }
+        lastAssistanceDocumentId = documentId
+        lastAssistanceText = text
+        lastAssistanceCaret = caret
+        updateAssistanceGeometry()
+    }
+
+    private func synchronizeAssistanceAfterSelectionChange() {
+        guard let session, let documentId = currentDocumentId else { return }
+        let textView = session.textView
+        let text = textView.string
+        let caret = currentCaretOffset(in: textView)
+        if lastAssistanceDocumentId == documentId,
+           lastAssistanceText == text,
+           lastAssistanceCaret == caret {
+            updateAssistanceGeometry()
+            return
+        }
+        if session.language == .csharp {
+            let document = lspDocument(for: documentId, text: text)
+            let textChanged = lastAssistanceText != text
+            completionController?.update(document: document, caretUTF16Location: caret)
+            if textChanged {
+                quickInfoController?.textDidChange()
+            } else {
+                quickInfoController?.caretDidMove(
+                    toUTF16Location: caret,
+                    document: document
+                )
+            }
+        } else {
+            completionController?.dismiss()
+            quickInfoController?.dismiss()
+        }
+        lastAssistanceDocumentId = documentId
+        lastAssistanceText = text
+        lastAssistanceCaret = caret
+        updateAssistanceGeometry()
+    }
+
+    private func lspDocument(for documentId: String, text: String) -> LspDocument {
+        if let configuredViewModel {
+            return configuredViewModel.lspDocument(for: documentId, text: text)
+        }
+        return LspDocument(
+            uri: "untitled:\(documentId)",
+            languageId: "csharp",
+            version: 0,
+            text: text
+        )
+    }
+
+    private func currentCaretOffset(in textView: NSTextView) -> Int {
+        let length = (textView.string as NSString).length
+        let range = textView.selectedRange()
+        let raw = range.length == 0 ? range.location : range.location + range.length
+        return min(max(0, raw), length)
+    }
+
+    private func updateAssistanceGeometry() {
+        guard let scrollView, let session else { return }
+        let textView = session.textView
+        let length = (textView.string as NSString).length
+        let caret = currentCaretOffset(in: textView)
+        if let completionController,
+           completionController.hasActiveSession,
+           let rect = viewportRect(
+               forCharacterRange: NSRange(location: caret, length: 0),
+               in: textView,
+               scrollView: scrollView
+           ) {
+            completionController.updateAnchorRect(rect)
+        }
+        if let quickInfoController,
+           let range = quickInfoController.symbolRange {
+            let location = min(max(0, range.location), length)
+            let clamped = NSRange(
+                location: location,
+                length: min(max(0, range.length), length - location)
+            )
+            if let rect = viewportRect(
+                forCharacterRange: clamped,
+                in: textView,
+                scrollView: scrollView
+            ) {
+                quickInfoController.updateAnchorRect(rect)
+            }
+        }
+    }
+
+    private func viewportRect(
+        forCharacterRange range: NSRange,
+        in textView: NSTextView,
+        scrollView: NSScrollView
+    ) -> CGRect? {
+        guard let layoutManager = textView.layoutManager,
+              let container = textView.textContainer else {
+            return nil
+        }
+        layoutManager.ensureLayout(for: container)
+        let length = (textView.string as NSString).length
+        let origin = textView.textContainerOrigin
+        var rect: CGRect
+
+        if range.length > 0 {
+            let location = min(max(0, range.location), length)
+            let clampedLength = min(max(0, range.length), length - location)
+            let clamped = NSRange(location: location, length: clampedLength)
+            let glyphRange = layoutManager.glyphRange(
+                forCharacterRange: clamped,
+                actualCharacterRange: nil
+            )
+            guard glyphRange.length > 0 else { return nil }
+            let bounding = layoutManager.boundingRect(
+                forGlyphRange: glyphRange,
+                in: container
+            )
+            let lineRect = layoutManager.lineFragmentRect(
+                forGlyphAt: glyphRange.location,
+                effectiveRange: nil
+            )
+            rect = CGRect(
+                x: origin.x + bounding.minX,
+                y: origin.y + lineRect.minY,
+                width: max(bounding.width, 1),
+                height: lineRect.height
+            )
+        } else {
+            let offset = min(max(0, range.location), length)
+            let fallbackLineHeight: CGFloat = {
+                if let font = textView.font {
+                    return ceil(font.ascender - font.descender + font.leading)
+                }
+                return 18
+            }()
+            if length == 0 {
+                rect = CGRect(x: origin.x, y: origin.y, width: 2, height: fallbackLineHeight)
+            } else if offset >= length {
+                if layoutManager.extraLineFragmentRect.height > 0 {
+                    let line = layoutManager.extraLineFragmentRect
+                    rect = CGRect(
+                        x: origin.x + line.minX,
+                        y: origin.y + line.minY,
+                        width: 2,
+                        height: line.height
+                    )
+                } else {
+                    let lastGlyph = layoutManager.numberOfGlyphs - 1
+                    guard lastGlyph >= 0 else { return nil }
+                    let glyphRect = layoutManager.boundingRect(
+                        forGlyphRange: NSRange(location: lastGlyph, length: 1),
+                        in: container
+                    )
+                    let lineRect = layoutManager.lineFragmentRect(
+                        forGlyphAt: lastGlyph,
+                        effectiveRange: nil
+                    )
+                    rect = CGRect(
+                        x: origin.x + glyphRect.maxX,
+                        y: origin.y + lineRect.minY,
+                        width: 2,
+                        height: lineRect.height
+                    )
+                }
+            } else {
+                let glyphIndex = layoutManager.glyphIndexForCharacter(at: offset)
+                let glyphRect = layoutManager.boundingRect(
+                    forGlyphRange: NSRange(location: glyphIndex, length: 1),
+                    in: container
+                )
+                let lineRect = layoutManager.lineFragmentRect(
+                    forGlyphAt: glyphIndex,
+                    effectiveRange: nil
+                )
+                rect = CGRect(
+                    x: origin.x + glyphRect.minX,
+                    y: origin.y + lineRect.minY,
+                    width: 2,
+                    height: lineRect.height
+                )
+            }
+        }
+        return textView.convert(rect, to: scrollView)
+    }
+
+    private func characterOffset(atViewPoint point: CGPoint, in textView: NSTextView) -> Int? {
+        guard let layoutManager = textView.layoutManager,
+              let container = textView.textContainer else {
+            return nil
+        }
+        layoutManager.ensureLayout(for: container)
+        let origin = textView.textContainerOrigin
+        let containerPoint = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+        let usedRect = layoutManager.usedRect(for: container)
+        guard usedRect.contains(containerPoint) else { return nil }
+        let glyphIndex = layoutManager.glyphIndex(
+            for: containerPoint,
+            in: container,
+            fractionOfDistanceThroughGlyph: nil
+        )
+        guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
+        let glyphRect = layoutManager.boundingRect(
+            forGlyphRange: NSRange(location: glyphIndex, length: 1),
+            in: container
+        )
+        let lineRect = layoutManager.lineFragmentRect(
+            forGlyphAt: glyphIndex,
+            effectiveRange: nil
+        )
+        guard containerPoint.x >= glyphRect.minX,
+              containerPoint.x <= glyphRect.maxX,
+              containerPoint.y >= lineRect.minY,
+              containerPoint.y <= lineRect.maxY else {
+            return nil
+        }
+        return layoutManager.characterIndexForGlyph(at: glyphIndex)
+    }
+
+    private func handleAssistanceKey(_ key: EditorAssistanceKey) -> Bool {
+        switch key {
+        case .moveDown:
+            guard completionController?.isPresented == true else { return false }
+            completionController?.moveSelectionDown()
+            return true
+        case .moveUp:
+            guard completionController?.isPresented == true else { return false }
+            completionController?.moveSelectionUp()
+            return true
+        case .accept:
+            guard completionController?.isPresented == true else { return false }
+            return acceptCompletionFromActiveSession()
+        case .dismiss:
+            let completionActive = completionController?.hasActiveSession == true
+            let quickInfoActive = quickInfoController?.isPresented == true
+            if completionActive {
+                completionController?.dismiss()
+            }
+            if quickInfoActive {
+                quickInfoController?.dismiss()
+            }
+            return completionActive || quickInfoActive
+        case .showQuickInfo:
+            guard let session, let documentId = currentDocumentId else { return false }
+            guard session.language == .csharp else { return false }
+            let textView = session.textView
+            let text = textView.string
+            let caret = currentCaretOffset(in: textView)
+            let document = lspDocument(for: documentId, text: text)
+            quickInfoController?.requestAtCaret(
+                caretUTF16Location: caret,
+                document: document
+            )
+            updateAssistanceGeometry()
+            return true
+        }
+    }
+
+    @discardableResult
+    func acceptCompletionFromActiveSession() -> Bool {
+        guard let completionController,
+              let acceptance = completionController.accept(),
+              let session else {
+            return false
+        }
+        session.textView.applyEditorEdits(acceptance)
+        return true
+    }
+
+    private func handleAssistanceHover(_ point: CGPoint?) {
+        guard let session, let documentId = currentDocumentId else { return }
+        guard session.language == .csharp, let quickInfoController else {
+            quickInfoController?.dismiss()
+            return
+        }
+        let textView = session.textView
+        let document = lspDocument(for: documentId, text: textView.string)
+        guard let point,
+              let offset = characterOffset(atViewPoint: point, in: textView) else {
+            quickInfoController.pointerDidHover(
+                characterOffset: nil,
+                document: document
+            )
+            return
+        }
+        quickInfoController.pointerDidHover(
+            characterOffset: offset,
+            document: document
+        )
+        updateAssistanceGeometry()
+    }
+
     // MARK: NSTextViewDelegate
 
     func textDidChange(_ notification: Notification) {
@@ -1475,6 +1911,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         onTextChange?(documentId, text)
         reportCursorIfNeeded()
         reportSelectionIfNeeded()
+        synchronizeAssistanceAfterTextChange()
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
@@ -1487,6 +1924,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         textView.refreshBracketHighlight()
         reportCursorIfNeeded()
         reportSelectionIfNeeded()
+        synchronizeAssistanceAfterSelectionChange()
     }
 
     // MARK: Scroll/layout
@@ -1512,6 +1950,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         if let documentId = currentDocumentId {
             onScrollChange?(documentId, origin.y)
         }
+        updateAssistanceGeometry()
     }
 
     func layoutDidChange() {
@@ -1521,6 +1960,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         updateDocumentViewSize()
         restoreScrollIfNeeded()
         rulerView?.needsDisplay = true
+        updateAssistanceGeometry()
     }
 
     func windowDidChange() {
@@ -1735,15 +2175,25 @@ public struct NativeDocumentEditor: View {
     }
 
     public var body: some View {
-        NativeDocumentEditorRepresentable(
-            viewModel: viewModel,
-            document: document,
-            session: session,
-            zoomPercent: viewModel.editorZoomPercent,
-            focusedRegion: viewModel.focusedRegion,
-            softWrap: viewModel.editorSoftWrap, // #53
-            showsWhitespace: viewModel.editorShowWhitespace // #53
-        )
+        ZStack(alignment: .topLeading) {
+            NativeDocumentEditorRepresentable(
+                viewModel: viewModel,
+                document: document,
+                session: session,
+                zoomPercent: viewModel.editorZoomPercent,
+                focusedRegion: viewModel.focusedRegion,
+                softWrap: viewModel.editorSoftWrap, // #53
+                showsWhitespace: viewModel.editorShowWhitespace // #53
+            )
+            EditorAssistanceOverlay(
+                completionController: viewModel.completionController,
+                quickInfoController: viewModel.quickInfoController,
+                onAcceptCompletion: { index in
+                    viewModel.completionController.select(index: index)
+                    _ = viewModel.acceptCompletionInActiveEditor()
+                }
+            )
+        }
     }
 }
 

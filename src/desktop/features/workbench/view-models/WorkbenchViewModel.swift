@@ -177,9 +177,21 @@ public final class WorkbenchViewModel {
     /// default shared autosaver with an isolated store during tests.
     @ObservationIgnored public var draftAutosaver: DraftAutosaver?
 
+    // MARK: - Editor assistance (#67–#69, #71)
+
+    @ObservationIgnored public var lspService: any LspService
+    public let completionController: CompletionController
+    public let quickInfoController: QuickInfoController
+
     // MARK: - Init
 
-    public init(propertiesModel: WorkbenchPropertiesModel = .makeEmptyModel()) {
+    public init(
+        propertiesModel: WorkbenchPropertiesModel = .makeEmptyModel(),
+        lspService: any LspService = MockLspService()
+    ) {
+        self.lspService = lspService
+        self.completionController = CompletionController(service: lspService)
+        self.quickInfoController = QuickInfoController(service: lspService)
         self.propertiesModel = propertiesModel
         self.draftAutosaver = DraftAutosaver()
         self.documentChooserState = WorkbenchDocumentChooserState(items: [])
@@ -619,6 +631,40 @@ public final class WorkbenchViewModel {
 
     public var canUseEditorEditingCommands: Bool {
         activeDocument?.editableText != nil
+    }
+
+    // MARK: - Editor assistance (#67–#69, #71)
+
+    /// Replaces the language-service seam used by completion and Quick Info.
+    public func setLspService(_ service: any LspService) {
+        lspService = service
+        completionController.setService(service)
+        quickInfoController.setService(service)
+    }
+
+    /// Builds the document snapshot sent with LSP completion and hover
+    /// requests from the workbench model and live editor text.
+    public func lspDocument(for documentId: String, text: String) -> LspDocument {
+        let document = documents[documentId]
+        let uri = document?.fileURL?.absoluteString ?? "untitled:\(documentId)"
+        let languageId = document?.documentLanguage.lspLanguageIdentifier ?? "csharp"
+        let version = document?.recoveryRevision ?? 0
+        return LspDocument(
+            uri: uri,
+            languageId: languageId,
+            version: version,
+            text: text
+        )
+    }
+
+    /// Accepts the selected completion in the mounted editable text view as a
+    /// single undoable edit. Shared by the popover click path and tests.
+    @discardableResult
+    public func acceptCompletionInActiveEditor() -> Bool {
+        guard let acceptance = completionController.accept() else { return false }
+        guard let textView = activeEditorTextView() else { return false }
+        textView.applyEditorEdits(acceptance)
+        return true
     }
 
     package func configureDraftAutosaver(_ autosaver: DraftAutosaver) {

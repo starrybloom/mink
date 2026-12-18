@@ -463,7 +463,9 @@ public struct WorkbenchView: View {
                                     },
                                     onScrollChange: { id, offset in viewModel.updateScrollOffset(offset, for: id) },
                                     usesLiveTypography: usesLiveResponsiveLayout,
-                                    textScale: editorScale == 1 ? nil : editorScale
+                                    textScale: editorScale == 1 ? nil : editorScale,
+                                    completionController: viewModel.completionController,
+                                    quickInfoController: viewModel.quickInfoController
                                 )
                                     .environment(\.displayScale, displayScale * appScale)
                             }

@@ -26,6 +26,10 @@ public struct WorkbenchCodeEditorView: View {
     /// Reports vertical scroll changes for per-document scroll restoration
     /// (`#789`). The first argument is the document identifier.
     public let onScrollChange: ((String, CGFloat) -> Void)?
+    /// Completion and Quick Info controllers shared with the workbench (#67–#71).
+    public let completionController: CompletionController?
+    public let quickInfoController: QuickInfoController?
+    public let onAcceptCompletion: ((CompletionAcceptance) -> Void)?
 
     public init(
         document: WorkbenchDocument,
@@ -34,13 +38,19 @@ public struct WorkbenchCodeEditorView: View {
         onCaretChange: ((String, Int, Int) -> Void)? = nil,
         onScrollChange: ((String, CGFloat) -> Void)? = nil,
         usesLiveTypography: Bool = false,
-        textScale: CGFloat? = nil
+        textScale: CGFloat? = nil,
+        completionController: CompletionController? = nil,
+        quickInfoController: QuickInfoController? = nil,
+        onAcceptCompletion: ((CompletionAcceptance) -> Void)? = nil
     ) {
         self.document = document
         self.openDocumentIds = openDocumentIds
         self.showsCaret = showsCaret
         self.usesLiveTypography = usesLiveTypography
         self.textScale = textScale
+        self.completionController = completionController
+        self.quickInfoController = quickInfoController
+        self.onAcceptCompletion = onAcceptCompletion
         self.onCaretChange = onCaretChange
         self.onScrollChange = onScrollChange
         let initialState = EditorDocumentState(document: document)
@@ -275,7 +285,7 @@ public struct WorkbenchCodeEditorView: View {
             let canvasBottom = (visibleLines.last.flatMap { tops[$0.number] } ?? 0)
                 + metrics.lineHeight + metrics.trailingPadding
 
-            ZStack(alignment: .topLeading) {
+            let editorSurface = ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(MinkPalette.canvas.color)
                     .frame(width: width, height: height)
@@ -381,6 +391,19 @@ public struct WorkbenchCodeEditorView: View {
                         .offset(x: max(0, width - 10), y: thumbGeometry.y)
                         .allowsHitTesting(false)
                 }
+
+                if completionController != nil || quickInfoController != nil {
+                    EditorAssistanceOverlay(
+                        completionController: completionController,
+                        quickInfoController: quickInfoController,
+                        onAcceptCompletion: { index in
+                            completionController?.select(index: index)
+                            if let acceptance = completionController?.accept() {
+                                onAcceptCompletion?(acceptance)
+                            }
+                        }
+                    )
+                }
             }
             .frame(width: width, height: height, alignment: .topLeading)
             .clipped()
@@ -393,6 +416,45 @@ public struct WorkbenchCodeEditorView: View {
                     tops: tops,
                     metrics: metrics
                 )
+            }
+
+            if completionController != nil || quickInfoController != nil {
+                editorSurface
+                    .onChange(of: effectiveSelection.head, initial: true) { _, _ in
+                        synchronizeAssistanceAfterCaretChange(
+                            metrics: metrics,
+                            tops: tops,
+                            scroll: effectiveScroll
+                        )
+                    }
+                    .onChange(of: effectiveScroll) { _, _ in
+                        guard completionController?.hasActiveSession == true
+                            || quickInfoController?.symbolRange != nil else { return }
+                        updateAssistanceGeometry(
+                            text: DocumentEditorText.resolvedText(for: document).text,
+                            metrics: metrics,
+                            tops: tops,
+                            scroll: effectiveScroll
+                        )
+                    }
+                    .onContinuousHover(coordinateSpace: .local) { phase in
+                        switch phase {
+                        case .active(let location):
+                            handleAssistanceHover(
+                                at: location,
+                                metrics: metrics,
+                                tops: tops,
+                                lineNumbers: lineNumbers,
+                                lineTops: lineTops,
+                                lineLengths: lineLengths,
+                                scroll: effectiveScroll
+                            )
+                        case .ended:
+                            quickInfoController?.dismiss()
+                        }
+                    }
+            } else {
+                editorSurface
             }
         }
         .onChange(of: openDocumentIds) { _, ids in
@@ -412,6 +474,145 @@ public struct WorkbenchCodeEditorView: View {
         }
     }
 
+    // MARK: - Editor assistance (#67–#69, #71)
+
+    private func synchronizeAssistanceAfterCaretChange(
+        metrics: Metrics,
+        tops: [Int: CGFloat],
+        scroll: CGPoint
+    ) {
+        guard document.documentLanguage == .csharp else {
+            completionController?.dismiss()
+            quickInfoController?.dismiss()
+            return
+        }
+        let text = DocumentEditorText.resolvedText(for: document).text
+        let lspDocument = LspDocument(
+            uri: "untitled:\(document.id)",
+            languageId: document.documentLanguage.lspLanguageIdentifier,
+            version: document.recoveryRevision,
+            text: text
+        )
+        let head = currentSelection.head
+        let offset = DocumentEditorText.utf16Location(
+            line: head.line,
+            column: head.column,
+            in: text
+        )
+        completionController?.update(document: lspDocument, caretUTF16Location: offset)
+        quickInfoController?.caretDidMove(toUTF16Location: offset, document: lspDocument)
+        updateAssistanceGeometry(text: text, metrics: metrics, tops: tops, scroll: scroll)
+    }
+
+    private func updateAssistanceGeometry(
+        text: String,
+        metrics: Metrics,
+        tops: [Int: CGFloat],
+        scroll: CGPoint
+    ) {
+        let head = currentSelection.head
+        if completionController?.hasActiveSession == true,
+           let top = tops[head.line] {
+            let caretRect = EditorViewportGeometry.caretRect(
+                lineTop: top,
+                column: head.column,
+                codeLeading: metrics.codeLeading,
+                characterAdvance: metrics.characterAdvance,
+                caretHeight: metrics.caretHeight
+            )
+            completionController?.updateAnchorRect(
+                caretRect.offsetBy(dx: -scroll.x, dy: -scroll.y)
+            )
+        }
+        if let quickInfoController,
+           let range = quickInfoController.symbolRange {
+            let length = (text as NSString).length
+            let location = min(max(0, range.location), length)
+            let end = min(max(location, range.end), length)
+            let startPosition = DocumentEditorText.lineColumn(
+                forUTF16Location: location,
+                in: text
+            )
+            let endPosition = DocumentEditorText.lineColumn(
+                forUTF16Location: end,
+                in: text
+            )
+            if let top = tops[startPosition.line] {
+                let startColumn = max(0, startPosition.column - 1)
+                let endColumn = endPosition.line == startPosition.line
+                    ? max(startColumn + 1, endPosition.column - 1)
+                    : startColumn + 1
+                let width = CGFloat(max(1, endColumn - startColumn))
+                    * metrics.characterAdvance
+                let rect = CGRect(
+                    x: metrics.codeLeading
+                        + CGFloat(startColumn) * metrics.characterAdvance
+                        - scroll.x,
+                    y: top - scroll.y,
+                    width: width,
+                    height: metrics.lineHeight
+                )
+                quickInfoController.updateAnchorRect(rect)
+            }
+        }
+    }
+
+    private func handleAssistanceHover(
+        at location: CGPoint,
+        metrics: Metrics,
+        tops: [Int: CGFloat],
+        lineNumbers: [Int],
+        lineTops: [CGFloat],
+        lineLengths: [Int],
+        scroll: CGPoint
+    ) {
+        guard document.documentLanguage == .csharp,
+              let quickInfoController else {
+            return
+        }
+        let text = DocumentEditorText.resolvedText(for: document).text
+        let lspDocument = LspDocument(
+            uri: "untitled:\(document.id)",
+            languageId: document.documentLanguage.lspLanguageIdentifier,
+            version: document.recoveryRevision,
+            text: text
+        )
+        let contentPoint = CGPoint(x: location.x + scroll.x, y: location.y + scroll.y)
+        guard let firstTop = lineTops.first,
+              let lastTop = lineTops.last,
+              contentPoint.x >= metrics.codeLeading,
+              contentPoint.y >= firstTop,
+              contentPoint.y <= lastTop + metrics.lineHeight,
+              let caret = EditorViewportGeometry.hitTestCaret(
+                  at: contentPoint,
+                  lineNumbers: lineNumbers,
+                  lineTops: lineTops,
+                  lineLengths: lineLengths,
+                  lineHeight: metrics.lineHeight,
+                  codeLeading: metrics.codeLeading,
+                  characterAdvance: metrics.characterAdvance
+              ),
+              let lineIndex = lineNumbers.firstIndex(of: caret.line) else {
+            quickInfoController.pointerDidHover(characterOffset: nil, document: lspDocument)
+            return
+        }
+        let lineLength = lineLengths[lineIndex]
+        let rawColumn = metrics.characterAdvance > 0
+            ? Int(floor((contentPoint.x - metrics.codeLeading) / metrics.characterAdvance))
+            : 0
+        guard rawColumn >= 0, rawColumn < lineLength else {
+            quickInfoController.pointerDidHover(characterOffset: nil, document: lspDocument)
+            return
+        }
+        let offset = DocumentEditorText.utf16Location(
+            line: caret.line,
+            column: rawColumn + 1,
+            in: text
+        )
+        quickInfoController.pointerDidHover(characterOffset: offset, document: lspDocument)
+        updateAssistanceGeometry(text: text, metrics: metrics, tops: tops, scroll: scroll)
+    }
+
     // MARK: - Per-document presentation state
 
     private var currentSelection: EditorSelection {
@@ -423,6 +624,8 @@ public struct WorkbenchCodeEditorView: View {
     private func activateDocumentIfNeeded() {
         guard activeDocumentId != document.id else { return }
         activeDocumentId = document.id
+        completionController?.dismiss()
+        quickInfoController?.dismiss()
         let state = documentStateStore.register(document)
         selection = state.selection
         liveScrollOffset = state.scrollOffset
