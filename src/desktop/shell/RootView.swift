@@ -113,6 +113,39 @@ public struct RootView: View {
                 }
             )
         )
+        .disabled(shellState.isRecoveryReviewPresented)
+        .overlay {
+            if let item = shellState.activeRecoveryReviewItem {
+                RecoveryReviewOverlay(
+                    item: item,
+                    onRestore: {
+                        _ = shellState.restoreActiveRecoveryDraft()
+                    },
+                    onDismiss: {
+                        shellState.dismissActiveRecoveryDraft()
+                    },
+                    onDiscard: {
+                        shellState.discardActiveRecoveryDraft()
+                    }
+                )
+            }
+        }
+        .alert("Couldn’t Update Recovery Drafts", isPresented: Binding(
+            get: { shellState.recoveryReviewError != nil },
+            set: { if !$0 { shellState.recoveryReviewError = nil } }
+        )) {
+            Button("OK") { shellState.recoveryReviewError = nil }
+        } message: {
+            Text(shellState.recoveryReviewError ?? "")
+        }
+        .alert("Some Tabs Couldn’t Be Restored", isPresented: Binding(
+            get: { !shellState.sessionRestoreIssues.isEmpty && !shellState.isRecoveryReviewPresented },
+            set: { if !$0 { shellState.dismissSessionRestoreIssues() } }
+        )) {
+            Button("OK") { shellState.dismissSessionRestoreIssues() }
+        } message: {
+            Text(shellState.sessionRestoreIssues.map { "\($0.fileName) — \($0.message)" }.joined(separator: "\n"))
+        }
         .alert("Couldn’t Save Changes", isPresented: Binding(
             get: { shellState.saveFailure != nil },
             set: { if !$0 { shellState.dismissSaveFailure() } }

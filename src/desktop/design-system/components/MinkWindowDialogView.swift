@@ -458,8 +458,10 @@ public struct MinkProgressPanelView: View {
 // MARK: - Shared Dialog Surface & Button
 
 @MainActor
-private struct MinkWindowDialogSurfaceModifier: ViewModifier {
-    func body(content: Content) -> some View {
+package struct MinkWindowDialogSurfaceModifier: ViewModifier {
+    package init() {}
+
+    package func body(content: Content) -> some View {
         content
             .background(
                 RoundedRectangle(cornerRadius: MinkMetrics.dialogCornerRadius, style: .continuous)
@@ -526,13 +528,20 @@ private struct MinkDialogSoftShadow: View {
 }
 
 @MainActor
-private struct MinkDialogActionButton: View {
+package struct MinkDialogActionButton: View {
     let action: MinkWindowDialogAction
     let minWidth: CGFloat
     let defaultIdentifier: String
     let isFocused: Bool
 
-    var body: some View {
+    package init(action: MinkWindowDialogAction, minWidth: CGFloat, defaultIdentifier: String, isFocused: Bool) {
+        self.action = action
+        self.minWidth = minWidth
+        self.defaultIdentifier = defaultIdentifier
+        self.isFocused = isFocused
+    }
+
+    package var body: some View {
         Button {
             action.invoke()
         } label: {
