@@ -63,7 +63,13 @@ public final class WorkbenchViewModel {
     /// (Board 10 `Shell / Compact toolbar`) so the native title bar can adopt
     /// matching compact chrome.
     public var usesCompactToolbar: Bool = false
-    public var isInspectorVisible: Bool = false
+    public var isInspectorVisible: Bool = false {
+        didSet {
+            if oldValue && !isInspectorVisible {
+                restoreFocusIfHidden()
+            }
+        }
+    }
     public let propertiesModel: WorkbenchPropertiesModel
     public var isDocumentChooserOpen: Bool = false
     public let documentChooserState: WorkbenchDocumentChooserState
@@ -137,6 +143,19 @@ public final class WorkbenchViewModel {
     private let workspaceToolsLineLimit = 2000
 
     public var managesWorkspaceTools: Bool { workspaceTools != nil }
+
+    // MARK: - Document outline (#54)
+
+    @ObservationIgnored private var outlineRevisions: [String: Int] = [:]
+    @ObservationIgnored private var cachedOutlines: [String: CachedDocumentOutline] = [:]
+    /// Test/integration hook around outline derivation. Defaults to
+    /// `DocumentOutline.derive(from:)`.
+    @ObservationIgnored package var outlineDeriver: ((WorkbenchDocument) -> DocumentOutline)?
+
+    private struct CachedDocumentOutline {
+        let revision: Int
+        let outline: DocumentOutline
+    }
 
     // MARK: - Callbacks
 
@@ -251,6 +270,7 @@ public final class WorkbenchViewModel {
         self.solutionTree = solutionTree.map { $0.normalizedDepth() }
         self.fileTree = fileTree.map { $0.normalizedDepth() }
         self.documents = documents
+        resetOutlineCache()
     }
 
     // MARK: - Sidebar
@@ -510,9 +530,58 @@ public final class WorkbenchViewModel {
         documents[id]?.editableText = text
         if changed { markDocumentDirty(dirty, for: id) }
         documents[id]?.recoveryRevision = existing.recoveryRevision + 1
+        invalidateOutline(for: id)
         if let updated = documents[id] {
             draftAutosaver?.documentEdited(updated)
         }
+    }
+
+    // MARK: - Document outline (#54)
+
+    /// Monotonic revision of a document's source text, used to discard stale
+    /// outline derivations.
+    public func outlineRevision(for documentId: String) -> Int {
+        outlineRevisions[documentId] ?? 0
+    }
+
+    /// Returns the nested outline for the active (or given) document. The
+    /// source is read from the current document text, including unsaved edits;
+    /// results are cached per text revision.
+    public func outline(for documentId: String? = nil) -> DocumentOutline {
+        let targetId = documentId ?? activeDocumentId
+        guard let targetId, let document = documents[targetId] else { return .empty }
+        let revision = outlineRevisions[targetId] ?? 0
+        if let cached = cachedOutlines[targetId], cached.revision == revision {
+            return cached.outline
+        }
+        let derived = (outlineDeriver ?? DocumentOutline.derive)(document)
+        // If the document changed while deriving, discard entries that no
+        // longer belong to its current revision and derive the current state.
+        guard (outlineRevisions[targetId] ?? 0) == revision,
+              documents[targetId]?.recoveryID == document.recoveryID else {
+            return outline(for: targetId)
+        }
+        cachedOutlines[targetId] = CachedDocumentOutline(revision: revision, outline: derived)
+        return derived
+    }
+
+    /// Moves the editor caret to an outline entry's declaration and returns
+    /// focus to the editor.
+    public func selectOutlineEntry(_ entry: DocumentOutlineEntry, for documentId: String? = nil) {
+        let targetId = documentId ?? activeDocumentId
+        guard let targetId, documents[targetId] != nil else { return }
+        updateCursor(line: entry.line, column: entry.column, for: targetId)
+        returnFocusToEditor()
+    }
+
+    private func invalidateOutline(for documentId: String) {
+        outlineRevisions[documentId, default: 0] += 1
+        cachedOutlines.removeValue(forKey: documentId)
+    }
+
+    private func resetOutlineCache() {
+        outlineRevisions.removeAll()
+        cachedOutlines.removeAll()
     }
 
     // MARK: - Editor interaction commands (#49–#52)
@@ -592,6 +661,7 @@ public final class WorkbenchViewModel {
         let fileLocationChanged = documents[document.id]?.fileURL != updated.fileURL
         if reloaded { sessions.removeValue(forKey: document.id) }
         documents[document.id] = updated
+        invalidateOutline(for: document.id)
         syncDocumentDerivedState()
         if fileLocationChanged { notifySessionStateChange() }
     }
@@ -610,6 +680,7 @@ public final class WorkbenchViewModel {
                 document.recoveryRevision = 0
             }
             documents[document.id] = document
+            invalidateOutline(for: document.id)
             showDocument(document.id)
         }
         returnFocusToEditor()
@@ -639,7 +710,10 @@ public final class WorkbenchViewModel {
             }
             return
         }
-        if documents[documentId] == nil { documents[documentId] = Self.makePlaceholderDocument(id: documentId) }
+        if documents[documentId] == nil {
+            documents[documentId] = Self.makePlaceholderDocument(id: documentId)
+            invalidateOutline(for: documentId)
+        }
         showDocument(documentId)
     }
 
@@ -674,6 +748,7 @@ public final class WorkbenchViewModel {
         openDocumentIds.remove(at: index)
         sessions.removeValue(forKey: documentId)
         if documents[documentId]?.editableText != nil { documents.removeValue(forKey: documentId) }
+        invalidateOutline(for: documentId)
 
         if activeDocumentId == documentId {
             if openDocumentIds.isEmpty {
@@ -836,6 +911,7 @@ public final class WorkbenchViewModel {
             isPinned: false
         )
         documents[copyId] = copyDoc
+        invalidateOutline(for: copyId)
         pendingTransition = nil
         openDocument(copyId)
         return copyId
@@ -1103,6 +1179,7 @@ public final class WorkbenchViewModel {
         var updated = document
         updated.language = Self.resolvedLanguage(for: updated)
         documents[updated.id] = updated
+        invalidateOutline(for: updated.id)
         syncDocumentDerivedState()
     }
 
@@ -1243,6 +1320,7 @@ public final class WorkbenchViewModel {
             let item = entry.item
             guard documents[document.id] == nil else { continue }
             documents[document.id] = document
+            invalidateOutline(for: document.id)
             if !openDocumentIds.contains(document.id) {
                 openDocumentIds.append(document.id)
             }
@@ -1756,6 +1834,7 @@ public final class WorkbenchViewModel {
         fileSelection: String?
     ) {
         self.documents = documents
+        resetOutlineCache()
         self.openDocumentIds = openDocumentIds
         self.activeDocumentId = activeDocumentId
         if let solutionSelection {
@@ -1786,6 +1865,7 @@ public final class WorkbenchViewModel {
         sessions.removeAll()
         documentLoaders.removeAll()
         documents = [:]
+        resetOutlineCache()
         openDocumentIds = []
         activeDocumentId = nil
         selectedNodeIds.removeAll()

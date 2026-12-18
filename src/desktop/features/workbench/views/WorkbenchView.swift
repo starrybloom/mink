@@ -753,55 +753,57 @@ public struct WorkbenchView: View {
         viewModel.dismissDocumentChooser()
     }
 
+    @ViewBuilder
     private func toolPanel(_ tab: ToolRailTab) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(tab.title).font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button {
-                    if tab.isLeftRail { viewModel.toggleSidebar() } else { viewModel.toggleInspector() }
-                } label: {
-                    Image(systemName: "minus")
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Hide \(tab.title)")
-                .help("Hide \(tab.title)")
-            }
-            Divider()
-            switch tab {
-            case .git:
-                Label(viewModel.branchName.isEmpty ? "No branch" : viewModel.branchName, systemImage: "arrow.triangle.branch")
-                Text("Unsaved documents").foregroundStyle(.secondary)
-                documentList(viewModel.openDocuments.filter(\.isDirty))
-            case .debug:
-                Button("Show Debug Console") {
-                    viewModel.selectBottomPanelTab(.debugConsole)
-                    viewModel.bottomPanelVisible = true
-                    viewModel.focusRegion(.bottomPanel)
-                }
-                Text("Breakpoints").foregroundStyle(.secondary)
-                documentList(viewModel.openDocuments.filter { $0.breakpointLine != nil })
-            case .outline:
-                if let document = viewModel.activeDocument {
-                    Text(document.fileName).foregroundStyle(.secondary)
-                    List(document.codeLines.filter(\.isFoldable)) { line in
-                        Button(line.text.trimmingCharacters(in: .whitespaces)) {
-                            viewModel.updateCursor(line: line.number, column: 1)
-                            viewModel.returnFocusToEditor()
-                        }
-                        .buttonStyle(.plain)
+        if tab == .outline {
+            WorkbenchOutlinePanelView(
+                viewModel: viewModel,
+                isWindowActive: isWindowActive,
+                usesLiveLayout: usesLiveResponsiveLayout,
+                style: (usesCheckpointChrome || usesLiveResponsiveLayout) ? .checkpoint : .legacy,
+                rowHeight: usesLiveResponsiveLayout
+                    ? WorkbenchTreeRowView.liveRowHeight
+                    : WorkbenchTreeRowView.referenceRowHeight
+            )
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(tab.title).font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button {
+                        if tab.isLeftRail { viewModel.toggleSidebar() } else { viewModel.toggleInspector() }
+                    } label: {
+                        Image(systemName: "minus")
                     }
-                } else {
-                    Text("Open a document to see its outline.")
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Hide \(tab.title)")
+                    .help("Hide \(tab.title)")
                 }
-            default:
-                Text("This tool isn’t available yet.").foregroundStyle(.secondary)
+                Divider()
+                switch tab {
+                case .git:
+                    Label(viewModel.branchName.isEmpty ? "No branch" : viewModel.branchName, systemImage: "arrow.triangle.branch")
+                    Text("Unsaved documents").foregroundStyle(.secondary)
+                    documentList(viewModel.openDocuments.filter(\.isDirty))
+                case .debug:
+                    Button("Show Debug Console") {
+                        viewModel.selectBottomPanelTab(.debugConsole)
+                        viewModel.bottomPanelVisible = true
+                        viewModel.focusRegion(.bottomPanel)
+                    }
+                    Text("Breakpoints").foregroundStyle(.secondary)
+                    documentList(viewModel.openDocuments.filter { $0.breakpointLine != nil })
+                case .outline:
+                    EmptyView()
+                default:
+                    Text("This tool isn’t available yet.").foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(MinkPalette.bar.color)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(MinkPalette.bar.color)
     }
 
     private func documentList(_ documents: [WorkbenchDocument]) -> some View {
