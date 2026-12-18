@@ -1,7 +1,7 @@
 //! Request specifications, pending-request state, and staleness checks.
 
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -52,5 +52,28 @@ pub fn cancel_request_message(id: i64) -> Message {
     Message::Notification {
         method: LSP_METHOD_CANCEL_REQUEST.to_string(),
         params: json!({ "id": id }),
+    }
+}
+
+/// Grace beyond the declared request deadline so the worker's own expiry
+/// error wins the race before the caller gives up on the reply channel.
+pub const REPLY_GRACE: Duration = Duration::from_millis(250);
+/// Local timeout error returned when no reply arrives within
+/// `timeout + REPLY_GRACE`.
+pub const REQUEST_TIMEOUT_ERROR: &str = "C# language request timed out";
+/// Error returned when the reply channel closes without a reply.
+pub const REQUEST_DISCONNECTED_ERROR: &str = "C# language service disconnected";
+
+/// Block until a correlated reply arrives, bounded by `timeout` plus the
+/// worker grace. Superseded, cancelled, stale and timed-out requests arrive as
+/// `Err` from the worker, so they surface here unchanged.
+pub fn await_reply(
+    reply: mpsc::Receiver<Result<Value, String>>,
+    timeout: Duration,
+) -> Result<Value, String> {
+    match reply.recv_timeout(timeout.saturating_add(REPLY_GRACE)) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Timeout) => Err(REQUEST_TIMEOUT_ERROR.to_string()),
+        Err(RecvTimeoutError::Disconnected) => Err(REQUEST_DISCONNECTED_ERROR.to_string()),
     }
 }

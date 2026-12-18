@@ -44,3 +44,11 @@ path = "../../../test/backend/lsp/csharp/process/process_test.rs"
 [[test]]
 name = "csharp_diagnostics"
 path = "../../../test/backend/lsp/csharp/diagnostics/diagnostics_test.rs"
+
+[[test]]
+name = "csharp_completion"
+path = "../../../test/backend/lsp/csharp/completion/completion_test.rs"
+
+[[test]]
+name = "csharp_hover"
+path = "../../../test/backend/lsp/csharp/hover/hover_test.rs"

@@ -490,6 +490,62 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
+    typealias FfiType = UInt32
+    typealias SwiftType = UInt32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
+    typealias FfiType = Int64
+    typealias SwiftType = Int64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int64, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterBool : FfiConverter {
+    typealias FfiType = Int8
+    typealias SwiftType = Bool
+
+    public static func lift(_ value: Int8) throws -> Bool {
+        return value != 0
+    }
+
+    public static func lower(_ value: Bool) -> Int8 {
+        return value ? 1 : 0
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Bool {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Bool, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterString: FfiConverter {
     typealias SwiftType = String
     typealias FfiType = RustBuffer
@@ -533,6 +589,715 @@ fileprivate struct FfiConverterString: FfiConverter {
     }
 }
 
+
+
+
+/**
+ * One Roslyn workspace session. Document buffers are tracked here so
+ * completion and hover requests send the latest synced text and version.
+ */
+public protocol CSharpSessionProtocol: AnyObject, Sendable {
+    
+    /**
+     * Close a C# buffer and drop its snapshot so later requests cannot use it.
+     */
+    func closeDocument(path: String) throws 
+    
+    /**
+     * Request completions at the UTF-16 position in a synced document.
+     */
+    func completion(path: String, line: UInt32, character: UInt32) async throws  -> CompletionResult
+    
+    /**
+     * Request Quick Info at the UTF-16 position in a synced document.
+     */
+    func hover(path: String, line: UInt32, character: UInt32) async throws  -> HoverResult
+    
+    /**
+     * Synchronize a C# buffer at `version`. Stale versions (older than the
+     * last synced one) are ignored, matching the session state machine.
+     */
+    func syncDocument(path: String, text: String, version: Int64) throws 
+    
+}
+/**
+ * One Roslyn workspace session. Document buffers are tracked here so
+ * completion and hover requests send the latest synced text and version.
+ */
+open class CSharpSession: CSharpSessionProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_lsp_fn_clone_csharpsession(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_lsp_fn_free_csharpsession(handle, $0) }
+    }
+
+    
+    /**
+     * Start a Roslyn session rooted at `workspace_root`. Commands queue while
+     * Roslyn initializes.
+     */
+public static func `open`(workspaceRoot: String)throws  -> CSharpSession  {
+    return try  FfiConverterTypeCSharpSession_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_constructor_csharpsession_open(
+        FfiConverterString.lower(workspaceRoot),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+    /**
+     * Close a C# buffer and drop its snapshot so later requests cannot use it.
+     */
+open func closeDocument(path: String)throws   {try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_close_document(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Request completions at the UTF-16 position in a synced document.
+     */
+open func completion(path: String, line: UInt32, character: UInt32)async throws  -> CompletionResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_csharpsession_completion(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeCompletionResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+    /**
+     * Request Quick Info at the UTF-16 position in a synced document.
+     */
+open func hover(path: String, line: UInt32, character: UInt32)async throws  -> HoverResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_csharpsession_hover(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeHoverResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+    /**
+     * Synchronize a C# buffer at `version`. Stale versions (older than the
+     * last synced one) are ignored, matching the session state machine.
+     */
+open func syncDocument(path: String, text: String, version: Int64)throws   {try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_sync_document(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(text),
+        FfiConverterInt64.lower(version),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCSharpSession: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = CSharpSession
+
+    public static func lift(_ handle: UInt64) throws -> CSharpSession {
+        return CSharpSession(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: CSharpSession) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CSharpSession {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: CSharpSession, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCSharpSession_lift(_ handle: UInt64) throws -> CSharpSession {
+    return try FfiConverterTypeCSharpSession.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCSharpSession_lower(_ value: CSharpSession) -> UInt64 {
+    return FfiConverterTypeCSharpSession.lower(value)
+}
+
+
+
+
+/**
+ * One completion suggestion with its concrete replacement range.
+ */
+public struct CompletionItem: Equatable, Hashable {
+    public var label: String
+    public var kind: UInt32?
+    public var detail: String?
+    public var documentation: String?
+    public var insertText: String
+    public var replacementRange: LspRange
+    public var additionalTextEdits: [TextEdit]
+    public var sortText: String?
+    public var filterText: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, kind: UInt32?, detail: String?, documentation: String?, insertText: String, replacementRange: LspRange, additionalTextEdits: [TextEdit], sortText: String?, filterText: String?) {
+        self.label = label
+        self.kind = kind
+        self.detail = detail
+        self.documentation = documentation
+        self.insertText = insertText
+        self.replacementRange = replacementRange
+        self.additionalTextEdits = additionalTextEdits
+        self.sortText = sortText
+        self.filterText = filterText
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CompletionItem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCompletionItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CompletionItem {
+        return
+            try CompletionItem(
+                label: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterOptionUInt32.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf), 
+                documentation: FfiConverterOptionString.read(from: &buf), 
+                insertText: FfiConverterString.read(from: &buf), 
+                replacementRange: FfiConverterTypeLspRange.read(from: &buf), 
+                additionalTextEdits: FfiConverterSequenceTypeTextEdit.read(from: &buf), 
+                sortText: FfiConverterOptionString.read(from: &buf), 
+                filterText: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CompletionItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterOptionUInt32.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+        FfiConverterOptionString.write(value.documentation, into: &buf)
+        FfiConverterString.write(value.insertText, into: &buf)
+        FfiConverterTypeLspRange.write(value.replacementRange, into: &buf)
+        FfiConverterSequenceTypeTextEdit.write(value.additionalTextEdits, into: &buf)
+        FfiConverterOptionString.write(value.sortText, into: &buf)
+        FfiConverterOptionString.write(value.filterText, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCompletionItem_lift(_ buf: RustBuffer) throws -> CompletionItem {
+    return try FfiConverterTypeCompletionItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCompletionItem_lower(_ value: CompletionItem) -> RustBuffer {
+    return FfiConverterTypeCompletionItem.lower(value)
+}
+
+
+/**
+ * Completion items plus whether the server marked the list incomplete.
+ */
+public struct CompletionResult: Equatable, Hashable {
+    public var items: [CompletionItem]
+    public var isIncomplete: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(items: [CompletionItem], isIncomplete: Bool) {
+        self.items = items
+        self.isIncomplete = isIncomplete
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CompletionResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCompletionResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CompletionResult {
+        return
+            try CompletionResult(
+                items: FfiConverterSequenceTypeCompletionItem.read(from: &buf), 
+                isIncomplete: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CompletionResult, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeCompletionItem.write(value.items, into: &buf)
+        FfiConverterBool.write(value.isIncomplete, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCompletionResult_lift(_ buf: RustBuffer) throws -> CompletionResult {
+    return try FfiConverterTypeCompletionResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCompletionResult_lower(_ value: CompletionResult) -> RustBuffer {
+    return FfiConverterTypeCompletionResult.lower(value)
+}
+
+
+/**
+ * Quick Info returned to Swift. An empty `contents` means the server had no
+ * information at the requested position and the popup should stay hidden.
+ */
+public struct HoverResult: Equatable, Hashable {
+    public var contents: String
+    public var range: LspRange?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(contents: String, range: LspRange?) {
+        self.contents = contents
+        self.range = range
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension HoverResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHoverResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HoverResult {
+        return
+            try HoverResult(
+                contents: FfiConverterString.read(from: &buf), 
+                range: FfiConverterOptionTypeLspRange.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HoverResult, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.contents, into: &buf)
+        FfiConverterOptionTypeLspRange.write(value.range, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHoverResult_lift(_ buf: RustBuffer) throws -> HoverResult {
+    return try FfiConverterTypeHoverResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeHoverResult_lower(_ value: HoverResult) -> RustBuffer {
+    return FfiConverterTypeHoverResult.lower(value)
+}
+
+
+public struct LspRange: Equatable, Hashable {
+    public var start: Position
+    public var end: Position
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(start: Position, end: Position) {
+        self.start = start
+        self.end = end
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LspRange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLspRange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LspRange {
+        return
+            try LspRange(
+                start: FfiConverterTypePosition.read(from: &buf), 
+                end: FfiConverterTypePosition.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LspRange, into buf: inout [UInt8]) {
+        FfiConverterTypePosition.write(value.start, into: &buf)
+        FfiConverterTypePosition.write(value.end, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLspRange_lift(_ buf: RustBuffer) throws -> LspRange {
+    return try FfiConverterTypeLspRange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLspRange_lower(_ value: LspRange) -> RustBuffer {
+    return FfiConverterTypeLspRange.lower(value)
+}
+
+
+public struct Position: Equatable, Hashable {
+    public var line: UInt32
+    public var character: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(line: UInt32, character: UInt32) {
+        self.line = line
+        self.character = character
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Position: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePosition: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Position {
+        return
+            try Position(
+                line: FfiConverterUInt32.read(from: &buf), 
+                character: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Position, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.line, into: &buf)
+        FfiConverterUInt32.write(value.character, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePosition_lift(_ buf: RustBuffer) throws -> Position {
+    return try FfiConverterTypePosition.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePosition_lower(_ value: Position) -> RustBuffer {
+    return FfiConverterTypePosition.lower(value)
+}
+
+
+/**
+ * One text replacement in an LSP document edit.
+ */
+public struct TextEdit: Equatable, Hashable {
+    public var range: LspRange
+    public var newText: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(range: LspRange, newText: String) {
+        self.range = range
+        self.newText = newText
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TextEdit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTextEdit: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextEdit {
+        return
+            try TextEdit(
+                range: FfiConverterTypeLspRange.read(from: &buf), 
+                newText: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TextEdit, into buf: inout [UInt8]) {
+        FfiConverterTypeLspRange.write(value.range, into: &buf)
+        FfiConverterString.write(value.newText, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextEdit_lift(_ buf: RustBuffer) throws -> TextEdit {
+    return try FfiConverterTypeTextEdit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTextEdit_lower(_ value: TextEdit) -> RustBuffer {
+    return FfiConverterTypeTextEdit.lower(value)
+}
+
+
+/**
+ * Failure from the C# language service.
+ */
+public 
+enum LspError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    /**
+     * The Roslyn worker or transport could not be started.
+     */
+    case Unavailable(message: String
+    )
+    /**
+     * The requested document has not been synced to this session.
+     */
+    case InvalidDocument(message: String
+    )
+    /**
+     * The language request failed, timed out, or was cancelled/stale.
+     */
+    case RequestFailed(message: String
+    )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension LspError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLspError: FfiConverterRustBuffer {
+    typealias SwiftType = LspError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LspError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .Unavailable(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 2: return .InvalidDocument(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 3: return .RequestFailed(
+            message: try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LspError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .Unavailable(message):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .InvalidDocument(message):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .RequestFailed(message):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(message, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLspError_lift(_ buf: RustBuffer) throws -> LspError {
+    return try FfiConverterTypeLspError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLspError_lower(_ value: LspError) -> RustBuffer {
+    return FfiConverterTypeLspError.lower(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = UInt32?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt32.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt32.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -554,6 +1319,128 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
         case 1: return try FfiConverterString.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLspRange: FfiConverterRustBuffer {
+    typealias SwiftType = LspRange?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLspRange.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLspRange.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCompletionItem: FfiConverterRustBuffer {
+    typealias SwiftType = [CompletionItem]
+
+    public static func write(_ value: [CompletionItem], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCompletionItem.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CompletionItem] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CompletionItem]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCompletionItem.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTextEdit: FfiConverterRustBuffer {
+    typealias SwiftType = [TextEdit]
+
+    public static func write(_ value: [TextEdit], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTextEdit.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TextEdit] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TextEdit]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTextEdit.read(from: &buf))
+        }
+        return seq
+    }
+}
+private let UNIFFI_RUST_FUTURE_POLL_READY: Int8 = 0
+private let UNIFFI_RUST_FUTURE_POLL_WAKE: Int8 = 1
+
+fileprivate let uniffiContinuationHandleMap = UniffiHandleMap<UnsafeContinuation<Int8, Never>>()
+
+fileprivate func uniffiRustCallAsync<F, T>(
+    rustFutureFunc: () -> UInt64,
+    pollFunc: (UInt64, @escaping UniffiRustFutureContinuationCallback, UInt64) -> (),
+    completeFunc: (UInt64, UnsafeMutablePointer<RustCallStatus>) -> F,
+    freeFunc: (UInt64) -> (),
+    liftFunc: (F) throws -> T,
+    errorHandler: ((RustBuffer) throws -> Swift.Error)?
+) async throws -> T {
+    // Make sure to call the ensure init function since future creation doesn't have a
+    // RustCallStatus param, so doesn't use makeRustCall()
+    uniffiEnsureMinkLspInitialized()
+    let rustFuture = rustFutureFunc()
+    defer {
+        freeFunc(rustFuture)
+    }
+    var pollResult: Int8;
+    repeat {
+        pollResult = await withUnsafeContinuation {
+            pollFunc(
+                rustFuture,
+                { handle, pollResult in
+                    uniffiFutureContinuationCallback(handle: handle, pollResult: pollResult)
+                },
+                uniffiContinuationHandleMap.insert(obj: $0)
+            )
+        }
+    } while pollResult != UNIFFI_RUST_FUTURE_POLL_READY
+
+    return try liftFunc(makeRustCall(
+        { completeFunc(rustFuture, $0) },
+        errorHandler: errorHandler
+    ))
+}
+
+// Callback handlers for an async calls.  These are invoked by Rust when the future is ready.  They
+// lift the return value or error and resume the suspended function.
+fileprivate func uniffiFutureContinuationCallback(handle: UInt64, pollResult: Int8) {
+    if let continuation = try? uniffiContinuationHandleMap.remove(handle: handle) {
+        continuation.resume(returning: pollResult)
+    } else {
+        print("uniffiFutureContinuationCallback invalid handle")
     }
 }
 /**

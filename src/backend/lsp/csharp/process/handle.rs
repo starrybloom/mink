@@ -6,12 +6,15 @@ use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 
+use serde_json::Value;
+
 use super::SERVICE_QUEUE;
 use super::commands::{CommandMessage, Incoming};
 use super::options::RoslynOptions;
 use super::worker::run_worker;
 use crate::csharp::capabilities::LanguageCapabilities;
-use crate::csharp::session::RequestSpec;
+use crate::csharp::requests::TypedRequest;
+use crate::csharp::session::{REQUEST_TIMEOUT_ERROR, RequestSpec, await_reply};
 
 /// Handle to a running Roslyn worker thread.
 pub struct RoslynHandle {
@@ -68,6 +71,37 @@ impl RoslynHandle {
 
     pub fn submit_request(&self, spec: RequestSpec) -> Result<(), String> {
         self.send(CommandMessage::Request(spec))
+    }
+
+    /// Submit one correlated request and block until its reply arrives or the
+    /// timeout expires. Requests sharing the resolved cancel key supersede an
+    /// earlier in-flight request; a local timeout also cancels the group on
+    /// the worker so a late server reply is dropped.
+    pub fn request(&self, request: TypedRequest) -> Result<Value, String> {
+        let key = request.resolved_cancel_key();
+        let timeout = request.timeout;
+        let (reply, response) = mpsc::channel();
+        let spec = RequestSpec {
+            path: request.path,
+            text: request.text,
+            version: request.version,
+            method: request.method,
+            params: request.params,
+            timeout,
+            cancel_key: Some(key.clone()),
+            supersede: request.supersede,
+            reply,
+        };
+        self.submit_request(spec)?;
+        match await_reply(response, timeout) {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if error == REQUEST_TIMEOUT_ERROR {
+                    let _ = self.cancel_group(key);
+                }
+                Err(error)
+            }
+        }
     }
 
     pub fn cancel(&self, id: i64) -> Result<(), String> {

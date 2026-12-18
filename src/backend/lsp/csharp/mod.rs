@@ -10,16 +10,21 @@
 //! worker is wired in `process`; the session state machine lives in `session`.
 
 pub mod capabilities;
+pub mod completion;
 pub mod diagnostics;
+pub mod hover;
 pub mod process;
 pub mod protocol;
 pub mod requests;
 pub mod resolver;
+pub mod service;
 pub mod session;
 pub mod spec;
 
+pub use completion::{CompletionItem, CompletionResult, TextEdit};
 pub use diagnostics::{DiagnosticsReconciler, DiagnosticsSummary, ReportRejection};
 pub use process::{RoslynHandle, RoslynOptions};
 pub use resolver::{ResolveEnv, RoslynCommand};
+pub use service::{CSharpSession, HoverResult, LspError};
 pub use session::LanguageSession;
 pub use spec::SPEC;

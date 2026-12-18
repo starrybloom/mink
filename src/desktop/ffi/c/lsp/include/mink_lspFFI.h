@@ -243,6 +243,41 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureRes
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CLONE_CSHARPSESSION
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CLONE_CSHARPSESSION
+uint64_t uniffi_mink_lsp_fn_clone_csharpsession(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FREE_CSHARPSESSION
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FREE_CSHARPSESSION
+void uniffi_mink_lsp_fn_free_csharpsession(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CONSTRUCTOR_CSHARPSESSION_OPEN
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CONSTRUCTOR_CSHARPSESSION_OPEN
+uint64_t uniffi_mink_lsp_fn_constructor_csharpsession_open(RustBuffer workspace_root, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_CLOSE_DOCUMENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_CLOSE_DOCUMENT
+void uniffi_mink_lsp_fn_method_csharpsession_close_document(uint64_t ptr, RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_COMPLETION
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_COMPLETION
+uint64_t uniffi_mink_lsp_fn_method_csharpsession_completion(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_HOVER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_HOVER
+uint64_t uniffi_mink_lsp_fn_method_csharpsession_hover(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_SYNC_DOCUMENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_SYNC_DOCUMENT
+void uniffi_mink_lsp_fn_method_csharpsession_sync_document(uint64_t ptr, RustBuffer path, RustBuffer text, int64_t version, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_LSP_SERVER_COMMAND
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_LSP_SERVER_COMMAND
 RustBuffer uniffi_mink_lsp_fn_func_lsp_server_command(RustBuffer language, RustCallStatus *_Nonnull out_status
@@ -511,6 +546,36 @@ void ffi_mink_lsp_rust_future_complete_void(uint64_t handle, RustCallStatus *_No
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_LSP_SERVER_COMMAND
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_LSP_SERVER_COMMAND
 uint16_t uniffi_mink_lsp_checksum_func_lsp_server_command(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_CLOSE_DOCUMENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_CLOSE_DOCUMENT
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_close_document(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_COMPLETION
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_COMPLETION
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_completion(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_HOVER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_HOVER
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_hover(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_SYNC_DOCUMENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_SYNC_DOCUMENT
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_sync_document(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_CONSTRUCTOR_CSHARPSESSION_OPEN
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_CONSTRUCTOR_CSHARPSESSION_OPEN
+uint16_t uniffi_mink_lsp_checksum_constructor_csharpsession_open(void
     
 );
 #endif

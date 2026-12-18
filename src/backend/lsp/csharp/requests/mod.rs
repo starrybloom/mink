@@ -6,6 +6,7 @@
 
 mod params;
 mod position;
+mod typed;
 mod types;
 mod uri;
 
@@ -14,5 +15,6 @@ pub use params::{
     initialize_params, project_open_params, references_params, solution_open_params,
 };
 pub use position::{byte_to_utf16, compute_incremental_change, position, utf16_to_byte};
+pub use typed::TypedRequest;
 pub use types::{Diagnostic, Position, Range};
 pub use uri::{file_uri, uri_path};
