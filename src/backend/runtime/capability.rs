@@ -1,12 +1,4 @@
-//! Capability checks for external developer tools used by workspace actions.
-//!
-//! Probing is read-only and side-effect free: it never installs tools,
-//! toolchains, or targets, and it never touches project files. Every call
-//! re-probes the tool so retrying after an installation or configuration change
-//! refreshes the status without relaunching Mink.
-//!
-//! These functions are intentionally not exported directly through UniFFI;
-//! callers reach them through the trust-guarded workspace tool entry points.
+//! Resolve the .NET SDK using the same host and working directory as Build and Check.
 
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -16,13 +8,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
-
-/// Cargo version required for Cargo build/check of edition 2024 projects.
-const MIN_CARGO_VERSION: Version = Version {
-    major: 1,
-    minor: 85,
-    patch: 0,
-};
 
 /// Upper bound on how long a single capability probe may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -44,128 +29,115 @@ pub const STATE_MISSING: &str = "missing";
 pub const STATE_INCOMPATIBLE: &str = "incompatible";
 pub const STATE_FAILED: &str = "failed";
 
-/// Checks whether Cargo is installed and compatible for build/check actions.
-///
-/// Runs `cargo --version` outside any project directory with rustup
-/// auto-install and update checks disabled, bounded by [`PROBE_TIMEOUT`].
-/// Calling this again always performs a fresh probe.
-pub(crate) fn probe_cargo(slot: &Mutex<Option<Child>>, started: impl FnOnce()) -> ToolStatus {
+pub(crate) const INSTALL: &str =
+    "Install the .NET SDK from https://dotnet.microsoft.com/download, then retry.";
+
+pub(crate) fn dotnet(workspace: &Path) -> Command {
+    let mut command = Command::new("dotnet");
+    // Finder launches do not inherit shell profiles or /etc/paths.d/dotnet.
+    #[cfg(target_os = "macos")]
+    if let Some(mut path) = std::env::var_os("PATH")
+        && std::env::split_paths(&path).any(|dir| dir == Path::new("/usr/bin"))
+    {
+        path.push(":/usr/local/share/dotnet:/opt/homebrew/bin:/usr/local/bin");
+        command.env("PATH", path);
+    }
+    command
+        .current_dir(workspace)
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE", "true")
+        .env("DOTNET_CLI_UI_LANGUAGE", "en-US");
+    command
+}
+
+// Let the host resolve global.json, including parent directories and rollForward.
+pub(crate) fn probe_sdk(
+    workspace: &Path,
+    slot: &Mutex<Option<Child>>,
+    started: impl FnOnce(),
+) -> ToolStatus {
     classify_probe(run_registered_probe(
-        Path::new("cargo"),
+        dotnet(workspace),
         PROBE_TIMEOUT,
         slot,
         started,
     ))
 }
 
-#[cfg(test)]
-fn probe_cargo_program(program: &Path, timeout: Duration) -> ToolStatus {
-    classify_probe(run_probe(program, timeout))
-}
-
 fn classify_probe(outcome: Outcome) -> ToolStatus {
-    match outcome {
-        Outcome::NotFound => ToolStatus {
-            state: STATE_MISSING.into(),
-            message: "Cargo was not found on PATH. Install Rust from https://rustup.rs or your system package manager, then retry.".into(),
-        },
-        Outcome::TimedOut => ToolStatus {
-            state: STATE_FAILED.into(),
-            message: "Cargo timed out while checking its version. Verify your Rust installation is not blocked or waiting for input, then retry.".into(),
-        },
-        Outcome::IoError(detail) => ToolStatus {
-            state: STATE_FAILED.into(),
-            message: format!(
-                "Cargo could not be started ({detail}). Verify your Rust installation and PATH, then retry."
-            ),
-        },
+    let (state, message) = match outcome {
+        Outcome::NotFound => (
+            STATE_MISSING,
+            format!("dotnet was not found on PATH. {INSTALL}"),
+        ),
+        Outcome::TimedOut => (
+            STATE_FAILED,
+            "The .NET SDK check timed out. Verify your installation and retry.".into(),
+        ),
+        Outcome::IoError(detail) => (
+            STATE_FAILED,
+            format!("Could not check the .NET SDK ({detail}). Verify your installation and retry."),
+        ),
         Outcome::Exited {
-            success,
+            code: Some(0),
             stdout,
+            ..
+        } => {
+            let version = stdout.trim();
+            let mut parts = version
+                .split(['-', '+'])
+                .next()
+                .unwrap_or_default()
+                .split('.');
+            if (0..3).all(|_| parts.next().is_some_and(|part| part.parse::<u32>().is_ok()))
+                && parts.next().is_none()
+            {
+                (STATE_AVAILABLE, format!(".NET SDK {version} is available."))
+            } else {
+                (
+                    STATE_FAILED,
+                    "Unrecognized dotnet version. Check your .NET installation and retry.".into(),
+                )
+            }
+        }
+        Outcome::Exited {
+            code,
             stderr,
-        } => classify_output(success, &stdout, &stderr),
-    }
-}
-
-fn classify_output(success: bool, stdout: &str, stderr: &str) -> ToolStatus {
-    if !success {
-        let detail = first_line(stderr)
-            .or_else(|| first_line(stdout))
-            .unwrap_or_else(|| "no error output".to_string());
-        return ToolStatus {
-            state: STATE_FAILED.into(),
-            message: format!(
-                "Cargo failed to report its version ({detail}). Verify your Rust installation, then retry."
-            ),
-        };
-    }
-
-    let Some(version) = parse_cargo_version(stdout) else {
-        let detail = first_line(stdout).unwrap_or_else(|| "empty output".to_string());
-        return ToolStatus {
-            state: STATE_FAILED.into(),
-            message: format!(
-                "Cargo reported an unrecognized version ({detail}). Reinstall or update Rust, then retry."
-            ),
-        };
+            stdout,
+        } => {
+            let requested = stderr
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("Requested SDK version:"));
+            if let Some(version) = requested {
+                (
+                    STATE_INCOMPATIBLE,
+                    format!(
+                        "Install .NET SDK {} or update global.json, then retry.",
+                        version.trim()
+                    ),
+                )
+            } else if stderr.contains("No .NET SDKs were found") || code == Some(145) {
+                (STATE_MISSING, INSTALL.into())
+            } else if code == Some(155) || stderr.contains("compatible .NET SDK was not found") {
+                (STATE_INCOMPATIBLE, "No compatible .NET SDK. Check global.json and installed SDKs with dotnet --list-sdks, then retry.".into())
+            } else {
+                let detail = first_line(&stderr)
+                    .or_else(|| first_line(&stdout))
+                    .unwrap_or_else(|| "no output".into());
+                (
+                    STATE_FAILED,
+                    format!(
+                        "dotnet --version failed ({detail}). Check your .NET installation and retry."
+                    ),
+                )
+            }
+        }
     };
-
-    if version < MIN_CARGO_VERSION {
-        return ToolStatus {
-            state: STATE_INCOMPATIBLE.into(),
-            message: format!(
-                "Cargo {version} is installed, but Cargo {} or newer is required. Update Rust with `rustup update stable` or your system package manager, then retry.",
-                MIN_CARGO_VERSION
-            ),
-        };
-    }
-
     ToolStatus {
-        state: STATE_AVAILABLE.into(),
-        message: format!("Cargo {version} is available."),
+        state: state.into(),
+        message,
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Version {
-    major: u64,
-    minor: u64,
-    patch: u64,
-}
-
-impl std::fmt::Display for Version {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
-    }
-}
-
-/// Extracts the version from a `cargo --version` line such as
-/// `cargo 1.90.0 (1159e78c4 2025-09-14)` or `cargo 1.91.0-nightly (...)`.
-fn parse_cargo_version(output: &str) -> Option<Version> {
-    let line = output
-        .lines()
-        .map(str::trim)
-        .find(|line| line.starts_with("cargo "))?;
-    let token = line.split_whitespace().nth(1)?;
-    parse_version_token(token)
-}
-
-fn parse_version_token(token: &str) -> Option<Version> {
-    // Ignore pre-release/build suffixes; the edition 2024 cutoff is decided by
-    // the numeric release, which also lets nightly builds of a new release pass.
-    let core = token.split(['-', '+']).next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some(Version {
-        major,
-        minor,
-        patch,
-    })
 }
 
 fn first_line(text: &str) -> Option<String> {
@@ -187,7 +159,7 @@ fn first_line(text: &str) -> Option<String> {
 
 enum Outcome {
     Exited {
-        success: bool,
+        code: Option<i32>,
         stdout: String,
         stderr: String,
     },
@@ -263,13 +235,8 @@ fn read_file_lossy(path: &Path) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-#[cfg(test)]
-fn run_probe(program: &Path, timeout: Duration) -> Outcome {
-    run_registered_probe(program, timeout, &Mutex::new(None), || {})
-}
-
 fn run_registered_probe(
-    program: &Path,
+    mut command: Command,
     timeout: Duration,
     slot: &Mutex<Option<Child>>,
     started: impl FnOnce(),
@@ -279,19 +246,11 @@ fn run_registered_probe(
         Err(detail) => return Outcome::IoError(detail),
     };
 
-    let mut command = Command::new(program);
     command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        // Run outside any project so no rust-toolchain.toml or manifest override
-        // can redirect the probe or trigger a toolchain fetch.
-        .current_dir(std::env::temp_dir())
-        // Environment-only cargo/rustup probes: never install toolchains or
-        // touch the network. This module performs no installs.
-        .env("RUSTUP_AUTO_INSTALL", "0")
-        .env("RUSTUP_NO_UPDATE_CHECK", "1");
+        .stderr(Stdio::from(stderr));
 
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -333,7 +292,7 @@ fn run_registered_probe(
 
     match status {
         Some(status) => Outcome::Exited {
-            success: status.success(),
+            code: status.code(),
             stdout,
             stderr,
         },
@@ -382,178 +341,50 @@ mod tests {
         }
     }
 
-    const SHORT_TIMEOUT: Duration = Duration::from_secs(3);
-
-    #[test]
-    fn parse_version_handles_release_and_nightly() {
-        assert_eq!(
-            parse_cargo_version("cargo 1.90.0 (1159e78c4 2025-09-14)"),
-            Some(Version {
-                major: 1,
-                minor: 90,
-                patch: 0
-            })
-        );
-        assert_eq!(
-            parse_cargo_version("cargo 1.91.0-nightly (abc 2025-10-01)"),
-            Some(Version {
-                major: 1,
-                minor: 91,
-                patch: 0
-            })
-        );
-        assert_eq!(
-            parse_cargo_version("cargo 1.85.0"),
-            Some(Version {
-                major: 1,
-                minor: 85,
-                patch: 0
-            })
-        );
-        assert_eq!(
-            parse_cargo_version("cargo 1.85.0+meta"),
-            Some(Version {
-                major: 1,
-                minor: 85,
-                patch: 0
-            })
-        );
+    fn probe(path: &Path) -> ToolStatus {
+        classify_probe(run_registered_probe(
+            Command::new(path),
+            Duration::from_secs(1),
+            &Mutex::new(None),
+            || {},
+        ))
     }
 
     #[test]
-    fn parse_version_rejects_invalid_output() {
-        assert_eq!(parse_cargo_version(""), None);
-        assert_eq!(parse_cargo_version("rustc 1.85.0"), None);
-        assert_eq!(parse_cargo_version("cargo 1.85"), None);
-        assert_eq!(parse_cargo_version("cargo 1.85.0.1"), None);
-        assert_eq!(parse_cargo_version("cargo abc.def.ghi"), None);
-    }
-
-    #[test]
-    fn available_cargo_reports_available() {
+    fn retry_after_install_and_preview_sdk() {
         let dir = TempDir::new();
-        let script = dir.script("cargo", "echo 'cargo 1.90.0 (1159e78c4 2025-09-14)'");
-        let status = probe_cargo_program(&script, SHORT_TIMEOUT);
+        let path = dir.path.join("dotnet");
+        assert_eq!(probe(&path).state, STATE_MISSING);
+        dir.script(
+            "dotnet",
+            r#"[ "$1" = --version ] && echo 10.0.100-preview.3"#,
+        );
+        let status = probe(&path);
         assert_eq!(status.state, STATE_AVAILABLE);
-        assert!(status.message.contains("1.90.0"));
+        assert!(status.message.contains("10.0.100-preview.3"));
     }
 
     #[test]
-    fn minimum_supported_cargo_is_available() {
+    fn distinguishes_runtime_only_incompatible_and_failed_hosts() {
         let dir = TempDir::new();
-        let script = dir.script("cargo", "echo 'cargo 1.85.0 (abc 2025-02-20)'");
-        let status = probe_cargo_program(&script, SHORT_TIMEOUT);
-        assert_eq!(status.state, STATE_AVAILABLE);
+        for (body, expected) in [
+            (
+                "echo 'No .NET SDKs were found.' >&2; exit 145",
+                STATE_MISSING,
+            ),
+            ("exit 155", STATE_INCOMPATIBLE),
+            ("echo broken >&2; exit 1", STATE_FAILED),
+            ("echo invalid", STATE_FAILED),
+        ] {
+            assert_eq!(probe(&dir.script("dotnet", body)).state, expected);
+        }
     }
 
     #[test]
-    fn missing_cargo_reports_missing_with_recovery() {
+    fn hanging_host_is_stopped() {
         let dir = TempDir::new();
-        let missing = dir.path.join("does-not-exist");
-        let status = probe_cargo_program(&missing, SHORT_TIMEOUT);
-        assert_eq!(status.state, STATE_MISSING);
-        assert!(status.message.contains("rustup.rs"));
-        assert!(status.message.contains("retry"));
-    }
-
-    #[test]
-    fn old_cargo_reports_incompatible_with_recovery() {
-        let dir = TempDir::new();
-        let script = dir.script("cargo", "echo 'cargo 1.80.0 (abc 2024-01-01)'");
-        let status = probe_cargo_program(&script, SHORT_TIMEOUT);
-        assert_eq!(status.state, STATE_INCOMPATIBLE);
-        assert!(status.message.contains("1.80.0"));
-        assert!(status.message.contains("1.85.0"));
-        assert!(status.message.contains("rustup update"));
-        assert!(status.message.contains("retry"));
-    }
-
-    #[test]
-    fn failing_cargo_reports_failed_with_recovery() {
-        let dir = TempDir::new();
-        let script = dir.script(
-            "cargo",
-            "echo 'error: no default toolchain configured' >&2\nexit 101",
-        );
-        let status = probe_cargo_program(&script, SHORT_TIMEOUT);
-        assert_eq!(status.state, STATE_FAILED);
-        assert!(status.message.contains("no default toolchain configured"));
-        assert!(status.message.contains("retry"));
-    }
-
-    #[test]
-    fn hanging_cargo_times_out_and_is_killed() {
-        let dir = TempDir::new();
-        let script = dir.script("cargo", "sleep 5\necho 'cargo 1.90.0'");
-        let started = Instant::now();
-        let status = probe_cargo_program(&script, Duration::from_millis(300));
+        let status = probe(&dir.script("dotnet", "exec sleep 30"));
         assert_eq!(status.state, STATE_FAILED);
         assert!(status.message.contains("timed out"));
-        assert!(status.message.contains("retry"));
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "probe should return promptly after timeout"
-        );
-    }
-
-    #[test]
-    fn unrecognized_version_output_reports_failed() {
-        let dir = TempDir::new();
-        let script = dir.script("cargo", "echo 'something unexpected'");
-        let status = probe_cargo_program(&script, SHORT_TIMEOUT);
-        assert_eq!(status.state, STATE_FAILED);
-        assert!(status.message.contains("retry"));
-    }
-
-    #[test]
-    fn retry_reflects_newly_installed_cargo() {
-        let dir = TempDir::new();
-        let cargo = dir.path.join("cargo");
-
-        let before = probe_cargo_program(&cargo, SHORT_TIMEOUT);
-        assert_eq!(before.state, STATE_MISSING);
-
-        fs::write(&cargo, "#!/bin/sh\necho 'cargo 1.90.0 (abc 2025-09-14)'\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
-        let after = probe_cargo_program(&cargo, SHORT_TIMEOUT);
-        assert_eq!(after.state, STATE_AVAILABLE);
-    }
-
-    #[test]
-    fn probe_disables_rustup_auto_install_and_update_checks() {
-        let dir = TempDir::new();
-        let script = dir.script(
-            "cargo",
-            "echo \"cargo 1.90.0 $RUSTUP_AUTO_INSTALL $RUSTUP_NO_UPDATE_CHECK\"",
-        );
-        let outcome = run_probe(&script, SHORT_TIMEOUT);
-        let Outcome::Exited { stdout, .. } = outcome else {
-            panic!("expected exited outcome");
-        };
-        assert!(stdout.contains("1.90.0 0 1"), "unexpected output: {stdout}");
-    }
-
-    #[test]
-    fn probe_runs_outside_project_context() {
-        let dir = TempDir::new();
-        let script = dir.script("cargo", "pwd -P");
-        let outcome = run_probe(&script, SHORT_TIMEOUT);
-        let Outcome::Exited {
-            success, stdout, ..
-        } = outcome
-        else {
-            panic!("expected exited outcome");
-        };
-        assert!(success);
-        let probed_dir = PathBuf::from(stdout.trim());
-        let expected = fs::canonicalize(std::env::temp_dir()).unwrap();
-        assert_eq!(probed_dir, expected);
-        let repo = fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
-        assert_ne!(probed_dir, repo);
     }
 }

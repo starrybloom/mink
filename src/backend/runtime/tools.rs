@@ -13,20 +13,21 @@ use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use crate::capability::ToolStatus;
-use crate::capability::probe_cargo;
+use crate::capability::{INSTALL, dotnet, probe_sdk};
 
 const SUPPORTED_ACTIONS: [&str; 2] = ["build", "check"];
 const MAX_PROGRESS_BYTES: usize = 4096;
 const MAX_TAIL_CHARS: usize = 400;
 const GROUP_GONE_TIMEOUT: Duration = Duration::from_millis(300);
-const TRUST_FILE_NAME: &str = "workspace-trust";
+// Previous grants covered a different toolchain. Require explicit consent for MSBuild.
+const TRUST_FILE_NAME: &str = "dotnet-workspace-trust";
 
 /// Listener for a workspace tool operation.
 ///
@@ -49,6 +50,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(uniffi::Object)]
 pub struct WorkspaceTools {
     workspace: PathBuf,
+    target: Option<PathBuf>,
     storage_dir: PathBuf,
     inner: Arc<Mutex<Inner>>,
 }
@@ -80,7 +82,17 @@ enum StartOutcome {
 impl WorkspaceTools {
     #[uniffi::constructor]
     pub fn new(path: String, storage_dir: String) -> Arc<Self> {
-        let workspace = canonical_workspace(&path);
+        let selected = Path::new(&path);
+        let (workspace, target) = if selected.is_file() {
+            let parent = selected
+                .parent()
+                .and_then(|dir| dir.canonicalize().ok())
+                .unwrap_or_default();
+            let target = selected.file_name().map(|name| parent.join(name));
+            (parent, target)
+        } else {
+            (canonical_workspace(&path), None)
+        };
         let storage_dir = PathBuf::from(storage_dir);
         let mut sessions = lock(&SESSIONS);
         sessions.retain(|_, visits| {
@@ -100,6 +112,7 @@ impl WorkspaceTools {
             .push(Arc::downgrade(&inner));
         Arc::new(Self {
             workspace,
+            target,
             storage_dir,
             inner,
         })
@@ -219,7 +232,7 @@ impl WorkspaceTools {
         op.emit_cancelled("");
     }
 
-    /// Starts `cargo build` or `cargo check` in this workspace once trusted.
+    /// Starts a .NET build or compiler check in this workspace once trusted.
     /// Returns the operation id, or `0` if the workspace is restricted,
     /// closed, or the action is unsupported.
     pub fn start(&self, action: String, listener: Arc<dyn ToolListener>) -> u64 {
@@ -263,7 +276,7 @@ impl WorkspaceTools {
         }
     }
 
-    /// Checks Cargo availability only for a trusted, open workspace.
+    /// Checks .NET SDK availability only for a trusted, open workspace.
     /// Restricted or closed workspaces return `state = "blocked"` without
     /// launching or probing anything.
     pub fn check_tool(&self) -> ToolStatus {
@@ -283,7 +296,7 @@ impl WorkspaceTools {
         let slot = Arc::new(Mutex::new(None));
         stop_probe(&mut inner);
         inner.probe = Some(slot.clone());
-        probe_cargo(&slot, || drop(inner))
+        probe_sdk(&self.workspace, &slot, || drop(inner))
     }
 }
 
@@ -337,7 +350,7 @@ impl WorkspaceTools {
         action: &str,
         listener: Arc<dyn ToolListener>,
     ) -> Result<(), String> {
-        let child = spawn_cargo(&self.workspace, action)
+        let child = spawn_dotnet(&self.workspace, self.target.as_deref(), action)
             .map_err(|error| spawn_error_message(&self.workspace, action, &error))?;
         let pgid = child.id() as i32;
         let op = Arc::new(Operation::new(id, action, listener, pgid));
@@ -350,7 +363,7 @@ impl WorkspaceTools {
         let worker_inner = Arc::clone(&self.inner);
 
         let spawned = thread::Builder::new()
-            .name(format!("mink-cargo-{id}"))
+            .name(format!("mink-dotnet-{id}"))
             .spawn(move || {
                 let child = lock(&worker_slot).take();
                 if let Some(child) = child {
@@ -371,7 +384,7 @@ impl WorkspaceTools {
                     let _ = child.wait();
                 }
                 Err(format!(
-                    "Could not start cargo {action} ({error}). Verify your system resources, then retry."
+                    "Could not start .NET {action} ({error}). Verify your system resources, then retry."
                 ))
             }
         }
@@ -566,31 +579,45 @@ fn stop_probe(inner: &mut Inner) {
     }
 }
 
-fn spawn_cargo(workspace: &Path, action: &str) -> std::io::Result<Child> {
-    let mut command = Command::new("cargo");
+fn spawn_dotnet(workspace: &Path, target: Option<&Path>, action: &str) -> std::io::Result<Child> {
+    let mut command = dotnet(workspace);
+    command.arg("build");
+    if let Some(target) = target {
+        command.arg(target);
+    }
+    if action == "check" {
+        command.arg("-t:Compile");
+    }
+    // Keep compiler and MSBuild workers in the operation's process group.
     command
-        .arg(action)
-        .current_dir(workspace)
+        .args(["-nr:false", "-p:UseSharedCompilation=false"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Never install toolchains or touch the network to check versions.
-        .env("RUSTUP_AUTO_INSTALL", "0")
-        .env("RUSTUP_NO_UPDATE_CHECK", "1")
-        .env("CARGO_TERM_COLOR", "never")
-        .env("CARGO_TERM_PROGRESS_WHEN", "never");
+        .stderr(Stdio::piped());
 
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+        // Dispatch workers can mask SIGCHLD. MSBuild needs it to reap the C# compiler.
+        unsafe {
+            command.pre_exec(|| {
+                let mut signals = std::mem::zeroed();
+                libc::sigemptyset(&mut signals);
+                libc::sigaddset(&mut signals, libc::SIGCHLD);
+                if libc::sigprocmask(libc::SIG_UNBLOCK, &signals, std::ptr::null_mut()) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
     command.spawn()
 }
 
 fn spawn_error_message(workspace: &Path, action: &str, error: &std::io::Error) -> String {
     if error.kind() == ErrorKind::NotFound && workspace.is_dir() {
-        "Cargo was not found on PATH: the cargo command is missing. Install Rust from https://rustup.rs or your system package manager, then retry.".to_string()
+        format!("dotnet was not found on PATH. {INSTALL}")
     } else if !workspace.is_dir() {
         format!(
             "Workspace directory {} is not accessible. Reopen the folder, then retry '{action}'.",
@@ -598,7 +625,7 @@ fn spawn_error_message(workspace: &Path, action: &str, error: &std::io::Error) -
         )
     } else {
         format!(
-            "Cargo could not be started for '{action}' ({error}). Verify your Rust installation and PATH, then retry."
+            "dotnet could not be started for '{action}' ({error}). Verify your .NET SDK installation and PATH, then retry."
         )
     }
 }
@@ -635,7 +662,7 @@ fn run_worker(inner: Arc<Mutex<Inner>>, op: Arc<Operation>, mut child: Child) {
                     &op.listener,
                     op.id,
                     "success",
-                    format!("cargo {} completed successfully.", op.action),
+                    format!(".NET {} completed successfully.", op.action),
                 );
             }
         }
@@ -643,9 +670,9 @@ fn run_worker(inner: Arc<Mutex<Inner>>, op: Arc<Operation>, mut child: Child) {
             let reason = describe_exit(status);
             let message = match op.failure_detail() {
                 Some(detail) if !detail.is_empty() => {
-                    format!("cargo {} failed ({reason}): {detail}", op.action)
+                    format!(".NET {} failed ({reason}): {detail}", op.action)
                 }
-                _ => format!("cargo {} failed ({reason}).", op.action),
+                _ => format!(".NET {} failed ({reason}).", op.action),
             };
             if op.emission.claim() {
                 op.emission
@@ -659,7 +686,7 @@ fn run_worker(inner: Arc<Mutex<Inner>>, op: Arc<Operation>, mut child: Child) {
                     op.id,
                     "failure",
                     format!(
-                        "cargo {} could not be waited on ({error}). Retry the action.",
+                        ".NET {} could not be waited on ({error}). Retry the action.",
                         op.action
                     ),
                 );
@@ -677,7 +704,7 @@ fn spawn_stream(
 ) -> Option<JoinHandle<()>> {
     let pipe = pipe?;
     let name = format!(
-        "mink-cargo-{}-{}",
+        "mink-dotnet-{}-{}",
         op.id,
         if is_stderr { "err" } else { "out" }
     );

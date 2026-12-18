@@ -1046,7 +1046,7 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func cancel(id: UInt64) 
     
     /**
-     * Checks Cargo availability only for a trusted, open workspace.
+     * Checks .NET SDK availability only for a trusted, open workspace.
      * Restricted or closed workspaces return `state = "blocked"` without
      * launching or probing anything.
      */
@@ -1077,7 +1077,7 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func revoke()  -> Revocation
     
     /**
-     * Starts `cargo build` or `cargo check` in this workspace once trusted.
+     * Starts a .NET build or compiler check in this workspace once trusted.
      * Returns the operation id, or `0` if the workspace is restricted,
      * closed, or the action is unsupported.
      */
@@ -1163,7 +1163,7 @@ open func cancel(id: UInt64)  {try! rustCall() {
 }
     
     /**
-     * Checks Cargo availability only for a trusted, open workspace.
+     * Checks .NET SDK availability only for a trusted, open workspace.
      * Restricted or closed workspaces return `state = "blocked"` without
      * launching or probing anything.
      */
@@ -1228,7 +1228,7 @@ open func revoke() -> Revocation  {
 }
     
     /**
-     * Starts `cargo build` or `cargo check` in this workspace once trusted.
+     * Starts a .NET build or compiler check in this workspace once trusted.
      * Returns the operation id, or `0` if the workspace is restricted,
      * closed, or the action is unsupported.
      */

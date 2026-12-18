@@ -197,25 +197,34 @@ fn read_pid(path: &Path) -> Option<i32> {
         .and_then(|text| text.trim().parse::<i32>().ok())
 }
 
-const AVAILABLE_CARGO: &str = r#"#!/bin/sh
+const AVAILABLE_DOTNET: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then
-  echo "cargo 1.90.0 (1159e78c4 2025-09-14)"
+  echo "10.0.402"
   exit 0
 fi
-echo "run:$1"
+[ "$1" = build ] || exit 2
+action=build
+for arg in "$@"; do
+  [ "$arg" != "-t:Compile" ] || action=check
+done
+echo "run:$action"
+echo "args:$*"
 echo "cwd:$(pwd)"
 echo "err:$1" >&2
 exit 0
 "#;
 
-fn long_running_cargo(dir: &Path) -> String {
+fn long_running_dotnet(dir: &Path) -> String {
     format!(
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then
-  echo "cargo 1.90.0 (1159e78c4 2025-09-14)"
+  echo "10.0.402"
   exit 0
 fi
-action="$1"
+action=build
+for arg in "$@"; do
+  [ "$arg" != "-t:Compile" ] || action=check
+done
 echo "$action" > "{log}/$action.arg"
 (trap '' TERM; exec sleep 30) &
 child=$!
@@ -244,12 +253,12 @@ fn make_trusted(temp: &TempDir, workspace: &Path) -> Arc<WorkspaceTools> {
 fn restricted_workspace_blocks_before_launch_and_trust_is_per_canonical_workspace() {
     let temp = TempDir::new("trust");
     let bin = temp.path().join("bin");
-    let marker = temp.path().join("cargo-ran");
+    let marker = temp.path().join("dotnet-ran");
     temp.script(
         &bin,
-        "cargo",
+        "dotnet",
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"cargo 1.90.0 (1159e78c4 2025-09-14)\"; exit 0; fi\necho invoked >> \"{}\"\nexit 0\n",
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"10.0.402\"; exit 0; fi\necho invoked >> \"{}\"\nexit 0\n",
             marker.display()
         ),
     );
@@ -270,7 +279,7 @@ fn restricted_workspace_blocks_before_launch_and_trust_is_per_canonical_workspac
     assert!(blocked.message.to_lowercase().contains("trust"));
     assert!(
         !marker.exists(),
-        "restricted capability check must not launch cargo"
+        "restricted capability check must not launch dotnet"
     );
 
     let listener = RecordingListener::new();
@@ -341,7 +350,7 @@ fn restricted_workspace_blocks_before_launch_and_trust_is_per_canonical_workspac
 fn build_and_check_run_concurrently_with_independent_streamed_outcomes() {
     let temp = TempDir::new("concurrent");
     let bin = temp.path().join("bin");
-    temp.script(&bin, "cargo", AVAILABLE_CARGO);
+    temp.script(&bin, "dotnet", AVAILABLE_DOTNET);
     let _path = PathGuard::prepend(&bin);
     let workspace = temp.child("workspace");
     let tools = make_trusted(&temp, &workspace);
@@ -416,7 +425,7 @@ fn build_and_check_run_concurrently_with_independent_streamed_outcomes() {
     // A failing command ends with a single actionable failure event.
     temp.script(
         &bin,
-        "cargo",
+        "dotnet",
         "#!/bin/sh\necho 'error: broken project' >&2\nexit 101\n",
     );
     let fail_listener = RecordingListener::new();
@@ -438,7 +447,7 @@ fn cancel_stops_only_selected_process_group_and_publishes_one_outcome() {
     let bin = temp.path().join("bin");
     let log = temp.path().join("log");
     fs::create_dir_all(&log).unwrap();
-    temp.script(&bin, "cargo", &long_running_cargo(&log));
+    temp.script(&bin, "dotnet", &long_running_dotnet(&log));
     let _path = PathGuard::prepend(&bin);
     let workspace = temp.child("workspace");
     let tools = make_trusted(&temp, &workspace);
@@ -500,7 +509,7 @@ fn cancel_stops_only_selected_process_group_and_publishes_one_outcome() {
 fn normal_exit_racing_cancel_publishes_exactly_one_outcome() {
     let temp = TempDir::new("race");
     let bin = temp.path().join("bin");
-    temp.script(&bin, "cargo", "#!/bin/sh\necho quick\nexit 0\n");
+    temp.script(&bin, "dotnet", "#!/bin/sh\necho quick\nexit 0\n");
     let _path = PathGuard::prepend(&bin);
     let workspace = temp.child("workspace");
     let tools = make_trusted(&temp, &workspace);
@@ -527,7 +536,7 @@ fn revoke_stops_active_work_persists_and_rejects_new_launches() {
     let bin = temp.path().join("bin");
     let log = temp.path().join("log");
     fs::create_dir_all(&log).unwrap();
-    temp.script(&bin, "cargo", &long_running_cargo(&log));
+    temp.script(&bin, "dotnet", &long_running_dotnet(&log));
     let _path = PathGuard::prepend(&bin);
     let workspace = temp.child("workspace");
     let storage = temp.path().join("storage");
@@ -606,7 +615,7 @@ fn close_stops_all_owned_processes_ignores_late_output_and_rejects_work() {
     let bin = temp.path().join("bin");
     let log = temp.path().join("log");
     fs::create_dir_all(&log).unwrap();
-    temp.script(&bin, "cargo", &long_running_cargo(&log));
+    temp.script(&bin, "dotnet", &long_running_dotnet(&log));
     let _path = PathGuard::prepend(&bin);
     let workspace = temp.child("workspace");
     let tools = make_trusted(&temp, &workspace);
@@ -672,10 +681,10 @@ fn close_stops_all_owned_processes_ignores_late_output_and_rejects_work() {
 }
 
 #[test]
-fn check_tool_guards_restricted_and_closed_and_reports_missing_cargo() {
+fn check_tool_guards_restricted_and_closed_and_reports_missing_dotnet() {
     let temp = TempDir::new("capability");
     let bin = temp.path().join("bin");
-    temp.script(&bin, "cargo", AVAILABLE_CARGO);
+    temp.script(&bin, "dotnet", AVAILABLE_DOTNET);
     let path_guard = PathGuard::prepend(&bin);
     let workspace = temp.child("workspace");
     let storage = temp.path().join("storage");
@@ -692,7 +701,7 @@ fn check_tool_guards_restricted_and_closed_and_reports_missing_cargo() {
     assert!(tools.grant());
     let available = tools.check_tool();
     assert_eq!(available.state, "available");
-    assert!(available.message.contains("Cargo"));
+    assert!(available.message.contains(".NET SDK"));
 
     // A fresh probe reflects the current PATH rather than a cached result.
     let empty = temp.child("empty");
@@ -701,7 +710,8 @@ fn check_tool_guards_restricted_and_closed_and_reports_missing_cargo() {
     let missing = tools.check_tool();
     assert_eq!(missing.state, "missing");
     assert!(
-        missing.message.to_lowercase().contains("install") || missing.message.contains("rustup.rs"),
+        missing.message.to_lowercase().contains("install")
+            || missing.message.contains("dotnet.microsoft.com"),
         "missing tool should be actionable: {}",
         missing.message
     );
@@ -714,7 +724,7 @@ fn check_tool_guards_restricted_and_closed_and_reports_missing_cargo() {
     assert_eq!(terminal[0].0, "failure");
     assert!(
         terminal[0].1.to_lowercase().contains("install")
-            || terminal[0].1.contains("rustup.rs")
+            || terminal[0].1.contains("dotnet.microsoft.com")
             || terminal[0].1.to_lowercase().contains("path"),
         "missing tool failure should be actionable: {terminal:?}"
     );
@@ -738,7 +748,7 @@ fn revocation_stops_a_running_probe() {
     let pid = temp.path().join("pid");
     temp.script(
         &bin,
-        "cargo",
+        "dotnet",
         &format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n", pid.display()),
     );
     let _path = PathGuard::prepend(&bin);
@@ -749,4 +759,34 @@ fn revocation_stops_a_running_probe() {
     assert!(tools.revoke().persisted);
     assert!(!pid_alive(read_pid(&pid).unwrap()));
     assert_ne!(worker.join().unwrap().state, "available");
+}
+
+#[test]
+fn targets_the_opened_project_and_resolves_sdk_in_its_directory() {
+    let temp = TempDir::new("target");
+    let bin = temp.path().join("bin");
+    temp.script(&bin, "dotnet", AVAILABLE_DOTNET);
+    let _path = PathGuard::prepend(&bin);
+    let folder = temp.child("workspace");
+    let project = folder.join("Selected App.csproj");
+    fs::write(&project, "<Project />").unwrap();
+    let tools = make_trusted(&temp, &project);
+    let listener = RecordingListener::new();
+    let id = tools.start("check".into(), listener.clone());
+    assert_eq!(
+        listener.wait_terminal(id, Duration::from_secs(3))[0].0,
+        "success"
+    );
+    let events = listener.for_id(id);
+    assert!(
+        events
+            .iter()
+            .any(|(_, line)| line.contains("Selected App.csproj"))
+    );
+    assert!(events.iter().any(|(_, line)| line.contains("-t:Compile")));
+    temp.script(&bin, "dotnet", "#!/bin/sh\n[ -f global.json ] || exit 1\necho 'Requested SDK version: 99.0.100' >&2\nexit 155\n");
+    fs::write(folder.join("global.json"), "{}").unwrap();
+    let status = tools.check_tool();
+    assert_eq!(status.state, "incompatible");
+    assert!(status.message.contains("99.0.100"));
 }
