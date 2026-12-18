@@ -290,6 +290,9 @@ dependencies = [
 name = "mink-lsp"
 version = "0.1.0"
 dependencies = [
+ "mink-runtime",
+ "serde",
+ "serde_json",
  "uniffi",
 ]
 
