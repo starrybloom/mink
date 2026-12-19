@@ -4,6 +4,41 @@ import Testing
 
 @Suite("Document outline (#54)")
 struct DocumentOutlineTests {
+    @Test("Order.cs outline includes positional properties and typed, private declarations")
+    func orderOutline() throws {
+        let outline = DocumentOutline.parse("""
+        namespace Harbor.Api.Models;
+        public sealed record Order(
+            Guid Id,
+            decimal Subtotal)
+        {
+            public decimal Total(decimal discount) => Subtotal - discount;
+        }
+        internal sealed class OrderPricing(Order order) {
+            private decimal TaxRate => 0.08m;
+            private decimal Tax(decimal amount) => amount * TaxRate;
+        }
+        """, language: .csharp)
+        let rows = outline.visibleRows()
+        #expect(rows.map(\.entry.name) == ["Harbor.Api.Models", "Order", "Id", "Subtotal", "Total", "OrderPricing", "TaxRate", "Tax"])
+        #expect(rows.map(\.entry.line) == [1, 2, 3, 4, 6, 8, 9, 10])
+        #expect(rows.filter { $0.entry.signature.isPrivate }.map(\.entry.name) == ["TaxRate", "Tax"])
+        #expect(outline.entry(onLine: 3)?.signature.type == "Guid")
+        #expect(outline.entry(onLine: 6)?.breadcrumbTitle == "Total(decimal)")
+        #expect(outline.visibleRows(query: "tAx").map(\.entry.name) == ["Harbor.Api.Models", "OrderPricing", "TaxRate", "Tax"])
+        #expect(outline.visibleRows(query: "tax", hiddenKinds: [.property]).map(\.entry.name) == ["Harbor.Api.Models", "OrderPricing", "Tax"])
+        let order = try #require(outline.entry(onLine: 2))
+        #expect(outline.visibleRows(collapsedIDs: [order.id]).map(\.entry.line) == [1, 2, 8, 9, 10])
+    }
+
+    @Test("Following a single-line record distinguishes its name and each parameter")
+    func inlineRecordSelection() throws {
+        let outline = DocumentOutline.parse("record Point(int X, int Y);", language: .csharp)
+        for row in outline.visibleRows() {
+            #expect(outline.path(at: row.entry.line, column: row.entry.column).last?.id == row.id)
+        }
+    }
+
     // MARK: - Helpers
 
     private func allEntries(

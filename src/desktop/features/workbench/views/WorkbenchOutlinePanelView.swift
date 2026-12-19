@@ -2,8 +2,7 @@ import AppKit
 import MinkDesignSystem
 import SwiftUI
 
-/// Right-rail Outline panel (`#54`, `#31`). Renders the active document's
-/// nested symbol hierarchy using the navigator tree row visual language.
+/// Document Outline inspector (Pencil YE5RE, board 36).
 @MainActor
 public struct WorkbenchOutlinePanelView: View {
     @Bindable private var viewModel: WorkbenchViewModel
@@ -19,19 +18,19 @@ public struct WorkbenchOutlinePanelView: View {
     @Environment(\.minkTextScale) private var environmentTextScale
     @Environment(\.workbenchFocus) private var keyboardRegion
     @State private var collapsedIDs: Set<String> = []
-    @State private var isCloseHovered = false
-
-    private static let ui16Semibold = MinkTypography.nsFont(size: 16, weight: .semibold, family: .ui)
-    private static let closeButtonSize: CGFloat = 24
-    private static let closeIconInset: CGFloat = 4
+    @State private var followsCaret = true
+    @State private var pinnedID: String?
+    @State private var query = ""
+    @State private var hiddenKinds: Set<DocumentOutlineEntry.Kind> = []
 
     public init(
         viewModel: WorkbenchViewModel,
         isWindowActive: Bool = true,
         usesLiveLayout: Bool = false,
         style: WorkbenchTreeRowStyle = .legacy,
-        rowHeight: CGFloat = WorkbenchTreeRowView.referenceRowHeight,
-        textScale: CGFloat? = nil
+        rowHeight: CGFloat = 25,
+        textScale: CGFloat? = nil,
+        collapsedIDs: Set<String> = []
     ) {
         self.viewModel = viewModel
         self.isWindowActive = isWindowActive
@@ -39,6 +38,7 @@ public struct WorkbenchOutlinePanelView: View {
         self.style = style
         self.rowHeight = rowHeight
         self.textScale = textScale
+        _collapsedIDs = State(initialValue: collapsedIDs)
     }
 
     private var resolvedTextScale: CGFloat {
@@ -49,164 +49,185 @@ public struct WorkbenchOutlinePanelView: View {
         )
     }
 
-    private var isReferenceGeometry: Bool {
-        !usesLiveLayout && resolvedTextScale == 1
-    }
-
-    private func headerHeight(scale: CGFloat) -> CGFloat {
-        if isReferenceGeometry { return 36 }
-        return usesLiveLayout
-            ? MinkTypography.toolHeaderHeight(forTextScale: scale)
-            : ceil(36 * scale)
-    }
-
-    private func titleFont(scale: CGFloat) -> NSFont {
-        if isReferenceGeometry { return Self.ui16Semibold }
-        return MinkTypography.nsFont(size: 16 * scale, weight: .semibold, family: .ui)
-    }
-
     public var body: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width
-            let height = proxy.size.height
-            let scale = resolvedTextScale
-            let headerHeight = headerHeight(scale: scale)
-            let document = viewModel.activeDocument
-            let outline = viewModel.outline()
-            let selectedID = document.flatMap { doc in
-                outline.entry(onLine: doc.cursorLine)?.id
-            }
-            let contentHeight = max(0, height - headerHeight)
-            let rowWidth = max(0, width - 16)
-            let rows = outline.visibleRows(collapsedIDs: collapsedIDs)
-            let emptyMessage = Self.emptyMessage(for: document, outline: outline)
+        let scale = resolvedTextScale
+        let document = viewModel.activeDocument
+        let outline = viewModel.outline()
+        let path = outline.path(at: document?.cursorLine ?? 0, column: document?.cursorColumn ?? 0)
+        let selected = followsCaret ? path.last?.id : pinnedID
+        let rows = outline.visibleRows(collapsedIDs: collapsedIDs, query: query, hiddenKinds: hiddenKinds)
 
-            ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(MinkPalette.bar.color)
-                    .frame(width: width, height: height)
-
-                header(width: width, height: headerHeight, scale: scale)
-
-                if let emptyMessage {
-                    emptyState(message: emptyMessage)
-                        .frame(width: width, height: contentHeight, alignment: .center)
-                        .offset(y: headerHeight)
-                } else {
-                    ScrollView(.vertical, showsIndicators: true) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
+        VStack(spacing: 0) {
+            header(outline: outline, selected: selected, scale: scale)
+            MinkPalette.line.color.frame(height: 1)
+            if let message = Self.emptyMessage(for: document, outline: outline) {
+                emptyState(message: message).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if rows.isEmpty {
+                emptyState(message: "No matching symbols.").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
                             ForEach(rows) { row in
                                 WorkbenchOutlineRowView(
-                                    row: row,
-                                    isSelected: selectedID == row.id,
-                                    isWindowActive: isWindowActive,
-                                    rowWidth: rowWidth,
-                                    rowHeight: rowHeight,
-                                    style: style,
-                                    isKeyboardFocused: isWindowActive
-                                        && viewModel.focusedRegion == .inspector
-                                        && selectedID == row.id,
-                                    textScale: textScale,
-                                    onSelect: {
-                                        if let keyboardRegion {
-                                            keyboardRegion.wrappedValue = .editor
-                                        }
-                                        viewModel.selectOutlineEntry(row.entry)
-                                    },
-                                    onToggleExpansion: {
-                                        if collapsedIDs.contains(row.id) {
-                                            collapsedIDs.remove(row.id)
-                                        } else {
+                                    row: row, isSelected: selected == row.id,
+                                    isWindowActive: isWindowActive, scale: scale,
+                                    onSelect: { select(row.entry) },
+                                    onToggle: {
+                                        if collapsedIDs.remove(row.id) == nil {
                                             collapsedIDs.insert(row.id)
+                                            if path.contains(where: { $0.id == row.id }) {
+                                                select(row.entry)
+                                            }
                                         }
                                     }
                                 )
+                                .frame(height: ceil(rowHeight * scale))
                             }
                         }
-                        .padding(.leading, 8)
-                        .frame(width: width, alignment: .topLeading)
+                        .padding(6)
                     }
-                    .frame(width: width, height: contentHeight, alignment: .topLeading)
-                    .offset(y: headerHeight)
+                    .onChange(of: selected, initial: true) { _, id in
+                        guard followsCaret, let id else { return }
+                        collapsedIDs.subtract(path.dropLast().map(\.id))
+                        reader.scrollTo(id)
+                    }
                 }
             }
-            .frame(width: width, height: height, alignment: .topLeading)
-            .clipped()
-            .onChange(of: viewModel.activeDocumentId) { _, _ in
-                collapsedIDs.removeAll()
-            }
+            filter(fileName: document?.fileName, scale: scale)
+        }
+        .background(MinkPalette.bar.color)
+        .onChange(of: viewModel.activeDocumentId) {
+            collapsedIDs.removeAll()
+            pinnedID = nil
+            query = ""
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Outline")
+        .accessibilityLabel("Document Outline")
         .accessibilityIdentifier("workbench.outline.panel")
     }
 
-    private func header(width: CGFloat, height: CGFloat, scale: CGFloat) -> some View {
-        let font = titleFont(scale: scale)
-        let lineHeight = MinkTypography.lineHeight(for: font)
-        let titleX: CGFloat = isReferenceGeometry ? 16 : ceil(16 * scale)
-        let titleY: CGFloat = isReferenceGeometry
-            ? 15
-            : max(0, round((height - lineHeight) / 2))
-        let buttonSize = isReferenceGeometry ? Self.closeButtonSize : ceil(Self.closeButtonSize * scale)
-        let iconInset = isReferenceGeometry ? Self.closeIconInset : ceil(Self.closeIconInset * scale)
-        let iconSize: CGFloat = isReferenceGeometry ? 15 : ceil(15 * scale)
-        let closeIconX: CGFloat
-        let closeIconY: CGFloat
-        if isReferenceGeometry {
-            closeIconX = width - 32
-            closeIconY = 17
-        } else {
-            let buttonX = width - ceil(12 * scale) - buttonSize
-            let buttonY = round((height - buttonSize) / 2)
-            closeIconX = buttonX + round((buttonSize - iconSize) / 2)
-            closeIconY = buttonY + round((buttonSize - iconSize) / 2)
-        }
+    private func select(_ entry: DocumentOutlineEntry) {
+        pinnedID = entry.id
+        keyboardRegion?.wrappedValue = .editor
+        viewModel.selectOutlineEntry(entry)
+    }
 
-        return ZStack(alignment: .topLeading) {
-            WorkbenchLabel(
-                text: "Outline",
-                x: titleX,
-                y: titleY,
-                font: font,
+    private func header(outline: DocumentOutline, selected: String?, scale: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            WorkbenchPencilCrispText(
+                "Document Outline",
+                font: MinkTypography.nsFont(size: 14 * scale, weight: .semibold, family: .ui),
                 color: MinkPalette.ink.color
             )
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("workbench.outline.title")
-
-            if isCloseHovered {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(MinkPalette.hoverHighlightFill.color)
-                    .frame(width: buttonSize, height: buttonSize)
-                    .offset(x: closeIconX - iconInset, y: closeIconY - iconInset)
+                .fixedSize(horizontal: false, vertical: true)
+                .offset(y: -1)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("workbench.outline.title")
+            Spacer(minLength: 0)
+            Button {
+                pinnedID = selected
+                followsCaret.toggle()
+            } label: {
+                tool(.locateFixed, active: followsCaret)
             }
-
-            WorkbenchIcon(
-                .x,
-                x: closeIconX,
-                y: closeIconY,
-                width: iconSize,
-                height: iconSize,
-                tint: MinkPalette.sub.color
-            )
+            .accessibilityLabel("Follow caret")
+            .accessibilityValue(followsCaret ? "On" : "Off")
+            .help("Follow caret")
+            .accessibilityIdentifier("workbench.outline.follow")
 
             Button {
-                viewModel.toggleInspector()
+                collapsedIDs = Set(outline.visibleRows().filter(\.hasChildren).map(\.id))
+            } label: {
+                tool(.chevronsDownUp)
+            }
+            .accessibilityLabel("Collapse all")
+            .help("Collapse all")
+            .accessibilityIdentifier("workbench.outline.collapse")
+
+            Menu {
+                ForEach(DocumentOutlineEntry.Kind.allCases, id: \.self) { kind in
+                    Toggle(kind == .enumType ? "Enum" : kind.rawValue.capitalized, isOn: Binding(
+                        get: { !hiddenKinds.contains(kind) },
+                        set: { visible in
+                            if visible { hiddenKinds.remove(kind) } else { hiddenKinds.insert(kind) }
+                            collapsedIDs.removeAll()
+                        }
+                    ))
+                }
             } label: {
                 Color.clear
-                    .frame(width: buttonSize, height: buttonSize)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .offset(x: closeIconX - iconInset, y: closeIconY - iconInset)
-            .onHover { hovering in
-                isCloseHovered = hovering
+            .frame(width: 31, height: 28)
+            .overlay { tool(.eye, active: !hiddenKinds.isEmpty).allowsHitTesting(false) }
+            .clipped()
+            .accessibilityLabel("Filter symbol kinds")
+            .help("Filter symbol kinds")
+            .accessibilityIdentifier("workbench.outline.kinds")
+
+            Menu {
+                Button("Expand all") { collapsedIDs.removeAll() }
+                Button("Clear filters") {
+                    hiddenKinds.removeAll()
+                    query = ""
+                }
+            } label: {
+                Color.clear
             }
-            .accessibilityLabel("Hide Outline")
-            .help("Hide Outline")
-            .accessibilityIdentifier("workbench.outline.close")
+            .frame(width: 31, height: 28)
+            .overlay { tool(.ellipsis, size: 17).allowsHitTesting(false) }
+            .clipped()
+            .accessibilityLabel("More options")
+            .help("More options")
+            .accessibilityIdentifier("workbench.outline.more")
+
+            Button { viewModel.toggleInspector() } label: { tool(.x, size: 15) }
+                .accessibilityLabel("Hide Outline")
+                .help("Hide Outline")
+                .accessibilityIdentifier("workbench.outline.close")
         }
-        .frame(width: width, height: height, alignment: .topLeading)
+        .buttonStyle(.plain)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .frame(height: ceil(38 * scale))
+    }
+
+    private func tool(_ icon: MinkIconName, size: CGFloat = 16, active: Bool = false) -> some View {
+        MinkIcon(icon, size: size, appliesBakedRotation: false, tint: active ? MinkPalette.link.color : MinkPalette.sub.color)
+            .offset(x: size == 16 ? -1 : 0)
+            .frame(width: 31, height: 28)
+            .contentShape(Rectangle())
+    }
+
+    private func filter(fileName: String?, scale: CGFloat) -> some View {
+        let prompt = fileName.map { "Filter symbols in " + $0 } ?? "Filter symbols"
+        return HStack(spacing: 8) {
+            MinkIcon(.search, size: 14, tint: MinkPalette.sub.color)
+            TextField("", text: $query)
+                .textFieldStyle(.plain)
+                .font(MinkTypography.font(size: 12 * scale, weight: .regular, family: .ui))
+                .foregroundStyle(MinkPalette.ink.color)
+                .overlay(alignment: .leading) {
+                    if query.isEmpty {
+                        WorkbenchPencilCrispText(prompt,
+                            font: MinkTypography.nsFont(size: 12 * scale, weight: .regular, family: .ui),
+                            color: MinkPalette.sub.color, accessibilityHidden: true)
+                            .offset(y: -1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .accessibilityLabel(Text(prompt))
+                .accessibilityIdentifier("workbench.outline.filter")
+                .onChange(of: query) { collapsedIDs.removeAll() }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: ceil(28 * scale))
+        .background(MinkPalette.canvas.color, in: RoundedRectangle(cornerRadius: 6))
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 11)
     }
 
     private func emptyState(message: String) -> some View {
@@ -247,195 +268,125 @@ public struct WorkbenchOutlinePanelView: View {
     }
 }
 
-/// A single 26pt (24pt live) outline row matching `WorkbenchTreeRowView`'s
-/// disclosure chevron, icon, indentation, selection pill, and hover treatment.
-@MainActor
-struct WorkbenchOutlineRowView: View {
+private struct WorkbenchOutlineRowView: View {
     let row: DocumentOutlineRow
     let isSelected: Bool
     let isWindowActive: Bool
-    let rowWidth: CGFloat
-    let rowHeight: CGFloat
-    let style: WorkbenchTreeRowStyle
-    let isKeyboardFocused: Bool
-    let textScale: CGFloat?
+    let scale: CGFloat
     let onSelect: () -> Void
-    let onToggleExpansion: () -> Void
-
-    @State private var isHovered = false
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.minkTextScale) private var environmentTextScale
+    let onToggle: () -> Void
+    @State private var hovered = false
 
     private var entry: DocumentOutlineEntry { row.entry }
 
-    private var resolvedTextScale: CGFloat {
-        MinkTypography.effectiveTextScale(
-            explicit: textScale,
-            environment: environmentTextScale,
-            dynamicTypeSize: dynamicTypeSize
-        )
-    }
-
-    static func accessibilityLabel(
-        for row: DocumentOutlineRow,
-        isSelected: Bool
-    ) -> String {
-        var parts = [row.entry.name, row.entry.kind.rawValue, "level \(row.depth + 1)"]
-        if row.hasChildren {
-            parts.append(row.isExpanded ? "expanded" : "collapsed")
-        }
-        if isSelected { parts.append("selected") }
-        return parts.joined(separator: ", ")
-    }
-
-    private var iconName: MinkIconName {
-        WorkbenchBreadcrumbBarView.iconName(for: entry.kind.breadcrumbIcon)
-    }
-
-    private var iconTint: Color {
-        switch entry.kind.breadcrumbIcon {
-        case .project, .folder, .fileCode:
-            return MinkPalette.iconProject.color
-        case .symbol:
-            return MinkPalette.iconCSharp.color
-        case .method, .braces:
-            return WorkbenchColors.tintJson
+    private var icon: MinkIcon {
+        switch entry.kind {
+        case .namespace, .module:
+            MinkIcon(.braces, size: 15, tint: MinkPalette.method.color)
+        case .type where entry.signature.isRecord:
+            MinkIcon(.boxes, size: 16, tint: MinkPalette.type.color)
+        case .type, .interface, .enumType:
+            MinkIcon(.shapes, size: 16, tint: MinkPalette.method.color)
+        case .method, .constructor:
+            MinkIcon(.box, size: 14, tint: MinkPalette.flow.color)
+        default:
+            MinkIcon(.wrench, size: 14, tint: MinkPalette.link.color)
         }
     }
 
-    private var labelColor: Color {
-        if isSelected && isWindowActive {
-            return style == .checkpoint ? MinkPalette.ink.color : WorkbenchColors.sidebarSelectedText
-        }
-        return WorkbenchColors.sidebarText
+    private func label(_ text: String, size: CGFloat = 12, weight: MinkTypography.Weight = .regular,
+                       color: Color = MinkPalette.ink.color, mono: Bool = false) -> some View {
+        WorkbenchPencilCrispText(
+            text, font: MinkTypography.nsFont(size: size * scale, weight: weight, family: mono ? .monospaced : .ui),
+            color: color, horizontalAlignment: mono ? .trailing : .leading, accessibilityHidden: true
+        )
+        .fixedSize(horizontal: true, vertical: true)
     }
 
-    public var body: some View {
-        let scale = resolvedTextScale
-        let labelFont = WorkbenchTreeRowView.labelFont(
-            isBold: entry.kind.isContainer,
-            textScale: scale
-        )
-        let labelLineHeight = scale == 1
-            ? 16
-            : WorkbenchTreeRowView.measuredLineHeight(for: entry.name, font: labelFont)
-        let resolvedHeight = WorkbenchTreeRowView.resolvedRowHeight(
-            baseHeight: rowHeight,
-            lineHeight: labelLineHeight,
-            textScale: scale
-        )
-        let depth = CGFloat(row.depth)
-        let chevronX = 7 + 15 * depth
-        let iconX = 23 + 15 * depth
-        let textX = 46 + 15 * depth
-        let verticalInset = (resolvedHeight - 16) / 2
-        let chevronY = scale == 1
-            ? verticalInset + 2
-            : max(0, (resolvedHeight - 13) / 2)
-        let labelY = max(0, (resolvedHeight - labelLineHeight) / 2)
-        let labelWidth = max(0, rowWidth - 6 - textX)
-        let visualState = WorkbenchTreeRowView.visualState(
-            isSelected: isSelected,
-            isWindowActive: isWindowActive,
-            isHovered: isHovered,
-            isKeyboardFocused: isKeyboardFocused
-        )
-
-        ZStack(alignment: .topLeading) {
-            ZStack(alignment: .topLeading) {
-                if visualState.showsSelection {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            visualState.showsInactiveSelection
-                                ? WorkbenchColors.inactiveSelectionFill
-                                : (style == .checkpoint
-                                    ? MinkPalette.selection.color
-                                    : MinkPalette.sidebarSelectedDocument.color)
-                        )
-                        .frame(width: max(0, rowWidth - 2), height: resolvedHeight)
-                        .offset(x: 1, y: 0)
-                } else if visualState.showsHoverHighlight {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(MinkPalette.hoverHighlightFill.color)
-                        .frame(width: max(0, rowWidth - 2), height: resolvedHeight)
-                        .offset(x: 1, y: 0)
+    private var signature: some View {
+        let bold = isSelected || entry.kind.isContainer
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                label(entry.name, size: 13, weight: bold ? .semibold : .medium)
+                if let parameters = entry.signature.parameters {
+                    if parameters.isEmpty {
+                        label("()")
+                    } else {
+                        label("(")
+                        ForEach(parameters.indices, id: \.self) { index in
+                            let parameter = parameters[index]
+                            label(parameter.type, color: MinkPalette.link.color)
+                            label(" " + parameter.name + (index == parameters.count - 1 ? ")" : ", "))
+                        }
+                    }
                 }
-
-                if visualState.showsFocusRing {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 2)
-                        .frame(width: max(0, rowWidth - 2), height: resolvedHeight)
-                        .offset(x: 1, y: 0)
-                        .accessibilityHidden(true)
+                if let type = entry.signature.type {
+                    label(": " + type, color: MinkPalette.sub.color).padding(.leading, 4)
                 }
-
-                if row.hasChildren {
-                    WorkbenchIcon(
-                        row.isExpanded ? .chevronDown : .chevronRight,
-                        x: chevronX,
-                        y: chevronY,
-                        width: 13,
-                        height: 13,
-                        tint: WorkbenchColors.sidebarHeaderText
-                    )
-                }
-
-                WorkbenchIcon(
-                    iconName,
-                    x: iconX,
-                    y: verticalInset,
-                    width: 16,
-                    height: 16,
-                    tint: iconTint,
-                    appliesBakedRotation: false
-                )
-
-                WorkbenchLabel(
-                    text: entry.name,
-                    x: textX,
-                    y: labelY,
-                    font: labelFont,
-                    color: labelColor,
-                    width: labelWidth,
-                    alignment: .leading,
-                    truncationMode: .tail,
-                    accessibilityHidden: true
-                )
             }
-            .allowsHitTesting(false)
+            WorkbenchPencilCrispText(
+                entry.breadcrumbTitle,
+                font: MinkTypography.nsFont(size: 13 * scale, weight: bold ? .semibold : .medium, family: .ui),
+                color: MinkPalette.ink.color, accessibilityHidden: true
+            )
+        }
+    }
 
-            Color.clear
-                .frame(width: rowWidth, height: resolvedHeight)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onSelect)
-                .accessibilityHidden(true)
-
+    var body: some View {
+        let indent = CGFloat(row.depth) * 16
+        HStack(spacing: 0) {
             if row.hasChildren {
-                let disclosureLabel = row.isExpanded
-                    ? "Collapse \(entry.name)"
-                    : "Expand \(entry.name)"
-                Button(action: onToggleExpansion) {
-                    Color.clear
-                        .frame(width: 22, height: resolvedHeight)
-                        .contentShape(Rectangle())
+                Button(action: onToggle) {
+                    MinkIcon(row.isExpanded ? .chevronDown : .chevronRight, size: 12, tint: MinkPalette.sub.color)
+                        .frame(width: 20, height: 24).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .offset(x: chevronX - 5, y: 0)
-                .accessibilityLabel(disclosureLabel)
-                .help(disclosureLabel)
+                .accessibilityLabel((row.isExpanded ? "Collapse " : "Expand ") + entry.name)
                 .accessibilityIdentifier("workbench.outline.toggle.\(entry.id)")
+            } else {
+                Color.clear.frame(width: 20)
+            }
+            Button(action: onSelect) {
+                HStack(spacing: 4) {
+                    icon
+                    signature
+                    Spacer(minLength: 0)
+                    label(String(entry.line), size: 11, color: MinkPalette.sub.color, mono: true)
+                        .offset(y: -0.5)
+                        .layoutPriority(2)
+                }
+                .font(MinkTypography.font(size: 12 * scale, weight: .regular, family: .ui))
+                .foregroundStyle(MinkPalette.ink.color)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("\(entry.signature.isPrivate ? "Private " : "")\(entry.kind.rawValue) \(entry.breadcrumbTitle), line \(entry.line), level \(row.depth + 1)")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityIdentifier("workbench.outline.row.\(entry.id)")
+        }
+        .buttonStyle(.plain)
+        // The 25 pt row centers even-sized glyphs on half points.
+        .environment(\.displayScale, 2)
+        .padding(.leading, indent)
+        .padding(.trailing, 9)
+        .background(alignment: .leading) {
+            if row.depth > 0 && !isSelected {
+                MinkPalette.line.color.frame(width: 1)
+                    .padding(.bottom, row.endsBranch || entry.kind.isContainer ? 12 : 0).offset(x: indent - 6)
             }
         }
-        .frame(width: rowWidth, height: resolvedHeight, alignment: .topLeading)
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            isHovered = hovering
+        .overlay(alignment: .leading) {
+            if entry.signature.isPrivate && !row.hasChildren {
+                MinkIcon(.lockKeyhole, size: 11, tint: MinkPalette.method.color).offset(x: indent + 5)
+            }
         }
-        .accessibilityElement(children: .contain)
-        .help(entry.name)
-        .accessibilityLabel(Self.accessibilityLabel(for: row, isSelected: isSelected))
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { onSelect() }
-        .accessibilityIdentifier("workbench.outline.row.\(entry.id)")
+        .background {
+            RoundedRectangle(cornerRadius: 5)
+                .fill(isSelected
+                    ? (isWindowActive ? MinkPalette.selection.color : WorkbenchColors.inactiveSelectionFill)
+                    : (hovered ? MinkPalette.hoverHighlightFill.color : .clear))
+        }
+        .onHover { hovered = $0 }
+        .clipped()
     }
 }

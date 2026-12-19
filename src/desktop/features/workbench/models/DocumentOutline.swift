@@ -2,7 +2,7 @@ import Foundation
 
 /// A symbol entry in a document's source-order outline (`#54`).
 public struct DocumentOutlineEntry: Identifiable, Equatable, Sendable, Hashable {
-    public enum Kind: String, Sendable, Hashable {
+    public enum Kind: String, Sendable, Hashable, CaseIterable {
         case namespace
         case module
         case type
@@ -36,6 +36,26 @@ public struct DocumentOutlineEntry: Identifiable, Equatable, Sendable, Hashable 
                 return false
             }
         }
+    }
+
+    struct Signature: Hashable, Sendable {
+        struct Parameter: Hashable, Sendable {
+            let type: String
+            let name: String
+            let line: Int
+            let column: Int
+        }
+
+        var type: String?
+        var parameters: [Parameter]?
+        var isPrivate = false
+        var isRecord = false
+    }
+
+    var signature = Signature()
+    var breadcrumbTitle: String {
+        guard let parameters = signature.parameters else { return name }
+        return name + "(" + parameters.map(\.type).joined(separator: ", ") + ")"
     }
 
     public let id: String
@@ -76,6 +96,7 @@ public struct DocumentOutlineRow: Identifiable, Equatable, Sendable {
     public let depth: Int
     public let hasChildren: Bool
     public let isExpanded: Bool
+    var endsBranch = false
 
     public var id: String { entry.id }
 
@@ -137,11 +158,18 @@ public struct DocumentOutline: Equatable, Sendable {
 
     /// Flattens the tree into pre-order rows, hiding descendants of collapsed
     /// entries. Entries are expanded by default.
-    public func visibleRows(collapsedIDs: Set<String> = []) -> [DocumentOutlineRow] {
+    public func visibleRows(
+        collapsedIDs: Set<String> = [],
+        query: String = "",
+        hiddenKinds: Set<DocumentOutlineEntry.Kind> = []
+    ) -> [DocumentOutlineRow] {
+        let filtering = !query.isEmpty || !hiddenKinds.isEmpty
         var rows: [DocumentOutlineRow] = []
         rows.reserveCapacity(entries.count)
         func visit(_ entries: [DocumentOutlineEntry], depth: Int) {
+            var lastSibling: Int?
             for entry in entries {
+                let start = rows.count
                 let hasChildren = !entry.children.isEmpty
                 let isExpanded = hasChildren && !collapsedIDs.contains(entry.id)
                 rows.append(
@@ -152,13 +180,45 @@ public struct DocumentOutline: Equatable, Sendable {
                         isExpanded: isExpanded
                     )
                 )
-                if isExpanded {
+                if isExpanded || filtering {
                     visit(entry.children, depth: depth + 1)
                 }
+                if filtering {
+                    let matchedChildren = rows.count > start + 1
+                    if !matchedChildren && (hiddenKinds.contains(entry.kind)
+                        || (!query.isEmpty && !entry.name.localizedCaseInsensitiveContains(query))) {
+                        rows.removeLast()
+                    } else if matchedChildren && !isExpanded {
+                        rows.removeSubrange((start + 1)...)
+                    }
+                }
+                if rows.count > start { lastSibling = start }
             }
+            if let lastSibling { rows[lastSibling].endsBranch = true }
         }
         visit(entries, depth: 0)
         return rows
+    }
+
+    func path(at line: Int, column: Int) -> [DocumentOutlineEntry] {
+        var path: [DocumentOutlineEntry] = []
+        var siblings = entries
+        while !siblings.isEmpty {
+            var match: DocumentOutlineEntry?
+            for entry in siblings {
+                if entry.line > line { break }
+                // Leading indentation belongs to the first declaration on that line.
+                if entry.line == line && entry.column > column {
+                    if match?.line != line && path.last?.line != line { match = entry }
+                    break
+                }
+                match = entry
+            }
+            guard let entry = match else { break }
+            path.append(entry)
+            siblings = entry.children
+        }
+        return path
     }
 
     /// Finds the deepest entry declared on a 1-based source line.
@@ -190,6 +250,7 @@ public struct DocumentOutline: Equatable, Sendable {
 // MARK: - Shared construction
 
 private struct OutlineFlatEntry {
+    let signature: DocumentOutlineEntry.Signature
     let path: String
     let name: String
     let kind: DocumentOutlineEntry.Kind
@@ -210,7 +271,8 @@ private struct OutlineBuilder {
         kind: DocumentOutlineEntry.Kind,
         line: Int,
         column: Int,
-        parentIndex: Int?
+        parentIndex: Int?,
+        signature: DocumentOutlineEntry.Signature = .init()
     ) -> Int {
         let parentPath = parentIndex.flatMap { index -> String? in
             flat.indices.contains(index) ? flat[index].path : nil
@@ -219,6 +281,7 @@ private struct OutlineBuilder {
         let path = parentPath.isEmpty ? segment : "\(parentPath)/\(segment)"
         flat.append(
             OutlineFlatEntry(
+                signature: signature,
                 path: path,
                 name: name,
                 kind: kind,
@@ -251,7 +314,7 @@ private struct OutlineBuilder {
                 flat.indices.contains(parent) ? flat[parent].path : nil
             }
             let nested = children[index].map(makeEntry)
-            return DocumentOutlineEntry(
+            var entry = DocumentOutlineEntry(
                 id: item.path,
                 name: item.name,
                 kind: item.kind,
@@ -260,6 +323,8 @@ private struct OutlineBuilder {
                 parentID: parentID,
                 children: nested
             )
+            entry.signature = item.signature
+            return entry
         }
 
         return DocumentOutline(entries: roots.map(makeEntry))
@@ -414,6 +479,12 @@ private struct CSharpOutlineParser {
 
         var state: ParseState = .idle
         var tokens: [Token] = []
+        var parameters: [DocumentOutlineEntry.Signature.Parameter] = []
+        var parameterStart: Token?
+        var parameterName: Token?
+        var genericDepth = 0
+        var inDefaultValue = false
+        var pendingCall: Declaration?
         var emitted = false
         var frozen = false
         var parenDepth = 0
@@ -626,6 +697,9 @@ private struct CSharpOutlineParser {
 
         mutating func resetHeader() {
             state = .idle
+            parameters.removeAll(keepingCapacity: true)
+            pendingCall = nil
+            resetParameter()
             tokens.removeAll(keepingCapacity: true)
             emitted = false
             frozen = false
@@ -642,11 +716,7 @@ private struct CSharpOutlineParser {
         }
 
         mutating func beginSkip() {
-            tokens.removeAll(keepingCapacity: true)
-            emitted = false
-            frozen = false
-            parenDepth = 0
-            bracketDepth = 0
+            resetHeader()
             skipBaselineBraceDepth = braceDepth
             state = .skip
         }
@@ -829,7 +899,41 @@ private struct CSharpOutlineParser {
             }
         }
 
+        mutating func resetParameter() {
+            parameterStart = nil
+            parameterName = nil
+            genericDepth = 0
+            inDefaultValue = false
+        }
+
+        func typeText(from start: Token, to name: Token) -> String {
+            String(decoding: bytes[start.start..<name.start], as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         mutating func handleHeaderByte(_ byte: UInt8, context: Context) {
+            if frozen && parenDepth == 1 && bracketDepth == 0 {
+                switch byte {
+                case 0x3C where !inDefaultValue: genericDepth += 1
+                case 0x3E where genericDepth > 0: genericDepth -= 1
+                case 0x3D: inDefaultValue = true
+                case 0x2C where genericDepth == 0, 0x29:
+                    if let start = parameterStart, let name = parameterName, name.start > start.start {
+                        parameters.append(.init(
+                            type: typeText(from: start, to: name),
+                            name: outlineDecode(bytes, start: name.start, length: name.length),
+                            line: name.line, column: name.column
+                        ))
+                    }
+                    resetParameter()
+                    if byte == 0x29, let pendingCall {
+                        _ = emit(pendingCall, context: context)
+                        self.pendingCall = nil
+                        emitted = true
+                    }
+                default: break
+                }
+            }
             switch byte {
             case 0x7B: // {
                 if parenDepth > 0 || bracketDepth > 0 {
@@ -920,7 +1024,12 @@ private struct CSharpOutlineParser {
                 advance()
             }
             let length = index - start
-            if !frozen && length > 0 {
+            if frozen && parenDepth == 1 && bracketDepth == 0 && !inDefaultValue {
+                let token = Token(start: start, length: length, line: startLine, column: startColumn, isIdentifier: true)
+                if parameterStart == nil { parameterStart = token }
+                parameterName = token
+            }
+            if !frozen && bracketDepth == 0 && length > 0 {
                 tokens.append(Token(
                     start: start,
                     length: length,
@@ -991,8 +1100,7 @@ private struct CSharpOutlineParser {
             }
             if context.kind == .type,
                let declaration = callableDeclaration(in: tokens, context: context) {
-                _ = emit(declaration, context: context)
-                emitted = true
+                pendingCall = declaration
                 frozen = true
                 parenDepth = 1
                 return
@@ -1001,13 +1109,37 @@ private struct CSharpOutlineParser {
         }
 
         mutating func emit(_ declaration: Declaration, context: Context) -> Int {
-            builder.add(
+            var signature = DocumentOutlineEntry.Signature()
+            signature.isPrivate = tokens.contains { tokenEquals($0, "private") }
+            signature.isRecord = declaration.kind == .type && tokens.contains { tokenEquals($0, "record") }
+            if declaration.kind == .method || declaration.kind == .constructor {
+                signature.parameters = parameters
+            }
+            if !declaration.kind.isContainer, declaration.kind != .constructor,
+               let name = tokens.first(where: { $0.line == declaration.line && $0.column == declaration.column }),
+               let start = tokens.first(where: {
+                   $0.isIdentifier && !isModifier($0) && !tokenEquals($0, "event")
+               }), start.start < name.start {
+                signature.type = typeText(from: start, to: name)
+            }
+            let entry = builder.add(
                 name: declaration.name,
                 kind: declaration.kind,
                 line: declaration.line,
                 column: declaration.column,
-                parentIndex: context.parentIndex
+                parentIndex: context.parentIndex,
+                signature: signature
             )
+            if signature.isRecord {
+                for parameter in parameters {
+                    _ = builder.add(
+                        name: parameter.name, kind: .property,
+                        line: parameter.line, column: parameter.column,
+                        parentIndex: entry, signature: .init(type: parameter.type)
+                    )
+                }
+            }
+            return entry
         }
 
         // MARK: Classification

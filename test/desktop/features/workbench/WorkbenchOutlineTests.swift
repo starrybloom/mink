@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import CoreGraphics
 import Foundation
@@ -205,7 +206,10 @@ struct WorkbenchOutlineWorkbenchTests {
             size: CGSize(width: 336, height: 500)
         )
         let csIDs = csElements.compactMap(\.identifier)
-        #expect(csIDs.contains("workbench.outline.title"))
+        #expect(csElements.first { $0.identifier == "workbench.outline.title" }?.label == "Document Outline")
+        for control in ["follow", "collapse", "kinds", "more", "filter"] {
+            #expect(csIDs.contains("workbench.outline.\(control)"))
+        }
         #expect(csIDs.contains("workbench.outline.row.\(namespace.id)"))
         #expect(csIDs.contains("workbench.outline.row.\(type.id)"))
         #expect(csIDs.contains(rowID))
@@ -269,6 +273,11 @@ struct WorkbenchOutlineWorkbenchTests {
         #expect(vm.isInspectorVisible)
         #expect(vm.selectedRightRailTab == .outline)
 
+        #expect(vm.inspectorWidth == 336)
+        vm.selectInspector(.properties)
+        #expect(vm.inspectorWidth == WorkbenchPropertiesModel.defaultWidth)
+        vm.selectInspector(.outline)
+        #expect(vm.inspectorWidth == 336)
         let openElements = AccessibilityAuditHelper.audit(
             WorkbenchView(viewModel: vm, usesLiveResponsiveLayout: true),
             size: CGSize(width: 1280, height: 900)
@@ -376,6 +385,82 @@ struct WorkbenchOutlineWorkbenchTests {
             #expect(ids.contains(rowID))
             #expect(ids.contains("workbench.outline.title"))
             AccessibilityAuditHelper.drainMainRunLoopStop()
+        }
+    }
+}
+
+extension DesktopAppKitTestSuite {
+    @Test("Document Outline matches board 36 in both appearances and expansion states")
+    @MainActor
+    static func outlineVisualTests() throws {
+        let harness = VisualSnapshotHarness()
+        let source = """
+        using System;
+
+        namespace Harbor.Api.Models;
+
+        /// <summary>
+        /// Represents a confirmed customer order.
+        /// </summary>
+        public sealed record Order(
+            Guid Id,
+            Guid CustomerId,
+            decimal Subtotal,
+            DateTimeOffset CreatedAt)
+        {
+            public decimal Total(decimal discount)
+            {
+                if (discount < 0 || discount > Subtotal)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(discount));
+
+                return Subtotal - discount;
+            }
+        }
+
+        internal sealed class OrderPricing(Order order)
+        {
+            private decimal TaxRate => 0.08m;
+
+            public decimal Payable(decimal discount) =>
+                order.Total(discount) + Tax(order.Total(discount));
+
+            private decimal Tax(decimal amount) => amount * TaxRate;
+        }
+
+        internal sealed class OrderValidator(Order order)
+        {
+            private bool HasCustomer => order.CustomerId != Guid.Empty;
+
+            public bool IsValid() => HasCustomer && HasSubtotal();
+
+            private bool HasSubtotal() => order.Subtotal > 0m;
+        }
+        """
+        var doc = WorkbenchDocument(id: "Order.cs", fileName: "Order.cs", iconKind: .csharp)
+        doc.editableText = source
+        let vm = WorkbenchViewModel()
+        vm.configureWorkspace(solutionTree: [], fileTree: [], documents: [doc.id: doc])
+        vm.openDocument(doc.id)
+        let outline = vm.outline()
+        let order = try #require(outline.entry(onLine: 8))
+        for collapsed in [false, true] {
+            vm.selectOutlineEntry(try #require(outline.entry(onLine: collapsed ? 8 : 14)))
+            let path = vm.outlineBreadcrumbDocument(try #require(vm.activeDocument)).breadcrumbs.map(\.title)
+            #expect(path == (collapsed ? ["Order.cs", "Order"] : ["Order.cs", "Order", "Total(decimal)"]))
+            for dark in [false, true] {
+                let name = "outline-" + (collapsed ? "collapsed-" : "expanded-") + (dark ? "dark" : "light")
+                let image = try harness.renderView(
+                    WorkbenchOutlinePanelView(viewModel: vm, collapsedIDs: collapsed ? [order.id] : [])
+                        .overlay(alignment: .leading) { MinkPalette.line.color.frame(width: 1) },
+                    size: CGSize(width: 336, height: 1034),
+                    appearance: dark ? .darkAqua : .aqua
+                )
+                let report = try harness.compare(actual: image, referenceName: name)
+                #expect(report.ssim >= 0.994, "\(name): \(report)")
+                #expect(report.mismatchPercent <= 0.15, "\(name): \(report)")
+                #expect(report.rawMismatchPercent <= 1.5, "\(name): \(report)")
+            }
         }
     }
 }

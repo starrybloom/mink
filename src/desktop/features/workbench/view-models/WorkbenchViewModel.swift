@@ -38,7 +38,15 @@ public final class WorkbenchViewModel {
     public var isSidebarVisible: Bool = true
     public var preferredSidebarWidth: CGFloat = MinkMetrics.navigatorWidth
     private var widePanels: (sidebar: Bool, inspector: Bool)?
-    public var selectedRightRailTab: ToolRailTab = .properties
+    private var alternateInspectorWidth = WorkbenchPropertiesModel.expandedWidth
+    public var selectedRightRailTab: ToolRailTab = .properties {
+        didSet {
+            guard (oldValue == .outline) != (selectedRightRailTab == .outline) else { return }
+            let previous = inspectorWidth
+            setInspectorWidth(alternateInspectorWidth)
+            alternateInspectorWidth = previous
+        }
+    }
     public var selectedLeftRailTab: ToolRailTab = .explorer
     public var hoveredRightRailTab: ToolRailTab?
     public var fileFilter: String = ""
@@ -575,6 +583,18 @@ public final class WorkbenchViewModel {
         }
         cachedOutlines[targetId] = CachedDocumentOutline(revision: revision, outline: derived)
         return derived
+    }
+
+    func outlineBreadcrumbDocument(_ document: WorkbenchDocument) -> WorkbenchDocument {
+        var result = document
+        result.breadcrumbs = Array(document.breadcrumbs.prefix { $0.icon != .symbol && $0.icon != .method })
+        if !result.breadcrumbs.contains(where: { $0.icon == .fileCode }) {
+            result.breadcrumbs.append(.init(id: document.id, icon: .fileCode, title: document.fileName))
+        }
+        for entry in outline(for: document.id).path(at: document.cursorLine, column: document.cursorColumn) where entry.kind != .namespace {
+            result.breadcrumbs.append(.init(id: entry.id, icon: entry.kind.breadcrumbIcon, title: entry.breadcrumbTitle))
+        }
+        return result
     }
 
     /// Moves the editor caret to an outline entry's declaration and returns

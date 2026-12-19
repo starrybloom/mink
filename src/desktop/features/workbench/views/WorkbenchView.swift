@@ -425,11 +425,20 @@ public struct WorkbenchView: View {
                 }
 
                 if let document = viewModel.activeDocument {
-                    if usesCheckpointChrome {
-                        WorkbenchCheckpointBreadcrumbBarView(document: document)
-                            .frame(width: editorColumnWidth, height: breadcrumbHeight)
-                            .offset(x: centralX, y: contentTop + tabHeight)
+                    let showingOutline = viewModel.isInspectorVisible && viewModel.selectedRightRailTab == .outline
+                    Group {
+                        if showingOutline {
+                            WorkbenchCheckpointBreadcrumbBarView(document: viewModel.outlineBreadcrumbDocument(document))
+                        } else if usesCheckpointChrome {
+                            WorkbenchCheckpointBreadcrumbBarView(document: document)
+                        } else {
+                            WorkbenchBreadcrumbBarView(document: document)
+                        }
+                    }
+                    .frame(width: editorColumnWidth, height: breadcrumbHeight)
+                    .offset(x: centralX, y: contentTop + tabHeight)
 
+                    if usesCheckpointChrome {
                         WorkbenchShellSourceEditorCanvas(
                             document: document,
                             codeFontSize: 15,
@@ -443,10 +452,6 @@ public struct WorkbenchView: View {
                         .workbenchRegion(.editor)
                         .offset(x: centralX, y: editorTop)
                     } else {
-                        WorkbenchBreadcrumbBarView(document: document)
-                            .frame(width: editorColumnWidth, height: breadcrumbHeight)
-                            .offset(x: centralX, y: contentTop + tabHeight)
-
                         Group {
                             if document.editableText != nil, usesLiveResponsiveLayout {
                                 NativeDocumentEditor(viewModel: viewModel, document: document,
@@ -758,15 +763,7 @@ public struct WorkbenchView: View {
     @ViewBuilder
     private func toolPanel(_ tab: ToolRailTab) -> some View {
         if tab == .outline {
-            WorkbenchOutlinePanelView(
-                viewModel: viewModel,
-                isWindowActive: isWindowActive,
-                usesLiveLayout: usesLiveResponsiveLayout,
-                style: (usesCheckpointChrome || usesLiveResponsiveLayout) ? .checkpoint : .legacy,
-                rowHeight: usesLiveResponsiveLayout
-                    ? WorkbenchTreeRowView.liveRowHeight
-                    : WorkbenchTreeRowView.referenceRowHeight
-            )
+            WorkbenchOutlinePanelView(viewModel: viewModel, isWindowActive: isWindowActive)
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {

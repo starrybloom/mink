@@ -157,9 +157,9 @@ struct ControlStateTests {
         let icons = try #require(raw["icons"] as? [String: [String: Any]])
         let customPaths = try #require(raw["customPaths"] as? [String: [String: Any]])
 
-        #expect(icons.count == 117)
+        #expect(icons.count == 122)
         #expect(customPaths.count == 7)
-        #expect(MinkIconName.allCatalogIcons.count == 117)
+        #expect(MinkIconName.allCatalogIcons.count == 122)
         #expect(MinkIconName.allCustomPathIcons.count == 7)
 
         for (key, value) in icons {
