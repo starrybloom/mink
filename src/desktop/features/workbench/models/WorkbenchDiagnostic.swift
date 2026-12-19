@@ -17,10 +17,22 @@ public enum WorkbenchDiagnosticSeverity: String, Sendable, Hashable, CaseIterabl
             return "info"
         }
     }
+
+    /// Human-readable severity label shown in the Issues table (#64).
+    public var displayName: String {
+        switch self {
+        case .error:
+            return "Error"
+        case .warning:
+            return "Warning"
+        case .info:
+            return "Info"
+        }
+    }
 }
 
 /// One compiler or analyzer diagnostic listed in the Workbench Issues panel
-/// (`MmAwX` / `vlxUZ`).
+/// (`MmAwX` / `vlxUZ` / `FvtJX`).
 public struct WorkbenchDiagnostic: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let code: String
@@ -29,6 +41,17 @@ public struct WorkbenchDiagnostic: Identifiable, Sendable, Equatable, Hashable {
     public let line: Int
     public let detail: String
     public let severity: WorkbenchDiagnosticSeverity
+    /// Producing tool shown in the Source column: `Roslyn` for the language
+    /// service, `Build` for compiler output (#64).
+    public let source: String
+    /// One-based UTF-16 column of the diagnostic start.
+    public let column: Int
+    /// One-based line of the exclusive diagnostic end.
+    public let endLine: Int
+    /// One-based UTF-16 column of the exclusive diagnostic end.
+    public let endColumn: Int
+    /// Filesystem location used to reconcile a provider report with its file.
+    public let path: String?
 
     public init(
         id: String? = nil,
@@ -37,7 +60,12 @@ public struct WorkbenchDiagnostic: Identifiable, Sendable, Equatable, Hashable {
         fileName: String,
         line: Int,
         detail: String? = nil,
-        severity: WorkbenchDiagnosticSeverity = .info
+        severity: WorkbenchDiagnosticSeverity = .info,
+        source: String = "Build",
+        column: Int = 1,
+        endLine: Int? = nil,
+        endColumn: Int? = nil,
+        path: String? = nil
     ) {
         self.id = id ?? "\(code)-\(fileName)-\(line)"
         self.code = code
@@ -47,11 +75,23 @@ public struct WorkbenchDiagnostic: Identifiable, Sendable, Equatable, Hashable {
         self.detail = detail
             ?? "\(fileName)   ›   Line \(line)      \(message)."
         self.severity = severity
+        let resolvedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.source = resolvedSource.isEmpty ? "Build" : resolvedSource
+        self.column = column
+        self.endLine = endLine ?? line
+        self.endColumn = endColumn ?? column
+        self.path = path
     }
 
     /// Location label shown at the trailing edge of a diagnostic row.
     public var locationLabel: String {
         "\(fileName) : \(line)"
+    }
+
+    /// One-based `line:column – endLine:endColumn` range label with an
+    /// exclusive end (#64).
+    public var rangeLabel: String {
+        "\(line):\(column) – \(endLine):\(endColumn)"
     }
 
     /// Sample Harbor diagnostics matching the Issues checkpoint reference

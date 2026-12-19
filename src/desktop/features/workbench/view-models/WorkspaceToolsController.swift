@@ -25,7 +25,10 @@ public final class WorkspaceToolsController {
     @ObservationIgnored public var onOutput: ((String) -> Void)?
     @ObservationIgnored public var onOperationStarted: (() -> Void)?
 
-    public private(set) var isTrusted = false
+    @ObservationIgnored var onTrustChange: (() -> Void)?
+    public private(set) var isTrusted = false {
+        didSet { if oldValue != isTrusted { onTrustChange?() } }
+    }
     public private(set) var hasLoadedTrust = false
     public private(set) var isGrantingTrust = false
     public private(set) var isRevoking = false

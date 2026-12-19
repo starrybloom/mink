@@ -383,96 +383,108 @@ public struct WorkbenchBottomPanelView: View {
                 viewModel.toggleBottomPanel()
             }
 
-            // Issues body surface
-            Rectangle()
-                .fill(MinkPalette.console.color)
-                .frame(width: width, height: max(0, height - 38))
-                .offset(x: 0, y: 38)
+            if viewModel.languageStatus.state != "idle" {
+                // #64: Issues by source (`FvtJX` / `mOlId` / `blUQS`).
+                WorkbenchIssuesBySourceBodyView(
+                    viewModel: viewModel,
+                    width: width,
+                    height: height,
+                    topInset: 38
+                )
+            } else {
+                // Legacy demo Issues surface (hidden once a language service is active).
 
-            ForEach(Array(viewModel.issues.enumerated()), id: \.element.id) { index, issue in
-                let rowY = 50 + CGFloat(index) * 34
-                let isSelected = viewModel.selectedIssueId == issue.id
-                let markerTint: Color = issue.severity == .error
-                    ? MinkPalette.fail.color
-                    : (issue.severity == .warning ? MinkPalette.warn.color : MinkPalette.link.color)
+                // Issues body surface
+                Rectangle()
+                    .fill(MinkPalette.console.color)
+                    .frame(width: width, height: max(0, height - 38))
+                    .offset(x: 0, y: 38)
 
-                if isSelected {
-                    let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    shape
-                        .fill(MinkPalette.checkpointSelection.color)
-                        .frame(width: max(0, width - 20), height: 32)
-                        .offset(x: 10, y: rowY)
-                    if isPanelFocused {
+                ForEach(Array(viewModel.issues.enumerated()), id: \.element.id) { index, issue in
+                    let rowY = 50 + CGFloat(index) * 34
+                    let isSelected = viewModel.selectedIssueId == issue.id
+                    let markerTint: Color = issue.severity == .error
+                        ? MinkPalette.fail.color
+                        : (issue.severity == .warning ? MinkPalette.warn.color : MinkPalette.link.color)
+
+                    if isSelected {
+                        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
                         shape
-                            .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 1)
+                            .fill(MinkPalette.checkpointSelection.color)
                             .frame(width: max(0, width - 20), height: 32)
                             .offset(x: 10, y: rowY)
+                        if isPanelFocused {
+                            shape
+                                .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 1)
+                                .frame(width: max(0, width - 20), height: 32)
+                                .offset(x: 10, y: rowY)
+                        }
                     }
+
+                    WorkbenchIcon(
+                        .info,
+                        x: 22,
+                        y: rowY + 8,
+                        width: 16,
+                        height: 16,
+                        tint: markerTint
+                    )
+
+                    WorkbenchLabel(
+                        text: issue.code,
+                        x: 51,
+                        y: rowY + 8,
+                        font: WorkbenchNSFonts.ui13Medium,
+                        color: MinkPalette.sub.color,
+                        accessibilityHidden: true
+                    )
+
+                    WorkbenchLabel(
+                        text: issue.message,
+                        x: 148,
+                        y: rowY + 8,
+                        font: WorkbenchNSFonts.ui13Medium,
+                        color: MinkPalette.ink.color,
+                        accessibilityHidden: true
+                    )
+
+                    WorkbenchLabel(
+                        text: issue.locationLabel,
+                        x: max(148, width - 281),
+                        y: rowY + 8,
+                        font: WorkbenchNSFonts.ui13Medium,
+                        color: MinkPalette.sub.color,
+                        accessibilityHidden: true
+                    )
+
+                    Button {
+                        viewModel.selectIssue(issue.id)
+                    } label: {
+                        Color.clear
+                            .frame(width: max(0, width - 20), height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: 10, y: rowY)
+                    .accessibilityLabel("\(issue.code): \(issue.message), \(issue.locationLabel)")
+                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                    .accessibilityIdentifier("workbench.issues.row.\(issue.id)")
                 }
 
-                WorkbenchIcon(
-                    .info,
+                Rectangle()
+                    .fill(MinkPalette.line.color)
+                    .frame(width: max(0, width - 30), height: 1)
+                    .offset(x: 15, y: 134)
+
+                WorkbenchLabel(
+                    text: detailText,
                     x: 22,
-                    y: rowY + 8,
-                    width: 16,
-                    height: 16,
-                    tint: markerTint
-                )
-
-                WorkbenchLabel(
-                    text: issue.code,
-                    x: 51,
-                    y: rowY + 8,
+                    y: 150,
                     font: WorkbenchNSFonts.ui13Medium,
-                    color: MinkPalette.sub.color,
-                    accessibilityHidden: true
+                    color: MinkPalette.sub.color
                 )
-
-                WorkbenchLabel(
-                    text: issue.message,
-                    x: 148,
-                    y: rowY + 8,
-                    font: WorkbenchNSFonts.ui13Medium,
-                    color: MinkPalette.ink.color,
-                    accessibilityHidden: true
-                )
-
-                WorkbenchLabel(
-                    text: issue.locationLabel,
-                    x: max(148, width - 281),
-                    y: rowY + 8,
-                    font: WorkbenchNSFonts.ui13Medium,
-                    color: MinkPalette.sub.color,
-                    accessibilityHidden: true
-                )
-
-                Button {
-                    viewModel.selectIssue(issue.id)
-                } label: {
-                    Color.clear
-                        .frame(width: max(0, width - 20), height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .offset(x: 10, y: rowY)
-                .accessibilityLabel("\(issue.code): \(issue.message), \(issue.locationLabel)")
-                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                .accessibilityIdentifier("workbench.issues.row.\(issue.id)")
+                .accessibilityIdentifier("workbench.issues.detail")
             }
-
-            Rectangle()
-                .fill(MinkPalette.line.color)
-                .frame(width: max(0, width - 30), height: 1)
-                .offset(x: 15, y: 134)
-
-            WorkbenchLabel(
-                text: detailText,
-                x: 22,
-                y: 150,
-                font: WorkbenchNSFonts.ui13Medium,
-                color: MinkPalette.sub.color
-            )
-            .accessibilityIdentifier("workbench.issues.detail")
 
             // Tab hit targets
             overridePanelButton(
@@ -1205,6 +1217,32 @@ public struct WorkbenchBottomPanelView: View {
 
     @ViewBuilder
     private func adaptiveCheckpointIssuesContent(
+        width: CGFloat,
+        height: CGFloat,
+        metrics: LayoutMetrics,
+        scale: CGFloat
+    ) -> some View {
+        if viewModel.languageStatus.state != "idle" {
+            // #64: Issues by source with live text scaling.
+            WorkbenchIssuesBySourceBodyView(
+                viewModel: viewModel,
+                width: width,
+                height: height,
+                topInset: metrics.headerHeight,
+                scale: scale
+            )
+        } else {
+            adaptiveLegacyCheckpointIssuesContent(
+                width: width,
+                height: height,
+                metrics: metrics,
+                scale: scale
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func adaptiveLegacyCheckpointIssuesContent(
         width: CGFloat,
         height: CGFloat,
         metrics: LayoutMetrics,

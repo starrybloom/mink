@@ -1,30 +1,74 @@
 import AppKit
 import SwiftUI
 
-/// Presents `PreferencesSettingsView` in a simple native Settings window for
-/// environments that open settings through `DesktopShellState.onShowSettings`
-/// (#35).
+/// Hosts the native Settings window (`#35`, `#60`) and opens Extensions
+/// directly when `Notification.Name("MinkShowExtensions")` is posted.
 @MainActor
 public final class PreferencesSettingsWindowController: NSWindowController {
-    public let preferences: DesktopPreferencesStore
+    public static let showExtensionsNotification = Notification.Name.minkShowExtensions
 
-    public init(preferences: DesktopPreferencesStore) {
+    public let preferences: DesktopPreferencesStore
+    public let plugins: LanguagePluginPreferencesStore
+    public let navigation: SettingsNavigationModel
+
+    public init(
+        preferences: DesktopPreferencesStore,
+        plugins: LanguagePluginPreferencesStore = .shared,
+        navigation: SettingsNavigationModel = SettingsNavigationModel(),
+        availability: [LanguagePluginID: LanguagePluginAvailability] = [:],
+        onRestartServer: (() -> Void)? = nil,
+        onOpenSettingsJSON: (() -> Void)? = nil
+    ) {
         self.preferences = preferences
-        let contentView = PreferencesSettingsView(preferences: preferences)
+        self.plugins = plugins
+        self.navigation = navigation
+
+        let contentView = PreferencesSettingsView(
+            preferences: preferences,
+            plugins: plugins,
+            navigation: navigation,
+            showsTrafficLights: false,
+            availability: availability,
+            onRestartServer: onRestartServer,
+            onOpenSettingsJSON: onOpenSettingsJSON
+        )
         let hostingController = NSHostingController(rootView: contentView)
         let window = NSWindow(contentViewController: hostingController)
         window.title = "Settings"
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 520, height: 460))
-        window.minSize = NSSize(width: 460, height: 360)
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = SettingsTheme.windowBackground.dynamicNSColor
+        window.setContentSize(SettingsMetrics.windowSize)
+        window.minSize = SettingsMetrics.windowSize
         window.center()
         super.init(window: window)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleShowExtensionsNotification(_:)),
+            name: Self.showExtensionsNotification,
+            object: nil
+        )
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    /// Selects Extensions and presents the Settings window, whether it was
+    /// hidden or already open on another category.
+    public func showExtensions() {
+        navigation.showExtensions()
+        present()
     }
 
     public func present() {
@@ -35,5 +79,9 @@ public final class PreferencesSettingsWindowController: NSWindowController {
         showWindow(nil)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func handleShowExtensionsNotification(_ notification: Notification) {
+        showExtensions()
     }
 }

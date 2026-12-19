@@ -21,6 +21,9 @@ public struct WorkbenchStatusStripView: View {
     public let metricsText: String?
     public let metricsX: CGFloat?
     public let isZoomHighlighted: Bool
+    /// Drives the document language-service popover rendered by the hosting
+    /// Workbench shell. `nil` keeps the chip static in isolated strip previews.
+    public let languageServicePopoverPresented: Binding<Bool>?
 
     public init(
         viewModel: WorkbenchViewModel,
@@ -28,7 +31,8 @@ public struct WorkbenchStatusStripView: View {
         height: CGFloat = MinkMetrics.statusStripHeight,
         metricsText: String? = nil,
         metricsX: CGFloat? = nil,
-        isZoomHighlighted: Bool = false
+        isZoomHighlighted: Bool = false,
+        languageServicePopoverPresented: Binding<Bool>? = nil
     ) {
         self.viewModel = viewModel
         self.style = style
@@ -36,6 +40,7 @@ public struct WorkbenchStatusStripView: View {
         self.metricsText = metricsText
         self.metricsX = metricsX
         self.isZoomHighlighted = isZoomHighlighted
+        self.languageServicePopoverPresented = languageServicePopoverPresented
     }
 
     public var body: some View {
@@ -259,6 +264,12 @@ public struct WorkbenchStatusStripView: View {
             let zoomHighlighted = isZoomHighlighted || viewModel.isZoomPopoverOpen
             let outputActive = viewModel.bottomPanelVisible
             let inspectorActive = viewModel.isInspectorVisible && viewModel.selectedRightRailTab == .properties
+            let languagePresentation = viewModel.languageStatus.presentation()
+            let metricsAnchorX = Self.resolvedMetricsX(
+                width: width,
+                metricsX: metricsX,
+                document: viewModel.activeDocument
+            )
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -396,10 +407,7 @@ public struct WorkbenchStatusStripView: View {
                     let detailText = document.statusDetailText
                     let metricsFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
                     let measuredWidth = ceil((text as NSString).size(withAttributes: [.font: metricsFont]).width)
-                    let cursorLabel = document.cursorLabel
-                    let extraCursorCharacters = max(0, cursorLabel.count - "Ln 8, Col 1".count)
-                    let resolvedX = metricsX
-                        ?? max(380, width - 350 - CGFloat(extraCursorCharacters) * 8)
+                    let resolvedX = metricsAnchorX
                     let availableWidth = max(0, width - resolvedX - 12)
                     let labelWidth: CGFloat? = availableWidth < measuredWidth ? availableWidth : nil
 
@@ -434,10 +442,46 @@ public struct WorkbenchStatusStripView: View {
                     .accessibilityValue(viewModel.isStatusDetailOpen ? "Expanded" : "Collapsed")
                     .accessibilityIdentifier("workbench.status.details")
                 }
+
+                // Document language service (#61, #63, #65): hidden while the
+                // demo/idle status is in effect.
+                if languagePresentation.isVisible,
+                   let chipX = WorkbenchLanguageServiceLayout.statusOriginX(
+                       width: width,
+                       metricsX: metricsAnchorX
+                   ) {
+                    WorkbenchLanguageServiceStatusView(
+                        presentation: languagePresentation,
+                        isPresented: languageServicePopoverPresented?.wrappedValue ?? false,
+                        onToggle: {
+                            if let languageServicePopoverPresented {
+                                languageServicePopoverPresented.wrappedValue.toggle()
+                            }
+                        }
+                    )
+                    .frame(
+                        width: WorkbenchLanguageServiceLayout.statusSize.width,
+                        height: WorkbenchLanguageServiceLayout.statusSize.height
+                    )
+                    .offset(x: chipX, y: 0)
+                }
             }
             .frame(width: width, height: height, alignment: .topLeading)
             .clipped()
         }
+    }
+
+    /// Resolves the trailing document-metrics start X. Shared with the
+    /// Workbench shell so the language-service chip and popover anchor to the
+    /// same position as the metrics label.
+    static func resolvedMetricsX(
+        width: CGFloat,
+        metricsX: CGFloat?,
+        document: WorkbenchDocument?
+    ) -> CGFloat {
+        let cursorLabel = document?.cursorLabel ?? ""
+        let extraCursorCharacters = max(0, cursorLabel.count - "Ln 8, Col 1".count)
+        return metricsX ?? max(380, width - 350 - CGFloat(extraCursorCharacters) * 8)
     }
 
     // MARK: - Derived status helpers (#777)

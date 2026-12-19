@@ -13,6 +13,7 @@ public struct WorkbenchView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.displayScale) private var displayScale
     @FocusState private var keyboardRegion: WorkbenchRegionFocus?
+    @State private var isLanguageServicePopoverOpen: Bool
     public let showsWindowChrome: Bool
     public let isWindowActive: Bool
     public let isFullScreen: Bool
@@ -52,9 +53,11 @@ public struct WorkbenchView: View {
         onOpenFile: (() -> Void)? = nil,
         onNewFile: (() -> Void)? = nil,
         showsWorkspaceActionsOnEmpty: Bool = false,
-        onFocusNavigator: (() -> Void)? = nil
+        onFocusNavigator: (() -> Void)? = nil,
+        initialLanguageServicePopoverOpen: Bool = false
     ) {
         self.viewModel = viewModel
+        _isLanguageServicePopoverOpen = State(initialValue: initialLanguageServicePopoverOpen)
         self.showsWindowChrome = showsWindowChrome
         self.isWindowActive = isWindowActive
         self.isFullScreen = isFullScreen
@@ -230,6 +233,11 @@ public struct WorkbenchView: View {
         }
         .onChange(of: keyboardRegion) { _, region in
             if let region { viewModel.focusRegion(region) }
+        }
+        .onChange(of: viewModel.languageStatus.state) { _, state in
+            if state == "idle" {
+                isLanguageServicePopoverOpen = false
+            }
         }
         .overlay {
             if let tools = viewModel.workspaceTools,
@@ -579,7 +587,8 @@ public struct WorkbenchView: View {
                 viewModel: viewModel,
                 style: usesCheckpointChrome || usesLiveResponsiveLayout ? .checkpoint : .legacy,
                 height: statusHeight,
-                metricsText: compact ? viewModel.compactStatusMetricsText : viewModel.statusMetricsText
+                metricsText: compact ? viewModel.compactStatusMetricsText : viewModel.statusMetricsText,
+                languageServicePopoverPresented: $isLanguageServicePopoverOpen
             )
             .frame(width: width, height: statusHeight)
             .offset(x: 0, y: contentBottom)
@@ -596,7 +605,7 @@ public struct WorkbenchView: View {
                 .offset(x: titleOriginX - 2, y: toolbarHeight - 4)
             }
 
-            if usesLiveResponsiveLayout && (viewModel.isZoomPopoverOpen || viewModel.isStatusDetailOpen || viewModel.isOverflowMenuOpen || viewModel.isDocumentChooserOpen) {
+            if usesLiveResponsiveLayout && (viewModel.isZoomPopoverOpen || viewModel.isStatusDetailOpen || viewModel.isOverflowMenuOpen || viewModel.isDocumentChooserOpen || isLanguageServicePopoverOpen) {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture { dismissPopovers() }
@@ -618,6 +627,40 @@ public struct WorkbenchView: View {
             if viewModel.isZoomPopoverOpen {
                 WorkbenchZoomPopoverView(viewModel: viewModel, showsShadow: true)
                     .offset(x: 183, y: contentBottom - 8 - MinkMetrics.zoomPopoverSize.height)
+            }
+
+            if isLanguageServicePopoverOpen {
+                let snapshot = viewModel.languageStatus
+                let presentation = snapshot.presentation(fileName: viewModel.activeDocument?.fileName ?? "")
+                if presentation.isVisible {
+                    let metricsAnchorX = WorkbenchStatusStripView.resolvedMetricsX(
+                        width: width,
+                        metricsX: nil,
+                        document: viewModel.activeDocument
+                    )
+                    if let chipX = WorkbenchLanguageServiceLayout.statusOriginX(
+                        width: width,
+                        metricsX: metricsAnchorX
+                    ) {
+                        let popoverSize = WorkbenchLanguageServiceLayout.popoverSize(for: presentation)
+                        WorkbenchLanguageServicePopoverView(
+                            snapshot: snapshot,
+                            fileName: viewModel.activeDocument?.fileName ?? "",
+                            onRetry: { viewModel.retryLanguageService() },
+                            onDismiss: { isLanguageServicePopoverOpen = false },
+                            onOpenExtensions: {
+                                WorkbenchLanguageServiceActions.postShowExtensions()
+                                isLanguageServicePopoverOpen = false
+                            }
+                        )
+                        .offset(
+                            x: WorkbenchLanguageServiceLayout.popoverOriginX(statusX: chipX),
+                            y: contentBottom
+                                - WorkbenchLanguageServiceLayout.popoverGap
+                                - popoverSize.height
+                        )
+                    }
+                }
             }
 
             if viewModel.isDocumentChooserOpen {
@@ -758,6 +801,7 @@ public struct WorkbenchView: View {
         viewModel.isStatusDetailOpen = false
         viewModel.dismissOverflowMenu()
         viewModel.dismissDocumentChooser()
+        isLanguageServicePopoverOpen = false
     }
 
     @ViewBuilder

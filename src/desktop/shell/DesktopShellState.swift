@@ -1883,7 +1883,8 @@ public final class DesktopShellState {
         )
         if workspaceToolsProvider != nil {
             workbenchViewModel.configureWorkspaceLsp(
-                workspaceRoot: payload.workspaceDirectory ?? toolPath
+                workspaceRoot: payload.workspaceDirectory ?? toolPath,
+                selectedPath: toolPath
             )
         }
         workbenchViewModel.focusedRegion = workbenchViewModel.hasOpenDocuments

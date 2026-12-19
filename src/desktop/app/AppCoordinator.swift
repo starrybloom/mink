@@ -9,12 +9,17 @@ import MinkShell
 final class AppCoordinator: ObservableObject {
     let dependencies: DependencyContainer
     let shellState: DesktopShellState
+    private var restartObserver: AnyCancellable?
 
     private static let runtimeDiagnostic = MinkRuntime.runtimeInit()
     private static let defaults = ProcessInfo.processInfo.environment["MINK_TEST_DEFAULTS_SUITE"]
         .flatMap { UserDefaults(suiteName: $0) } ?? .standard
     private static let preferences = DesktopPreferencesStore(defaults: defaults)
-    private static let settings = PreferencesSettingsWindowController(preferences: preferences)
+    private static let settings = PreferencesSettingsWindowController(
+        preferences: preferences,
+        availability: [.csharp: RoslynLspService.isAvailable
+            ? .available : .unavailable(reason: "Roslyn could not be found.")]
+    )
 
     init(
         dependencies: DependencyContainer = .live,
@@ -43,7 +48,11 @@ final class AppCoordinator: ObservableObject {
 
         shellState.onQuitConfirmed = { NSApp.terminate(nil) }
         if request != .demoHarbor {
+            _ = Self.settings
             shellState.onShowSettings = { Self.settings.present() }
+            restartObserver = NotificationCenter.default.publisher(for: .minkRestartRoslyn)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak shellState] _ in shellState?.workbenchViewModel.retryLanguageService() }
         }
         shellState.onShowAbout = {
             NSApp.orderFrontStandardAboutPanel(nil)

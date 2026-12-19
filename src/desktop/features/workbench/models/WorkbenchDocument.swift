@@ -66,7 +66,7 @@ public enum DocumentLanguage: String, Sendable, Hashable, CaseIterable {
 
     private static func language(forExtension ext: String) -> DocumentLanguage? {
         switch ext {
-        case "cs": return .csharp
+        case "cs", "csx": return .csharp
         case "swift": return .swift
         case "rs": return .rust
         case "json": return .json

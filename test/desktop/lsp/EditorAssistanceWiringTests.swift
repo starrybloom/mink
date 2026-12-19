@@ -297,7 +297,11 @@ struct EditorAssistanceWiringTests {
         )
 
         textView.onAssistanceHoverPoint?(hoverPoint)
-        await waitUntil { model.quickInfoController.isPresented }
+        // The native editor uses a real debounce. Task yields can finish before it fires.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !model.quickInfoController.isPresented && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
 
         #expect(model.quickInfoController.info == MockLspService.methodQuickInfo)
         #expect(model.quickInfoController.anchor == SymbolAnchor(symbol: "Total", range: total))

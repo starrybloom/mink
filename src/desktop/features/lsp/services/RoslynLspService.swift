@@ -12,7 +12,10 @@ import MinkLsp
 public struct RoslynLspService: LspService {
     private let session: MinkLsp.CSharpSession
 
-    public init(session: MinkLsp.CSharpSession) {
+    private let workspaceManaged: Bool
+
+    public init(session: MinkLsp.CSharpSession, workspaceManaged: Bool = false) {
+        self.workspaceManaged = workspaceManaged
         self.session = session
     }
 
@@ -40,13 +43,17 @@ public struct RoslynLspService: LspService {
         return directory.path
     }
 
+    public static var isAvailable: Bool {
+        MinkLsp.roslynAvailable(roslynDir: bundledRoslynDirectory)
+    }
+
     public func completion(
         at line: Int,
         character: Int,
         in document: LspDocument
     ) async throws -> [CompletionItem] {
-        guard let path = Self.path(for: document.uri) else { return [] }
-        try sync(document, path: path)
+        guard document.languageId == "csharp", let path = Self.path(for: document.uri) else { return [] }
+        if !workspaceManaged { try sync(document, path: path) }
         let result = try await session.completion(
             path: path,
             line: UInt32(clamping: line),
@@ -60,8 +67,8 @@ public struct RoslynLspService: LspService {
         character: Int,
         in document: LspDocument
     ) async throws -> QuickInfo? {
-        guard let path = Self.path(for: document.uri) else { return nil }
-        try sync(document, path: path)
+        guard document.languageId == "csharp", let path = Self.path(for: document.uri) else { return nil }
+        if !workspaceManaged { try sync(document, path: path) }
         let result = try await session.hover(
             path: path,
             line: UInt32(clamping: line),

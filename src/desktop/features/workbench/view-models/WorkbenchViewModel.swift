@@ -552,6 +552,7 @@ public final class WorkbenchViewModel {
         documents[id]?.recoveryRevision = existing.recoveryRevision + 1
         invalidateOutline(for: id)
         if let updated = documents[id] {
+            languageWorkspace?.sync(updated)
             draftAutosaver?.documentEdited(updated)
         }
     }
@@ -662,14 +663,20 @@ public final class WorkbenchViewModel {
         quickInfoController.setService(service)
     }
 
-    /// Opens the Roslyn language service for the workspace and swaps it into
-    /// the editor-assistance controllers. Keeps the mock when Roslyn is not
-    /// installed, so completion and Quick Info stay available in demos.
-    public func configureWorkspaceLsp(workspaceRoot: String) {
+    var languageWorkspace: LanguageWorkspace?
+    public var languageStatus = LanguageStatus()
+
+    public func configureWorkspaceLsp(workspaceRoot: String, selectedPath: String? = nil) {
         guard !workspaceRoot.isEmpty else { return }
-        if let service = RoslynLspService.open(workspaceRoot: workspaceRoot) {
-            setLspService(service)
-        }
+        languageWorkspace?.stop()
+        setLspService(LocalLanguageService())
+        languageWorkspace = LanguageWorkspace(model: self, root: workspaceRoot, selectedPath: selectedPath)
+        languageWorkspace?.refresh()
+    }
+
+    public func retryLanguageService() {
+        languageWorkspace?.stop()
+        languageWorkspace?.refresh()
     }
 
     /// Builds the document snapshot sent with LSP completion and hover
@@ -678,7 +685,8 @@ public final class WorkbenchViewModel {
         let document = documents[documentId]
         let uri = document?.fileURL?.absoluteString ?? "untitled:\(documentId)"
         let languageId = document?.documentLanguage.lspLanguageIdentifier ?? "csharp"
-        let version = document?.recoveryRevision ?? 0
+        let version = document?.fileURL.flatMap { languageWorkspace?.version(for: $0.path) }
+            ?? document?.recoveryRevision ?? 0
         return LspDocument(
             uri: uri,
             languageId: languageId,
@@ -735,7 +743,10 @@ public final class WorkbenchViewModel {
         var updated = document
         updated.language = Self.resolvedLanguage(for: updated)
         let fileLocationChanged = documents[document.id]?.fileURL != updated.fileURL
-        if reloaded { sessions.removeValue(forKey: document.id) }
+        if reloaded {
+            sessions.removeValue(forKey: document.id)
+            if !fileLocationChanged { languageWorkspace?.sync(updated, force: true) }
+        }
         documents[document.id] = updated
         invalidateOutline(for: document.id)
         syncDocumentDerivedState()
@@ -1053,6 +1064,7 @@ public final class WorkbenchViewModel {
     }
 
     public func syncDocumentDerivedState() {
+        languageWorkspace?.refresh()
         syncDocumentChooser()
         syncPropertiesInspector()
     }
@@ -1451,12 +1463,33 @@ public final class WorkbenchViewModel {
     // MARK: - Bottom panel
 
     public func selectBottomPanelTab(_ tab: BottomPanelTab) {
+        if tab == .issues, languageStatus.isActive, bottomPanelHeight == Self.defaultBottomPanelHeight {
+            setBottomPanelHeight(248)
+        }
         activeBottomPanelTab = tab
     }
 
     public func toggleBottomPanel() {
         bottomPanelVisible.toggle()
         restoreFocusIfHidden()
+    }
+
+    var selectedIssueDetail: String? {
+        guard let issue = selectedIssue else { return nil }
+        guard issue.source == "Roslyn", let path = issue.path, issue.line > 0,
+              let text = openDocuments.first(where: { $0.fileURL?.path == path })?.editableText
+        else { return issue.detail }
+        var number = 0
+        var context: String?
+        text.enumerateLines { line, stop in
+            number += 1
+            if number == issue.line {
+                context = line.trimmingCharacters(in: .whitespaces)
+                stop = true
+            }
+        }
+        guard let context, !context.isEmpty else { return issue.detail }
+        return "\(issue.fileName)  ›  Line \(issue.line)     \(context)"
     }
 
     public var selectedIssue: WorkbenchDiagnostic? {
@@ -1498,7 +1531,7 @@ public final class WorkbenchViewModel {
             bottomPanelVisible = false
             restoreFocusIfHidden()
         } else {
-            activeBottomPanelTab = .issues
+            selectBottomPanelTab(.issues)
             bottomPanelVisible = true
         }
     }
@@ -1545,7 +1578,7 @@ public final class WorkbenchViewModel {
             bottomPanelVisible = false
             restoreFocusIfHidden()
         } else {
-            activeBottomPanelTab = tab
+            selectBottomPanelTab(tab)
             bottomPanelVisible = true
         }
     }
@@ -1736,6 +1769,10 @@ public final class WorkbenchViewModel {
             let pieces = line.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             for piece in pieces {
                 self.outputLines.append(piece)
+                if let issue = WorkbenchDiagnostic.buildOutput(piece),
+                   !self.issues.contains(where: { $0.id == issue.id }) {
+                    self.issues.append(issue)
+                }
             }
             if self.outputLines.count > self.workspaceToolsLineLimit {
                 self.outputLines.removeFirst(self.outputLines.count - self.workspaceToolsLineLimit)
@@ -1743,15 +1780,19 @@ public final class WorkbenchViewModel {
         }
         controller.onOperationStarted = { [weak self] in
             guard let self else { return }
+            self.issues.removeAll { $0.source == "Build" }
             self.bottomPanelVisible = true
             self.activeBottomPanelTab = .build
         }
+        controller.onTrustChange = { [weak self] in self?.languageWorkspace?.refresh() }
         workspaceTools = controller
     }
 
     /// Stops all processes owned by the current workspace visit. Safe to call
     /// during teardown and repeated resets.
     public func closeWorkspaceTools() {
+        languageWorkspace?.stop()
+        languageWorkspace = nil
         workspaceTools?.close()
         workspaceTools = nil
         isRunUnavailablePopoverOpen = false
