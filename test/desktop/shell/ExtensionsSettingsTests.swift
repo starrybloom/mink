@@ -204,6 +204,24 @@ extension DesktopAppKitTestSuite {
             #expect(identifiers.contains("settings.extensions.restartServer"))
         }
 
+        @Test("Startup registers Extensions without laying out a second SwiftUI window")
+        func settingsWindowLoadsOnFirstRequest() throws {
+            let (defaults, suiteName) = makeExtensionsTestDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let controller = PreferencesSettingsWindowController(
+                preferences: DesktopPreferencesStore(defaults: defaults),
+                plugins: LanguagePluginPreferencesStore(defaults: defaults)
+            )
+            defer { controller.close() }
+            try #require(controller.window == nil)
+            NotificationCenter.default.post(name: .minkShowExtensions, object: nil)
+            #expect(controller.navigation.selectedCategory == .extensions)
+            let window = try #require(controller.window)
+            #expect(window.isVisible)
+            controller.present()
+            #expect(controller.window === window)
+        }
+
         @Test("MinkShowExtensions notification opens Settings directly on Extensions")
         func showExtensionsNotificationSelectsCategory() throws {
             let (defaults, suiteName) = makeExtensionsTestDefaults()

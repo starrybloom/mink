@@ -7,6 +7,7 @@ import SwiftUI
 public final class PreferencesSettingsWindowController: NSWindowController {
     public static let showExtensionsNotification = Notification.Name.minkShowExtensions
 
+    private let contentView: PreferencesSettingsView
     public let preferences: DesktopPreferencesStore
     public let plugins: LanguagePluginPreferencesStore
     public let navigation: SettingsNavigationModel
@@ -23,7 +24,7 @@ public final class PreferencesSettingsWindowController: NSWindowController {
         self.plugins = plugins
         self.navigation = navigation
 
-        let contentView = PreferencesSettingsView(
+        contentView = PreferencesSettingsView(
             preferences: preferences,
             plugins: plugins,
             navigation: navigation,
@@ -32,6 +33,18 @@ public final class PreferencesSettingsWindowController: NSWindowController {
             onRestartServer: onRestartServer,
             onOpenSettingsJSON: onOpenSettingsJSON
         )
+        super.init(window: nil)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleShowExtensionsNotification(_:)),
+            name: Self.showExtensionsNotification,
+            object: nil
+        )
+    }
+
+    // Creating a hosting window during SwiftUI's initial render re-enters AttributeGraph.
+    private func makeWindow() -> NSWindow {
         let hostingController = NSHostingController(rootView: contentView)
         let window = NSWindow(contentViewController: hostingController)
         window.title = "Settings"
@@ -44,15 +57,7 @@ public final class PreferencesSettingsWindowController: NSWindowController {
         window.backgroundColor = SettingsTheme.windowBackground.dynamicNSColor
         window.setContentSize(SettingsMetrics.windowSize)
         window.minSize = SettingsMetrics.windowSize
-        window.center()
-        super.init(window: window)
-
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleShowExtensionsNotification(_:)),
-            name: Self.showExtensionsNotification,
-            object: nil
-        )
+        return window
     }
 
     @available(*, unavailable)
@@ -72,6 +77,7 @@ public final class PreferencesSettingsWindowController: NSWindowController {
     }
 
     public func present() {
+        if window == nil { window = makeWindow() }
         guard let window else { return }
         if !window.isVisible {
             window.center()
