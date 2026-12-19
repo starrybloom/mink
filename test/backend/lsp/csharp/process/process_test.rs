@@ -1,12 +1,17 @@
 use mink_lsp::csharp::capabilities::{
-    LSP_METHOD_DIAGNOSTIC, LSP_METHOD_DID_OPEN, LSP_METHOD_HOVER, MAX_RESTARTS_PER_MINUTE,
-    MAX_RESTARTS_WINDOW,
+    LSP_METHOD_CANCEL_REQUEST, LSP_METHOD_COMPLETION, LSP_METHOD_DIAGNOSTIC, LSP_METHOD_DID_OPEN,
+    LSP_METHOD_HOVER, MAX_RESTARTS_PER_MINUTE, MAX_RESTARTS_WINDOW,
 };
 use mink_lsp::csharp::diagnostics::DiagnosticsReconciler;
+use mink_lsp::csharp::listener::{
+    LanguageDiagnostic, LanguageEvents, LanguageListener, LoadState, STATE_FAILED,
+    STATE_LOAD_FAILED, STATE_LOADING, STATE_READY, STATE_RESTARTING,
+};
 use mink_lsp::csharp::process::{
     CommandControl, CommandMessage, DIAGNOSTIC_PULL_DEBOUNCE, DIAGNOSTIC_PULL_QUIET,
-    DIAGNOSTIC_PULL_RETRY_DELAY, DIAGNOSTIC_PULL_TIMEOUT, PROVIDER, PullSchedule, RestartBudget,
-    RoslynOptions, Worker,
+    DIAGNOSTIC_PULL_RETRY_DELAY, DIAGNOSTIC_PULL_TIMEOUT, DownOutcome, Incoming, PROVIDER,
+    PullSchedule, RestartBudget, RoslynOptions, Worker, wait_for_manual_retry,
+    wait_for_restart_countdown,
 };
 use mink_lsp::csharp::protocol::{Message, read_message};
 use mink_lsp::csharp::requests::file_uri;
@@ -149,6 +154,8 @@ fn server_requests_are_answered_and_update_negotiated_capabilities() {
     let mut pulls = PullSchedule::new();
     let mut writer = Vec::new();
     {
+        let events = Arc::new(LanguageEvents::none());
+        let mut load = LoadState::new(0);
         let mut worker = Worker {
             options: &options,
             commands: &commands,
@@ -156,6 +163,8 @@ fn server_requests_are_answered_and_update_negotiated_capabilities() {
             capabilities: &capabilities,
             session: &mut session,
             reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
         };
         worker
             .handle_server_message(
@@ -251,6 +260,8 @@ fn pull_response_reaches_reconciler_and_dispatches_diagnostics_event() {
     pulls.mark_submitted(Path::new("/w/a.cs"), Instant::now());
     let mut writer = Vec::new();
     {
+        let events = Arc::new(LanguageEvents::none());
+        let mut load = LoadState::new(0);
         let mut worker = Worker {
             options: &options,
             commands: &commands,
@@ -258,6 +269,8 @@ fn pull_response_reaches_reconciler_and_dispatches_diagnostics_event() {
             capabilities: &capabilities,
             session: &mut session,
             reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
         };
         worker
             .handle_server_message(
@@ -311,6 +324,8 @@ fn hover_request_is_forwarded_and_answered() {
     let (reply, response) = mpsc::channel();
     let mut writer = Vec::new();
     {
+        let events = Arc::new(LanguageEvents::none());
+        let mut load = LoadState::new(0);
         let mut worker = Worker {
             options: &options,
             commands: &commands,
@@ -318,6 +333,8 @@ fn hover_request_is_forwarded_and_answered() {
             capabilities: &capabilities,
             session: &mut session,
             reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
         };
         let control = worker
             .handle_command(
@@ -355,6 +372,8 @@ fn hover_request_is_forwarded_and_answered() {
     };
     let mut sink = Vec::new();
     {
+        let events = Arc::new(LanguageEvents::none());
+        let mut load = LoadState::new(0);
         let mut worker = Worker {
             options: &options,
             commands: &commands,
@@ -362,6 +381,8 @@ fn hover_request_is_forwarded_and_answered() {
             capabilities: &capabilities,
             session: &mut session,
             reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
         };
         worker
             .handle_server_message(
@@ -376,4 +397,796 @@ fn hover_request_is_forwarded_and_answered() {
     }
     assert!(sink.is_empty(), "responses do not write frames");
     assert_eq!(response.recv().unwrap().unwrap()["contents"], "class A");
+}
+
+struct RecordingListener {
+    statuses: Mutex<Vec<(String, String, u32, u32)>>,
+    diagnostics: Mutex<Vec<(String, i64, Vec<LanguageDiagnostic>)>>,
+}
+
+impl RecordingListener {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            statuses: Mutex::new(Vec::new()),
+            diagnostics: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn statuses(&self) -> Vec<(String, String, u32, u32)> {
+        self.statuses.lock().unwrap().clone()
+    }
+
+    fn diagnostics(&self) -> Vec<(String, i64, Vec<LanguageDiagnostic>)> {
+        self.diagnostics.lock().unwrap().clone()
+    }
+}
+
+impl LanguageListener for RecordingListener {
+    fn status(&self, state: String, detail: String, attempt: u32, delay_seconds: u32) {
+        self.statuses
+            .lock()
+            .unwrap()
+            .push((state, detail, attempt, delay_seconds));
+    }
+
+    fn diagnostics(&self, path: String, version: i64, items: Vec<LanguageDiagnostic>) {
+        self.diagnostics
+            .lock()
+            .unwrap()
+            .push((path, version, items));
+    }
+}
+
+fn temp_workspace(label: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("mink-lsp-{label}-{}-{unique}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn restart_plan_counts_attempts_and_delays_within_budget() {
+    let now = Instant::now();
+    let mut budget = RestartBudget::new();
+    let first = budget.plan_restart(now).unwrap();
+    assert_eq!((first.attempt, first.delay_seconds), (1, 1));
+    let second = budget.plan_restart(now).unwrap();
+    assert_eq!((second.attempt, second.delay_seconds), (2, 2));
+    let third = budget.plan_restart(now).unwrap();
+    assert_eq!((third.attempt, third.delay_seconds), (3, 4));
+    assert!(budget.plan_restart(now).is_none());
+    assert_eq!(budget.attempts_in_window(now), MAX_RESTARTS_PER_MINUTE);
+
+    // A new failure after the rolling window gets a fresh attempt number.
+    let later = now + MAX_RESTARTS_WINDOW + Duration::from_secs(1);
+    let restart = budget.plan_restart(later).unwrap();
+    assert_eq!((restart.attempt, restart.delay_seconds), (1, 1));
+
+    // Manual retry clears the exhausted window immediately.
+    budget.reset();
+    let manual = budget.plan_restart(now).unwrap();
+    assert_eq!((manual.attempt, manual.delay_seconds), (1, 1));
+}
+
+#[test]
+fn options_select_project_or_solution_and_validate_files() {
+    let root = temp_workspace("options");
+    std::fs::write(root.join("Demo.csproj"), "<Project />").unwrap();
+    std::fs::write(root.join("Demo.sln"), "").unwrap();
+    std::fs::write(root.join("Demo.slnx"), "<Solution />").unwrap();
+    std::fs::write(root.join("notes.txt"), "x").unwrap();
+
+    let project = RoslynOptions::new(&root).select_project("Demo.csproj");
+    assert!(!project.auto_load());
+    assert_eq!(project.projects, vec![root.join("Demo.csproj")]);
+    project.validate_selection().unwrap();
+    match project.workspace_open_notification().unwrap() {
+        Message::Notification { method, params } => {
+            assert_eq!(method, "project/open");
+            assert_eq!(
+                params["projects"],
+                json!([file_uri(&root.join("Demo.csproj"))])
+            );
+        }
+        other => panic!("expected project/open, got {other:?}"),
+    }
+
+    let solution = RoslynOptions::new(&root).select_project("Demo.sln");
+    solution.validate_selection().unwrap();
+    match solution.workspace_open_notification().unwrap() {
+        Message::Notification { method, params } => {
+            assert_eq!(method, "solution/open");
+            assert_eq!(params["solution"], file_uri(&root.join("Demo.sln")));
+        }
+        other => panic!("expected solution/open, got {other:?}"),
+    }
+    let slnx = RoslynOptions::new(&root).select_project(&root.join("Demo.slnx").to_string_lossy());
+    slnx.validate_selection().unwrap();
+    assert_eq!(slnx.solution, Some(root.join("Demo.slnx")));
+
+    let missing = RoslynOptions::new(&root).select_project("Missing.csproj");
+    assert!(
+        missing
+            .validate_selection()
+            .unwrap_err()
+            .contains("Project not found")
+    );
+    let unsupported = RoslynOptions::new(&root).select_project("notes.txt");
+    assert!(
+        unsupported
+            .validate_selection()
+            .unwrap_err()
+            .contains("Unsupported project or solution")
+    );
+    let absent_root = RoslynOptions::new(root.join("absent"));
+    assert!(
+        absent_root
+            .validate_selection()
+            .unwrap_err()
+            .contains("Workspace folder not found")
+    );
+    let auto = RoslynOptions::new(&root).select_project("   ");
+    assert!(auto.auto_load());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn worker_emits_loading_ready_and_load_failed_statuses() {
+    let recorder = RecordingListener::new();
+    let events = Arc::new(LanguageEvents::new(Some(recorder.clone())));
+    let options = RoslynOptions::new("/w").with_projects(["/w/Demo.csproj"]);
+    let (inbound, commands) = mpsc::sync_channel(8);
+    let capabilities = Arc::new(RwLock::new(None));
+    let mut session = test_session();
+    let mut reconciler =
+        DiagnosticsReconciler::new("csharp-test-ready", PROVIDER).with_events(Arc::clone(&events));
+    let mut pulls = PullSchedule::new();
+    let mut writer = Vec::new();
+    let mut load = LoadState::new(0);
+    load.begin_loading(events.as_ref(), &options.load_detail());
+    {
+        let mut worker = Worker {
+            options: &options,
+            commands: &commands,
+            inbound: &inbound,
+            capabilities: &capabilities,
+            session: &mut session,
+            reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
+        };
+        for _ in 0..2 {
+            worker
+                .handle_server_message(
+                    &mut writer,
+                    Message::Notification {
+                        method: "workspace/projectInitializationComplete".into(),
+                        params: json!({}),
+                    },
+                    &mut pulls,
+                )
+                .unwrap();
+        }
+    }
+    let statuses = recorder.statuses();
+    assert_eq!(
+        statuses.len(),
+        2,
+        "ready must be emitted exactly once per attempt: {statuses:?}"
+    );
+    assert_eq!(
+        statuses[0],
+        (STATE_LOADING.into(), "/w/Demo.csproj".into(), 0, 0)
+    );
+    assert_eq!(
+        statuses[1],
+        (STATE_READY.into(), "/w/Demo.csproj".into(), 0, 0)
+    );
+
+    // A project load error on a later attempt emits loadFailed and suppresses
+    // late readiness for that attempt.
+    let mut load = LoadState::new(2);
+    load.begin_loading(events.as_ref(), &options.load_detail());
+    {
+        let mut worker = Worker {
+            options: &options,
+            commands: &commands,
+            inbound: &inbound,
+            capabilities: &capabilities,
+            session: &mut session,
+            reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
+        };
+        worker
+            .handle_server_message(
+                &mut writer,
+                Message::Notification {
+                    method: "window/logMessage".into(),
+                    params: json!({ "type": 1, "message": "[project/open] [LanguageServerProjectSystem] Error while loading /w/A.csproj: The SDK 'Example' specified could not be found.  /w/A.csproj" }),
+                },
+                &mut pulls,
+            )
+            .unwrap();
+        worker
+            .handle_server_message(
+                &mut writer,
+                Message::Notification {
+                    method: "workspace/projectInitializationComplete".into(),
+                    params: json!({}),
+                },
+                &mut pulls,
+            )
+            .unwrap();
+    }
+    let statuses = recorder.statuses();
+    assert_eq!(statuses.len(), 4, "{statuses:?}");
+    assert_eq!(statuses[2].0, STATE_LOADING);
+    assert_eq!(statuses[2].2, 2);
+    assert_eq!(statuses[3].0, STATE_LOAD_FAILED);
+    assert_eq!(
+        statuses[3].1,
+        "The SDK 'Example' specified could not be found."
+    );
+    assert_eq!((statuses[3].2, statuses[3].3), (2, 0));
+}
+
+#[test]
+fn worker_forwards_push_and_pull_diagnostics_to_language_listener() {
+    let recorder = RecordingListener::new();
+    let events = Arc::new(LanguageEvents::new(Some(recorder.clone())));
+    let options = RoslynOptions::new("/w");
+    let (inbound, commands) = mpsc::sync_channel(8);
+    let capabilities = Arc::new(RwLock::new(None));
+    let mut session = test_session();
+    session.sync(Path::new("/w/a.cs"), "class A {}", 3);
+    let mut reconciler = DiagnosticsReconciler::new("csharp-test-worker-listener", PROVIDER)
+        .with_events(Arc::clone(&events));
+    reconciler.open_document(&file_uri(Path::new("/w/a.cs")), Some(3));
+    let mut pulls = PullSchedule::new();
+    let mut writer = Vec::new();
+    let mut load = LoadState::new(0);
+    {
+        let mut worker = Worker {
+            options: &options,
+            commands: &commands,
+            inbound: &inbound,
+            capabilities: &capabilities,
+            session: &mut session,
+            reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
+        };
+        worker
+            .handle_server_message(
+                &mut writer,
+                Message::Notification {
+                    method: "textDocument/publishDiagnostics".into(),
+                    params: json!({
+                        "uri": file_uri(Path::new("/w/a.cs")),
+                        "version": 3,
+                        "diagnostics": [{
+                            "range": {
+                                "start": { "line": 0, "character": 0 },
+                                "end": { "line": 0, "character": 5 }
+                            },
+                            "severity": 1,
+                            "code": "CS0103",
+                            "message": "missing"
+                        }]
+                    }),
+                },
+                &mut pulls,
+            )
+            .unwrap();
+        // Stale push for an earlier version is dropped before the listener.
+        worker
+            .handle_server_message(
+                &mut writer,
+                Message::Notification {
+                    method: "textDocument/publishDiagnostics".into(),
+                    params: json!({
+                        "uri": file_uri(Path::new("/w/a.cs")),
+                        "version": 2,
+                        "diagnostics": []
+                    }),
+                },
+                &mut pulls,
+            )
+            .unwrap();
+    }
+    let diagnostics = recorder.diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].0, "/w/a.cs");
+    assert_eq!(diagnostics[0].1, 3);
+    let item = &diagnostics[0].2[0];
+    assert_eq!(item.code, "CS0103");
+    assert_eq!(item.message, "missing");
+    assert_eq!(item.severity, "error");
+    assert_eq!((item.start_line, item.start_column), (0, 0));
+    assert_eq!((item.end_line, item.end_column), (0, 5));
+
+    // Pull response for the same document reaches the same listener.
+    let (reply, _response) = mpsc::channel();
+    let out = session.submit(
+        RequestSpec {
+            path: PathBuf::from("/w/a.cs"),
+            text: "class A {}".into(),
+            version: 3,
+            method: LSP_METHOD_DIAGNOSTIC.into(),
+            params: json!({}),
+            timeout: Duration::from_secs(5),
+            cancel_key: Some("diagnostics:/w/a.cs".into()),
+            supersede: true,
+            reply,
+        },
+        Instant::now(),
+    );
+    let pull_id = out
+        .iter()
+        .find_map(|message| match message {
+            Message::Request { id, .. } => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    {
+        let mut worker = Worker {
+            options: &options,
+            commands: &commands,
+            inbound: &inbound,
+            capabilities: &capabilities,
+            session: &mut session,
+            reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
+        };
+        worker
+            .handle_server_message(
+                &mut writer,
+                Message::Response {
+                    id: pull_id,
+                    result: json!({
+                        "kind": "full",
+                        "resultId": "r1",
+                        "items": [{
+                            "range": {
+                                "start": { "line": 1, "character": 2 },
+                                "end": { "line": 1, "character": 4 }
+                            },
+                            "severity": 2,
+                            "message": "warn"
+                        }]
+                    }),
+                },
+                &mut pulls,
+            )
+            .unwrap();
+    }
+    let diagnostics = recorder.diagnostics();
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert_eq!(diagnostics[1].0, "/w/a.cs");
+    assert_eq!(diagnostics[1].1, 3);
+    assert_eq!(diagnostics[1].2.len(), 1);
+    assert_eq!(diagnostics[1].2[0].severity, "warning");
+    assert_eq!(diagnostics[1].2[0].code, "");
+    assert_eq!(
+        (
+            diagnostics[1].2[0].start_line,
+            diagnostics[1].2[0].start_column,
+            diagnostics[1].2[0].end_line,
+            diagnostics[1].2[0].end_column
+        ),
+        (1, 2, 1, 4)
+    );
+}
+
+#[test]
+fn restart_countdown_waits_records_edits_and_shutdown_cancels_it() {
+    let (sender, commands) = mpsc::sync_channel::<Incoming>(16);
+    let _sender = sender.clone();
+    let mut session = test_session();
+    let mut reconciler = DiagnosticsReconciler::new("csharp-test-countdown", PROVIDER);
+    let mut budget = RestartBudget::new();
+    let (reply, response) = mpsc::channel();
+    sender
+        .send(Incoming::Command(CommandMessage::Sync {
+            path: PathBuf::from("/w/a.cs"),
+            text: "class A { int x; }".into(),
+            version: 4,
+        }))
+        .unwrap();
+    sender
+        .send(Incoming::Command(CommandMessage::Request(RequestSpec {
+            path: PathBuf::from("/w/a.cs"),
+            text: "class A { int x; }".into(),
+            version: 4,
+            method: LSP_METHOD_HOVER.into(),
+            params: json!({}),
+            timeout: Duration::from_secs(5),
+            cancel_key: None,
+            supersede: true,
+            reply,
+        })))
+        .unwrap();
+
+    let start = Instant::now();
+    let outcome = wait_for_restart_countdown(
+        &commands,
+        &mut session,
+        &mut reconciler,
+        &mut budget,
+        Duration::from_millis(80),
+        "Roslyn exited",
+    );
+    assert_eq!(outcome, DownOutcome::Retry);
+    assert!(
+        start.elapsed() >= Duration::from_millis(60),
+        "countdown must actually wait: {:?}",
+        start.elapsed()
+    );
+    let error = response.recv().unwrap().unwrap_err();
+    assert!(error.contains("restarting"), "{error}");
+    let replay = session.replay_open_documents();
+    assert_eq!(replay.len(), 1, "{replay:?}");
+    match &replay[0] {
+        Message::Notification { method, params } => {
+            assert_eq!(method, LSP_METHOD_DID_OPEN);
+            assert_eq!(params["textDocument"]["version"], 4);
+            assert_eq!(params["textDocument"]["text"], "class A { int x; }");
+        }
+        other => panic!("expected didOpen replay, got {other:?}"),
+    }
+
+    // Closing the workspace during a long countdown cancels the pending
+    // restart immediately instead of sleeping through the delay.
+    sender
+        .send(Incoming::Command(CommandMessage::Shutdown))
+        .unwrap();
+    let start = Instant::now();
+    let outcome = wait_for_restart_countdown(
+        &commands,
+        &mut session,
+        &mut reconciler,
+        &mut budget,
+        Duration::from_secs(30),
+        "Roslyn exited",
+    );
+    assert_eq!(outcome, DownOutcome::Shutdown);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn manual_retry_resets_budget_and_shutdown_ends_the_failed_wait() {
+    let (sender, commands) = mpsc::sync_channel::<Incoming>(8);
+    let _sender = sender.clone();
+    let mut session = test_session();
+    let mut reconciler = DiagnosticsReconciler::new("csharp-test-manual", PROVIDER);
+    let mut budget = RestartBudget::new();
+    let now = Instant::now();
+    for _ in 0..MAX_RESTARTS_PER_MINUTE {
+        budget.plan_restart(now).unwrap();
+    }
+    assert!(!budget.can_restart(now));
+
+    sender
+        .send(Incoming::Command(CommandMessage::Restart))
+        .unwrap();
+    let outcome = wait_for_manual_retry(
+        &commands,
+        &mut session,
+        &mut reconciler,
+        &mut budget,
+        "restart budget exhausted",
+    );
+    assert_eq!(outcome, DownOutcome::ManualRetry);
+    assert!(budget.can_restart(now));
+
+    // Edits made while failed are retained for the next replay, and a
+    // shutdown ends the wait.
+    sender
+        .send(Incoming::Command(CommandMessage::Sync {
+            path: PathBuf::from("/w/a.cs"),
+            text: "class A { int edited; }".into(),
+            version: 7,
+        }))
+        .unwrap();
+    sender
+        .send(Incoming::Command(CommandMessage::Shutdown))
+        .unwrap();
+    let outcome = wait_for_manual_retry(
+        &commands,
+        &mut session,
+        &mut reconciler,
+        &mut budget,
+        "restart budget exhausted",
+    );
+    assert_eq!(outcome, DownOutcome::Shutdown);
+    let document = session.documents().get(Path::new("/w/a.cs")).unwrap();
+    assert_eq!(document.version, 7);
+    assert_eq!(document.text, "class A { int edited; }");
+}
+
+#[test]
+fn interactive_request_cancels_inflight_pull_and_analysis_resumes_after_quiet() {
+    let options = RoslynOptions::new("/w");
+    let (inbound, commands) = mpsc::sync_channel::<Incoming>(8);
+    let capabilities = Arc::new(RwLock::new(None));
+    let mut session = test_session();
+    let text = "class A {}";
+    session.sync(Path::new("/w/a.cs"), text, 1);
+    let now = Instant::now();
+    let (pull_reply, _pull_response) = mpsc::channel();
+    let pull_out = session.submit(
+        RequestSpec {
+            path: PathBuf::from("/w/a.cs"),
+            text: text.into(),
+            version: 1,
+            method: LSP_METHOD_DIAGNOSTIC.into(),
+            params: json!({}),
+            timeout: Duration::from_secs(10),
+            cancel_key: Some("diagnostics:/w/a.cs".into()),
+            supersede: true,
+            reply: pull_reply,
+        },
+        now,
+    );
+    let pull_id = pull_out
+        .iter()
+        .find_map(|message| match message {
+            Message::Request { id, .. } => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let events = Arc::new(LanguageEvents::none());
+    let mut reconciler = DiagnosticsReconciler::new("csharp-test-responsive", PROVIDER);
+    let mut pulls = PullSchedule::new();
+    pulls.set_enabled(true);
+    pulls.mark_submitted(Path::new("/w/a.cs"), now);
+    let mut load = LoadState::new(0);
+    let (hover_reply, hover_response) = mpsc::channel();
+    let mut writer = Vec::new();
+    {
+        let mut worker = Worker {
+            options: &options,
+            commands: &commands,
+            inbound: &inbound,
+            capabilities: &capabilities,
+            session: &mut session,
+            reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
+        };
+        let control = worker
+            .handle_command(
+                &mut writer,
+                CommandMessage::Request(RequestSpec {
+                    path: PathBuf::from("/w/a.cs"),
+                    text: text.into(),
+                    version: 1,
+                    method: LSP_METHOD_HOVER.into(),
+                    params: json!({ "position": { "line": 0, "character": 1 } }),
+                    timeout: Duration::from_secs(5),
+                    cancel_key: None,
+                    supersede: true,
+                    reply: hover_reply,
+                }),
+                &mut pulls,
+            )
+            .unwrap();
+        assert!(matches!(control, CommandControl::Continue));
+    }
+    let mut reader = std::io::Cursor::new(writer);
+    match read_message(&mut reader).unwrap() {
+        Message::Notification { method, params } => {
+            assert_eq!(method, LSP_METHOD_CANCEL_REQUEST);
+            assert_eq!(params["id"], json!(pull_id));
+        }
+        other => panic!("expected cancel notification first, got {other:?}"),
+    }
+    let hover_id = match read_message(&mut reader).unwrap() {
+        Message::Request { id, method, .. } => {
+            assert_eq!(method, LSP_METHOD_HOVER);
+            id
+        }
+        other => panic!("expected hover request, got {other:?}"),
+    };
+    assert!(pulls.in_flight.is_empty());
+    let after = Instant::now();
+    assert!(!pulls.may_pull(after), "pulls yield to interactive work");
+
+    // The caret request completes while the pull is paused.
+    {
+        let mut worker = Worker {
+            options: &options,
+            commands: &commands,
+            inbound: &inbound,
+            capabilities: &capabilities,
+            session: &mut session,
+            reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
+        };
+        worker
+            .handle_server_message(
+                &mut Vec::new(),
+                Message::Response {
+                    id: hover_id,
+                    result: json!({ "contents": "class A" }),
+                },
+                &mut pulls,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        hover_response
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .unwrap()["contents"],
+        "class A"
+    );
+
+    // Analysis resumes after typing quiet, requeued once for the edited file.
+    let resume_at = after + DIAGNOSTIC_PULL_QUIET;
+    assert!(pulls.may_pull(resume_at));
+    let due = pulls.due_now(resume_at + DIAGNOSTIC_PULL_DEBOUNCE);
+    assert_eq!(due, vec![PathBuf::from("/w/a.cs")]);
+}
+
+#[test]
+fn newer_completion_supersedes_pending_one_and_stale_reply_is_rejected() {
+    let options = RoslynOptions::new("/w");
+    let (inbound, commands) = mpsc::sync_channel::<Incoming>(8);
+    let capabilities = Arc::new(RwLock::new(None));
+    let mut session = test_session();
+    let events = Arc::new(LanguageEvents::none());
+    let mut reconciler = DiagnosticsReconciler::new("csharp-test-supersede", PROVIDER);
+    let mut pulls = PullSchedule::new();
+    let mut load = LoadState::new(0);
+    let mut writer = Vec::new();
+    let (first_reply, first_response) = mpsc::channel();
+    let (second_reply, second_response) = mpsc::channel();
+    {
+        let mut worker = Worker {
+            options: &options,
+            commands: &commands,
+            inbound: &inbound,
+            capabilities: &capabilities,
+            session: &mut session,
+            reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
+        };
+        worker
+            .handle_command(
+                &mut writer,
+                CommandMessage::Request(RequestSpec {
+                    path: PathBuf::from("/w/a.cs"),
+                    text: "class A {}".into(),
+                    version: 1,
+                    method: LSP_METHOD_COMPLETION.into(),
+                    params: json!({ "position": { "line": 0, "character": 1 } }),
+                    timeout: Duration::from_secs(5),
+                    cancel_key: Some("completion:/w/a.cs".into()),
+                    supersede: true,
+                    reply: first_reply,
+                }),
+                &mut pulls,
+            )
+            .unwrap();
+        worker
+            .handle_command(
+                &mut writer,
+                CommandMessage::Request(RequestSpec {
+                    path: PathBuf::from("/w/a.cs"),
+                    text: "class A {}".into(),
+                    version: 1,
+                    method: LSP_METHOD_COMPLETION.into(),
+                    params: json!({ "position": { "line": 0, "character": 1 } }),
+                    timeout: Duration::from_secs(5),
+                    cancel_key: Some("completion:/w/a.cs".into()),
+                    supersede: true,
+                    reply: second_reply,
+                }),
+                &mut pulls,
+            )
+            .unwrap();
+    }
+    let mut reader = std::io::Cursor::new(writer);
+    assert!(matches!(
+        read_message(&mut reader).unwrap(),
+        Message::Notification { method, .. } if method == LSP_METHOD_DID_OPEN
+    ));
+    let first_id = match read_message(&mut reader).unwrap() {
+        Message::Request { id, method, .. } => {
+            assert_eq!(method, LSP_METHOD_COMPLETION);
+            id
+        }
+        other => panic!("expected first completion, got {other:?}"),
+    };
+    match read_message(&mut reader).unwrap() {
+        Message::Notification { method, params } => {
+            assert_eq!(method, LSP_METHOD_CANCEL_REQUEST);
+            assert_eq!(params["id"], json!(first_id));
+        }
+        other => panic!("expected cancel for superseded completion, got {other:?}"),
+    }
+    let second_id = match read_message(&mut reader).unwrap() {
+        Message::Request { id, method, .. } => {
+            assert_eq!(method, LSP_METHOD_COMPLETION);
+            id
+        }
+        other => panic!("expected second completion, got {other:?}"),
+    };
+    assert!(
+        first_response
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .unwrap_err()
+            .contains("superseded")
+    );
+
+    // An edit before the reply makes the response stale.
+    {
+        let mut worker = Worker {
+            options: &options,
+            commands: &commands,
+            inbound: &inbound,
+            capabilities: &capabilities,
+            session: &mut session,
+            reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
+        };
+        worker
+            .handle_command(
+                &mut Vec::new(),
+                CommandMessage::Sync {
+                    path: PathBuf::from("/w/a.cs"),
+                    text: "class A { int x; }".into(),
+                    version: 2,
+                },
+                &mut pulls,
+            )
+            .unwrap();
+        worker
+            .handle_server_message(
+                &mut Vec::new(),
+                Message::Response {
+                    id: second_id,
+                    result: json!({ "items": [{ "label": "stale" }] }),
+                },
+                &mut pulls,
+            )
+            .unwrap();
+    }
+    let error = second_response
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("Stale"), "{error}");
+}
+
+#[test]
+fn listener_sink_reports_restart_attempts_and_goes_quiet_after_deactivate() {
+    let recorder = RecordingListener::new();
+    let events = LanguageEvents::new(Some(recorder.clone()));
+    events.status(STATE_LOADING, "/w/Demo.csproj", 0, 0);
+    events.status(STATE_RESTARTING, "Roslyn exited", 1, 2);
+    events.status(STATE_FAILED, "Roslyn exited", 3, 0);
+    assert_eq!(
+        recorder.statuses(),
+        vec![
+            ("loading".into(), "/w/Demo.csproj".into(), 0, 0),
+            ("restarting".into(), "Roslyn exited".into(), 1, 2),
+            ("failed".into(), "Roslyn exited".into(), 3, 0),
+        ]
+    );
+    events.deactivate();
+    events.status(STATE_LOADING, "late", 0, 0);
+    events.diagnostics("/w/a.cs".into(), 1, Vec::new());
+    assert_eq!(recorder.statuses().len(), 3);
+    assert!(recorder.diagnostics().is_empty());
 }

@@ -5,10 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use mink_runtime::events::{LspDiagnosticsUpdated, dispatch};
 
-use crate::csharp::requests::{Diagnostic, file_uri};
+use crate::csharp::listener::{LanguageDiagnostic, LanguageEvents};
+use crate::csharp::requests::{Diagnostic, file_uri, uri_path};
 use crate::csharp::session::{PullAnswer, PullPublish, SessionNotification};
 
 /// Aggregate diagnostic counts for one document URI.
@@ -46,6 +48,8 @@ pub struct DiagnosticsReconciler {
     closed: BTreeSet<String>,
     /// uri -> provider -> diagnostics.
     reports: BTreeMap<String, BTreeMap<String, Vec<Diagnostic>>>,
+    /// Optional live listener for the default provider's entries.
+    events: Option<Arc<LanguageEvents>>,
 }
 
 impl DiagnosticsReconciler {
@@ -56,7 +60,36 @@ impl DiagnosticsReconciler {
             versions: BTreeMap::new(),
             closed: BTreeSet::new(),
             reports: BTreeMap::new(),
+            events: None,
         }
+    }
+
+    /// Attach the live listener that receives the default provider's accepted
+    /// reports (including empty clears) with UTF-16 ranges.
+    pub fn with_events(mut self, events: Arc<LanguageEvents>) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    fn notify(&self, uri: &str, version: Option<i64>, diagnostics: &[Diagnostic]) {
+        if let Some(events) = &self.events {
+            let path = uri_path(uri)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|| uri.to_string());
+            let version = version
+                .or_else(|| self.versions.get(uri).copied().flatten())
+                .unwrap_or(0);
+            let items: Vec<LanguageDiagnostic> =
+                diagnostics.iter().map(LanguageDiagnostic::from).collect();
+            events.diagnostics(path, version, items);
+        }
+    }
+
+    fn notify_provider(&self, provider: &str, uri: &str, version: Option<i64>) {
+        if provider != self.provider {
+            return;
+        }
+        self.notify(uri, version, self.diagnostics_for(uri, provider));
     }
 
     pub fn language(&self) -> &str {
@@ -83,16 +116,45 @@ impl DiagnosticsReconciler {
     /// Close a document: drop its entries, reject future stale reports and
     /// publish a zero count so the UI clears it.
     pub fn close_document(&mut self, uri: &str) -> Option<DiagnosticsSummary> {
-        let tracked = self.versions.remove(uri).is_some();
+        let previous_version = self.versions.remove(uri);
+        let tracked = previous_version.is_some();
         let had_entries = self.reports.remove(uri).is_some();
         self.closed.insert(uri.to_string());
         if tracked || had_entries {
             let summary = DiagnosticsSummary::default();
             self.publish(uri, summary);
+            let version = previous_version.flatten();
+            self.notify(uri, version, &[]);
             Some(summary)
         } else {
             None
         }
+    }
+
+    /// Remove every report owned by `provider` (for example when that service
+    /// is disabled). Returns how many documents were cleared.
+    pub fn remove_provider(&mut self, provider: &str) -> usize {
+        let uris: Vec<String> = self
+            .reports
+            .iter()
+            .filter(|(_, providers)| providers.contains_key(provider))
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in &uris {
+            if let Some(providers) = self.reports.get_mut(uri) {
+                providers.remove(provider);
+                if providers.is_empty() {
+                    self.reports.remove(uri);
+                }
+            }
+            let summary = self.count_providers(uri);
+            self.publish(uri, summary);
+            if provider == self.provider {
+                let version = self.versions.get(uri).copied().flatten();
+                self.notify(uri, version, &[]);
+            }
+        }
+        uris.len()
     }
 
     /// Diagnostics currently stored for one provider.
@@ -179,6 +241,9 @@ impl DiagnosticsReconciler {
                 current_version,
             });
         }
+        if let Some(report_version) = version {
+            self.versions.insert(uri.to_string(), Some(report_version));
+        }
         if diagnostics.is_empty() {
             let remove_uri = match self.reports.get_mut(uri) {
                 Some(providers) => {
@@ -198,6 +263,7 @@ impl DiagnosticsReconciler {
         }
         let summary = self.count_providers(uri);
         self.publish(uri, summary);
+        self.notify_provider(provider, uri, version);
         Ok(summary)
     }
 

@@ -4,6 +4,7 @@ use mink_lsp::csharp::diagnostics::{
 use mink_lsp::csharp::requests::{Diagnostic, Position, Range, file_uri};
 use mink_lsp::csharp::session::{PullAnswer, PullPublish, SessionNotification};
 use mink_runtime::events::{Event, LspServerState, subscribe, unsubscribe};
+use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -239,4 +240,222 @@ fn server_state_transitions_are_dispatched() {
         ]
     );
     unsubscribe(subscription);
+}
+
+struct RecordingListener {
+    events: Mutex<Vec<ListenerEvent>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ListenerEvent {
+    Status(String, String, u32, u32),
+    Diagnostics(
+        String,
+        i64,
+        Vec<mink_lsp::csharp::listener::LanguageDiagnostic>,
+    ),
+}
+
+impl RecordingListener {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            events: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn diagnostics(
+        &self,
+    ) -> Vec<(
+        String,
+        i64,
+        Vec<mink_lsp::csharp::listener::LanguageDiagnostic>,
+    )> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                ListenerEvent::Diagnostics(path, version, items) => {
+                    Some((path.clone(), *version, items.clone()))
+                }
+                ListenerEvent::Status(..) => None,
+            })
+            .collect()
+    }
+}
+
+impl mink_lsp::csharp::listener::LanguageListener for RecordingListener {
+    fn status(&self, state: String, detail: String, attempt: u32, delay_seconds: u32) {
+        self.events.lock().unwrap().push(ListenerEvent::Status(
+            state,
+            detail,
+            attempt,
+            delay_seconds,
+        ));
+    }
+
+    fn diagnostics(
+        &self,
+        path: String,
+        version: i64,
+        items: Vec<mink_lsp::csharp::listener::LanguageDiagnostic>,
+    ) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(ListenerEvent::Diagnostics(path, version, items));
+    }
+}
+
+fn ranged(severity: Option<u32>, code: Option<Value>, message: &str, range: Range) -> Diagnostic {
+    Diagnostic {
+        range,
+        severity,
+        code,
+        source: None,
+        message: message.to_string(),
+        related_information: None,
+    }
+}
+
+#[test]
+fn listener_receives_push_and_pull_diagnostics_with_unicode_ranges() {
+    use mink_lsp::csharp::listener::LanguageEvents;
+
+    let language = "csharp-test-listener-modes";
+    let recorder = RecordingListener::new();
+    let events = Arc::new(LanguageEvents::new(Some(recorder.clone())));
+    let mut reconciler =
+        DiagnosticsReconciler::new(language, "roslyn").with_events(Arc::clone(&events));
+    let uri = file_uri(Path::new("/w/😀.cs"));
+    let path = "/w/😀.cs";
+    reconciler.open_document(&uri, Some(4));
+
+    // Push diagnostics: code, severity strings, zero-based UTF-16 ranges.
+    let range = Range::new(Position::new(1, 2), Position::new(3, 5));
+    let diagnostics = vec![
+        ranged(Some(1), Some(json!("CS0103")), "missing name", range),
+        ranged(
+            Some(2),
+            Some(json!(8012)),
+            "unused",
+            Range::new(Position::new(0, 0), Position::new(0, 4)),
+        ),
+        ranged(
+            Some(4),
+            None,
+            "hint",
+            Range::new(Position::new(4, 0), Position::new(4, 1)),
+        ),
+    ];
+    let notification = SessionNotification::Diagnostics {
+        path: Path::new(path).to_path_buf(),
+        version: Some(4),
+        diagnostics,
+    };
+    reconciler.apply_push(&notification).unwrap().unwrap();
+    let events_now = recorder.diagnostics();
+    assert_eq!(events_now.len(), 1);
+    assert_eq!(events_now[0].0, path);
+    assert_eq!(events_now[0].1, 4);
+    let items = &events_now[0].2;
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0].code, "CS0103");
+    assert_eq!(items[0].message, "missing name");
+    assert_eq!(items[0].severity, "error");
+    assert_eq!((items[0].start_line, items[0].start_column), (1, 2));
+    assert_eq!((items[0].end_line, items[0].end_column), (3, 5));
+    assert_eq!(items[1].code, "8012");
+    assert_eq!(items[1].severity, "warning");
+    assert_eq!(items[2].code, "");
+    assert_eq!(items[2].severity, "hint");
+
+    // Empty push clears the listener's provider entries.
+    let empty = SessionNotification::Diagnostics {
+        path: Path::new(path).to_path_buf(),
+        version: Some(4),
+        diagnostics: vec![],
+    };
+    reconciler.apply_push(&empty).unwrap().unwrap();
+    let events_now = recorder.diagnostics();
+    assert_eq!(events_now.len(), 2);
+    assert!(events_now[1].2.is_empty());
+    assert_eq!(events_now[1].1, 4);
+
+    // Pull diagnostics deliver through the same listener path.
+    let pull = PullPublish {
+        path: Path::new(path).to_path_buf(),
+        version: Some(5),
+        diagnostics: vec![ranged(
+            Some(1),
+            Some(json!("CS1002")),
+            "semicolon expected",
+            range,
+        )],
+    };
+    reconciler.apply_pull_report("roslyn", &pull).unwrap();
+    let events_now = recorder.diagnostics();
+    assert_eq!(events_now.len(), 3);
+    assert_eq!(events_now[2].1, 5);
+    assert_eq!(events_now[2].2[0].code, "CS1002");
+
+    // A stale response never reaches the listener.
+    let stale = PullPublish {
+        path: Path::new(path).to_path_buf(),
+        version: Some(4),
+        diagnostics: vec![],
+    };
+    assert!(matches!(
+        reconciler.apply_pull_report("roslyn", &stale),
+        Err(ReportRejection::Stale { .. })
+    ));
+    assert_eq!(recorder.diagnostics().len(), 3);
+}
+
+#[test]
+fn closing_and_disabling_remove_reports_from_the_listener() {
+    use mink_lsp::csharp::listener::LanguageEvents;
+
+    let recorder = RecordingListener::new();
+    let events = Arc::new(LanguageEvents::new(Some(recorder.clone())));
+    let mut reconciler = DiagnosticsReconciler::new("csharp-test-listener-clear", "roslyn")
+        .with_events(Arc::clone(&events));
+    let uri_a = file_uri(Path::new("/w/a.cs"));
+    let uri_b = file_uri(Path::new("/w/b.cs"));
+    reconciler.open_document(&uri_a, Some(2));
+    reconciler.open_document(&uri_b, Some(3));
+
+    let range = Range::new(Position::new(0, 0), Position::new(0, 1));
+    reconciler
+        .reconcile(&uri_a, Some(2), &[ranged(Some(1), None, "a", range)])
+        .unwrap();
+    reconciler
+        .reconcile(&uri_b, Some(3), &[ranged(Some(1), None, "b", range)])
+        .unwrap();
+    assert_eq!(recorder.diagnostics().len(), 2);
+
+    // Closing one document clears only that path, with its last version.
+    let summary = reconciler.close_document(&uri_a).unwrap();
+    assert_eq!(summary, DiagnosticsSummary::default());
+    let recorded = recorder.diagnostics();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[2].0, "/w/a.cs");
+    assert_eq!(recorded[2].1, 2);
+    assert!(recorded[2].2.is_empty());
+
+    // Disabling the service removes the remaining reports for the provider.
+    assert_eq!(reconciler.remove_provider("roslyn"), 1);
+    let recorded = recorder.diagnostics();
+    assert_eq!(recorded.len(), 4);
+    assert_eq!(recorded[3].0, "/w/b.cs");
+    assert_eq!(recorded[3].1, 3);
+    assert!(recorded[3].2.is_empty());
+    assert!(reconciler.diagnostics_for(&uri_b, "roslyn").is_empty());
+
+    // Deactivating the sink drops late callbacks from a stopped session.
+    events.deactivate();
+    reconciler
+        .reconcile(&uri_b, Some(3), &[ranged(Some(1), None, "late", range)])
+        .unwrap();
+    assert_eq!(recorder.diagnostics().len(), 4);
 }

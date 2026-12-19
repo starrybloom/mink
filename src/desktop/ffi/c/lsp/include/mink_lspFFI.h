@@ -243,6 +243,30 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureRes
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_LANGUAGE_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_LANGUAGE_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceLanguageListenerMethod0)(uint64_t, RustBuffer, RustBuffer, uint32_t, uint32_t, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_LANGUAGE_LISTENER_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_LANGUAGE_LISTENER_METHOD1
+typedef void (*UniffiCallbackInterfaceLanguageListenerMethod1)(uint64_t, RustBuffer, int64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_LANGUAGE_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_LANGUAGE_LISTENER
+typedef struct UniffiVTableCallbackInterfaceLanguageListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceLanguageListenerMethod0 _Nonnull status;
+    UniffiCallbackInterfaceLanguageListenerMethod1 _Nonnull diagnostics;
+} UniffiVTableCallbackInterfaceLanguageListener;
+
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CLONE_CSHARPSESSION
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CLONE_CSHARPSESSION
 uint64_t uniffi_mink_lsp_fn_clone_csharpsession(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -256,6 +280,11 @@ void uniffi_mink_lsp_fn_free_csharpsession(uint64_t handle, RustCallStatus *_Non
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CONSTRUCTOR_CSHARPSESSION_OPEN
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CONSTRUCTOR_CSHARPSESSION_OPEN
 uint64_t uniffi_mink_lsp_fn_constructor_csharpsession_open(RustBuffer workspace_root, RustBuffer roslyn_dir, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CONSTRUCTOR_CSHARPSESSION_OPEN_PROJECT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CONSTRUCTOR_CSHARPSESSION_OPEN_PROJECT
+uint64_t uniffi_mink_lsp_fn_constructor_csharpsession_open_project(RustBuffer workspace_root, RustBuffer roslyn_dir, RustBuffer project, uint64_t listener, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_CLOSE_DOCUMENT
@@ -278,9 +307,39 @@ uint64_t uniffi_mink_lsp_fn_method_csharpsession_hover(uint64_t ptr, RustBuffer 
 void uniffi_mink_lsp_fn_method_csharpsession_sync_document(uint64_t ptr, RustBuffer path, RustBuffer text, int64_t version, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CLONE_LANGUAGELISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CLONE_LANGUAGELISTENER
+uint64_t uniffi_mink_lsp_fn_clone_languagelistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FREE_LANGUAGELISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FREE_LANGUAGELISTENER
+void uniffi_mink_lsp_fn_free_languagelistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_INIT_CALLBACK_VTABLE_LANGUAGELISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_INIT_CALLBACK_VTABLE_LANGUAGELISTENER
+void uniffi_mink_lsp_fn_init_callback_vtable_languagelistener(const UniffiVTableCallbackInterfaceLanguageListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_LANGUAGELISTENER_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_LANGUAGELISTENER_STATUS
+void uniffi_mink_lsp_fn_method_languagelistener_status(uint64_t ptr, RustBuffer state, RustBuffer detail, uint32_t attempt, uint32_t delay_seconds, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_LANGUAGELISTENER_DIAGNOSTICS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_LANGUAGELISTENER_DIAGNOSTICS
+void uniffi_mink_lsp_fn_method_languagelistener_diagnostics(uint64_t ptr, RustBuffer path, int64_t version, RustBuffer items, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_LSP_SERVER_COMMAND
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_LSP_SERVER_COMMAND
 RustBuffer uniffi_mink_lsp_fn_func_lsp_server_command(RustBuffer language, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_ROSLYN_AVAILABLE
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_ROSLYN_AVAILABLE
+int8_t uniffi_mink_lsp_fn_func_roslyn_available(RustBuffer roslyn_dir, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_MINK_LSP_RUSTBUFFER_ALLOC
@@ -549,6 +608,12 @@ uint16_t uniffi_mink_lsp_checksum_func_lsp_server_command(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_ROSLYN_AVAILABLE
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_ROSLYN_AVAILABLE
+uint16_t uniffi_mink_lsp_checksum_func_roslyn_available(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_CLOSE_DOCUMENT
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_CLOSE_DOCUMENT
 uint16_t uniffi_mink_lsp_checksum_method_csharpsession_close_document(void
@@ -573,9 +638,27 @@ uint16_t uniffi_mink_lsp_checksum_method_csharpsession_sync_document(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_LANGUAGELISTENER_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_LANGUAGELISTENER_STATUS
+uint16_t uniffi_mink_lsp_checksum_method_languagelistener_status(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_LANGUAGELISTENER_DIAGNOSTICS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_LANGUAGELISTENER_DIAGNOSTICS
+uint16_t uniffi_mink_lsp_checksum_method_languagelistener_diagnostics(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_CONSTRUCTOR_CSHARPSESSION_OPEN
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_CONSTRUCTOR_CSHARPSESSION_OPEN
 uint16_t uniffi_mink_lsp_checksum_constructor_csharpsession_open(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_CONSTRUCTOR_CSHARPSESSION_OPEN_PROJECT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_CONSTRUCTOR_CSHARPSESSION_OPEN_PROJECT
+uint16_t uniffi_mink_lsp_checksum_constructor_csharpsession_open_project(void
     
 );
 #endif

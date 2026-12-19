@@ -40,6 +40,7 @@ pub enum Incoming {
 pub(super) enum LoopEnd {
     Failed(String),
     Fatal(String),
+    LoadFailed(String),
     Restart,
     Shutdown,
 }

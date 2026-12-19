@@ -7,7 +7,9 @@ pub mod markdown;
 pub mod razor;
 pub mod typescript;
 
-pub use csharp::{CSharpSession, CompletionResult, HoverResult, LspError};
+pub use csharp::{
+    CSharpSession, CompletionResult, HoverResult, LanguageDiagnostic, LanguageListener, LspError,
+};
 
 /// Description of how to launch a language server for a language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

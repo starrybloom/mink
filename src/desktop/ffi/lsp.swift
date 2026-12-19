@@ -485,7 +485,13 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 
 
 // Public interface members begin here.
-
+// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+private let IDX_CALLBACK_FREE: Int32 = 0
+// Callback return codes
+private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
+private let UNIFFI_CALLBACK_ERROR: Int32 = 1
+private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -614,8 +620,9 @@ public protocol CSharpSessionProtocol: AnyObject, Sendable {
     func hover(path: String, line: UInt32, character: UInt32) async throws  -> HoverResult
     
     /**
-     * Synchronize a C# buffer at `version`. Stale versions (older than the
-     * last synced one) are ignored, matching the session state machine.
+     * Synchronize a C# buffer at `version`. Stale versions, same-version
+     * repeats, and non-C# documents are ignored, matching the session state
+     * machine so another language's edits stay isolated.
      */
     func syncDocument(path: String, text: String, version: Int64) throws 
     
@@ -691,6 +698,28 @@ public static func `open`(workspaceRoot: String, roslynDir: String?)throws  -> C
 })
 }
     
+    /**
+     * Start a Roslyn session for the chosen project or solution and deliver
+     * live lifecycle and diagnostics events to `listener`.
+     *
+     * `project` is an optional `.csproj`, `.sln` or `.slnx` path (absolute,
+     * or relative to `workspace_root`). `None` lets Roslyn auto-load the
+     * workspace. A missing or unsupported selection, or a Roslyn project
+     * load error, is reported as a `loadFailed` status rather than thrown, so
+     * the caller can keep local edits and retry by opening a fresh session.
+     */
+public static func openProject(workspaceRoot: String, roslynDir: String?, project: String?, listener: LanguageListener)throws  -> CSharpSession  {
+    return try  FfiConverterTypeCSharpSession_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_constructor_csharpsession_open_project(
+        FfiConverterString.lower(workspaceRoot),
+        FfiConverterOptionString.lower(roslynDir),
+        FfiConverterOptionString.lower(project),
+        FfiConverterTypeLanguageListener_lower(listener),uniffiCallStatus
+    )
+})
+}
+    
 
     
     /**
@@ -744,8 +773,9 @@ open func hover(path: String, line: UInt32, character: UInt32)async throws  -> H
 }
     
     /**
-     * Synchronize a C# buffer at `version`. Stale versions (older than the
-     * last synced one) are ignored, matching the session state machine.
+     * Synchronize a C# buffer at `version`. Stale versions, same-version
+     * repeats, and non-C# documents are ignored, matching the session state
+     * machine so another language's edits stay isolated.
      */
 open func syncDocument(path: String, text: String, version: Int64)throws   {try rustCallWithError(FfiConverterTypeLspError_lift) {
         uniffiCallStatus in
@@ -801,6 +831,292 @@ public func FfiConverterTypeCSharpSession_lift(_ handle: UInt64) throws -> CShar
 #endif
 @Sendable public func FfiConverterTypeCSharpSession_lower(_ value: CSharpSession) -> UInt64 {
     return FfiConverterTypeCSharpSession.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Listener implemented by the foreign side (Swift) for one C# session.
+ *
+ * Callbacks run synchronously on the worker thread; hop to the main actor
+ * before touching UI state.
+ *
+ * * `status(state, detail, attempt, delay_seconds)` reports lifecycle
+ * transitions. `state` is one of [`LANGUAGE_LISTENER_STATES`]. `attempt` is
+ * 0 for the first launch and the 1-based automatic-restart number after a
+ * crash; `delay_seconds` is the countdown before the next spawn while
+ * `state == "restarting"` and 0 otherwise.
+ * * `diagnostics(path, version, items)` replaces that document's diagnostics
+ * from this service. An empty `items` list clears them (empty server report
+ * or document close). `version` is the document version the report belongs
+ * to, matching the last `syncDocument` version whenever known.
+ */
+public protocol LanguageListener: AnyObject, Sendable {
+    
+    func status(state: String, detail: String, attempt: UInt32, delaySeconds: UInt32) 
+    
+    func diagnostics(path: String, version: Int64, items: [LanguageDiagnostic]) 
+    
+}
+/**
+ * Listener implemented by the foreign side (Swift) for one C# session.
+ *
+ * Callbacks run synchronously on the worker thread; hop to the main actor
+ * before touching UI state.
+ *
+ * * `status(state, detail, attempt, delay_seconds)` reports lifecycle
+ * transitions. `state` is one of [`LANGUAGE_LISTENER_STATES`]. `attempt` is
+ * 0 for the first launch and the 1-based automatic-restart number after a
+ * crash; `delay_seconds` is the countdown before the next spawn while
+ * `state == "restarting"` and 0 otherwise.
+ * * `diagnostics(path, version, items)` replaces that document's diagnostics
+ * from this service. An empty `items` list clears them (empty server report
+ * or document close). `version` is the document version the report belongs
+ * to, matching the last `syncDocument` version whenever known.
+ */
+open class LanguageListenerImpl: LanguageListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_lsp_fn_clone_languagelistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_lsp_fn_free_languagelistener(handle, $0) }
+    }
+
+    
+
+    
+open func status(state: String, detail: String, attempt: UInt32, delaySeconds: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languagelistener_status(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(state),
+        FfiConverterString.lower(detail),
+        FfiConverterUInt32.lower(attempt),
+        FfiConverterUInt32.lower(delaySeconds),uniffiCallStatus
+    )
+}
+}
+    
+open func diagnostics(path: String, version: Int64, items: [LanguageDiagnostic])  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languagelistener_diagnostics(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterInt64.lower(version),
+        FfiConverterSequenceTypeLanguageDiagnostic.lower(items),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceLanguageListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceLanguageListener = UniffiVTableCallbackInterfaceLanguageListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeLanguageListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface LanguageListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeLanguageListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface LanguageListener: handle missing in uniffiClone")
+            }
+        },
+        status: { (
+            uniffiHandle: UInt64,
+            state: RustBuffer,
+            detail: RustBuffer,
+            attempt: UInt32,
+            delaySeconds: UInt32,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            nonisolated(unsafe) let state = state
+            nonisolated(unsafe) let detail = detail
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeLanguageListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.status(
+                     state: try FfiConverterString.lift(state),
+                     detail: try FfiConverterString.lift(detail),
+                     attempt: try FfiConverterUInt32.lift(attempt),
+                     delaySeconds: try FfiConverterUInt32.lift(delaySeconds)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        diagnostics: { (
+            uniffiHandle: UInt64,
+            path: RustBuffer,
+            version: Int64,
+            items: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            nonisolated(unsafe) let path = path
+            nonisolated(unsafe) let items = items
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeLanguageListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.diagnostics(
+                     path: try FfiConverterString.lift(path),
+                     version: try FfiConverterInt64.lift(version),
+                     items: try FfiConverterSequenceTypeLanguageDiagnostic.lift(items)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceLanguageListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceLanguageListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitLanguageListener() {
+    uniffi_mink_lsp_fn_init_callback_vtable_languagelistener(UniffiCallbackInterfaceLanguageListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLanguageListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<LanguageListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = LanguageListener
+
+    public static func lift(_ handle: UInt64) throws -> LanguageListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return LanguageListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: LanguageListener) -> UInt64 {
+         if let rustImpl = value as? LanguageListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LanguageListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LanguageListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLanguageListener_lift(_ handle: UInt64) throws -> LanguageListener {
+    return try FfiConverterTypeLanguageListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLanguageListener_lower(_ value: LanguageListener) -> UInt64 {
+    return FfiConverterTypeLanguageListener.lower(value)
 }
 
 
@@ -1003,6 +1319,98 @@ public func FfiConverterTypeHoverResult_lift(_ buf: RustBuffer) throws -> HoverR
 #endif
 @Sendable public func FfiConverterTypeHoverResult_lower(_ value: HoverResult) -> RustBuffer {
     return FfiConverterTypeHoverResult.lower(value)
+}
+
+
+/**
+ * One diagnostic item reported to Swift. Positions are zero-based UTF-16
+ * coordinates, matching the editor buffer and the LSP wire format.
+ */
+public struct LanguageDiagnostic: Equatable, Hashable {
+    /**
+     * Diagnostic code (`CS0103`, `IDE0005`, ...); empty when the server sent
+     * none.
+     */
+    public var code: String
+    public var message: String
+    /**
+     * `error`, `warning`, `info` or `hint`.
+     */
+    public var severity: String
+    public var startLine: UInt32
+    public var startColumn: UInt32
+    public var endLine: UInt32
+    public var endColumn: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Diagnostic code (`CS0103`, `IDE0005`, ...); empty when the server sent
+         * none.
+         */code: String, message: String, 
+        /**
+         * `error`, `warning`, `info` or `hint`.
+         */severity: String, startLine: UInt32, startColumn: UInt32, endLine: UInt32, endColumn: UInt32) {
+        self.code = code
+        self.message = message
+        self.severity = severity
+        self.startLine = startLine
+        self.startColumn = startColumn
+        self.endLine = endLine
+        self.endColumn = endColumn
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LanguageDiagnostic: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLanguageDiagnostic: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LanguageDiagnostic {
+        return
+            try LanguageDiagnostic(
+                code: FfiConverterString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                severity: FfiConverterString.read(from: &buf), 
+                startLine: FfiConverterUInt32.read(from: &buf), 
+                startColumn: FfiConverterUInt32.read(from: &buf), 
+                endLine: FfiConverterUInt32.read(from: &buf), 
+                endColumn: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LanguageDiagnostic, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterString.write(value.severity, into: &buf)
+        FfiConverterUInt32.write(value.startLine, into: &buf)
+        FfiConverterUInt32.write(value.startColumn, into: &buf)
+        FfiConverterUInt32.write(value.endLine, into: &buf)
+        FfiConverterUInt32.write(value.endColumn, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLanguageDiagnostic_lift(_ buf: RustBuffer) throws -> LanguageDiagnostic {
+    return try FfiConverterTypeLanguageDiagnostic.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLanguageDiagnostic_lower(_ value: LanguageDiagnostic) -> RustBuffer {
+    return FfiConverterTypeLanguageDiagnostic.lower(value)
 }
 
 
@@ -1377,6 +1785,31 @@ fileprivate struct FfiConverterSequenceTypeCompletionItem: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeLanguageDiagnostic: FfiConverterRustBuffer {
+    typealias SwiftType = [LanguageDiagnostic]
+
+    public static func write(_ value: [LanguageDiagnostic], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLanguageDiagnostic.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LanguageDiagnostic] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LanguageDiagnostic]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLanguageDiagnostic.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeTextEdit: FfiConverterRustBuffer {
     typealias SwiftType = [TextEdit]
 
@@ -1457,6 +1890,17 @@ public func lspServerCommand(language: String) -> String?  {
     )
 })
 }
+/**
+ * Check the same launch candidates as the worker without starting a process.
+ */
+public func roslynAvailable(roslynDir: String?) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_func_roslyn_available(
+        FfiConverterOptionString.lower(roslynDir),uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -1474,6 +1918,7 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.contractVersionMismatch
     }
 
+    uniffiCallbackInitLanguageListener()
     return InitializationResult.ok
 }()
 

@@ -69,7 +69,8 @@ fn resolver_prefers_path_over_installed_locations() {
 fn resolver_prefers_bundled_directory_over_installed_locations() {
     let tree = TempTree::new("bundled");
     let bundled_dir = tree.root.join("bundle/roslyn-language-server");
-    let bundled_exe = tree.file("bundle/roslyn-language-server/Microsoft.CodeAnalysis.LanguageServer");
+    let bundled_exe =
+        tree.file("bundle/roslyn-language-server/Microsoft.CodeAnalysis.LanguageServer");
     let path_dir = tree.root.join("bin");
     tree.file("bin/Microsoft.CodeAnalysis.LanguageServer");
     let home = tree.root.join("home");
@@ -124,7 +125,10 @@ fn resolver_returns_none_when_nothing_is_installed() {
     let empty_path = tree.root.join("empty-bin");
     fs::create_dir_all(&empty_path).unwrap();
     assert_eq!(
-        resolve_program(&env(vec![empty_path], Some(tree.root.join("empty-home"))), None),
+        resolve_program(
+            &env(vec![empty_path], Some(tree.root.join("empty-home"))),
+            None
+        ),
         None
     );
     assert_eq!(resolve_program(&env(Vec::new(), None), None), None);
@@ -160,14 +164,19 @@ fn resolved_command_carries_program_and_args() {
     let tree = TempTree::new("command");
     let home = tree.root.join("home");
     let expected = tree.file("home/.dotnet/tools/roslyn-language-server");
-    let command =
-        resolve_command_in(&env(Vec::new(), Some(home)), Path::new("/tmp/logs"), true, None).unwrap();
+    let command = resolve_command_in(
+        &env(Vec::new(), Some(home)),
+        Path::new("/tmp/logs"),
+        true,
+        None,
+    )
+    .unwrap();
     assert_eq!(command.program, expected);
     assert_eq!(command.args[0], "--stdio");
     assert!(command.args.iter().any(|arg| arg == "--autoLoadProjects"));
 
-    let error =
-        resolve_command_in(&env(Vec::new(), None), Path::new("/tmp/logs"), false, None).unwrap_err();
+    let error = resolve_command_in(&env(Vec::new(), None), Path::new("/tmp/logs"), false, None)
+        .unwrap_err();
     assert!(error.contains(ROSLYN_EXECUTABLE), "{error}");
 }
 

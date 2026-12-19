@@ -19,6 +19,9 @@ pub struct RoslynOptions {
     /// (`Contents/Resources/roslyn-language-server`). Searched before any
     /// user-local install so a shipped app is self-contained.
     pub roslyn_dir: Option<PathBuf>,
+    /// Why the explicitly chosen project/solution could not be classified
+    /// (for example an unsupported extension). Reported as `loadFailed`.
+    pub project_error: Option<String>,
 }
 
 impl RoslynOptions {
@@ -35,16 +38,99 @@ impl RoslynOptions {
             auto_load_projects: false,
             log_dir: roslyn_log_dir(),
             roslyn_dir: None,
+            project_error: None,
         }
+    }
+
+    /// Choose the project or solution the user opened. Relative paths resolve
+    /// against `workspace_root`; `.sln`/`.slnx` open as a solution and
+    /// `.csproj` as a single project. Unknown extensions are retained as a
+    /// load error so the worker can report `loadFailed` without spawning.
+    pub fn select_project(mut self, project: &str) -> Self {
+        let trimmed = project.trim();
+        if trimmed.is_empty() {
+            return self;
+        }
+        let path = PathBuf::from(trimmed);
+        let path = if path.is_absolute() {
+            path
+        } else {
+            self.workspace_root.join(path)
+        };
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match extension.as_str() {
+            "sln" | "slnx" => {
+                self.solution = Some(path);
+                self.projects.clear();
+                self.auto_load_projects = false;
+                self.project_error = None;
+            }
+            "csproj" => {
+                self.projects = vec![path];
+                self.solution = None;
+                self.auto_load_projects = false;
+                self.project_error = None;
+            }
+            _ => {
+                self.project_error = Some(format!(
+                    "Unsupported project or solution: {}",
+                    path.display()
+                ));
+            }
+        }
+        self
+    }
+
+    /// Validate the chosen workspace/project before spawning Roslyn. Errors
+    /// are user-facing `loadFailed` details.
+    pub fn validate_selection(&self) -> Result<(), String> {
+        if let Some(error) = &self.project_error {
+            return Err(error.clone());
+        }
+        if !self.workspace_root.is_dir() {
+            return Err(format!(
+                "Workspace folder not found: {}",
+                self.workspace_root.display()
+            ));
+        }
+        if let Some(solution) = &self.solution {
+            if !solution.is_file() {
+                return Err(format!("Solution not found: {}", solution.display()));
+            }
+        } else {
+            for project in &self.projects {
+                if !project.is_file() {
+                    return Err(format!("Project not found: {}", project.display()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Human-readable target for `loading`/`ready` status details.
+    pub fn load_detail(&self) -> String {
+        if let Some(solution) = &self.solution {
+            return solution.display().to_string();
+        }
+        if let Some(project) = self.projects.first() {
+            return project.display().to_string();
+        }
+        self.workspace_root.display().to_string()
     }
 
     pub fn with_solution(mut self, solution: impl Into<PathBuf>) -> Self {
         self.solution = Some(solution.into());
+        self.project_error = None;
         self
     }
 
     pub fn with_projects(mut self, projects: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self {
         self.projects = projects.into_iter().map(Into::into).collect();
+        self.project_error = None;
         self
     }
 

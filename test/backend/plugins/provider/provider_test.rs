@@ -143,7 +143,15 @@ fn no_registered_provider_for_known_language_is_local_only() {
 #[test]
 fn plain_text_resolves_to_none() {
     let plugins = [roslyn()];
-    for language in ["", "   ", "plaintext", "plain-text", "text", "txt", "PLAINTEXT"] {
+    for language in [
+        "",
+        "   ",
+        "plaintext",
+        "plain-text",
+        "text",
+        "txt",
+        "PLAINTEXT",
+    ] {
         assert_eq!(
             resolve_provider(language, &plugins, true, None),
             Resolution::None,
@@ -259,4 +267,17 @@ fn resolution_helpers_report_variant_details() {
     let unavailable = PluginDescriptor::new("x", "X")
         .with_availability(PluginAvailability::Unavailable { reason: "r".into() });
     assert!(!unavailable.is_available());
+}
+
+#[test]
+fn desktop_selection_respects_saved_overrides_and_trust() {
+    use mink_plugins::builtin_provider;
+    assert_eq!(
+        builtin_provider("csharp".into(), None, true).as_deref(),
+        Some("csharp")
+    );
+    assert_eq!(builtin_provider("csharp".into(), Some(false), true), None);
+    assert_eq!(builtin_provider("csharp".into(), Some(true), false), None);
+    assert_eq!(builtin_provider("typescript".into(), None, true), None);
+    assert_eq!(builtin_provider("plaintext".into(), Some(true), true), None);
 }

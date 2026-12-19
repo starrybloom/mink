@@ -15,4 +15,5 @@ pub use request::{
     REPLY_GRACE, REQUEST_DISCONNECTED_ERROR, REQUEST_TIMEOUT_ERROR, RequestSpec, await_reply,
     cancel_request_message, result_is_stale,
 };
+pub(crate) use session::is_csharp_path;
 pub use session::{LanguageSession, PullAnswer, PullPublish, SessionNotification};

@@ -13,6 +13,7 @@ use super::commands::{CommandMessage, Incoming};
 use super::options::RoslynOptions;
 use super::worker::run_worker;
 use crate::csharp::capabilities::LanguageCapabilities;
+use crate::csharp::listener::LanguageEvents;
 use crate::csharp::requests::TypedRequest;
 use crate::csharp::session::{REQUEST_TIMEOUT_ERROR, RequestSpec, await_reply};
 
@@ -20,6 +21,7 @@ use crate::csharp::session::{REQUEST_TIMEOUT_ERROR, RequestSpec, await_reply};
 pub struct RoslynHandle {
     commands: SyncSender<Incoming>,
     capabilities: Arc<RwLock<Option<LanguageCapabilities>>>,
+    events: Arc<LanguageEvents>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -27,16 +29,27 @@ impl RoslynHandle {
     /// Start the worker thread. The `LspServerStateChanged` lifecycle events
     /// report progress; the handle is immediately usable (commands queue).
     pub fn start(options: RoslynOptions) -> io::Result<Self> {
+        Self::start_with_events(options, Arc::new(LanguageEvents::none()))
+    }
+
+    /// Start the worker with a live-event sink. Used by
+    /// [`crate::csharp::CSharpSession::open_project`].
+    pub(crate) fn start_with_events(
+        options: RoslynOptions,
+        events: Arc<LanguageEvents>,
+    ) -> io::Result<Self> {
         let (commands, receiver) = mpsc::sync_channel::<Incoming>(SERVICE_QUEUE);
         let inbound = commands.clone();
         let capabilities = Arc::new(RwLock::new(None));
         let retained = Arc::clone(&capabilities);
+        let worker_events = Arc::clone(&events);
         let join = std::thread::Builder::new()
             .name("mink-roslyn".to_string())
-            .spawn(move || run_worker(options, receiver, inbound, retained))?;
+            .spawn(move || run_worker(options, receiver, inbound, retained, worker_events))?;
         Ok(Self {
             commands,
             capabilities,
+            events,
             join: Some(join),
         })
     }
@@ -133,6 +146,9 @@ impl RoslynHandle {
     }
 
     fn stop(&mut self) {
+        // Silence live callbacks before waking the worker so no late status or
+        // diagnostics from this session can reach the listener after release.
+        self.events.deactivate();
         match self
             .commands
             .try_send(Incoming::Command(CommandMessage::Shutdown))

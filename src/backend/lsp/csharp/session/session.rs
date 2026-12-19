@@ -24,10 +24,10 @@ use crate::csharp::requests::{
     did_close_params, did_open_params, file_uri, uri_path,
 };
 
-fn is_csharp_path(path: &Path) -> bool {
+pub(crate) fn is_csharp_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("cs"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cs") || ext.eq_ignore_ascii_case("csx"))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,14 +171,13 @@ impl LanguageSession {
             }
             return Ok(vec![]);
         }
-        if version == document.version && document.text != text {
-            if reject_stale {
+        if version == document.version {
+            if document.text != text && reject_stale {
                 return Err("Document text changed without advancing its version".into());
             }
-            document.text = text.to_string();
-            return Ok(vec![]);
-        }
-        if version == document.version {
+            // Same version with different text is not a new revision: ignore
+            // it so the record and server stay aligned until the caller
+            // advances the version.
             return Ok(vec![]);
         }
         // Roslyn negotiates incremental sync: send only the changed range so

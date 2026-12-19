@@ -7,6 +7,10 @@ use std::time::{Duration, Instant};
 pub const MAX_RESTARTS_PER_MINUTE: usize = 3;
 /// Rolling window over which restart attempts are counted.
 pub const MAX_RESTARTS_WINDOW: Duration = Duration::from_secs(60);
+/// Base delay before the first automatic restart after a crash. Each
+/// subsequent automatic restart doubles the wait (1s, 2s, 4s, ...), so the
+/// listener's `delaySeconds` countdown and the worker's actual wait agree.
+pub const RESTART_BASE_DELAY_SECONDS: u32 = 1;
 /// Parent ceiling on requests awaiting a server response.
 pub const MAX_PENDING_REQUESTS: usize = 64;
 /// Default per-request deadline. The UI has the same timeout plus a small grace.
@@ -21,6 +25,17 @@ pub fn restart_allowed(attempt_times: &[Instant], now: Instant) -> bool {
         .filter(|t| now.saturating_duration_since(**t) <= MAX_RESTARTS_WINDOW)
         .count();
     recent < MAX_RESTARTS_PER_MINUTE
+}
+
+/// Countdown in whole seconds before automatic restart `attempt` (1-based).
+pub fn restart_delay_seconds(attempt: usize) -> u32 {
+    let exponent = attempt.saturating_sub(1).min(5) as u32;
+    RESTART_BASE_DELAY_SECONDS.saturating_mul(1u32 << exponent)
+}
+
+/// Countdown duration before automatic restart `attempt` (1-based).
+pub fn restart_delay(attempt: usize) -> Duration {
+    Duration::from_secs(u64::from(restart_delay_seconds(attempt)))
 }
 
 /// Out-of-workspace directory for Roslyn's extension log output.

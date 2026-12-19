@@ -1002,3 +1002,10 @@ fn incremental_change_range_is_utf16_after_astral_characters() {
         other => panic!("expected didChange, got {other:?}"),
     }
 }
+
+#[test]
+fn csharp_script_uses_the_same_session_as_source() {
+    let mut session = LanguageSession::new();
+    let messages = session.sync(Path::new("/w/app.CSX"), "1 + 1", 1);
+    assert_eq!(notify_method(&messages[0]), LSP_METHOD_DID_OPEN);
+}

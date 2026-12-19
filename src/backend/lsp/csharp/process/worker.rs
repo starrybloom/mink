@@ -3,7 +3,7 @@
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 use std::process::Child;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -17,12 +17,14 @@ use super::commands::{
 };
 use super::options::RoslynOptions;
 use super::pull::PullSchedule;
+use super::recovery::{DownOutcome, wait_for_manual_retry, wait_for_restart_countdown};
 use super::{LANGUAGE, PROVIDER};
 use crate::csharp::capabilities::{
     DEFAULT_REQUEST_TIMEOUT, LSP_METHOD_DIAGNOSTIC, LSP_METHOD_DID_CHANGE, LSP_METHOD_DID_OPEN,
     LSP_METHOD_INITIALIZED, LanguageCapabilities,
 };
 use crate::csharp::diagnostics::{DiagnosticsReconciler, dispatch_server_state};
+use crate::csharp::listener::{LanguageEvents, LoadState, STATE_FAILED, STATE_RESTARTING};
 use crate::csharp::protocol::{Message, read_message, write_message};
 use crate::csharp::requests::{file_uri, initialize_params};
 use crate::csharp::resolver::resolve_command_with;
@@ -55,13 +57,18 @@ pub(super) fn run_worker(
     commands: Receiver<Incoming>,
     inbound: SyncSender<Incoming>,
     capabilities: Arc<RwLock<Option<LanguageCapabilities>>>,
+    events: Arc<LanguageEvents>,
 ) {
     let mut session = LanguageSession::new();
-    let mut reconciler = DiagnosticsReconciler::new(LANGUAGE, PROVIDER);
+    let mut reconciler =
+        DiagnosticsReconciler::new(LANGUAGE, PROVIDER).with_events(Arc::clone(&events));
     let mut budget = RestartBudget::new();
+    let mut load = LoadState::new(0);
+    let detail = options.load_detail();
 
     loop {
         dispatch_starting();
+        load.begin_loading(&events, &detail);
         let outcome = {
             let mut worker = Worker {
                 options: &options,
@@ -70,124 +77,74 @@ pub(super) fn run_worker(
                 capabilities: &capabilities,
                 session: &mut session,
                 reconciler: &mut reconciler,
+                events: &events,
+                load: &mut load,
             };
             worker.run_attempt()
         };
-        match outcome {
+        clear_shared_capabilities(&capabilities);
+        let reason = match &outcome {
             LoopEnd::Shutdown => {
                 session.disconnect("C# language service stopped");
-                clear_shared_capabilities(&capabilities);
-                dispatch_stopped();
-                return;
+                break;
             }
             LoopEnd::Restart => {
                 session.disconnect("C# language server restart requested");
-                clear_shared_capabilities(&capabilities);
                 budget.reset();
+                load.set_attempt(0);
                 session.begin_restart();
+                continue;
             }
-            LoopEnd::Failed(reason) => {
-                session.disconnect(&reason);
-                clear_shared_capabilities(&capabilities);
-                let now = Instant::now();
-                if budget.can_restart(now) {
-                    budget.note_restart(now);
-                    session.begin_restart();
-                    continue;
-                }
-                dispatch_failed(reason.clone());
-                if !wait_for_manual_retry(
-                    &commands,
-                    &mut session,
-                    &mut reconciler,
-                    &mut budget,
-                    reason,
-                ) {
-                    dispatch_stopped();
-                    return;
-                }
-                session.begin_restart();
+            LoopEnd::Failed(reason) | LoopEnd::LoadFailed(reason) | LoopEnd::Fatal(reason) => {
+                reason
             }
-            LoopEnd::Fatal(reason) => {
-                session.disconnect(&reason);
-                clear_shared_capabilities(&capabilities);
-                dispatch_failed(reason.clone());
-                if !wait_for_manual_retry(
-                    &commands,
-                    &mut session,
-                    &mut reconciler,
-                    &mut budget,
-                    reason,
-                ) {
-                    dispatch_stopped();
-                    return;
-                }
-                session.begin_restart();
+        };
+        session.disconnect(reason);
+        let now = Instant::now();
+        if matches!(outcome, LoopEnd::Failed(_))
+            && let Some(plan) = budget.plan_restart(now)
+        {
+            session.begin_restart();
+            events.status(STATE_RESTARTING, reason, plan.attempt, plan.delay_seconds);
+            match wait_for_restart_countdown(
+                &commands,
+                &mut session,
+                &mut reconciler,
+                &mut budget,
+                Duration::from_secs(u64::from(plan.delay_seconds)),
+                reason,
+            ) {
+                DownOutcome::Retry => load.set_attempt(plan.attempt),
+                DownOutcome::ManualRetry => load.set_attempt(0),
+                DownOutcome::Shutdown => break,
             }
+            continue;
         }
-    }
-}
-
-/// Wait in the failed state until a manual retry or shutdown. Returns true when
-/// a manual retry was requested; the caller replays via `begin_restart`. Edits keep updating the document records so a retry replays
-/// the latest buffers.
-fn wait_for_manual_retry(
-    commands: &Receiver<Incoming>,
-    session: &mut LanguageSession,
-    reconciler: &mut DiagnosticsReconciler,
-    budget: &mut RestartBudget,
-    reason: String,
-) -> bool {
-    loop {
-        match commands.recv() {
-            Ok(Incoming::Server { .. }) => {}
-            Ok(Incoming::Command(command)) => match command {
-                CommandMessage::Sync {
-                    path,
-                    text,
-                    version,
-                } => {
-                    session.record_sync(&path, &text, version);
-                    if let Some(document) = session.documents().get(&path) {
-                        reconciler.open_document(&document.uri, Some(document.version));
-                    }
-                }
-                CommandMessage::Close { path } => {
-                    reconciler.close_document(&file_uri(&path));
-                    session.record_close(&path);
-                }
-                CommandMessage::Request(spec) => {
-                    let _ = spec
-                        .reply
-                        .send(Err(format!("C# language service is unavailable: {reason}")));
-                }
-                CommandMessage::Cancel { .. } | CommandMessage::CancelGroup { .. } => {}
-                CommandMessage::WorkspaceChanged => {
-                    let uris: Vec<String> = session
-                        .documents()
-                        .values()
-                        .map(|document| document.uri.clone())
-                        .collect();
-                    let _ = session.workspace_changed();
-                    for uri in uris {
-                        reconciler.close_document(&uri);
-                    }
-                }
-                CommandMessage::Restart => {
-                    budget.reset();
-                    return true;
-                }
-                CommandMessage::Shutdown => {
-                    session.disconnect("C# language service stopped");
-                    return false;
-                }
-            },
-            Err(_) => {
-                session.disconnect("C# language service stopped");
-                return false;
-            }
+        if matches!(outcome, LoopEnd::LoadFailed(_)) {
+            load.mark_load_failed(&events, reason);
+        } else {
+            events.status(
+                STATE_FAILED,
+                reason,
+                budget.attempts_in_window(now) as u32,
+                0,
+            );
         }
+        dispatch_failed(reason.clone());
+        if wait_for_manual_retry(
+            &commands,
+            &mut session,
+            &mut reconciler,
+            &mut budget,
+            reason,
+        ) == DownOutcome::Shutdown
+        {
+            break;
+        }
+        load.set_attempt(0);
+        session.begin_restart();
     }
+    dispatch_stopped();
 }
 
 // exposed for integration tests
@@ -198,10 +155,15 @@ pub struct Worker<'a> {
     pub capabilities: &'a Arc<RwLock<Option<LanguageCapabilities>>>,
     pub session: &'a mut LanguageSession,
     pub reconciler: &'a mut DiagnosticsReconciler,
+    pub events: &'a Arc<LanguageEvents>,
+    pub load: &'a mut LoadState,
 }
 
 impl Worker<'_> {
     fn run_attempt(&mut self) -> LoopEnd {
+        if let Err(reason) = self.options.validate_selection() {
+            return LoopEnd::LoadFailed(reason);
+        }
         let command = match resolve_command_with(
             &self.options.log_dir,
             self.options.auto_load(),
@@ -414,6 +376,19 @@ impl Worker<'_> {
                 }
             }
             pulls.watchdog(now);
+            // Interactive commands and server frames already queued take
+            // priority over starting new background pulls, so a caret request
+            // never waits behind analysis the server has not begun yet.
+            match self.commands.try_recv() {
+                Ok(incoming) => {
+                    if let Some(end) = self.process_incoming(writer, pulls, incoming) {
+                        return end;
+                    }
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => return LoopEnd::Shutdown,
+                Err(TryRecvError::Empty) => {}
+            }
             if pulls.enabled() && !self.session.has_interactive_pending() && pulls.may_pull(now) {
                 for path in pulls.due_now(now) {
                     if let Err(error) = self.submit_pull(writer, &path, pulls, now) {
@@ -436,36 +411,51 @@ impl Worker<'_> {
                     Err(_) => return LoopEnd::Shutdown,
                 },
             };
-            match incoming {
-                Incoming::Server {
-                    generation,
-                    message,
-                } => {
-                    if generation != self.session.generation() {
-                        continue;
-                    }
-                    match message {
-                        Ok(message) => {
-                            if let Err(error) = self.handle_server_message(writer, message, pulls) {
-                                return LoopEnd::Failed(error);
-                            }
-                        }
-                        Err(error) => return LoopEnd::Failed(error),
-                    }
-                }
-                Incoming::Command(command) => match self.handle_command(writer, command, pulls) {
-                    Ok(CommandControl::Continue) => {}
-                    Ok(CommandControl::Restart) => return LoopEnd::Restart,
-                    Ok(CommandControl::Shutdown) => return LoopEnd::Shutdown,
-                    Err(error) => return LoopEnd::Failed(error),
-                },
+            if let Some(end) = self.process_incoming(writer, pulls, incoming) {
+                return end;
             }
         }
     }
 
+    fn process_incoming<W: Write>(
+        &mut self,
+        writer: &mut W,
+        pulls: &mut PullSchedule,
+        incoming: Incoming,
+    ) -> Option<LoopEnd> {
+        match incoming {
+            Incoming::Server {
+                generation,
+                message,
+            } => {
+                if generation != self.session.generation() {
+                    return None;
+                }
+                match message {
+                    Ok(message) => {
+                        if let Err(error) = self.handle_server_message(writer, message, pulls) {
+                            return Some(LoopEnd::Failed(error));
+                        }
+                    }
+                    Err(error) => return Some(LoopEnd::Failed(error)),
+                }
+            }
+            Incoming::Command(command) => match self.handle_command(writer, command, pulls) {
+                Ok(CommandControl::Continue) => {}
+                Ok(CommandControl::Restart) => return Some(LoopEnd::Restart),
+                Ok(CommandControl::Shutdown) => return Some(LoopEnd::Shutdown),
+                Err(error) => return Some(LoopEnd::Failed(error)),
+            },
+        }
+        None
+    }
+
     fn next_wait(&self, now: Instant, pulls: &PullSchedule) -> Option<Duration> {
         let mut next: Option<Instant> = self.session.next_deadline();
-        if let Some(pull_deadline) = pulls.next_deadline(now) {
+        // An overdue pull cannot start until the interactive request completes.
+        if !self.session.has_interactive_pending()
+            && let Some(pull_deadline) = pulls.next_deadline(now)
+        {
             next = Some(next.map_or(pull_deadline, |at| at.min(pull_deadline)));
         }
         next.map(|at| at.saturating_duration_since(now))
@@ -495,11 +485,11 @@ impl Worker<'_> {
                     pulls.note_interactive(now);
                 }
                 let messages = self.session.sync(&path, &text, version);
+                if let Some(document) = self.session.documents().get(&path) {
+                    self.reconciler
+                        .open_document(&document.uri, Some(document.version));
+                }
                 if messages.iter().any(is_open_or_change) {
-                    if let Some(document) = self.session.documents().get(&path) {
-                        self.reconciler
-                            .open_document(&document.uri, Some(document.version));
-                    }
                     pulls.schedule(path, now);
                 }
                 send_all(writer, &messages)?;
@@ -523,11 +513,11 @@ impl Worker<'_> {
                     pulls.note_interactive(now);
                 }
                 let messages = self.session.submit(spec, now);
+                if let Some(document) = self.session.documents().get(&path) {
+                    self.reconciler
+                        .open_document(&document.uri, Some(document.version));
+                }
                 if messages.iter().any(is_open_or_change) {
-                    if let Some(document) = self.session.documents().get(&path) {
-                        self.reconciler
-                            .open_document(&document.uri, Some(document.version));
-                    }
                     pulls.schedule(path, now);
                 }
                 send_all(writer, &messages)?;
@@ -652,10 +642,32 @@ impl Worker<'_> {
             }
             Message::Notification { method, params } => {
                 if method == "workspace/projectInitializationComplete" {
+                    self.load
+                        .mark_ready(self.events.as_ref(), &self.options.load_detail());
                     if !self.session.has_interactive_pending() {
                         pulls.clear_interactive_quiet();
                     }
                     pulls.schedule_all(self.session.documents().keys().cloned(), Instant::now());
+                }
+                if params["type"].as_u64() == Some(1)
+                    && let Some(message) = params["message"].as_str()
+                {
+                    // Roslyn logs SDK failures before sending initializationComplete.
+                    let detail = match method.as_str() {
+                        "window/showMessage" => Some(message),
+                        "window/logMessage"
+                            if message.contains("[LanguageServerProjectSystem]") =>
+                        {
+                            message
+                                .split_once("Error while loading ")
+                                .and_then(|(_, error)| error.split_once(": "))
+                                .map(|(_, reason)| reason.split("  ").next().unwrap_or(reason))
+                        }
+                        _ => None,
+                    };
+                    if let Some(detail) = detail {
+                        self.load.mark_load_failed(self.events.as_ref(), detail);
+                    }
                 }
                 if let Some(notification) = self.session.notification(&method, &params) {
                     let _ = self.reconciler.apply_push(&notification);

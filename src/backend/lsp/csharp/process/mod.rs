@@ -17,6 +17,7 @@ mod commands;
 mod handle;
 mod options;
 mod pull;
+mod recovery;
 mod worker;
 
 pub const LANGUAGE: &str = "csharp";
@@ -24,7 +25,7 @@ pub const LANGUAGE: &str = "csharp";
 pub const PROVIDER: &str = "roslyn";
 const SERVICE_QUEUE: usize = 32;
 
-pub use budget::RestartBudget;
+pub use budget::{RestartBudget, RestartPlan};
 pub use commands::{CommandControl, CommandMessage, Incoming};
 pub use handle::RoslynHandle;
 pub use options::RoslynOptions;
@@ -32,4 +33,5 @@ pub use pull::{
     DIAGNOSTIC_PULL_DEBOUNCE, DIAGNOSTIC_PULL_QUIET, DIAGNOSTIC_PULL_RETRY_DELAY,
     DIAGNOSTIC_PULL_TIMEOUT, PullSchedule,
 };
+pub use recovery::{DownOutcome, wait_for_manual_retry, wait_for_restart_countdown};
 pub use worker::Worker;

@@ -249,6 +249,11 @@ uint32_t uniffi_mink_plugins_fn_func_builtin_plugin_count(RustCallStatus *_Nonnu
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_BUILTIN_PROVIDER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_BUILTIN_PROVIDER
+RustBuffer uniffi_mink_plugins_fn_func_builtin_provider(RustBuffer language, RustBuffer enabled, int8_t trusted, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_FFI_MINK_PLUGINS_RUSTBUFFER_ALLOC
 #define UNIFFI_FFIDEF_FFI_MINK_PLUGINS_RUSTBUFFER_ALLOC
 RustBuffer ffi_mink_plugins_rustbuffer_alloc(uint64_t size, RustCallStatus *_Nonnull out_status
@@ -512,6 +517,12 @@ void ffi_mink_plugins_rust_future_complete_void(uint64_t handle, RustCallStatus 
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_BUILTIN_PLUGIN_COUNT
 #define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_BUILTIN_PLUGIN_COUNT
 uint16_t uniffi_mink_plugins_checksum_func_builtin_plugin_count(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_BUILTIN_PROVIDER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_BUILTIN_PROVIDER
+uint16_t uniffi_mink_plugins_checksum_func_builtin_provider(void
     
 );
 #endif

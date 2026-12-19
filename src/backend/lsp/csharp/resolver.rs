@@ -278,3 +278,13 @@ fn find_in_tool_dir(dir: &Path, env: &ResolveEnv) -> Option<PathBuf> {
     }
     None
 }
+
+/// Check the same launch candidates as the worker without starting a process.
+#[uniffi::export]
+pub fn roslyn_available(roslyn_dir: Option<String>) -> bool {
+    resolve_program(
+        &ResolveEnv::from_process(),
+        roslyn_dir.as_deref().map(Path::new),
+    )
+    .is_some()
+}
