@@ -20,6 +20,7 @@ pub mod requests;
 pub mod resolver;
 pub mod service;
 pub mod session;
+pub mod signature;
 pub mod spec;
 
 pub use completion::{CompletionItem, CompletionResult, TextEdit};

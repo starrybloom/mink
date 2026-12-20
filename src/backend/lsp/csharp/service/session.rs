@@ -8,12 +8,15 @@ use std::time::Duration;
 use super::error::LspError;
 use super::types::HoverResult;
 use crate::csharp::capabilities::DEFAULT_REQUEST_TIMEOUT;
+use crate::csharp::capabilities::LSP_METHOD_SIGNATURE_HELP;
 use crate::csharp::completion::{CompletionResult, request_completion};
+use crate::csharp::hover::hover_params;
 use crate::csharp::hover::request_hover;
 use crate::csharp::listener::{LanguageEvents, LanguageListener};
 use crate::csharp::process::{RoslynHandle, RoslynOptions};
-use crate::csharp::requests::Position;
+use crate::csharp::requests::{Position, TypedRequest, file_uri};
 use crate::csharp::session::is_csharp_path;
+use crate::csharp::signature::{SignatureHelp, parse_signature_help};
 
 /// Decide the version to send for an incoming buffer update. Returns `None`
 /// when the update must be ignored: stale versions (older than the tracked
@@ -186,6 +189,57 @@ impl CSharpSession {
             self.timeout,
         )
         .map_err(Self::request_failed)
+    }
+
+    pub async fn resolve_completion(
+        &self,
+        path: String,
+        data: String,
+    ) -> Result<crate::csharp::CompletionItem, LspError> {
+        let (path, text, version) = self.snapshot(&path)?;
+        let params = serde_json::from_str(&data)
+            .map_err(|_| Self::request_failed("Invalid completion".into()))?;
+        let request = TypedRequest::new(
+            &path,
+            text.as_str(),
+            version,
+            crate::csharp::capabilities::LSP_METHOD_COMPLETION_RESOLVE,
+            params,
+        )
+        .with_timeout(self.timeout);
+        let result = self.handle.request(request).map_err(Self::request_failed)?;
+        let mut item = crate::csharp::completion::parse_completion(
+            &serde_json::Value::Array(vec![result]),
+            &text,
+            Position::new(0, 0),
+        )
+        .items
+        .pop()
+        .ok_or_else(|| Self::request_failed("Invalid resolved completion".into()))?;
+        item.resolve_data = None;
+        Ok(item)
+    }
+
+    pub async fn signature_help(
+        &self,
+        path: String,
+        line: u32,
+        character: u32,
+    ) -> Result<Option<SignatureHelp>, LspError> {
+        let (path, text, version) = self.snapshot(&path)?;
+        let params = hover_params(&file_uri(&path), Position::new(line, character));
+        let request = TypedRequest::new(
+            &path,
+            text.as_str(),
+            version,
+            LSP_METHOD_SIGNATURE_HELP,
+            params,
+        )
+        .with_timeout(self.timeout)
+        .with_cancel_key(format!("signature|{}", path.display()))
+        .with_supersede(true);
+        let result = self.handle.request(request).map_err(Self::request_failed)?;
+        Ok(parse_signature_help(&result))
     }
 
     /// Request Quick Info at the UTF-16 position in a synced document.

@@ -76,6 +76,7 @@ fn parses_roslyn_completion_list_into_lean_items() {
             replacement_range: range(4, 16, 4, 18),
             additional_text_edits: vec![],
             sort_text: Some("1".to_string()),
+            resolve_data: None,
             filter_text: Some("WriteLine".to_string()),
         }]
     );

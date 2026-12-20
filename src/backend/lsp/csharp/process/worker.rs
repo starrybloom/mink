@@ -731,8 +731,12 @@ impl Worker<'_> {
         let result = match method {
             "window/workDoneProgress/create" => Value::Null,
             "workspace/configuration" => {
-                let count = params["items"].as_array().map_or(0, |items| items.len());
-                json!(vec![Value::Null; count])
+                Value::Array(params["items"].as_array().into_iter().flatten().map(|item| {
+                    match item["section"].as_str() {
+                        Some("csharp|completion.dotnet_show_completion_items_from_unimported_namespaces") => json!("true"),
+                        _ => Value::Null,
+                    }
+                }).collect())
             }
             "client/registerCapability" => {
                 let mut changed = false;

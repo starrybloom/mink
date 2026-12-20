@@ -24,6 +24,27 @@ pub fn request_completion(
         .with_timeout(timeout)
         .with_cancel_key(format!("completion|{}", path.to_string_lossy()))
         .with_supersede(true);
-    let value = handle.request(request)?;
+    let mut value = handle.request(request)?;
+    // Roslyn can return thousands of unimported types. Only send prefix matches across FFI.
+    let prefix = super::trailing_identifier_range(text, position);
+    if prefix.start.character < position.character {
+        let line = text
+            .split('\n')
+            .nth(position.line as usize)
+            .unwrap_or_default();
+        let start = crate::csharp::requests::utf16_to_byte(line, prefix.start.character as usize);
+        let end = crate::csharp::requests::utf16_to_byte(line, position.character as usize);
+        let needle = line[start..end].to_lowercase();
+        if let Some(items) = value
+            .get_mut("items")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            items.retain(|item| {
+                item["label"]
+                    .as_str()
+                    .is_some_and(|label| label.to_lowercase().starts_with(&needle))
+            });
+        }
+    }
     Ok(parse_completion(&value, text, position))
 }

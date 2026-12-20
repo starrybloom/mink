@@ -302,6 +302,16 @@ uint64_t uniffi_mink_lsp_fn_method_csharpsession_completion(uint64_t ptr, RustBu
 uint64_t uniffi_mink_lsp_fn_method_csharpsession_hover(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_RESOLVE_COMPLETION
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_RESOLVE_COMPLETION
+uint64_t uniffi_mink_lsp_fn_method_csharpsession_resolve_completion(uint64_t ptr, RustBuffer path, RustBuffer data
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_SIGNATURE_HELP
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_SIGNATURE_HELP
+uint64_t uniffi_mink_lsp_fn_method_csharpsession_signature_help(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_SYNC_DOCUMENT
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_SYNC_DOCUMENT
 void uniffi_mink_lsp_fn_method_csharpsession_sync_document(uint64_t ptr, RustBuffer path, RustBuffer text, int64_t version, RustCallStatus *_Nonnull out_status
@@ -629,6 +639,18 @@ uint16_t uniffi_mink_lsp_checksum_method_csharpsession_completion(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_HOVER
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_HOVER
 uint16_t uniffi_mink_lsp_checksum_method_csharpsession_hover(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_RESOLVE_COMPLETION
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_RESOLVE_COMPLETION
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_resolve_completion(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_SIGNATURE_HELP
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_SIGNATURE_HELP
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_signature_help(void
     
 );
 #endif

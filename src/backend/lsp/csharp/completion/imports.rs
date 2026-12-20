@@ -42,6 +42,9 @@ pub fn existing_imports(source: &str) -> BTreeSet<String> {
 /// Drop `additionalTextEdits` that would duplicate an existing or earlier
 /// import. Non-using edits are preserved untouched.
 pub fn filter_import_edits(edits: Vec<TextEdit>, source: &str) -> Vec<TextEdit> {
+    if edits.is_empty() {
+        return edits;
+    }
     let mut known = existing_imports(source);
     edits
         .into_iter()

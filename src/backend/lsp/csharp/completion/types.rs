@@ -43,6 +43,8 @@ pub struct CompletionItem {
         skip_serializing_if = "Option::is_none"
     )]
     pub filter_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve_data: Option<String>,
 }
 
 /// Completion items plus whether the server marked the list incomplete.
@@ -56,6 +58,7 @@ pub struct CompletionResult {
 #[derive(Debug, Default)]
 struct ItemDefaults {
     edit_range: Option<Range>,
+    data: Option<Value>,
 }
 
 fn parse_edit_range(value: &Value) -> Option<Range> {
@@ -76,6 +79,7 @@ fn parse_text_edit(value: &Value) -> Option<TextEdit> {
 
 fn parse_defaults(value: &Value) -> ItemDefaults {
     ItemDefaults {
+        data: value.get("data").cloned(),
         edit_range: value.get("editRange").and_then(parse_edit_range),
     }
 }
@@ -122,7 +126,10 @@ fn parse_item(
         .get("kind")
         .and_then(Value::as_u64)
         .and_then(|kind| u32::try_from(kind).ok());
-    let detail = string_field(object, "detail");
+    let description = value["labelDetails"]["description"].as_str();
+    let detail = description
+        .map(str::to_owned)
+        .or_else(|| string_field(object, "detail"));
     let documentation = parse_documentation(object.get("documentation"));
 
     let text_edit = object.get("textEdit").and_then(parse_text_edit);
@@ -139,14 +146,27 @@ fn parse_item(
         }
     };
 
-    let additional = object
-        .get("additionalTextEdits")
-        .and_then(Value::as_array)
-        .map(|edits| edits.iter().filter_map(parse_text_edit).collect())
-        .unwrap_or_default();
+    let additional = match object.get("additionalTextEdits") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(edits) => edits
+            .as_array()?
+            .iter()
+            .map(parse_text_edit)
+            .collect::<Option<Vec<_>>>()?,
+    };
     let additional_text_edits = filter_import_edits(additional, source);
 
+    let resolve_data = object
+        .get("data")
+        .or(defaults.data.as_ref())
+        .filter(|_| documentation.is_none() || description.is_some())
+        .map(|data| {
+            let mut item = value.clone();
+            item["data"] = data.clone();
+            item.to_string()
+        });
     Some(CompletionItem {
+        resolve_data,
         label,
         kind,
         detail,
@@ -181,6 +201,10 @@ pub fn parse_completion(value: &Value, source: &str, caret: Position) -> Complet
     };
     let mut parsed = Vec::with_capacity(items.map_or(0, |items| items.len()));
     if let Some(items) = items {
+        let mut defaults = defaults;
+        defaults
+            .edit_range
+            .get_or_insert_with(|| trailing_identifier_range(source, caret));
         parsed.extend(
             items
                 .iter()

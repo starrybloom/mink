@@ -333,3 +333,24 @@ fn crashed_worker_waits_out_the_countdown_before_the_next_attempt() {
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(roslyn).unwrap();
 }
+
+#[test]
+fn signature_help_honors_utf16_offsets_and_per_overload_parameters() {
+    use mink_lsp::csharp::signature::parse_signature_help;
+    use serde_json::json;
+
+    let help = parse_signature_help(&json!({
+        "activeSignature": 1,
+        "activeParameter": 0,
+        "signatures": [
+            {"label":"F(int a)", "parameters":[{"label":"int a"}]},
+            {"label":"F(😀, int b)", "activeParameter":1, "parameters":[{"label":[2,4]}, {"label":[6,11]}]},
+            {"label":"F(😀)", "parameters":[{"label":[3,4]}]}
+        ]
+    })).unwrap();
+    assert_eq!(help.selected, 1);
+    assert_eq!(help.signatures[0].parameter, "int a");
+    assert_eq!(help.signatures[1].parameter, "int b");
+    assert_eq!(help.signatures[2].before, "F(😀)");
+    assert!(parse_signature_help(&json!(null)).is_none());
+}

@@ -195,6 +195,7 @@ public class Program
     {
         var greeter = new Greeter();
         System.Console.WriteLine(greeter.Message);
+        System.Console.WriteLine("{0}", System.Math.Max(1, 2));
     }
 }
 "#;
@@ -283,6 +284,77 @@ EndGlobal
         );
     }
 
+    let call = position(app_source, app_source.find("greeter.Message").unwrap());
+    let help = block_on(session.signature_help(
+        app_path.to_string_lossy().into_owned(),
+        call.line,
+        call.character,
+    ))
+    .unwrap()
+    .expect("WriteLine overloads");
+    assert!(help.signatures.len() > 1);
+    assert!(
+        help.signatures
+            .iter()
+            .any(|s| s.before.contains("WriteLine") && !s.parameter.is_empty())
+    );
+
+    for (needle, method) in [("2));", "Max"), (");\n    }", "WriteLine")] {
+        let caret = position(app_source, app_source.find(needle).unwrap());
+        let help = block_on(session.signature_help(
+            app_path.to_string_lossy().into_owned(),
+            caret.line,
+            caret.character,
+        ))
+        .unwrap()
+        .unwrap();
+        let signature = &help.signatures[help.selected as usize];
+        assert!(
+            signature.before.contains(method)
+                && signature.before.contains(',')
+                && !signature.parameter.is_empty(),
+            "{signature:?}"
+        );
+    }
+    let source = app_source.replace("new Greeter()", "new StringB");
+    let caret = position(&source, source.find("StringB").unwrap() + 7);
+    session
+        .sync_document(app_path.to_string_lossy().into_owned(), source, 2)
+        .unwrap();
+    // The unimported type index builds in the background on the first request.
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let item = loop {
+        let results = block_on(session.completion(
+            app_path.to_string_lossy().into_owned(),
+            caret.line,
+            caret.character,
+        ))
+        .unwrap();
+        if let Some(item) = results
+            .items
+            .into_iter()
+            .find(|i| i.label == "StringBuilder")
+        {
+            break item;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "missing unimported StringBuilder"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    assert_eq!(item.detail.as_deref(), Some("System.Text"));
+    let resolved = block_on(session.resolve_completion(
+        app_path.to_string_lossy().into_owned(),
+        item.resolve_data.unwrap(),
+    ))
+    .unwrap();
+    assert!(
+        resolved
+            .additional_text_edits
+            .iter()
+            .any(|e| e.new_text.contains("System.Text"))
+    );
     drop(session);
     std::fs::remove_dir_all(root).unwrap();
 }

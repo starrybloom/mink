@@ -63,7 +63,8 @@ struct RoslynLspServiceTests {
                 ),
             ],
             sortText: nil,
-            filterText: nil
+            filterText: nil,
+            resolveData: nil
         )
 
         let domain = RoslynCompletionMapper.domainItem(generated)

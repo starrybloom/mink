@@ -619,6 +619,10 @@ public protocol CSharpSessionProtocol: AnyObject, Sendable {
      */
     func hover(path: String, line: UInt32, character: UInt32) async throws  -> HoverResult
     
+    func resolveCompletion(path: String, data: String) async throws  -> CompletionItem
+    
+    func signatureHelp(path: String, line: UInt32, character: UInt32) async throws  -> SignatureHelp?
+    
     /**
      * Synchronize a C# buffer at `version`. Stale versions, same-version
      * repeats, and non-C# documents are ignored, matching the session state
@@ -768,6 +772,38 @@ open func hover(path: String, line: UInt32, character: UInt32)async throws  -> H
             completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
             freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeHoverResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func resolveCompletion(path: String, data: String)async throws  -> CompletionItem  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_csharpsession_resolve_completion(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterString.lower(data)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeCompletionItem_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func signatureHelp(path: String, line: UInt32, character: UInt32)async throws  -> SignatureHelp?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_csharpsession_signature_help(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeSignatureHelp.lift,
             errorHandler: FfiConverterTypeLspError_lift
         )
 }
@@ -1122,6 +1158,64 @@ public func FfiConverterTypeLanguageListener_lift(_ handle: UInt64) throws -> La
 
 
 
+public struct CallSignature: Equatable, Hashable {
+    public var before: String
+    public var parameter: String
+    public var after: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(before: String, parameter: String, after: String) {
+        self.before = before
+        self.parameter = parameter
+        self.after = after
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CallSignature: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCallSignature: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CallSignature {
+        return
+            try CallSignature(
+                before: FfiConverterString.read(from: &buf), 
+                parameter: FfiConverterString.read(from: &buf), 
+                after: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CallSignature, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.before, into: &buf)
+        FfiConverterString.write(value.parameter, into: &buf)
+        FfiConverterString.write(value.after, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCallSignature_lift(_ buf: RustBuffer) throws -> CallSignature {
+    return try FfiConverterTypeCallSignature.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCallSignature_lower(_ value: CallSignature) -> RustBuffer {
+    return FfiConverterTypeCallSignature.lower(value)
+}
+
+
 /**
  * One completion suggestion with its concrete replacement range.
  */
@@ -1135,10 +1229,11 @@ public struct CompletionItem: Equatable, Hashable {
     public var additionalTextEdits: [TextEdit]
     public var sortText: String?
     public var filterText: String?
+    public var resolveData: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(label: String, kind: UInt32?, detail: String?, documentation: String?, insertText: String, replacementRange: LspRange, additionalTextEdits: [TextEdit], sortText: String?, filterText: String?) {
+    public init(label: String, kind: UInt32?, detail: String?, documentation: String?, insertText: String, replacementRange: LspRange, additionalTextEdits: [TextEdit], sortText: String?, filterText: String?, resolveData: String?) {
         self.label = label
         self.kind = kind
         self.detail = detail
@@ -1148,6 +1243,7 @@ public struct CompletionItem: Equatable, Hashable {
         self.additionalTextEdits = additionalTextEdits
         self.sortText = sortText
         self.filterText = filterText
+        self.resolveData = resolveData
     }
 
     
@@ -1174,7 +1270,8 @@ public struct FfiConverterTypeCompletionItem: FfiConverterRustBuffer {
                 replacementRange: FfiConverterTypeLspRange.read(from: &buf), 
                 additionalTextEdits: FfiConverterSequenceTypeTextEdit.read(from: &buf), 
                 sortText: FfiConverterOptionString.read(from: &buf), 
-                filterText: FfiConverterOptionString.read(from: &buf)
+                filterText: FfiConverterOptionString.read(from: &buf), 
+                resolveData: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -1188,6 +1285,7 @@ public struct FfiConverterTypeCompletionItem: FfiConverterRustBuffer {
         FfiConverterSequenceTypeTextEdit.write(value.additionalTextEdits, into: &buf)
         FfiConverterOptionString.write(value.sortText, into: &buf)
         FfiConverterOptionString.write(value.filterText, into: &buf)
+        FfiConverterOptionString.write(value.resolveData, into: &buf)
     }
 }
 
@@ -1522,6 +1620,60 @@ public func FfiConverterTypePosition_lift(_ buf: RustBuffer) throws -> Position 
 }
 
 
+public struct SignatureHelp: Equatable, Hashable {
+    public var signatures: [CallSignature]
+    public var selected: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(signatures: [CallSignature], selected: UInt32) {
+        self.signatures = signatures
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SignatureHelp: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSignatureHelp: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SignatureHelp {
+        return
+            try SignatureHelp(
+                signatures: FfiConverterSequenceTypeCallSignature.read(from: &buf), 
+                selected: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SignatureHelp, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeCallSignature.write(value.signatures, into: &buf)
+        FfiConverterUInt32.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignatureHelp_lift(_ buf: RustBuffer) throws -> SignatureHelp {
+    return try FfiConverterTypeSignatureHelp.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSignatureHelp_lower(_ value: SignatureHelp) -> RustBuffer {
+    return FfiConverterTypeSignatureHelp.lower(value)
+}
+
+
 /**
  * One text replacement in an LSP document edit.
  */
@@ -1754,6 +1906,55 @@ fileprivate struct FfiConverterOptionTypeLspRange: FfiConverterRustBuffer {
         case 1: return try FfiConverterTypeLspRange.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSignatureHelp: FfiConverterRustBuffer {
+    typealias SwiftType = SignatureHelp?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSignatureHelp.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSignatureHelp.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCallSignature: FfiConverterRustBuffer {
+    typealias SwiftType = [CallSignature]
+
+    public static func write(_ value: [CallSignature], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCallSignature.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CallSignature] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CallSignature]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCallSignature.read(from: &buf))
+        }
+        return seq
     }
 }
 
