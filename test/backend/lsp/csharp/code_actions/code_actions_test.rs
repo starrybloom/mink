@@ -1,12 +1,17 @@
 use std::path::Path;
 
 use mink_lsp::csharp::code_actions::{
-    CodeActionCache, CodeActionError, CodeActionItem, CodeActionKey, caret_code_action_params,
-    code_action_params, code_action_resolve_params, diagnostics_at_caret, filter_actions,
-    parse_code_actions,
+    CodeActionCache, CodeActionError, CodeActionItem, CodeActionKey, ResolvedCodeAction,
+    caret_code_action_params, classify_resolved_action, code_action_params,
+    code_action_resolve_params, diagnostics_at_caret, filter_actions, parse_code_actions,
+    proposal_from_resolved_action, revalidate_code_action_proposal,
 };
+use mink_lsp::csharp::edits::{ProposalError, RawDocumentEdit, SnapshotMap, TextEdit};
 use mink_lsp::csharp::requests::{Diagnostic, Position, Range};
 use serde_json::{Value, json};
+
+const A_URI: &str = "file:///w/A.cs";
+const B_URI: &str = "file:///w/B.cs";
 
 fn at(line: u32, character: u32) -> Position {
     Position::new(line, character)
@@ -305,4 +310,266 @@ fn parsed_actions_keep_the_full_payload_for_resolution() {
     let list = parse_code_actions(&original, path, 1, at(0, 0));
     let payload = list.actions[0].resolve_payload().unwrap();
     assert_eq!(payload, original[0]);
+}
+
+fn range_json(sl: u32, sc: u32, el: u32, ec: u32) -> Value {
+    json!({
+        "start": { "line": sl, "character": sc },
+        "end": { "line": el, "character": ec }
+    })
+}
+
+fn text_edit(sl: u32, sc: u32, el: u32, ec: u32, new_text: &str) -> TextEdit {
+    TextEdit {
+        range: range(sl, sc, el, ec),
+        new_text: new_text.to_string(),
+    }
+}
+
+fn fixtures() -> SnapshotMap {
+    let mut snapshots = SnapshotMap::new();
+    snapshots.insert(A_URI, 7, "using System;\n\nclass A {\n    int x;\n}\n");
+    snapshots.insert(B_URI, 3, "class B { void M() { A a; } }\n");
+    snapshots
+}
+
+#[test]
+fn resolved_workspace_edit_converts_to_validated_proposal_with_impact() {
+    let snapshots = fixtures();
+    let resolved = json!({
+        "title": "Rename field to value",
+        "kind": "quickfix",
+        "edit": {
+            "documentChanges": [
+                {
+                    "textDocument": { "uri": A_URI, "version": 7 },
+                    "edits": [{
+                        "range": range_json(3, 8, 3, 9),
+                        "newText": "value"
+                    }]
+                },
+                {
+                    "textDocument": { "uri": B_URI, "version": 3 },
+                    "edits": [{
+                        "range": range_json(0, 21, 0, 22),
+                        "newText": "Alpha"
+                    }]
+                }
+            ]
+        }
+    });
+
+    assert_eq!(
+        classify_resolved_action(&resolved).unwrap(),
+        ResolvedCodeAction {
+            title: Some("Rename field to value".to_string()),
+            kind: Some("quickfix".to_string()),
+            edits: vec![
+                RawDocumentEdit::new(
+                    A_URI,
+                    Some(7),
+                    vec![text_edit(3, 8, 3, 9, "value")]
+                ),
+                RawDocumentEdit::new(
+                    B_URI,
+                    Some(3),
+                    vec![text_edit(0, 21, 0, 22, "Alpha")]
+                ),
+            ],
+        }
+    );
+
+    let proposal = proposal_from_resolved_action(&resolved, &snapshots).unwrap();
+    assert_eq!(proposal.documents.len(), 2);
+    let a = proposal.document(A_URI).unwrap();
+    assert_eq!(a.version, 7);
+    assert_eq!(a.before, "using System;\n\nclass A {\n    int x;\n}\n");
+    assert_eq!(a.after, "using System;\n\nclass A {\n    int value;\n}\n");
+    let b = proposal.document(B_URI).unwrap();
+    assert_eq!(b.version, 3);
+    assert_eq!(b.before, "class B { void M() { A a; } }\n");
+    assert_eq!(b.after, "class B { void M() { Alpha a; } }\n");
+    // Converting never mutates the synced buffers.
+    assert_eq!(snapshots.version(A_URI), Some(7));
+    assert_eq!(snapshots.text(A_URI), Some("using System;\n\nclass A {\n    int x;\n}\n"));
+
+    // A resolved action using legacy `changes` binds the current revision.
+    let unversioned = json!({
+        "title": "Bind to current revision",
+        "edit": {
+            "changes": {
+                A_URI: [{
+                    "range": range_json(3, 8, 3, 9),
+                    "newText": "value"
+                }]
+            }
+        }
+    });
+    let proposal = proposal_from_resolved_action(&unversioned, &snapshots).unwrap();
+    assert_eq!(proposal.document(A_URI).unwrap().version, 7);
+    assert_eq!(
+        proposal.document(A_URI).unwrap().after,
+        "using System;\n\nclass A {\n    int value;\n}\n"
+    );
+}
+
+#[test]
+fn declines_commands_and_unsupported_operations_with_typed_error() {
+    let snapshots = fixtures();
+
+    let command = json!({ "title": "Run formatter", "command": "dotnet.format" });
+    let error = classify_resolved_action(&command).unwrap_err();
+    assert!(
+        matches!(error, CodeActionError::Unsupported { ref message }
+            if message.contains("dotnet.format")
+                && message.contains("operations the review cannot represent")),
+        "{error:?}"
+    );
+    assert_eq!(
+        proposal_from_resolved_action(&command, &snapshots).unwrap_err(),
+        error
+    );
+
+    let unsupported_kind = json!({
+        "title": "Organize imports",
+        "kind": "source.organizeImports"
+    });
+    let error = classify_resolved_action(&unsupported_kind).unwrap_err();
+    assert!(
+        matches!(error, CodeActionError::Unsupported { ref message }
+            if message.contains("source.organizeImports")
+                && message.contains("operations the review cannot represent")),
+        "{error:?}"
+    );
+
+    let resource_operation = json!({
+        "title": "Create file",
+        "kind": "quickfix",
+        "edit": {
+            "documentChanges": [
+                { "kind": "create", "uri": "file:///w/New.cs" }
+            ]
+        }
+    });
+    let error = proposal_from_resolved_action(&resource_operation, &snapshots).unwrap_err();
+    assert!(
+        matches!(error, CodeActionError::Unsupported { ref message }
+            if message.contains("create")
+                && message.contains("operations the review cannot represent")),
+        "{error:?}"
+    );
+
+    assert!(matches!(
+        classify_resolved_action(&json!(null)).unwrap_err(),
+        CodeActionError::Malformed { .. }
+    ));
+    assert!(matches!(
+        classify_resolved_action(&json!({ "title": "Nothing" })).unwrap_err(),
+        CodeActionError::Malformed { .. }
+    ));
+}
+
+#[test]
+fn revalidation_rejects_changes_to_any_affected_document_during_review() {
+    let snapshots = fixtures();
+    let resolved = json!({
+        "title": "Rename across documents",
+        "kind": "quickfix",
+        "edit": {
+            "documentChanges": [
+                {
+                    "textDocument": { "uri": A_URI, "version": 7 },
+                    "edits": [{ "range": range_json(3, 8, 3, 9), "newText": "value" }]
+                },
+                {
+                    "textDocument": { "uri": B_URI, "version": 3 },
+                    "edits": [{ "range": range_json(0, 21, 0, 22), "newText": "Alpha" }]
+                }
+            ]
+        }
+    });
+    let proposal = proposal_from_resolved_action(&resolved, &snapshots).unwrap();
+    assert_eq!(revalidate_code_action_proposal(&proposal, &snapshots), Ok(()));
+
+    let mut edited_b = fixtures();
+    edited_b.insert(B_URI, 4, "class B { void M() { A a; /* edit */ } }\n");
+    assert_eq!(
+        revalidate_code_action_proposal(&proposal, &edited_b),
+        Err(CodeActionError::Validation(ProposalError::VersionMismatch {
+            uri: B_URI.to_string(),
+            proposed: 3,
+            current: 4,
+        }))
+    );
+
+    let mut same_version_changed = fixtures();
+    same_version_changed.insert(B_URI, 3, "class B { void M() { Z z; } }\n");
+    assert_eq!(
+        revalidate_code_action_proposal(&proposal, &same_version_changed),
+        Err(CodeActionError::Validation(ProposalError::ContentChanged {
+            uri: B_URI.to_string(),
+            version: 3,
+        }))
+    );
+
+    let mut closed_a = fixtures();
+    closed_a.remove(A_URI);
+    assert_eq!(
+        revalidate_code_action_proposal(&proposal, &closed_a),
+        Err(CodeActionError::Validation(ProposalError::DocumentNotSynced {
+            uri: A_URI.to_string(),
+        }))
+    );
+
+    // Nothing was applied to the original buffers.
+    assert_eq!(
+        snapshots.text(A_URI),
+        Some("using System;\n\nclass A {\n    int x;\n}\n")
+    );
+}
+
+#[test]
+fn resolved_proposal_surfaces_version_and_range_validation_errors() {
+    let snapshots = fixtures();
+
+    let stale = json!({
+        "title": "Stale edit",
+        "kind": "quickfix",
+        "edit": {
+            "documentChanges": [{
+                "textDocument": { "uri": A_URI, "version": 6 },
+                "edits": [{ "range": range_json(3, 8, 3, 9), "newText": "value" }]
+            }]
+        }
+    });
+    assert_eq!(
+        proposal_from_resolved_action(&stale, &snapshots).unwrap_err(),
+        CodeActionError::Validation(ProposalError::VersionMismatch {
+            uri: A_URI.to_string(),
+            proposed: 6,
+            current: 7,
+        })
+    );
+
+    let out_of_bounds = json!({
+        "title": "Bad range",
+        "kind": "quickfix",
+        "edit": {
+            "documentChanges": [{
+                "textDocument": { "uri": A_URI, "version": 7 },
+                "edits": [{ "range": range_json(3, 8, 3, 40), "newText": "value" }]
+            }]
+        }
+    });
+    let error = proposal_from_resolved_action(&out_of_bounds, &snapshots).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            CodeActionError::Validation(ProposalError::RangeOutOfBounds {
+                edit_index: 0,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
 }
