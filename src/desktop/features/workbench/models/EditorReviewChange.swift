@@ -1,22 +1,8 @@
 import Foundation
 
-/// One document's validated before/after text proposed by a development tool
-/// (`#79`). The `uri` identifies the destination file, `version` binds the
-/// proposal to the revision that was reviewed, and `before`/`after` hold the
-/// exact text for side-by-side review and per-document undo.
-struct EditorReviewChange: Sendable, Equatable {
-    let uri: String
-    let version: Int64
-    let before: String
-    let after: String
+import MinkLsp
 
-    init(uri: String, version: Int64, before: String, after: String) {
-        self.uri = uri
-        self.version = version
-        self.before = before
-        self.after = after
-    }
-}
+typealias EditorReviewChange = ReviewChange
 
 /// Typed failures from applying a review proposal to the workbench buffers.
 /// Every validation runs before the first edit, so any thrown error leaves all

@@ -290,7 +290,7 @@ extension WorkbenchViewModel {
         return nil
     }
 
-    private var explorerRevealWorkspaceDirectory: String? {
+    var explorerRevealWorkspaceDirectory: String? {
         let raw = workspaceLocationPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return nil }
         let expanded = (raw as NSString).expandingTildeInPath

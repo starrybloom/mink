@@ -6,7 +6,6 @@ import Observation
 
 private struct EditorReviewOpenTarget {
     let uri: String
-    let canonicalURL: URL
     let documentID: String
     let change: EditorReviewChange
     let isNoOp: Bool
@@ -694,10 +693,17 @@ public final class WorkbenchViewModel {
     /// from their current disk contents. Each affected document records the
     /// change as one undoable edit in its own editor session, and the active
     /// document, focused region, and first responder are preserved.
-    func applyReview(_ changes: [EditorReviewChange]) throws {
+    func applyReview(_ changes: [EditorReviewChange], diskFiles: [URL: DocumentFile] = [:]) throws {
         guard !changes.isEmpty else { return }
 
         // Phase 1: resolve and validate every destination without mutating state.
+        let openIDs = Set(openDocumentIds)
+        var byURL: [URL: WorkbenchDocument] = [:]
+        for document in documents.values {
+            guard let url = document.fileURL else { continue }
+            let key = Self.reviewCanonicalURL(forFileURL: url)
+            if byURL[key] == nil || openIDs.contains(document.id) { byURL[key] = document }
+        }
         var seenPaths = Set<String>()
         var targets: [EditorReviewTarget] = []
         for change in changes {
@@ -707,10 +713,7 @@ public final class WorkbenchViewModel {
             guard seenPaths.insert(url.path).inserted else {
                 throw EditorReviewError.duplicateDocument(uri: change.uri)
             }
-            if let open = openDocuments.first(where: { document in
-                guard let fileURL = document.fileURL else { return false }
-                return Self.reviewCanonicalURL(forFileURL: fileURL) == url
-            }) {
+            if let open = byURL[url], openIDs.contains(open.id) {
                 guard let text = open.editableText else {
                     throw EditorReviewError.notEditable(uri: change.uri)
                 }
@@ -739,7 +742,6 @@ public final class WorkbenchViewModel {
                 }
                 targets.append(.open(EditorReviewOpenTarget(
                     uri: change.uri,
-                    canonicalURL: url,
                     documentID: open.id,
                     change: change,
                     isNoOp: isNoOp
@@ -755,7 +757,7 @@ public final class WorkbenchViewModel {
                 }
                 let file: DocumentFile
                 do {
-                    file = try DocumentFile.read(url)
+                    file = try diskFiles[url] ?? DocumentFile.read(url)
                 } catch {
                     throw EditorReviewError.documentUnavailable(uri: change.uri)
                 }
@@ -768,7 +770,7 @@ public final class WorkbenchViewModel {
                     change: change,
                     isNoOp: change.before.utf8.elementsEqual(change.after.utf8),
                     file: file,
-                    existing: reviewExistingDocument(for: url)
+                    existing: byURL[url]
                 )))
             }
         }
@@ -915,161 +917,29 @@ public final class WorkbenchViewModel {
         return Int64(document.recoveryRevision)
     }
 
-    private static func reviewCanonicalURL(forURI uri: String) -> URL? {
-        if let url = URL(string: uri), url.isFileURL {
-            if let host = url.host, !host.isEmpty, host.lowercased() != "localhost" {
-                return nil
-            }
-            let path = url.path
-            guard !path.isEmpty else { return nil }
-            return reviewCanonicalURL(forFileURL: URL(fileURLWithPath: path))
-        }
-        // Be tolerant of raw `file://` URIs with unescaped spaces or Unicode
-        // that Foundation's strict parser rejects; the backend percent-encodes
-        // paths, but callers may pass a plain filesystem path URI.
-        guard uri.hasPrefix("file://") else { return nil }
-        var rest = String(uri.dropFirst("file://".count))
-        if rest.lowercased().hasPrefix("localhost/") {
-            rest.removeFirst("localhost".count)
-        }
-        guard rest.hasPrefix("/"),
-              let decoded = rest.removingPercentEncoding,
-              !decoded.isEmpty else { return nil }
-        return reviewCanonicalURL(forFileURL: URL(fileURLWithPath: decoded))
+    nonisolated static func reviewCanonicalURL(forURI uri: String) -> URL? {
+        guard let url = URL(string: uri), url.isFileURL, url.path.hasPrefix("/"),
+              url.host?.isEmpty != false || url.host?.lowercased() == "localhost" else { return nil }
+        return reviewCanonicalURL(forFileURL: url)
     }
 
-    private static func reviewCanonicalURL(forFileURL url: URL) -> URL {
+    nonisolated private static func reviewCanonicalURL(forFileURL url: URL) -> URL {
         URL(fileURLWithPath: url.path).standardizedFileURL.resolvingSymlinksInPath()
-    }
-
-    private func reviewExistingDocument(for url: URL) -> WorkbenchDocument? {
-        documents.values.first { document in
-            guard let fileURL = document.fileURL else { return false }
-            return Self.reviewCanonicalURL(forFileURL: fileURL) == url
-        }
-    }
-
-    private func reviewWorkspaceRelativePath(for url: URL) -> String? {
-        guard !workspaceLocationPath.isEmpty else { return nil }
-        let location = Self.reviewCanonicalURL(
-            forFileURL: URL(fileURLWithPath: workspaceLocationPath)
-        )
-        let path = url.path
-        let locationPath = location.path
-        let parentPath = location.deletingLastPathComponent().path
-        var roots: [String] = []
-        var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: locationPath, isDirectory: &isDirectory),
-           isDirectory.boolValue {
-            roots.append(locationPath)
-        }
-        if !roots.contains(parentPath), path.hasPrefix(parentPath + "/") {
-            roots.append(parentPath)
-        }
-        if !roots.contains(locationPath), path.hasPrefix(locationPath + "/") {
-            roots.append(locationPath)
-        }
-        for root in roots {
-            let prefix = root.hasSuffix("/") ? root : root + "/"
-            if path.hasPrefix(prefix) {
-                let relative = String(path.dropFirst(prefix.count))
-                if !relative.isEmpty { return relative }
-            }
-        }
-        return nil
-    }
-
-    private func reviewContainsDocumentID(_ id: String) -> Bool {
-        func contains(_ nodes: [WorkspaceTreeNode]) -> Bool {
-            for node in nodes {
-                if node.documentId == id || node.id == id { return true }
-                if contains(node.children) { return true }
-            }
-            return false
-        }
-        return contains(solutionTree) || contains(fileTree)
-    }
-
-    private func reviewTreeNode(
-        for url: URL
-    ) -> (id: String, iconKind: WorkspaceTreeIconKind)? {
-        let target = url.pathComponents
-        var matches: [String: WorkspaceTreeIconKind] = [:]
-        func walk(_ nodes: [WorkspaceTreeNode], ancestors: [String]) {
-            for node in nodes {
-                if let documentId = node.documentId, node.name == url.lastPathComponent {
-                    let components = ancestors + [node.name]
-                    if target.count >= components.count,
-                       Array(target.suffix(components.count)) == components,
-                       matches[documentId] == nil {
-                        matches[documentId] = node.iconKind
-                    }
-                }
-                if !node.children.isEmpty {
-                    let next = node.documentId == nil
-                        ? ancestors + [node.name]
-                        : ancestors
-                    walk(node.children, ancestors: next)
-                }
-            }
-        }
-        walk(fileTree, ancestors: [])
-        walk(solutionTree, ancestors: [])
-        guard matches.count == 1, let match = matches.first else { return nil }
-        return (match.key, match.value)
-    }
-
-    private func reviewDocumentID(for url: URL, existing: WorkbenchDocument?) -> String {
-        if let existing {
-            return existing.id
-        }
-        let relative = reviewWorkspaceRelativePath(for: url)
-        var candidates: [String] = []
-        if reviewContainsDocumentID(url.path) {
-            candidates.append(url.path)
-        }
-        if let relative {
-            let relativeID = "file." + relative
-            if reviewContainsDocumentID(relativeID) || documentLoaders[relativeID] != nil {
-                candidates.append(relativeID)
-            }
-        }
-        if let node = reviewTreeNode(for: url) {
-            candidates.append(node.id)
-        }
-        if let relative {
-            candidates.append("file." + relative)
-        }
-        for candidate in candidates {
-            if let occupant = documents[candidate] {
-                guard let occupantURL = occupant.fileURL,
-                      Self.reviewCanonicalURL(forFileURL: occupantURL) == url else {
-                    continue
-                }
-            }
-            if openDocumentIds.contains(candidate) || sessions[candidate] != nil {
-                continue
-            }
-            return candidate
-        }
-        let fallback = "review." + url.path
-        if documents[fallback] == nil, !openDocumentIds.contains(fallback),
-           sessions[fallback] == nil {
-            return fallback
-        }
-        return "review.\(UUID().uuidString).\(url.lastPathComponent)"
     }
 
     private func makeReviewedDocument(for target: EditorReviewDiskTarget) -> WorkbenchDocument {
         let url = target.canonicalURL
         let file = target.file
         let existing = target.existing
-        let treeNode = reviewTreeNode(for: url)
         let fileName = url.lastPathComponent
-        let iconKind = existing?.iconKind
-            ?? treeNode?.iconKind
-            ?? Self.reviewIconKind(for: url)
-        let relative = reviewWorkspaceRelativePath(for: url)
+        let iconKind = existing?.iconKind ?? Self.reviewIconKind(for: url)
+        let relative = explorerRevealWorkspaceDirectory.flatMap { root -> String? in
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            return url.path.hasPrefix(prefix) ? String(url.path.dropFirst(prefix.count)) : nil
+        }
+        // Project members use absolute IDs. Folder entries use workspace-relative IDs.
+        let candidate = documentLoaders[url.path] != nil ? url.path : relative.map { "file." + $0 } ?? url.path
+        let id = existing?.id ?? (documents[candidate] == nil ? candidate : "review." + url.path)
         let folders = relative.map {
             $0.split(separator: "/").dropLast().map(String.init)
         } ?? []
@@ -1110,7 +980,6 @@ public final class WorkbenchViewModel {
         let codeLines = after.utf8.count <= limit && file.data.count <= limit
             ? SourceSyntaxTokenizer.tokenize(text: after, documentLanguage: effective)
             : []
-        let id = reviewDocumentID(for: url, existing: existing)
         var document = WorkbenchDocument(
             id: id,
             fileName: fileName,
