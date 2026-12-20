@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::csharp::requests::Range;
+use crate::csharp::service::LspError;
 
 /// Why a UTF-16 position cannot be resolved against buffer text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +144,19 @@ impl fmt::Display for ProposalError {
 }
 
 impl std::error::Error for ProposalError {}
+
+impl From<ProposalError> for LspError {
+    fn from(error: ProposalError) -> Self {
+        match error {
+            ProposalError::DocumentNotSynced { uri } => Self::InvalidDocument {
+                message: format!("Document {uri} is not open in the C# language service"),
+            },
+            other => Self::RequestFailed {
+                message: other.to_string(),
+            },
+        }
+    }
+}
 
 /// Why an LSP `WorkspaceEdit` could not be represented as a review proposal.
 #[derive(Debug, Clone, PartialEq, Eq)]

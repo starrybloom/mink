@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::csharp::edits::ProposalError;
+use crate::csharp::service::LspError;
 
 /// Failure while resolving or converting a selected code action.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,5 +34,13 @@ impl std::error::Error for CodeActionError {}
 impl From<ProposalError> for CodeActionError {
     fn from(error: ProposalError) -> Self {
         Self::Validation(error)
+    }
+}
+
+impl From<CodeActionError> for LspError {
+    fn from(error: CodeActionError) -> Self {
+        Self::RequestFailed {
+            message: error.to_string(),
+        }
     }
 }

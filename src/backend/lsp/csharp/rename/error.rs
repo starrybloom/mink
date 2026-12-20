@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::csharp::edits::{ProposalError, WorkspaceEditError};
+use crate::csharp::service::LspError;
 
 /// Failure while preparing, requesting, or validating a symbol rename.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +60,14 @@ impl From<WorkspaceEditError> for RenameError {
             WorkspaceEditError::UnsupportedOperation { .. } => Self::UnsupportedWorkspaceEdit {
                 message: error.to_string(),
             },
+        }
+    }
+}
+
+impl From<RenameError> for LspError {
+    fn from(error: RenameError) -> Self {
+        Self::RequestFailed {
+            message: error.to_string(),
         }
     }
 }
