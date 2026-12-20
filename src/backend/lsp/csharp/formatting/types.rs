@@ -6,7 +6,10 @@ use crate::csharp::completion::TextEdit;
 use crate::csharp::service::LspError;
 
 /// Result of formatting one synced document snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+///
+/// Backend-only for now: the UniFFI export is added in the UI phase when the
+/// formatting screens exist.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatResult {
     /// Minimal line-based edits that rewrite the formatted snapshot into the
     /// formatter output. Applying the whole list is one undoable edit.
@@ -18,7 +21,9 @@ pub struct FormatResult {
 
 /// Typed failures from on-demand formatting, each carrying an explanatory
 /// message for the caller.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+///
+/// Backend-only for now: the UniFFI export is added in the UI phase.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatError {
     /// No CSharpier launcher (or `dotnet`) could be located.
     MissingFormatter { message: String },
