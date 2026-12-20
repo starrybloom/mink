@@ -23,10 +23,16 @@ extension WorkbenchViewModel {
 @Observable @MainActor
 final class SourceActions {
     enum Panel {
-        case loading(String), menu, rename(String), review(String, [ReviewChange]), message(String)
+        case formatting, loading(String), menu, rename(String), review(String, [ReviewChange]), message(String)
     }
 
     private(set) var panel: Panel?
+    var showsPanel: Bool {
+        if case .formatting = panel { return false }
+        return panel != nil
+    }
+    private(set) var diagnostic: LanguageDiagnostic?
+    private(set) var sample: (action: QuickAction, changes: [ReviewChange], before: String, after: String)?
     private(set) var items: [QuickAction] = []
     @ObservationIgnored private var request: Task<Void, Never>?
     private var context: Context?
@@ -87,6 +93,8 @@ final class SourceActions {
         request?.cancel()
         request = nil
         panel = nil
+        diagnostic = nil
+        sample = nil
         items = []
         context = nil
     }
@@ -109,15 +117,16 @@ final class SourceActions {
         switch command {
         case .quickActions:
             let diagnostics = Self.diagnostics(model.issues, path: current.path, at: current.position)
+            diagnostic = diagnostics.first
             guard !automatic || !diagnostics.isEmpty else { return }
-            run(in: model, title: automatic ? nil : "Finding quick actions…") { source in
+            run(in: model, progress: automatic ? nil : .loading("Finding quick actions…")) { source in
                 try source.session.quickActions(path: source.path, line: line, character: character, diagnostics: diagnostics)
             } finish: { actions in
                 self.items = actions
                 if !automatic { self.panel = actions.isEmpty ? .message("No actions available here.") : .menu }
             }
         case .rename:
-            run(in: model, title: "Finding symbol…") { source in
+            run(in: model, progress: .loading("Finding symbol…")) { source in
                 try source.session.renamePlaceholder(path: source.path, line: line, character: character)
             } finish: { self.panel = .rename($0) }
         case .formatSelection:
@@ -125,7 +134,7 @@ final class SourceActions {
                 panel = .message("Select C# code to format.")
                 return
             }
-            preview(in: model, title: "Format Selection") { source in
+            format(in: model) { source in
                 let start = source.selectionStart
                 return try source.session.reviewFormatSelection(path: source.path, range: .init(
                     start: .init(line: UInt32(start.line), character: UInt32(start.character)),
@@ -133,13 +142,39 @@ final class SourceActions {
                 ))
             }
         case .format:
-            preview(in: model, title: "Format Document") { source in
+            format(in: model) { source in
                 try source.session.reviewFormat(path: source.path)
             }
         }
     }
 
+    func inspect(_ action: QuickAction) async {
+        sample = nil
+        guard case .menu = panel, let context else { return }
+        do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+        let result = await Task.detached(priority: .utility) {
+            guard let changes = try? context.session.reviewAction(path: context.path, payload: action.payload),
+                  let change = changes.first else { return nil as ([ReviewChange], String, String)? }
+            let old = change.before as NSString, new = change.after as NSString
+            var i = 0
+            while i < min(old.length, new.length), old.character(at: i) == new.character(at: i) { i += 1 }
+            func line(_ text: NSString) -> String {
+                let range = text.lineRange(for: NSRange(location: i, length: 0))
+                return text.substring(with: NSRange(location: range.location, length: min(200, range.length)))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return (changes, line(old), line(new))
+        }.value
+        guard !Task.isCancelled, case .menu = panel, self.context == context, let result else { return }
+        sample = (action, result.0, result.1, result.2)
+    }
+
     func choose(_ action: QuickAction, in model: WorkbenchViewModel) {
+        if let sample, sample.action == action, context == Context(model) {
+            panel = .review(action.title, sample.changes)
+            self.sample = nil
+            return
+        }
         preview(in: model, title: action.title) { source in
             try source.session.reviewAction(path: source.path, payload: action.payload)
         }
@@ -152,16 +187,28 @@ final class SourceActions {
         }
     }
 
+    private func format(in model: WorkbenchViewModel,
+                        operation: @escaping @Sendable (Context) throws -> [ReviewChange]) {
+        run(in: model, progress: .formatting) { source in
+            let changes = try operation(source)
+            if !changes.isEmpty { try source.session.validateReview(changes: changes) }
+            return changes
+        } finish: { changes in
+            if !changes.isEmpty { try model.applyReview(changes, diskFiles: [:]) }
+            self.dismiss()
+        }
+    }
+
     private func preview(in model: WorkbenchViewModel, title: String,
                          operation: @escaping @Sendable (Context) throws -> [ReviewChange]) {
-        run(in: model, title: "Preparing changes…", operation: operation) { changes in
+        run(in: model, progress: .loading("Preparing changes…"), operation: operation) { changes in
             self.panel = changes.isEmpty ? .message("No changes needed.") : .review(title, changes)
         }
     }
 
     func apply(in model: WorkbenchViewModel) {
         guard case let .review(_, changes) = panel else { return }
-        run(in: model, title: "Checking documents…") { source in
+        run(in: model, progress: .loading("Checking documents…")) { source in
             try source.session.validateReview(changes: changes)
             var files: [URL: DocumentFile] = [:]
             for change in changes where change.version == 0 {
@@ -177,24 +224,24 @@ final class SourceActions {
         }
     }
 
-    private func run<T: Sendable>(in model: WorkbenchViewModel, title: String?,
+    private func run<T: Sendable>(in model: WorkbenchViewModel, progress: Panel?,
                                   operation: @escaping @Sendable (Context) throws -> T,
                                   finish: @escaping (T) throws -> Void) {
         guard let context, context == Context(model) else { stale(); return }
         request?.cancel()
-        if let title { panel = .loading(title) }
+        panel = progress
         request = Task {
             defer { if !Task.isCancelled { self.request = nil } }
             do {
                 try Task.checkCancellation()
-                let result = try await Task.detached(priority: title == nil ? .utility : .userInitiated) {
+                let result = try await Task.detached(priority: progress == nil ? .utility : .userInitiated) {
                     try operation(context)
                 }.value
                 guard !Task.isCancelled else { return }
                 guard context == Context(model) else { stale(); return }
                 try finish(result)
             } catch {
-                guard !Task.isCancelled, title != nil else { return }
+                guard !Task.isCancelled, progress != nil else { return }
                 switch error {
                 case let LspError.InvalidDocument(message), let LspError.RequestFailed(message),
                      let LspError.Unavailable(message):
@@ -212,7 +259,7 @@ final class SourceActions {
     }
 
     private func stale() {
-        let show = panel != nil
+        let show = showsPanel
         dismiss()
         if show { panel = .message("The document changed. No edits were applied.") }
     }

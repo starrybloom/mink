@@ -104,6 +104,7 @@ struct EditorInteractionTests {
             NSRange(location: 5, length: 1),
             NSRange(location: 21, length: 1),
         ])
+        #expect(layoutManager.temporaryAttribute(.underlineStyle, atCharacterIndex: 5, effectiveRange: nil) == nil)
         #expect(layoutManager.temporaryAttribute(
             .backgroundColor,
             atCharacterIndex: 5,

@@ -393,7 +393,7 @@ struct DiagnosticMarkerTests {
                 stringForToolTip: 0,
                 point: inside,
                 userData: nil
-            ) == diagnostic.message
+            ) == "Error CS1525 · \(diagnostic.message)"
         )
         let outside = try point(forCharacterAt: 0, in: textView)
         #expect(
@@ -429,7 +429,7 @@ struct DiagnosticMarkerTests {
         let textView = session.textView
         let markerIndex = secondLineStart + semicolonOffset
         textView.setSelectedRange(NSRange(location: markerIndex, length: 0))
-        #expect(textView.accessibilityHelp() == diagnostic.message)
+        #expect(textView.accessibilityHelp() == "Error CS1525 · \(diagnostic.message)")
 
         let accessible = try #require(
             textView.accessibilityAttributedString(
@@ -437,7 +437,7 @@ struct DiagnosticMarkerTests {
             )
         )
         #expect(accessible.length == 1)
-        #expect(accessible.attribute(.toolTip, at: 0, effectiveRange: nil) as? String == diagnostic.message)
+        #expect(accessible.attribute(.toolTip, at: 0, effectiveRange: nil) as? String == "Error CS1525 · \(diagnostic.message)")
         let annotations = try #require(
             accessible.attribute(
                 .accessibilityAnnotationTextAttribute,
@@ -446,10 +446,10 @@ struct DiagnosticMarkerTests {
             ) as? [[NSAccessibility.AnnotationAttributeKey: Any]]
         )
         let label = try #require(annotations.first?[.label] as? String)
-        #expect(label == diagnostic.message)
+        #expect(label == "Error CS1525 · \(diagnostic.message)")
 
         textView.setSelectedRange(NSRange(location: 0, length: 0))
-        #expect(textView.accessibilityHelp() != diagnostic.message)
+        #expect(textView.accessibilityHelp() != "Error CS1525 · \(diagnostic.message)")
     }
 
     @Test("Stale diagnostics retire on edit and fresh versions move the underline")

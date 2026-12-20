@@ -70,19 +70,13 @@ extension NativeDocumentTextView {
         clearDiagnosticMarkerAttributes()
         diagnosticMarkers = markers
         applyDiagnosticMarkerUnderlines()
-        // Clearing/applying marker ranges may have removed bracket temporary
-        // attributes that overlapped; restore the bracket highlight and let it
-        // reapply marker underlines on top where ranges still overlap.
-        refreshBracketHighlight()
         installDiagnosticToolTipIfNeeded()
         needsDisplay = true
     }
 
     // MARK: - Temporary underline
 
-    /// Re-applies marker underlines after another temporary-attribute pass
-    /// (such as bracket highlighting) may have removed overlapping attributes.
-    func applyDiagnosticMarkerUnderlines() {
+    private func applyDiagnosticMarkerUnderlines() {
         guard let layoutManager, !diagnosticMarkers.isEmpty else {
             appliedDiagnosticRanges = []
             return

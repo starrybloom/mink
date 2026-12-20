@@ -82,6 +82,7 @@ extension SourceActionsTests {
         let actions = try #require(model.languageWorkspace?.sourceActions)
         func settled() async throws {
             let finished = await waitForWorkspaceToolsCondition {
+                if case .formatting = actions.panel { return false }
                 if case .loading = actions.panel { return false }
                 return true
             }
@@ -100,7 +101,15 @@ extension SourceActionsTests {
         let found = await waitForWorkspaceToolsCondition { !actions.items.isEmpty }
         try #require(found)
         model.performSourceCommand(.quickActions)
-        let shown = await waitForWorkspaceToolsCondition { window.attachedSheet != nil }
+        func hasField(_ view: NSView) -> Bool {
+            if let field = view as? NSTextField, field.isEditable { return true }
+            return view.subviews.contains { hasField($0) }
+        }
+        let shown = await waitForWorkspaceToolsCondition { window.contentView.map(hasField) == true }
+        #expect(window.attachedSheet == nil)
+        #expect(actions.diagnostic?.code == "CS0103")
+        let hasSample = await waitForWorkspaceToolsCondition { actions.sample != nil }
+        #expect(hasSample)
         try #require(shown)
         let fix = try #require(actions.items.first { $0.title.localizedCaseInsensitiveContains("property") })
         actions.choose(fix, in: model)
@@ -108,7 +117,7 @@ extension SourceActionsTests {
         guard case .review(_, let changes) = actions.panel else { Issue.record("Missing preview"); return }
         #expect(changes.first?.before == original)
         actions.dismiss()
-        let closed = await waitForWorkspaceToolsCondition { window.attachedSheet == nil }
+        let closed = await waitForWorkspaceToolsCondition { window.contentView.map(hasField) == false }
         try #require(closed)
         #expect(model.activeDocument?.editableText == original)
         model.performSourceCommand(.quickActions)
@@ -127,6 +136,8 @@ extension SourceActionsTests {
         try await settled()
         guard case .rename(let symbol) = actions.panel else { Issue.record("Missing symbol"); return }
         #expect(symbol == "Example")
+        let inlineRename = await waitForWorkspaceToolsCondition { window.contentView.map(hasField) == true }
+        #expect(inlineRename && window.attachedSheet == nil)
         actions.rename(to: "Sample", in: model)
         try await settled()
         actions.apply(in: model)
@@ -136,11 +147,8 @@ extension SourceActionsTests {
         if FileManager.default.isExecutableFile(atPath: NSHomeDirectory() + "/.dotnet/tools/csharpier") {
             model.performSourceCommand(.format)
             try await settled()
-            guard case .review(_, let formatted) = actions.panel else { Issue.record("Missing format review"); return }
-            #expect(formatted.first?.before.contains("class Sample") == true)
-            actions.apply(in: model)
-            try await settled()
-            #expect(model.activeDocument?.editableText == formatted.first?.after)
+            #expect(actions.panel == nil)
+            #expect(model.activeDocument?.editableText?.contains("class Sample\n{") == true)
         }
         let unsaved = "class Sample { /* 😀 */ int x=1; int y=2; }"
         model.editDocument("a", text: unsaved)
@@ -148,11 +156,11 @@ extension SourceActionsTests {
         session.textView.setSelectedRange((unsaved as NSString).range(of: "int x=1;"))
         model.performSourceCommand(.formatSelection)
         try await settled()
-        guard case .review("Format Selection", let selectionChanges) = actions.panel else {
-            Issue.record("Missing selection preview")
-            return
-        }
-        #expect(selectionChanges.first?.after == "class Sample { /* 😀 */ int x = 1; int y=2; }")
+        #expect(actions.panel == nil)
+        #expect(model.activeDocument?.editableText == "class Sample { /* 😀 */ int x = 1; int y=2; }")
+        let selected = session.textView.selectedRange()
+        #expect((session.textView.string as NSString).substring(with: selected) == "int x = 1;")
+        session.textView.undo(nil)
         #expect(model.activeDocument?.editableText == unsaved)
         #expect(try String(contentsOf: file, encoding: .utf8) == original)
     }

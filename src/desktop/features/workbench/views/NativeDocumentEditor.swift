@@ -458,7 +458,11 @@ public final class DocumentEditorSession {
             return false
         }
         if !preflighted, !preflightReviewEdit(edit) { return false }
-        let previousSelection = textView.selectedRange()
+        var previousSelection = textView.selectedRange()
+        if previousSelection.length > 0, previousSelection.location <= edit.range.location,
+           NSMaxRange(edit.range) <= NSMaxRange(previousSelection) {
+            previousSelection.length += edit.replacement.utf16.count - edit.range.length
+        }
         storage.replaceCharacters(in: edit.range, with: edit.replacement)
         let clamped = DocumentEditorText.clampedSelection(
             previousSelection,
@@ -701,7 +705,18 @@ final class NativeDocumentTextView: NSTextView {
     private(set) var bracketHighlightRanges: [NSRange] = []
     // #58: Inline diagnostic markers (temporary attributes only).
     var diagnosticMarkerState = DocumentDiagnosticMarkerState()
-    var diagnosticMarkers: [WorkbenchDiagnosticMarker] = []
+    private(set) var lineSeverities: [Int: WorkbenchDiagnosticSeverity] = [:]
+    var diagnosticMarkers: [WorkbenchDiagnosticMarker] = [] {
+        didSet {
+            lineSeverities.removeAll(keepingCapacity: true)
+            for marker in diagnosticMarkers {
+                let line = marker.diagnostic.line
+                if lineSeverities[line] == .error || (lineSeverities[line] == .warning && marker.severity == .info) { continue }
+                lineSeverities[line] = marker.severity
+            }
+            enclosingScrollView?.verticalRulerView?.needsDisplay = true
+        }
+    }
     var appliedDiagnosticRanges: [NSRange] = []
     var diagnosticToolTipTag: NSView.ToolTipTag?
     var diagnosticToolTipBounds: NSRect = .zero
@@ -862,7 +877,6 @@ final class NativeDocumentTextView: NSTextView {
             bracketHighlightRanges = []
             return
         }
-        let hadBracketHighlight = !bracketHighlightRanges.isEmpty
         for range in bracketHighlightRanges {
             guard range.location < length else { continue }
             let clampedLength = min(range.length, length - range.location)
@@ -872,21 +886,10 @@ final class NativeDocumentTextView: NSTextView {
                 .backgroundColor,
                 forCharacterRange: clamped
             )
-            layoutManager.removeTemporaryAttribute(
-                .underlineColor,
-                forCharacterRange: clamped
-            )
-            layoutManager.removeTemporaryAttribute(
-                .underlineStyle,
-                forCharacterRange: clamped
-            )
         }
         guard let match else {
             bracketMatch = nil
             bracketHighlightRanges = []
-            if hadBracketHighlight {
-                applyDiagnosticMarkerUnderlines()
-            }
             return
         }
         let ranges = [match.openingRange, match.closingRange]
@@ -898,22 +901,9 @@ final class NativeDocumentTextView: NSTextView {
                 value: background,
                 forCharacterRange: range
             )
-            layoutManager.addTemporaryAttribute(
-                .underlineColor,
-                value: highlight,
-                forCharacterRange: range
-            )
-            layoutManager.addTemporaryAttribute(
-                .underlineStyle,
-                value: NSUnderlineStyle.single.rawValue,
-                forCharacterRange: range
-            )
         }
         bracketMatch = match
         bracketHighlightRanges = ranges
-        // #58: Keep diagnostic underlines visible where bracket temporary
-        // attributes overlap a marked range.
-        applyDiagnosticMarkerUnderlines()
     }
 
     // MARK: - #50 Toggle line comment
@@ -1234,7 +1224,7 @@ final class LineNumberRulerView: NSRulerView {
         let measured = MinkTypography.measuredTextWidth(sample, font: font)
         let width = max(
             ceil(48 * scale),
-            ceil(measured + ceil(20 * scale))
+            ceil(measured + ceil(29 * scale))
         )
         if abs(ruleThickness - width) > 0.5 {
             ruleThickness = width
@@ -1300,6 +1290,18 @@ final class LineNumberRulerView: NSRulerView {
             guard y + size.height >= bounds.minY - 1,
                   y <= bounds.maxY + 1 else { return }
             attributed.draw(at: NSPoint(x: x, y: y))
+            if let severity = (textView as? NativeDocumentTextView)?.lineSeverities[number] {
+                let symbol = switch severity {
+                case .error: "xmark.circle"
+                case .warning: "exclamationmark.triangle"
+                case .info: "info.circle"
+                }
+                let config = NSImage.SymbolConfiguration(paletteColors: [severity.markerUnderlineColor])
+                let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: severity.displayName)?
+                    .withSymbolConfiguration(config)
+                let side = ceil(13 * scale)
+                icon?.draw(in: NSRect(x: 2, y: y + (size.height - side) / 2, width: side, height: side))
+            }
         }
 
         if characterLength == 0 {
@@ -2500,7 +2502,7 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
             cursorColumn: document.cursorColumn,
             scrollOffset: document.scrollOffset,
             zoomPercent: zoomPercent,
-            isFocused: focusedRegion == .editor,
+            isFocused: focusedRegion == .editor && viewModel.languageWorkspace?.sourceActions.showsPanel != true,
             selection: document.selection,
             language: language,
             softWrap: softWrap, // #53

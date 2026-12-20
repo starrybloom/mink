@@ -9,6 +9,8 @@ struct SourceActionsView: View {
     let document: WorkbenchDocument
     let actions: SourceActions
 
+    @State private var panelSize = CGSize.zero
+
     private struct Discovery: Equatable {
         let selection: WorkbenchSelection?
         let revision: Int
@@ -19,7 +21,16 @@ struct SourceActionsView: View {
         let key = Discovery(selection: document.selection, revision: document.recoveryRevision,
                             reports: model.issues.filter { $0.source == "Roslyn" && $0.path == document.fileURL?.path })
         GeometryReader { proxy in
-            if !actions.items.isEmpty, let y = cuePosition, y >= 0, y < proxy.size.height {
+            if actions.showsPanel {
+                let anchor = caret ?? CGRect(x: 8, y: 8, width: 0, height: 0)
+                let below = anchor.maxY + 4
+                let y = below + panelSize.height <= proxy.size.height - 8 ? below : anchor.minY - panelSize.height - 4
+                Color.clear.contentShape(Rectangle()).onTapGesture { actions.dismiss() }
+                SourceActionsPanel(model: model, actions: actions, available: proxy.size)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { panelSize = $0 }
+                    .offset(x: max(8, min(anchor.minX, proxy.size.width - panelSize.width - 8)),
+                            y: max(8, min(y, proxy.size.height - panelSize.height - 8)))
+            } else if !actions.items.isEmpty, let y = caret?.midY, y >= 0, y < proxy.size.height {
                 Button { model.performSourceCommand(.quickActions) } label: {
                     Image(systemName: "lightbulb.fill")
                         .foregroundStyle(MinkPalette.warn.color)
@@ -29,7 +40,7 @@ struct SourceActionsView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Quick Actions")
                 .help("Quick Actions (⌥Return)")
-                .position(x: 12, y: max(11, y))
+                .position(x: (model.editorSession(for: document.id).textView.enclosingScrollView?.verticalRulerView?.ruleThickness ?? 48) + 8, y: max(11, y))
             }
         }
         .task(id: key) {
@@ -41,23 +52,22 @@ struct SourceActionsView: View {
             actions.discover(in: model)
         }
         .onDisappear { actions.dismiss() }
-        .sheet(isPresented: Binding(get: { actions.panel != nil }, set: { if !$0 { actions.dismiss() } })) {
-            SourceActionsPanel(model: model, actions: actions)
-        }
     }
 
-    private var cuePosition: CGFloat? {
+    private var caret: CGRect? {
         let editor = model.editorSession(for: document.id).textView
         guard let window = editor.window, let scroll = editor.enclosingScrollView else { return nil }
         let rect = window.convertFromScreen(editor.firstRect(forCharacterRange: editor.selectedRange(), actualRange: nil))
-        let local = scroll.convert(rect, from: nil)
-        return scroll.isFlipped ? local.midY : scroll.bounds.height - local.midY
+        var local = scroll.convert(rect, from: nil)
+        if !scroll.isFlipped { local.origin.y = scroll.bounds.height - local.maxY }
+        return local
     }
 }
 
 private struct SourceActionsPanel: View {
     let model: WorkbenchViewModel
     let actions: SourceActions
+    let available: CGSize
     @State private var query = ""
     @State private var selected = 0
     @State private var name = ""
@@ -65,7 +75,7 @@ private struct SourceActionsPanel: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 8) {
             switch actions.panel {
             case .loading(let message):
                 HStack { ProgressView().controlSize(.small); Text(message) }
@@ -74,14 +84,15 @@ private struct SourceActionsPanel: View {
             case .menu:
                 menu
             case .rename(let placeholder):
-                Text("Rename Symbol").font(.headline)
                 TextField("New name", text: $name)
+                    .font(.system(.body, design: .monospaced))
+                    .accessibilityLabel("Rename Symbol")
                     .focused($focused)
                     .onAppear { name = placeholder; focused = true }
             case .review(let title, let changes):
                 Text(title).font(.headline).lineLimit(2)
                 review(changes)
-            case nil: EmptyView()
+            case .formatting, nil: EmptyView()
             }
             HStack {
                 if case .review = actions.panel {
@@ -101,15 +112,22 @@ private struct SourceActionsPanel: View {
                 }
             }
         }
-        .padding(20)
-        .frame(minWidth: 410, idealWidth: isReview ? 820 : 440, maxWidth: isReview ? .infinity : 480)
+        .controlSize(.small)
+        .padding(10)
+        .frame(width: max(1, min(panelWidth, available.width - 16)))
         .foregroundStyle(MinkPalette.ink.color)
-        .background(MinkPalette.popoverSurface.color)
+        .background(MinkPalette.popoverSurface.color, in: RoundedRectangle(cornerRadius: 7))
+        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(MinkPalette.line.color) }
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
     }
 
-    private var isReview: Bool {
-        if case .review = actions.panel { return true }
-        return false
+    private var panelWidth: CGFloat {
+        switch actions.panel {
+        case .menu: 600
+        case .review: 660
+        case .rename: 270
+        default: 350
+        }
     }
 
     private var closeTitle: String {
@@ -119,47 +137,87 @@ private struct SourceActionsPanel: View {
 
     private var menu: some View {
         let matches = SourceActions.filtered(actions.items, query: query)
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("Quick Actions").font(.headline)
-            TextField("Filter actions", text: $query)
-                .focused($focused)
-                .onAppear { focused = true }
-                .onChange(of: query) { selected = 0 }
-                .onSubmit {
-                    if matches.indices.contains(selected) { actions.choose(matches[selected], in: model) }
-                }
-                .onKeyPress(.downArrow) {
-                    selected = max(0, min(matches.count - 1, selected + 1))
-                    return .handled
-                }
-                .onKeyPress(.upArrow) { selected = max(0, selected - 1); return .handled }
-            if matches.isEmpty {
-                Text("No matching actions").foregroundStyle(MinkPalette.sub.color)
-            } else {
-                ScrollViewReader { reader in
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
-                            ForEach(matches.indices, id: \.self) { index in
-                                Button { actions.choose(matches[index], in: model) } label: {
-                                    Text(matches[index].title)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(7).contentShape(Rectangle())
+        let action = matches.indices.contains(selected) ? matches[selected] : nil
+        let layout = available.width >= 560 ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 6))
+        return layout {
+            VStack(alignment: .leading, spacing: 4) {
+                if matches.isEmpty {
+                    Text("No matching actions").foregroundStyle(MinkPalette.sub.color)
+                } else {
+                    ScrollViewReader { reader in
+                        ScrollView {
+                            LazyVStack(spacing: 2) {
+                                ForEach(matches.indices, id: \.self) { index in
+                                    Button { actions.choose(matches[index], in: model) } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: matches[index].description == "refactor" ? "wand.and.stars" : "lightbulb")
+                                            Text(matches[index].title).lineLimit(1)
+                                            Spacer(minLength: 0)
+                                            if selected == index { Image(systemName: "chevron.right") }
+                                        }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(5).contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onHover { if $0 { selected = index } }
+                                    .background(selected == index ? MinkPalette.selection.color : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: 5))
+                                    .accessibilityAddTraits(selected == index ? .isSelected : [])
                                 }
-                                .buttonStyle(.plain)
-                                .background(selected == index ? MinkPalette.selection.color : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 5))
-                                .accessibilityAddTraits(selected == index ? .isSelected : [])
                             }
                         }
+                        .frame(height: max(36, min(220, available.height - 170, CGFloat(matches.count) * 28)))
+                        .onChange(of: selected) { reader.scrollTo(selected) }
                     }
-                    .frame(height: min(250, CGFloat(matches.count) * 36))
-                    .onChange(of: selected) { reader.scrollTo(selected) }
                 }
-                if matches.indices.contains(selected) {
-                    Text(description(of: matches[selected])).font(.callout).foregroundStyle(MinkPalette.sub.color)
+                Divider()
+                TextField("Type to filter actions", text: $query)
+                    .textFieldStyle(.plain)
+                    .focused($focused)
+                    .onAppear { focused = true }
+                    .onChange(of: query) { selected = 0 }
+                    .onSubmit {
+                        if matches.indices.contains(selected) { actions.choose(matches[selected], in: model) }
+                    }
+                    .onKeyPress(.downArrow) {
+                        selected = max(0, min(matches.count - 1, selected + 1))
+                        return .handled
+                    }
+                    .onKeyPress(.upArrow) { selected = max(0, selected - 1); return .handled }
+            }
+            if let action {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    if let issue = actions.diagnostic {
+                        let severity = WorkbenchDiagnosticSeverity(rawValue: issue.severity) ?? .info
+                        Text("\(severity.displayName)  \(issue.code)").bold()
+                            .foregroundStyle(Color(nsColor: severity.markerUnderlineColor))
+                        Text(issue.message).lineLimit(3)
+                    } else {
+                        Text(description(of: action)).lineLimit(2)
+                    }
+                    if let sample = actions.sample, sample.action == action {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("−  " + sample.before).foregroundStyle(MinkPalette.fail.color)
+                            Text("+  " + sample.after).foregroundStyle(MinkPalette.pass.color)
+                        }
+                        .lineLimit(1).font(.system(.callout, design: .monospaced))
+                        .padding(5).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(MinkPalette.canvas.color, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    HStack {
+                        Button("Preview changes…") { actions.choose(action, in: model) }.buttonStyle(.link)
+                        Spacer()
+                        if let file = model.activeDocument {
+                            Text("\(file.fileName):\(file.cursorLine)").lineLimit(1).foregroundStyle(MinkPalette.sub.color)
+                        }
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .task(id: action) { await actions.inspect(action) }
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func description(of action: QuickAction) -> String {
@@ -184,7 +242,7 @@ private struct SourceActionsPanel: View {
                 ReviewSource(title: "After", text: change.after, other: change.before, tint: MinkPalette.pass.dynamicNSColor)
             }
             .id(change.uri)
-            .frame(minWidth: 540, idealWidth: 780, minHeight: 260, idealHeight: 400)
+            .frame(height: max(60, min(260, available.height - 150)))
             .background(MinkPalette.line.color)
             .clipShape(RoundedRectangle(cornerRadius: 6))
         }

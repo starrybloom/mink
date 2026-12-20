@@ -15,9 +15,12 @@ struct WorkbenchDiagnosticMarker: Equatable, Sendable {
     var message: String { diagnostic.message }
     var severity: WorkbenchDiagnosticSeverity { diagnostic.severity }
     /// Hover text for the underlined range.
-    var tooltipText: String { diagnostic.message }
+    var tooltipText: String {
+        let title = code.isEmpty ? severity.displayName : "\(severity.displayName) \(code)"
+        return "\(title) · \(message)"
+    }
     /// Label exposed to accessibility clients when the range is focused.
-    var accessibilityLabel: String { diagnostic.message }
+    var accessibilityLabel: String { tooltipText }
 }
 
 /// Pure resolution of diagnostic positions against editor text (`#58`).

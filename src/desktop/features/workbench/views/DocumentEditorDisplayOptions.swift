@@ -40,6 +40,30 @@ struct DocumentWhitespaceMarker: Equatable {
 /// underlying characters, layout metrics, undo stack, and save state are never
 /// modified (`#53`).
 final class DocumentEditorLayoutManager: NSLayoutManager {
+    override func drawUnderline(forGlyphRange range: NSRange, underlineType style: NSUnderlineStyle,
+                                baselineOffset: CGFloat, lineFragmentRect line: NSRect,
+                                lineFragmentGlyphRange glyphs: NSRange, containerOrigin origin: NSPoint) {
+        guard range.length > 0, let container = textContainers.first,
+              let color = temporaryAttribute(.underlineColor, atCharacterIndex: characterIndexForGlyph(at: range.location),
+                                             effectiveRange: nil) as? NSColor else {
+            super.drawUnderline(forGlyphRange: range, underlineType: style, baselineOffset: baselineOffset,
+                                lineFragmentRect: line, lineFragmentGlyphRange: glyphs, containerOrigin: origin)
+            return
+        }
+        let rect = boundingRect(forGlyphRange: range, in: container).offsetBy(dx: origin.x, dy: origin.y)
+        let y = line.maxY + origin.y - 2
+        let wave = NSBezierPath()
+        wave.move(to: NSPoint(x: rect.minX, y: y))
+        var dy: CGFloat = 1.25
+        for x in stride(from: rect.minX + 2, to: rect.maxX, by: 2) {
+            wave.line(to: NSPoint(x: x, y: y + dy))
+            dy = -dy
+        }
+        wave.line(to: NSPoint(x: rect.maxX, y: y))
+        color.setStroke()
+        wave.stroke()
+    }
+
     /// Pure display flag: when false, `drawBackground` paints nothing extra.
     var showsWhitespaceMarkers = false
 
