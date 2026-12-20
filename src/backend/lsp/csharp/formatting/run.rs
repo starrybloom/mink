@@ -28,6 +28,42 @@ pub fn run_formatter(
     input: &str,
     timeout: Duration,
 ) -> Result<String, FormatError> {
+    with_sigpipe_ignored(|| run_formatter_inner(command, cwd, input, timeout))
+}
+
+/// SIGPIPE-aware entry point. When mink runs as a `staticlib` inside the
+/// Swift app there is no Rust runtime `main` to set SIGPIPE to ignore, so a
+/// CSharpier that exits without draining stdin would otherwise terminate the
+/// whole application. The disposition is ignored for the duration of the
+/// request and restored afterwards; writes that hit a closed pipe then fail
+/// with `EPIPE` and are reported like any other formatter failure.
+#[cfg(unix)]
+fn with_sigpipe_ignored<T>(run: impl FnOnce() -> T) -> T {
+    unsafe extern "C" {
+        fn signal(signal: i32, handler: usize) -> usize;
+    }
+    // SIGPIPE = 13 and SIG_IGN = 1 on macOS and Linux.
+    const SIGPIPE: i32 = 13;
+    const SIG_IGN: usize = 1;
+    let previous = unsafe { signal(SIGPIPE, SIG_IGN) };
+    let result = run();
+    unsafe {
+        signal(SIGPIPE, previous);
+    }
+    result
+}
+
+#[cfg(not(unix))]
+fn with_sigpipe_ignored<T>(run: impl FnOnce() -> T) -> T {
+    run()
+}
+
+fn run_formatter_inner(
+    command: &FormatCommand,
+    cwd: &Path,
+    input: &str,
+    timeout: Duration,
+) -> Result<String, FormatError> {
     let started = Instant::now();
     let mut child_command = Command::new(&command.program);
     child_command
