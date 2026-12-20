@@ -46,6 +46,16 @@ fn incremental_change_spans_multiline_edits() {
 }
 
 #[test]
+fn edits_use_logical_lines_and_do_not_split_crlf() {
+    assert_eq!(
+        range_of("a\rb\r\n😀", "a\rb\r\n😀C"),
+        Some(edit(2, 2, 2, 2, "C"))
+    );
+    assert_eq!(range_of("a\r\nb", "a\nb"), Some(edit(0, 1, 1, 0, "\n")));
+    assert_eq!(range_of("a\r\nb", "a\rb"), Some(edit(0, 1, 1, 0, "\r")));
+}
+
+#[test]
 fn incremental_change_preserves_astral_and_multibyte_boundaries() {
     assert_eq!(
         range_of("a😀b", "a😀Xb"),

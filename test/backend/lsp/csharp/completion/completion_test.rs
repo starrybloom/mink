@@ -124,6 +124,10 @@ fn empty_prefix_and_label_fallback_replace_nothing_and_use_label() {
 #[test]
 fn trailing_identifier_range_handles_unicode_verbatim_and_multiline() {
     assert_eq!(
+        trailing_identifier_range("a\rb\r\nname.Len", at(2, 8)),
+        range(2, 5, 2, 8)
+    );
+    assert_eq!(
         trailing_identifier_range("Console.é1", at(0, 10)),
         range(0, 8, 0, 10)
     );

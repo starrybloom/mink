@@ -85,6 +85,50 @@ extension LanguageServiceTests {
         model.editDocument("a", text: "class Example {}")
         let cleared = await waitForWorkspaceToolsCondition { model.issues.isEmpty }
         #expect(cleared)
+        let coordinator = DocumentEditorCoordinator()
+        let scroll = coordinator.makeScrollView()
+        defer { coordinator.dismantle(scrollView: scroll) }
+        coordinator.configureCallbacks(for: model)
+        let session = model.editorSession(for: "a")
+        let editor = session.textView
+        let first = "class Example { void M() { string name = \"😀\";"
+        for (ending, separator) in [("LF", "\n"), ("CRLF", "\r\n"), ("CR", "\r")] {
+            let source = first + " } }"
+            model.editDocument("a", text: source)
+            coordinator.update(session: session, documentId: "a", text: source, isEditable: true,
+                               lineEnding: ending, cursorLine: 1, cursorColumn: first.count + 1,
+                               scrollOffset: 0, zoomPercent: 100, isFocused: true,
+                               selection: WorkbenchSelection(location: first.utf16.count, length: 0), language: .csharp)
+            editor.setSelectedRange(NSRange(location: first.utf16.count, length: 0))
+            editor.insertNewline(nil)
+            editor.insertText("n", replacementRange: editor.selectedRange())
+            let local = await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+                model.completionController.items.contains { $0.label == "name" }
+            }
+            #expect(local, "Missing local after \(ending)")
+            editor.insertText("ame.", replacementRange: editor.selectedRange())
+            #expect(model.activeDocument?.editableText == first + separator + "name. } }")
+            let shown = await waitForWorkspaceToolsCondition(timeout: .seconds(3)) {
+                model.completionController.items.contains { $0.label == "Length" }
+            }
+            #expect(shown, "Missing members after \(ending)")
+            editor.insertText("Len", replacementRange: editor.selectedRange())
+            let narrowed = await waitForWorkspaceToolsCondition(timeout: .seconds(3)) {
+                model.completionController.selectedItem?.label == "Length"
+            }
+            #expect(narrowed, "Missing filtered completion after \(ending)")
+            try #require(coordinator.acceptCompletionFromActiveSession())
+            let accepted = await waitForWorkspaceToolsCondition {
+                editor.string == first + separator + "name.Length } }"
+            }
+            try #require(accepted)
+            editor.insertText(".ToString(); int x = ;", replacementRange: editor.selectedRange())
+            let error = await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+                model.issues.contains { $0.code == "CS1525" && $0.line == 2 }
+            }
+            #expect(error, "Missing second-line diagnostic after \(ending) — \(model.issues)")
+        }
+        model.editDocument("a", text: "class Example {}")
         await tools.revokeTrust()
         #expect(model.languageStatus.state == "local")
         #expect(model.activeDocument?.editableText == "class Example {}")

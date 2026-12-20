@@ -228,12 +228,10 @@ pub fn parse_completion(value: &Value, source: &str, caret: Position) -> Complet
     }
 }
 
-/// The requested line, excluding a trailing `\r`.
-fn line_at(source: &str, line: u32) -> &str {
-    source
-        .split('\n')
+pub(super) fn line_at(source: &str, line: u32) -> &str {
+    crate::csharp::requests::logical_lines(source)
         .nth(line as usize)
-        .map_or("", |segment| segment.trim_end_matches('\r'))
+        .unwrap_or_default()
 }
 
 /// Replacement range for the trailing C# identifier at `caret`.

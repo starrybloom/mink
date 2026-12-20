@@ -402,7 +402,7 @@ extension CompletionControllerTests {
         let service = FixedCompletionLspService(items: [
             CompletionItem(label: "Name", kind: .property, filterText: "DisplayName")
         ])
-        for receiver in ["customer", "customer?", "GetCustomer()", "customers[0]", "Find(list[0])"] {
+        for receiver in ["customer", "customer?", "GetCustomer()", "customers[0]", "Find(list[0])", "customer\n    ", "GetCustomer()\r\n    ?"] {
             let controller = CompletionController(service: service, debounce: .zero)
             let text = receiver + ".Di"
             controller.update(document: makeLspDocument(text), caretUTF16Location: text.utf16.count)

@@ -29,10 +29,7 @@ pub fn request_completion(
     // Roslyn can return thousands of unimported types. Only send prefix matches across FFI.
     let prefix = super::trailing_identifier_range(text, position);
     if prefix.start.character < position.character {
-        let line = text
-            .split('\n')
-            .nth(position.line as usize)
-            .unwrap_or_default();
+        let line = super::types::line_at(text, position.line);
         let start = crate::csharp::requests::utf16_to_byte(line, prefix.start.character as usize);
         let end = crate::csharp::requests::utf16_to_byte(line, position.character as usize);
         let typed = &line[start..end];

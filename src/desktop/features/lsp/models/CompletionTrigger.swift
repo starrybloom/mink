@@ -74,6 +74,10 @@ public enum CompletionTriggerParser {
         if receiverEnd > 0, ns.character(at: receiverEnd - 1) == 0x3F {
             receiverEnd -= 1
         }
+        // A fluent call can put the member separator on the next indented line.
+        while receiverEnd > 0, [9, 10, 13, 32].contains(ns.character(at: receiverEnd - 1)) {
+            receiverEnd -= 1
+        }
         var receiverStart = receiverEnd
         while receiverStart > 0, [41, 93].contains(ns.character(at: receiverStart - 1)),
               let match = DocumentBracketMatcher.match(in: ns, caretUTF16Location: receiverStart) {
