@@ -1,4 +1,5 @@
 import AppKit
+import MinkFeatures
 import SwiftUI
 
 private struct DesktopShellStateFocusedValueKey: FocusedValueKey {
@@ -125,6 +126,19 @@ public struct MinkCommands: Commands {
             }
             .keyboardShortcut("d", modifiers: [.command, .shift])
             .disabled(!canEditActiveDocument)
+        }
+
+        CommandMenu("Code") {
+            let enabled = canEditActiveDocument && shellState?.workbenchViewModel.canUseSourceCommands == true
+            Button("Quick Actions…") { shellState?.workbenchViewModel.performSourceCommand(.quickActions) }
+                .disabled(!enabled)
+                .keyboardShortcut(.return, modifiers: .option)
+            Button("Rename Symbol…") { shellState?.workbenchViewModel.performSourceCommand(.rename) }
+                .disabled(!enabled)
+                .keyboardShortcut(KeyEquivalent("\u{F705}"), modifiers: [])
+            Button("Format Document…") { shellState?.workbenchViewModel.performSourceCommand(.format) }
+                .disabled(!enabled)
+                .keyboardShortcut("f", modifiers: [.option, .shift])
         }
 
         CommandGroup(after: .sidebar) {

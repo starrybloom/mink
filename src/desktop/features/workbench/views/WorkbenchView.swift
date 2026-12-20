@@ -464,6 +464,11 @@ public struct WorkbenchView: View {
                             if document.editableText != nil, usesLiveResponsiveLayout {
                                 NativeDocumentEditor(viewModel: viewModel, document: document,
                                                      session: viewModel.editorSession(for: document.id))
+                                    .overlay {
+                                        if viewModel.canUseSourceCommands, let workspace = viewModel.languageWorkspace {
+                                            SourceActionsView(model: viewModel, document: document, actions: workspace.sourceActions)
+                                        }
+                                    }
                                     .id(document.id)
                             } else {
                                 WorkbenchCodeEditorView(

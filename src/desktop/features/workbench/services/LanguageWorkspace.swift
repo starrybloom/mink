@@ -1,14 +1,16 @@
 import Foundation
 import MinkLsp
 import MinkPlugins
+import Observation
 
 /// One visit to a workspace. A new listener identifies each Roslyn process group.
-@MainActor
+@Observable @MainActor
 final class LanguageWorkspace {
     private weak var model: WorkbenchViewModel?
     private let root: String
     private let project: String?
-    private var session: CSharpSession?
+    private(set) var session: CSharpSession?
+    let sourceActions = SourceActions()
     private var versions: [String: (revision: Int, wire: Int)] = [:]
     private var nextVersion = 1
     private var status = LanguageStatus()
@@ -94,10 +96,14 @@ final class LanguageWorkspace {
             try session.syncDocument(path: path, text: text, version: Int64(nextVersion))
             versions[path] = (document.recoveryRevision, nextVersion)
             nextVersion += 1
+            if model?.issues.contains(where: { $0.path == path && $0.source == "Roslyn" }) == true {
+                replaceDiagnostics(path: path, with: [])
+            }
         } catch { fail(error) }
     }
 
     func stop() {
+        sourceActions.dismiss()
         listener = nil
         model?.setLspService(LocalLanguageService())
         if let closing = session {
