@@ -14,6 +14,9 @@ serde_json = "1"
 roxmltree = "0.21"
 uniffi = "0.33.0"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [[test]]
 name = "lsp_server"
 path = "../../../test/backend/lsp/server/server_test.rs"

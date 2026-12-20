@@ -15,7 +15,7 @@ use crate::csharp::code_actions::{
 };
 use crate::csharp::completion::{CompletionResult, request_completion};
 use crate::csharp::edits::{DocumentSnapshots, EditProposal, ProposalError, RawDocumentEdit, SyncedDocument, build_proposal, parse_workspace_edit};
-use crate::csharp::formatting::{FormatError, FormatResult, format_snapshot, DEFAULT_FORMAT_TIMEOUT};
+use crate::csharp::formatting::{FormatError, FormatResult, format_shared_snapshot, DEFAULT_FORMAT_TIMEOUT};
 use crate::csharp::hover::hover_params;
 use crate::csharp::hover::request_hover;
 use crate::csharp::listener::{LanguageDiagnostic, LanguageEvents, LanguageListener};
@@ -564,18 +564,19 @@ impl CSharpSession {
                 "{path} is not open in the C# language service; the buffer was kept"
             ),
         })?;
-        format_snapshot(
+        let result = format_shared_snapshot(
             &path,
-            &text,
+            Arc::clone(&text),
             version,
-            || {
-                self.snapshot(&path.to_string_lossy())
-                    .ok()
-                    .map(|(_, _, version)| version)
-            },
+            || self.lock_documents().get(&path).map(|doc| doc.version),
             formatter_dir.as_deref().map(std::path::Path::new),
             DEFAULT_FORMAT_TIMEOUT,
-        )
-        .await
+        )?;
+        if !self.lock_documents().get(&path).is_some_and(|doc| Arc::ptr_eq(&doc.text, &text)) {
+            return Err(FormatError::StaleDocument {
+                message: "The document changed while formatting. The latest text was kept".into(),
+            });
+        }
+        Ok(result)
     }
 }

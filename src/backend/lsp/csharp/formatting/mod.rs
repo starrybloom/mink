@@ -3,7 +3,7 @@
 //! Formatting runs CSharpier exactly once per explicit request as a one-shot
 //! child process: the synced buffer is piped to stdin, the document's
 //! directory is the working directory (so project `.csharpierrc` and
-//! `.editorconfig` context applies), and stdout becomes a minimal line-based
+//! `.editorconfig` context applies), and stdout becomes a bounded
 //! edit script. Nothing is ever written to disk; unchanged output is reported
 //! as a no-op.
 //!
@@ -26,6 +26,7 @@ pub use run::{DEFAULT_FORMAT_TIMEOUT, MAX_FORMAT_OUTPUT, run_formatter, run_form
 pub use types::{FormatError, FormatResult};
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 fn document_dir(path: &Path) -> &Path {
@@ -64,9 +65,25 @@ pub async fn format_snapshot(
     formatter_dir: Option<&Path>,
     timeout: Duration,
 ) -> Result<FormatResult, FormatError> {
-    let result = format_text(path, text, formatter_dir, timeout).await?;
+    format_shared_snapshot(
+        path, Arc::new(text.to_owned()), version, still_current, formatter_dir, timeout,
+    )
+}
+
+pub(crate) fn format_shared_snapshot(
+    path: &Path,
+    text: Arc<String>,
+    version: i64,
+    still_current: impl FnOnce() -> Option<i64>,
+    formatter_dir: Option<&Path>,
+    timeout: Duration,
+) -> Result<FormatResult, FormatError> {
+    let command = resolve_command(path, formatter_dir)?;
+    let formatted = run::run_shared(
+        &command, document_dir(path), Arc::clone(&text), timeout, MAX_FORMAT_OUTPUT,
+    )?;
     match still_current() {
-        Some(current) if current == version => Ok(result),
+        Some(current) if current == version => Ok(compute_format_result(&text, &formatted)),
         Some(current) => Err(FormatError::StaleDocument {
             message: format!(
                 "{} changed while formatting (requested version {version}, current version \

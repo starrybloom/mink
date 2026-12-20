@@ -1034,3 +1034,20 @@ fn format_errors_display_and_convert_to_lsp_errors() {
         }
     }
 }
+
+#[test]
+fn large_reformat_uses_one_exact_edit() {
+    let old = "😀\r\n".to_owned() + &"a\nkeep\n".repeat(2200) + "tail";
+    let new = "😀\r\n".to_owned() + &"b\nkeep\n".repeat(2200) + "tail";
+    let result = compute_format_result(&old, &new);
+    assert_eq!(result.edits.len(), 1);
+    assert_eq!(apply_edits(&old, &result.edits), new);
+}
+
+#[cfg(unix)]
+#[test]
+fn successful_process_cannot_silently_erase_source() {
+    let command = FormatCommand { program: "/usr/bin/true".into(), args: vec![] };
+    let result = run_formatter(&command, Path::new("/"), "class A {}", Duration::from_secs(5));
+    assert!(matches!(result, Err(FormatError::InvalidOutput { .. })));
+}

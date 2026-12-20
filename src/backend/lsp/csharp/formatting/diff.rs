@@ -1,4 +1,4 @@
-//! Minimal line-based edit script computation for formatting results.
+//! Bounded line-based edit script computation for formatting results.
 //!
 //! Lines are compared as tokens that keep their terminators, so line-ending
 //! changes are real edits and concatenating tokens reproduces the text
@@ -147,13 +147,25 @@ fn lcs_matches(old: &[usize], new: &[usize]) -> Vec<(usize, usize)> {
     matches
 }
 
-/// Compute the minimal line-based edit script turning `old_text` into
+/// Compute a bounded line-based edit script turning `old_text` into
 /// `new_text`. Identical texts report `changed = false` with no edits.
 pub fn compute_format_result(old_text: &str, new_text: &str) -> FormatResult {
     if old_text == new_text {
         return FormatResult {
             edits: Vec::new(),
             changed: false,
+        };
+    }
+
+    // Bound both the token tables and quadratic LCS work on large or noisy output.
+    const MAX_BREAKS: usize = 4096;
+    if [old_text, new_text].iter().any(|text| text.matches(['\r', '\n']).nth(MAX_BREAKS).is_some())
+        && let Some((range, replacement)) =
+            crate::csharp::requests::compute_incremental_change(old_text, new_text)
+    {
+        return FormatResult {
+            changed: true,
+            edits: vec![TextEdit { range, new_text: replacement.to_owned() }],
         };
     }
 
@@ -178,26 +190,18 @@ pub fn compute_format_result(old_text: &str, new_text: &str) -> FormatResult {
         .collect();
     let matches = lcs_matches(&old_ids, &new_ids);
 
-    // Byte offset and UTF-16 position of every token boundary in one pass, so
+    // UTF-16 position of every token boundary in one pass, so
     // each hunk looks its range up instead of rescanning the document from
     // the top. Tokens keep their terminators, so a boundary after a token
     // that ends in `\n`, `\r\n` or `\r` starts the next logical line.
-    let mut offsets = Vec::with_capacity(old_tokens.len() + 1);
     let mut positions = Vec::with_capacity(old_tokens.len() + 1);
-    offsets.push(0);
     positions.push(Position::new(0, 0));
-    let mut offset = 0usize;
-    let mut line = 0u32;
-    let mut units = 0usize;
-    for token in &old_tokens {
-        offset += token.len();
-        units += token.encode_utf16().count();
-        if token.ends_with(['\n', '\r']) {
-            line += 1;
-            units = 0;
-        }
-        offsets.push(offset);
-        positions.push(Position::new(line, units as u32));
+    for (line, token) in old_tokens.iter().enumerate() {
+        positions.push(if token.ends_with(['\n', '\r']) {
+            Position::new(line as u32 + 1, 0)
+        } else {
+            Position::new(line as u32, token.encode_utf16().count() as u32)
+        });
     }
 
     let mut edits = Vec::new();

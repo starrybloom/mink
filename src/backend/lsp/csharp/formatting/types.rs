@@ -11,7 +11,7 @@ use crate::csharp::service::LspError;
 /// formatting screens exist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatResult {
-    /// Minimal line-based edits that rewrite the formatted snapshot into the
+    /// Edits that rewrite the formatted snapshot into the
     /// formatter output. Applying the whole list is one undoable edit.
     pub edits: Vec<TextEdit>,
     /// Whether the formatter output differs from the input. Already-formatted

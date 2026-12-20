@@ -49,40 +49,13 @@ pub fn run_formatter_bounded(
     timeout: Duration,
     max_output: usize,
 ) -> Result<String, FormatError> {
-    with_sigpipe_ignored(|| run_formatter_inner(command, cwd, input, timeout, max_output))
+    run_shared(command, cwd, Arc::new(input.to_owned()), timeout, max_output)
 }
 
-/// SIGPIPE-aware entry point. When mink runs as a `staticlib` inside the
-/// Swift app there is no Rust runtime `main` to set SIGPIPE to ignore, so a
-/// CSharpier that exits without draining stdin would otherwise terminate the
-/// whole application. The disposition is ignored for the duration of the
-/// request and restored afterwards; writes that hit a closed pipe then fail
-/// with `EPIPE` and are reported like any other formatter failure.
-#[cfg(unix)]
-fn with_sigpipe_ignored<T>(run: impl FnOnce() -> T) -> T {
-    unsafe extern "C" {
-        fn signal(signal: i32, handler: usize) -> usize;
-    }
-    // SIGPIPE = 13 and SIG_IGN = 1 on macOS and Linux.
-    const SIGPIPE: i32 = 13;
-    const SIG_IGN: usize = 1;
-    let previous = unsafe { signal(SIGPIPE, SIG_IGN) };
-    let result = run();
-    unsafe {
-        signal(SIGPIPE, previous);
-    }
-    result
-}
-
-#[cfg(not(unix))]
-fn with_sigpipe_ignored<T>(run: impl FnOnce() -> T) -> T {
-    run()
-}
-
-fn run_formatter_inner(
+pub(super) fn run_shared(
     command: &FormatCommand,
     cwd: &Path,
-    input: &str,
+    input: Arc<String>,
     timeout: Duration,
     max_output: usize,
 ) -> Result<String, FormatError> {
@@ -110,13 +83,22 @@ fn run_formatter_inner(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
-    // The buffer is shared with the writer thread without copying its bytes.
-    let input: Arc<str> = Arc::from(input);
+    let (input_tx, input_rx) = mpsc::channel();
+    let has_source = !input.trim().is_empty();
     thread::spawn(move || {
+        // Only this short-lived thread may receive SIGPIPE. Never change the host app's handler.
+        #[cfg(unix)]
+        unsafe {
+            let mut signals = std::mem::zeroed();
+            if libc::sigemptyset(&mut signals) != 0
+                || libc::sigaddset(&mut signals, libc::SIGPIPE) != 0
+                || libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) != 0
+            {
+                return;
+            }
+        }
         if let Some(mut pipe) = stdin {
-            // A child may exit without reading stdin; its exit status and
-            // stderr explain the outcome, so a broken pipe is not fatal here.
-            let _ = pipe.write_all(input.as_bytes());
+            let _ = input_tx.send(pipe.write_all(input.as_bytes()));
         }
     });
 
@@ -208,9 +190,22 @@ fn run_formatter_inner(
         });
     }
 
-    String::from_utf8(stdout).map_err(|_| FormatError::InvalidOutput {
+    match input_rx.recv_timeout(OUTPUT_GRACE) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) if error.kind() == io::ErrorKind::BrokenPipe => {}
+        _ => return Err(FormatError::InvalidOutput {
+            message: "Could not send the buffer to CSharpier".into(),
+        }),
+    }
+    let output = String::from_utf8(stdout).map_err(|_| FormatError::InvalidOutput {
         message: "CSharpier produced output that is not valid UTF-8".to_string(),
-    })
+    })?;
+    if has_source && output.trim().is_empty() {
+        return Err(FormatError::InvalidOutput {
+            message: "CSharpier returned no source text. The buffer was kept".into(),
+        });
+    }
+    Ok(output)
 }
 
 fn recv_output(
