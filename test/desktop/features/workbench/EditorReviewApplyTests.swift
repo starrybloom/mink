@@ -97,6 +97,14 @@ struct EditorReviewApplyTests {
         url.absoluteString
     }
 
+    @Test func reviewReplacementPreservesUnicodeBoundaries() throws {
+        for (old, new) in [("A😀B", "A😃B"), ("A😀B", "A🨀B"), ("A\r\nB", "A\nB")] {
+            let edit = try #require(DocumentEditorText.reviewReplacement(from: old, to: new))
+            let range = try #require(Range(edit.range, in: old))
+            #expect(old.replacingCharacters(in: range, with: edit.replacement).utf8.elementsEqual(new.utf8))
+        }
+    }
+
     // MARK: - Open buffers
 
     @Test("Accepting a valid proposal updates open buffers unsaved with per-document undo")

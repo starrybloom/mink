@@ -192,12 +192,22 @@ enum DocumentEditorText {
             prefix += 1
         }
         if prefix == oldLength, prefix == newLength { return nil }
+        func splitsPair(_ text: NSString, at offset: Int) -> Bool {
+            guard offset > 0, offset < text.length else { return false }
+            let previous = text.character(at: offset - 1)
+            return UTF16.isLeadSurrogate(previous) || (previous == 13 && text.character(at: offset) == 10)
+        }
+        if splitsPair(oldNS, at: prefix) || splitsPair(newNS, at: prefix) { prefix -= 1 }
         var oldEnd = oldLength
         var newEnd = newLength
         while oldEnd > prefix, newEnd > prefix,
               oldNS.character(at: oldEnd - 1) == newNS.character(at: newEnd - 1) {
             oldEnd -= 1
             newEnd -= 1
+        }
+        if splitsPair(oldNS, at: oldEnd) || splitsPair(newNS, at: newEnd) {
+            oldEnd += 1
+            newEnd += 1
         }
         let range = NSRange(location: prefix, length: oldEnd - prefix)
         let replacement = newNS.substring(
@@ -235,7 +245,6 @@ enum DocumentEditorText {
 struct EditorReviewTextViewEdit: Equatable {
     let range: NSRange
     let replacement: String
-    let resultingText: String
 }
 
 /// Per-tab editor state. The workbench retains one session per open tab so
@@ -418,8 +427,7 @@ public final class DocumentEditorSession {
         }
         return EditorReviewTextViewEdit(
             range: replacement.range,
-            replacement: replacement.replacement,
-            resultingText: next
+            replacement: replacement.replacement
         )
     }
 
@@ -771,7 +779,7 @@ final class NativeDocumentTextView: NSTextView {
             // the previous revision's underlines.
             invalidateDiagnosticTextRevision()
             refreshBracketHighlight()
-            onSessionTextChange?(string)
+            if delegate == nil { onSessionTextChange?(string) }
         }
     }
 
