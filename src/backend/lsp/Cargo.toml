@@ -61,3 +61,19 @@ path = "../../../test/backend/lsp/csharp/service/service_test.rs"
 [[test]]
 name = "csharp_live_roslyn"
 path = "../../../test/backend/lsp/csharp/process/live_roslyn_test.rs"
+
+[[test]]
+name = "csharp_edits"
+path = "../../../test/backend/lsp/csharp/edits/edits_test.rs"
+
+[[test]]
+name = "csharp_code_actions"
+path = "../../../test/backend/lsp/csharp/code_actions/code_actions_test.rs"
+
+[[test]]
+name = "csharp_rename"
+path = "../../../test/backend/lsp/csharp/rename/rename_test.rs"
+
+[[test]]
+name = "csharp_formatting"
+path = "../../../test/backend/lsp/csharp/formatting/formatting_test.rs"

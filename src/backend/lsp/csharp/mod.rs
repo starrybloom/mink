@@ -10,12 +10,16 @@
 //! worker is wired in `process`; the session state machine lives in `session`.
 
 pub mod capabilities;
+pub mod code_actions;
 pub mod completion;
 pub mod diagnostics;
+pub mod edits;
+pub mod formatting;
 pub mod hover;
 pub mod listener;
 pub mod process;
 pub mod protocol;
+pub mod rename;
 pub mod requests;
 pub mod resolver;
 pub mod service;
