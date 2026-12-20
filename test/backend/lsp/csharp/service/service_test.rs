@@ -2,6 +2,7 @@ use mink_lsp::csharp::completion::CompletionReason;
 use mink_lsp::csharp::listener::{LanguageDiagnostic, LanguageListener};
 use mink_lsp::csharp::service::{CSharpSession, LspError, accepted_sync_version};
 use std::future::Future;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -361,4 +362,179 @@ fn signature_help_honors_utf16_offsets_and_per_overload_parameters() {
     assert_eq!(help.signatures[1].parameter, "int b");
     assert_eq!(help.signatures[2].before, "F(😀)");
     assert!(parse_signature_help(&json!(null)).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 14 session entry points: code actions, rename and formatting.
+// ---------------------------------------------------------------------------
+
+fn milestone14_session(label: &str) -> (Arc<CSharpSession>, Arc<Recorder>, PathBuf) {
+    let root = temp_workspace(label);
+    let recorder = Recorder::new();
+    let listener: Arc<dyn LanguageListener> = recorder.clone();
+    let session = CSharpSession::open_project(
+        root.to_string_lossy().into_owned(),
+        None,
+        Some("Missing.csproj".into()),
+        listener,
+    )
+    .expect("session starts even when the project cannot load");
+    recorder.wait_for_state("loadFailed");
+    (session, recorder, root)
+}
+
+fn formatting_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../test/backend/lsp/csharp/formatting/fixtures")
+        .join(name)
+}
+
+#[test]
+fn format_document_formats_the_synced_buffer_without_touching_disk() {
+    use mink_lsp::csharp::formatting::FormatError;
+
+    let (session, _recorder, root) = milestone14_session("format-ok");
+    let document = root.join("A.cs");
+
+    // The disk file intentionally differs from the synced buffer: formatting
+    // must pipe the buffer and never read or write the file.
+    std::fs::write(&document, "SHOULD NOT CHANGE\n").unwrap();
+    let buffer = "class A {\n\tint X;\n}\n";
+    session
+        .sync_document(
+            document.to_string_lossy().into_owned(),
+            buffer.into(),
+            1,
+        )
+        .unwrap();
+
+    let result = block_on(session.format_document(
+        document.to_string_lossy().into_owned(),
+        Some(formatting_fixture("default").to_string_lossy().into_owned()),
+    ))
+    .unwrap();
+    assert!(result.changed, "tab-expanding fixture must report a change");
+    assert_eq!(result.edits.len(), 1, "one undoable edit: {result:?}");
+    assert_eq!(
+        std::fs::read_to_string(&document).unwrap(),
+        "SHOULD NOT CHANGE\n",
+        "formatting must never write to disk"
+    );
+
+    // Already-canonical input is a no-op and keeps history unchanged.
+    let canonical = "class A {\n    int X;\n}\n";
+    session
+        .sync_document(
+            document.to_string_lossy().into_owned(),
+            canonical.into(),
+            2,
+        )
+        .unwrap();
+    let result = block_on(session.format_document(
+        document.to_string_lossy().into_owned(),
+        Some(formatting_fixture("default").to_string_lossy().into_owned()),
+    ))
+    .unwrap();
+    assert!(!result.changed && result.edits.is_empty());
+
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+
+    // Unsynced documents keep their buffer and explain the outcome.
+    let (session, _recorder, root) = milestone14_session("format-missing");
+    let error = block_on(session.format_document(format!("{}/B.cs", root.display()), None))
+        .unwrap_err();
+    assert!(
+        matches!(error, FormatError::StaleDocument { .. }),
+        "{error:?}"
+    );
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rename_validates_the_new_name_before_touching_the_worker() {
+    use mink_lsp::csharp::rename::RenameError;
+
+    let (session, _recorder, root) = milestone14_session("rename-validate");
+    let path = format!("{}/A.cs", root.display());
+
+    // An invalid name is rejected before any snapshot or request.
+    let error = block_on(session.rename(path.clone(), 0, 0, "1abc".into())).unwrap_err();
+    assert!(matches!(error, RenameError::InvalidIdentifier { .. }), "{error:?}");
+    let error = block_on(session.rename(path.clone(), 0, 0, "class".into())).unwrap_err();
+    assert!(matches!(error, RenameError::ReservedKeyword { .. }), "{error:?}");
+
+    // A valid name on an unsynced document is a validation error naming the
+    // document instead of a worker failure.
+    session
+        .sync_document("/unrelated/A.cs".into(), "class A {}".into(), 1)
+        .unwrap();
+    let error = block_on(session.rename(path.clone(), 0, 0, "Renamed".into())).unwrap_err();
+    assert!(
+        matches!(error, RenameError::Validation(mink_lsp::csharp::edits::ProposalError::DocumentNotSynced { .. })),
+        "{error:?}"
+    );
+
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn prepare_rename_and_code_actions_require_a_synced_document() {
+    use mink_lsp::csharp::code_actions::CodeActionError;
+    use mink_lsp::csharp::edits::ProposalError;
+    use mink_lsp::csharp::rename::RenameError;
+
+    let (session, _recorder, root) = milestone14_session("prepare-missing");
+    let path = format!("{}/A.cs", root.display());
+
+    let error = block_on(session.prepare_rename(path.clone(), 0, 0)).unwrap_err();
+    assert!(
+        matches!(error, RenameError::Validation(ProposalError::DocumentNotSynced { .. })),
+        "{error:?}"
+    );
+
+    let error = block_on(session.code_actions(path.clone(), 0, 0, &[])).unwrap_err();
+    assert!(
+        matches!(error, LspError::InvalidDocument { .. }),
+        "{error:?}"
+    );
+
+    let error = block_on(session.resolve_code_action(path.clone(), "{".into())).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            CodeActionError::Validation(ProposalError::DocumentNotSynced { .. })
+        ),
+        "{error:?}"
+    );
+
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn code_actions_and_resolve_report_the_failed_worker_and_malformed_payloads() {
+    use mink_lsp::csharp::code_actions::CodeActionError;
+
+    let (session, _recorder, root) = milestone14_session("actions-failed");
+    let path = format!("{}/A.cs", root.display());
+    session
+        .sync_document(path.clone(), "class A {}".into(), 1)
+        .unwrap();
+
+    // The synced buffer reaches the failed worker and gets its unavailable
+    // error (not InvalidDocument), like completion and hover.
+    let error = block_on(session.code_actions(path.clone(), 0, 0, &[])).unwrap_err();
+    assert!(matches!(error, LspError::RequestFailed { .. }), "{error:?}");
+    assert!(error.to_string().contains("unavailable"), "{error}");
+
+    // A malformed resolve payload is rejected before any request.
+    let error = block_on(session.resolve_code_action(path.clone(), "not json".into()))
+        .unwrap_err();
+    assert!(matches!(error, CodeActionError::Malformed { .. }), "{error:?}");
+
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
 }

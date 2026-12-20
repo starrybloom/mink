@@ -9,14 +9,27 @@ use super::error::LspError;
 use super::types::HoverResult;
 use crate::csharp::capabilities::DEFAULT_REQUEST_TIMEOUT;
 use crate::csharp::capabilities::LSP_METHOD_SIGNATURE_HELP;
+use crate::csharp::code_actions::{
+    CodeActionError, CodeActionList, proposal_from_resolved_action, request_code_actions,
+    request_resolved_code_action,
+};
 use crate::csharp::completion::{CompletionResult, request_completion};
+use crate::csharp::edits::{DocumentSnapshots, EditProposal, ProposalError, SyncedDocument};
+use crate::csharp::formatting::{FormatError, FormatResult, format_snapshot, DEFAULT_FORMAT_TIMEOUT};
 use crate::csharp::hover::hover_params;
 use crate::csharp::hover::request_hover;
-use crate::csharp::listener::{LanguageEvents, LanguageListener};
+use crate::csharp::listener::{LanguageDiagnostic, LanguageEvents, LanguageListener};
 use crate::csharp::process::{RoslynHandle, RoslynOptions};
-use crate::csharp::requests::{Position, TypedRequest, file_uri};
+use crate::csharp::rename::{
+    PrepareRename, RenameError, request_prepare_rename, request_rename, validate_new_name,
+    workspace_edit_proposal,
+};
+use crate::csharp::requests::{
+    Diagnostic, Position, Range, TypedRequest, file_uri, uri_path,
+};
 use crate::csharp::session::is_csharp_path;
 use crate::csharp::signature::{SignatureHelp, parse_signature_help};
+use serde_json::Value;
 
 /// Decide the version to send for an incoming buffer update. Returns `None`
 /// when the update must be ignored: stale versions (older than the tracked
@@ -54,7 +67,8 @@ impl CSharpSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn snapshot(&self, path: &str) -> Result<(PathBuf, Arc<String>, i64), LspError> {
+    // exposed to sibling modules for the milestone 14 request entry points
+    pub(crate) fn snapshot(&self, path: &str) -> Result<(PathBuf, Arc<String>, i64), LspError> {
         let path = PathBuf::from(path);
         let documents = self.lock_documents();
         let document = documents
@@ -262,5 +276,193 @@ impl CSharpSession {
         )
         .map_err(Self::request_failed)?;
         Ok(hover.into())
+    }
+}
+
+/// Borrowed view of the session's synced buffers as URI-keyed snapshots, so
+/// code action and rename proposals validate against the current revisions
+/// without copying every open document.
+struct SessionSnapshots<'a> {
+    documents: MutexGuard<'a, HashMap<PathBuf, DocumentSnapshot>>,
+}
+
+impl DocumentSnapshots for SessionSnapshots<'_> {
+    fn synced_document(&self, uri: &str) -> Option<SyncedDocument<'_>> {
+        let path = uri_path(uri).unwrap_or_else(|| PathBuf::from(uri));
+        self.documents.get(&path).map(|document| SyncedDocument {
+            version: document.version,
+            text: document.text.as_str(),
+        })
+    }
+}
+
+/// Convert the editor-facing diagnostic shape into the LSP payload shape for
+/// the code action request context.
+fn to_lsp_diagnostic(diagnostic: &LanguageDiagnostic) -> Diagnostic {
+    let severity = match diagnostic.severity.as_str() {
+        "error" => 1,
+        "warning" => 2,
+        "info" => 3,
+        _ => 4,
+    };
+    Diagnostic {
+        range: Range::new(
+            Position::new(diagnostic.start_line, diagnostic.start_column),
+            Position::new(diagnostic.end_line, diagnostic.end_column),
+        ),
+        severity: Some(severity),
+        code: (!diagnostic.code.is_empty()).then(|| Value::String(diagnostic.code.clone())),
+        source: None,
+        message: diagnostic.message.clone(),
+        related_information: None,
+    }
+}
+
+/// Milestone 14 entry points: code actions, rename and formatting.
+///
+/// Deliberately OUTSIDE the `#[uniffi::export]` block: these methods stay
+/// backend-only until the UI screens exist and the FFI surface is designed.
+/// They return the domain types so the UI phase can distinguish a declined
+/// action (`Unsupported`) from a stale document (`StaleDocument`) and the
+/// like.
+impl CSharpSession {
+    /// Discover code actions at the caret. Only the stored diagnostics that
+    /// intersect the caret are sent as request context; results are keyed by
+    /// `(path, version, position)` and go stale on caret moves or edits.
+    pub async fn code_actions(
+        &self,
+        path: String,
+        line: u32,
+        character: u32,
+        diagnostics: &[LanguageDiagnostic],
+    ) -> Result<CodeActionList, LspError> {
+        let (path, text, version) = self.snapshot(&path)?;
+        let diagnostics: Vec<Diagnostic> = diagnostics.iter().map(to_lsp_diagnostic).collect();
+        request_code_actions(
+            &self.handle,
+            &path,
+            &text,
+            version,
+            Position::new(line, character),
+            &diagnostics,
+            self.timeout,
+        )
+        .map_err(Self::request_failed)
+    }
+
+    /// Fully resolve a selected code action and convert its workspace edit
+    /// into a validated proposal. Commands and unrepresentable operations are
+    /// declined with [`CodeActionError::Unsupported`].
+    pub async fn resolve_code_action(
+        &self,
+        path: String,
+        action: String,
+    ) -> Result<EditProposal, CodeActionError> {
+        let (path, text, version) = self.snapshot(&path).map_err(|_| {
+            CodeActionError::Validation(ProposalError::DocumentNotSynced { uri: path.clone() })
+        })?;
+        let action: Value = serde_json::from_str(&action).map_err(|error| {
+            CodeActionError::Malformed {
+                message: format!("Invalid code action payload: {error}"),
+            }
+        })?;
+        // The resolve request runs without the documents lock; only the pure
+        // in-memory validation below holds it, so typing syncs never wait on
+        // a Roslyn round-trip.
+        let resolved = request_resolved_code_action(
+            &self.handle,
+            &path,
+            &text,
+            version,
+            &action,
+            self.timeout,
+        )
+        .map_err(|message| CodeActionError::RequestFailed { message })?;
+        let snapshots = SessionSnapshots {
+            documents: self.lock_documents(),
+        };
+        proposal_from_resolved_action(&resolved, &snapshots)
+    }
+
+    /// Prepare a rename at the caret. An unresolved symbol is a typed error
+    /// so application is prevented before any edit is requested.
+    pub async fn prepare_rename(
+        &self,
+        path: String,
+        line: u32,
+        character: u32,
+    ) -> Result<PrepareRename, RenameError> {
+        let (path, text, version) = self.snapshot(&path).map_err(|_| {
+            RenameError::Validation(ProposalError::DocumentNotSynced { uri: path.clone() })
+        })?;
+        request_prepare_rename(
+            &self.handle,
+            &path,
+            &text,
+            version,
+            Position::new(line, character),
+            self.timeout,
+        )
+    }
+
+    /// Rename a symbol across the solution. The new name is validated as a C#
+    /// identifier before any request; the returned proposal binds every
+    /// affected document to its synced revision and can be revalidated later.
+    pub async fn rename(
+        &self,
+        path: String,
+        line: u32,
+        character: u32,
+        new_name: String,
+    ) -> Result<EditProposal, RenameError> {
+        validate_new_name(&new_name)?;
+        let (path, text, version) = self.snapshot(&path).map_err(|_| {
+            RenameError::Validation(ProposalError::DocumentNotSynced { uri: path.clone() })
+        })?;
+        // The rename request runs without the documents lock; only the pure
+        // proposal validation below holds it.
+        let value = request_rename(
+            &self.handle,
+            &path,
+            &text,
+            version,
+            Position::new(line, character),
+            &new_name,
+            self.timeout,
+        )?;
+        let snapshots = SessionSnapshots {
+            documents: self.lock_documents(),
+        };
+        workspace_edit_proposal(&value, &snapshots)
+    }
+
+    /// Format one synced buffer with CSharpier. `formatter_dir` is the
+    /// optional bundled/explicit CSharpier directory searched before PATH and
+    /// installed tools. The buffer is piped to the formatter — the file on
+    /// disk is never read or written — and the version is re-checked after
+    /// CSharpier returns so text edited while formatting is never clobbered.
+    pub async fn format_document(
+        &self,
+        path: String,
+        formatter_dir: Option<String>,
+    ) -> Result<FormatResult, FormatError> {
+        let (path, text, version) = self.snapshot(&path).map_err(|_| FormatError::StaleDocument {
+            message: format!(
+                "{path} is not open in the C# language service; the buffer was kept"
+            ),
+        })?;
+        format_snapshot(
+            &path,
+            &text,
+            version,
+            || {
+                self.snapshot(&path.to_string_lossy())
+                    .ok()
+                    .map(|(_, _, version)| version)
+            },
+            formatter_dir.as_deref().map(std::path::Path::new),
+            DEFAULT_FORMAT_TIMEOUT,
+        )
+        .await
     }
 }
