@@ -186,9 +186,24 @@ fn client_capabilities_do_not_advertise_unimplemented_features() {
     );
     assert_eq!(capabilities["workspace"]["configuration"], json!(true));
     assert_eq!(capabilities["workspace"]["workspaceFolders"], json!(true));
-    // Unimplemented features are never advertised.
+    // Code actions, rename and workspace edits are advertised since
+    // milestone 14; unimplemented features are never advertised.
+    let code_action = &capabilities["textDocument"]["codeAction"];
+    assert_eq!(code_action["dynamicRegistration"], json!(true));
+    assert_eq!(code_action["dataSupport"], json!(true));
+    assert_eq!(
+        code_action["resolveSupport"],
+        json!({ "properties": ["edit"] })
+    );
+    assert_eq!(
+        capabilities["textDocument"]["rename"]["prepareSupport"],
+        json!(true)
+    );
+    assert_eq!(
+        capabilities["workspace"]["workspaceEdit"]["documentChanges"],
+        json!(true)
+    );
     assert!(capabilities["textDocument"].get("codeLens").is_none());
-    assert!(capabilities["textDocument"].get("codeAction").is_none());
     assert!(item.get("snippetSupport").is_some());
 }
 

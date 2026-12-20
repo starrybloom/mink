@@ -2,20 +2,22 @@
 //!
 //! All capability payloads are plain `serde_json::Value`; the lean engine
 //! parses only the fields it actually acts on (position encoding, text sync
-//! mode, pull diagnostics, completion and signature-help triggers).
+//! mode, pull diagnostics, completion, signature help, code actions and
+//! rename triggers).
 
 use serde_json::{Map, Value, json};
 
-/// Client capabilities actually implemented by this engine. Snippets,
-/// workspace edits, code lenses and code actions are deliberately not
-/// advertised until those paths exist.
+/// Client capabilities actually implemented by this engine. Snippets and
+/// code lenses are deliberately not advertised until those paths exist.
+/// Code actions and rename are advertised since milestone 14 (the review
+/// proposals they return are backend-only until the UI screens exist).
 ///
 /// Dynamic registration is advertised because Roslyn registers pull
-/// diagnostics, synchronization and completion providers after `initialized`.
-/// Declaring `textDocument.diagnostic` negotiates pull diagnostics, and
-/// `workspace.diagnostic.refreshSupport` opts into server-initiated
-/// `workspace/diagnostic/refresh` requests when its inputs (restore, framework
-/// switch, disk changes) invalidate published results.
+/// diagnostics, synchronization, completion, code action and rename providers
+/// after `initialized`. Declaring `textDocument.diagnostic` negotiates pull
+/// diagnostics, and `workspace.diagnostic.refreshSupport` opts into
+/// server-initiated `workspace/diagnostic/refresh` requests when its inputs
+/// (restore, framework switch, disk changes) invalidate published results.
 pub fn client_capabilities() -> Value {
     let text_document = json!({
         "synchronization": {
@@ -70,6 +72,31 @@ pub fn client_capabilities() -> Value {
                 "parameterInformation": { "labelOffsetSupport": true },
                 "activeParameterSupport": true
             }
+        },
+        "codeAction": {
+            "dynamicRegistration": true,
+            "codeActionLiteralSupport": {
+                "codeActionKind": {
+                    "valueSet": [
+                        "quickfix",
+                        "refactor",
+                        "refactor.extract",
+                        "refactor.inline",
+                        "refactor.rewrite",
+                        "source",
+                        "source.organizeImports"
+                    ]
+                }
+            },
+            "isPreferredSupport": true,
+            "disabledSupport": true,
+            "dataSupport": true,
+            "resolveSupport": { "properties": ["edit"] }
+        },
+        "rename": {
+            "dynamicRegistration": true,
+            "prepareSupport": true,
+            "prepareSupportDefaultBehavior": 1
         }
     });
 
@@ -81,7 +108,11 @@ pub fn client_capabilities() -> Value {
             "configuration": true,
             "workspaceFolders": true,
             "didChangeConfiguration": { "dynamicRegistration": true },
-            "diagnostic": { "refreshSupport": true }
+            "diagnostic": { "refreshSupport": true },
+            "workspaceEdit": {
+                "documentChanges": true,
+                "resourceOperations": ["create", "rename", "delete"]
+            }
         }
     })
 }
@@ -235,6 +266,21 @@ impl LanguageCapabilities {
 
     pub fn supports_signature_help(&self) -> bool {
         provider_enabled(self.server_capability("signatureHelpProvider"))
+    }
+
+    /// `textDocument/rename` was advertised, either in the initialize result
+    /// or through a dynamic registration the server acks separately.
+    pub fn supports_rename(&self) -> bool {
+        provider_enabled(self.server_capability("renameProvider"))
+    }
+
+    /// `textDocument/prepareRename` is available: a `renameProvider` options
+    /// object with `prepareProvider: true`.
+    pub fn supports_prepare_rename(&self) -> bool {
+        self.server_capability("renameProvider")
+            .and_then(|provider| provider.get("prepareProvider"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     }
 
     pub fn supports_code_lens(&self) -> bool {

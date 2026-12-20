@@ -10,12 +10,10 @@ use super::identifier::validate_new_name;
 use super::params::{prepare_rename_params, rename_params};
 use super::proposal::workspace_edit_proposal;
 use super::types::{PrepareRename, parse_prepare_rename};
+use crate::csharp::capabilities::{LSP_METHOD_PREPARE_RENAME, LSP_METHOD_RENAME};
 use crate::csharp::edits::{DocumentSnapshots, EditProposal};
 use crate::csharp::process::RoslynHandle;
 use crate::csharp::requests::{Position, TypedRequest, file_uri};
-
-pub const LSP_METHOD_PREPARE_RENAME: &str = "textDocument/prepareRename";
-pub const LSP_METHOD_RENAME: &str = "textDocument/rename";
 
 /// Prepare a rename at `position`. An unresolved symbol returns a typed
 /// error so application is prevented before any edit is requested.

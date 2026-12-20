@@ -22,4 +22,6 @@ pub const LSP_METHOD_DOCUMENT_SYMBOL: &str = "textDocument/documentSymbol";
 pub const LSP_METHOD_CODE_ACTION: &str = "textDocument/codeAction";
 pub const LSP_METHOD_CODE_ACTION_RESOLVE: &str = "codeAction/resolve";
 pub const LSP_METHOD_EXECUTE_COMMAND: &str = "workspace/executeCommand";
+pub const LSP_METHOD_PREPARE_RENAME: &str = "textDocument/prepareRename";
+pub const LSP_METHOD_RENAME: &str = "textDocument/rename";
 pub const LSP_METHOD_COMPLETION_RESOLVE: &str = "completionItem/resolve";
