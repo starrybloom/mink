@@ -33,7 +33,7 @@ public struct CompletionItem: Identifiable, Sendable, Equatable {
         if let info = RoslynHoverParser.parse(contents: documentation, documentURI: "", rangeStartLine: nil) {
             return info
         }
-        return QuickInfo(signature: label, documentation: documentation, kind: kind == .method ? .method : .property)
+        return QuickInfo(signature: label, documentation: RoslynHoverParser.plainText(documentation), kind: kind == .method ? .method : .property)
     }
 
     var importHint: String? {

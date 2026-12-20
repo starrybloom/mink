@@ -139,4 +139,23 @@ struct RoslynHoverParserTests {
         #expect(info.exceptions.isEmpty)
         #expect(info.sourceLocation == nil)
     }
+
+    @Test("Markdown escapes disappear from prose but literal paths and code survive")
+    func escapedPunctuation() throws {
+        let contents = #"""
+        ```csharp
+        void Read(string path = @"C:\src")
+        ```
+        Reads \(optional\) files from `C:\src`\. See System\.IO\.
+        #### Parameters
+        - `string path` — File\-system path\.
+        #### Returns
+        A \[result\]\.
+        """#
+        let info = try #require(RoslynHoverParser.parse(contents: contents, documentURI: "", rangeStartLine: nil))
+        #expect(info.signature == #"void Read(string path = @"C:\src")"#)
+        #expect(info.documentation == #"Reads (optional) files from C:\src. See System.IO."#)
+        #expect(info.parameters.first?.documentation == "File-system path.")
+        #expect(info.returns == "A [result].")
+    }
 }

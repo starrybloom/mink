@@ -25,9 +25,9 @@ public enum RoslynHoverParser {
         guard let signature, !signature.isEmpty else { return nil }
 
         let sections = splitSections(body)
-        let documentation = sections["summary"] ?? sections["_preamble"]
+        let documentation = (sections["summary"] ?? sections["_preamble"]).map(plainText)
         let parameters = parseParameters(sections["parameters"])
-        let returns = sections["returns"]
+        let returns = sections["returns"].map(plainText)
         let exceptions = parseExceptions(sections["exceptions"])
         let kind = symbolKind(forSignature: signature)
         let source = sourceLocation(documentURI: documentURI, rangeStartLine: rangeStartLine)
@@ -41,6 +41,13 @@ public enum RoslynHoverParser {
             sourceLocation: source,
             kind: kind
         )
+    }
+
+    static func plainText(_ markdown: String) -> String {
+        guard let text = try? AttributedString(
+            markdown: markdown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) else { return markdown }
+        return String(text.characters)
     }
 
     // MARK: - Signature
@@ -108,7 +115,7 @@ public enum RoslynHoverParser {
         for item in bulletItems(in: body) {
             let (span, documentation) = splitBacktickAndDescription(item)
             guard let span, let name = trailingIdentifier(in: span) else { continue }
-            parameters.append(QuickInfo.Parameter(name: name, documentation: documentation))
+            parameters.append(QuickInfo.Parameter(name: name, documentation: documentation.map(plainText)))
         }
         return parameters
     }
@@ -121,7 +128,7 @@ public enum RoslynHoverParser {
         for item in bulletItems(in: body) {
             let (type, condition) = splitBacktickAndDescription(item)
             guard let type, !type.isEmpty else { continue }
-            exceptions.append(QuickInfo.ExceptionInfo(type: type, condition: condition))
+            exceptions.append(QuickInfo.ExceptionInfo(type: type, condition: condition.map(plainText)))
         }
         return exceptions
     }
