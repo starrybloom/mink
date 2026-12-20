@@ -3,6 +3,7 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,6 +13,14 @@ use super::types::FormatError;
 
 /// Default deadline for one explicit formatting request.
 pub const DEFAULT_FORMAT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Upper bound on formatter output: a broken or hostile formatter must not
+/// balloon memory. Anything larger is reported instead of buffered.
+pub const MAX_FORMAT_OUTPUT: usize = 64 * 1024 * 1024;
+
+/// Cap on captured stderr: enough for any real diagnostic, bounded so a
+/// runaway formatter cannot flood memory with error text.
+const STDERR_CAP: usize = 64 * 1024;
 
 /// After the child exits, its pipes should close immediately; bound the wait
 /// so an inherited descriptor can never hang the caller.
@@ -28,7 +37,19 @@ pub fn run_formatter(
     input: &str,
     timeout: Duration,
 ) -> Result<String, FormatError> {
-    with_sigpipe_ignored(|| run_formatter_inner(command, cwd, input, timeout))
+    run_formatter_bounded(command, cwd, input, timeout, MAX_FORMAT_OUTPUT)
+}
+
+/// [`run_formatter`] with an explicit output cap (testable without generating
+/// 64 MB of output).
+pub fn run_formatter_bounded(
+    command: &FormatCommand,
+    cwd: &Path,
+    input: &str,
+    timeout: Duration,
+    max_output: usize,
+) -> Result<String, FormatError> {
+    with_sigpipe_ignored(|| run_formatter_inner(command, cwd, input, timeout, max_output))
 }
 
 /// SIGPIPE-aware entry point. When mink runs as a `staticlib` inside the
@@ -63,6 +84,7 @@ fn run_formatter_inner(
     cwd: &Path,
     input: &str,
     timeout: Duration,
+    max_output: usize,
 ) -> Result<String, FormatError> {
     let started = Instant::now();
     let mut child_command = Command::new(&command.program);
@@ -88,7 +110,8 @@ fn run_formatter_inner(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
-    let input = input.to_owned();
+    // The buffer is shared with the writer thread without copying its bytes.
+    let input: Arc<str> = Arc::from(input);
     thread::spawn(move || {
         if let Some(mut pipe) = stdin {
             // A child may exit without reading stdin; its exit status and
@@ -99,11 +122,11 @@ fn run_formatter_inner(
 
     let (stdout_tx, stdout_rx) = mpsc::channel();
     thread::spawn(move || {
-        let _ = stdout_tx.send(read_all(stdout));
+        let _ = stdout_tx.send(read_all_bounded(stdout, max_output));
     });
     let (stderr_tx, stderr_rx) = mpsc::channel();
     thread::spawn(move || {
-        let _ = stderr_tx.send(read_all(stderr));
+        let _ = stderr_tx.send(read_capped(stderr, STDERR_CAP));
     });
 
     let (exit_tx, exit_rx) = mpsc::channel();
@@ -142,6 +165,12 @@ fn run_formatter_inner(
     };
 
     let stdout = recv_output(&stdout_rx, "CSharpier output", status.code(), timeout_ms)?;
+    let stdout = stdout.map_err(|limit| FormatError::OutputTooLarge {
+        message: format!(
+            "CSharpier produced more than {limit} bytes of output; the buffer was kept"
+        ),
+        limit,
+    })?;
     let stderr = match stderr_rx.recv_timeout(OUTPUT_GRACE) {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(error)) => {
@@ -185,11 +214,11 @@ fn run_formatter_inner(
 }
 
 fn recv_output(
-    receiver: &mpsc::Receiver<io::Result<Vec<u8>>>,
+    receiver: &mpsc::Receiver<io::Result<Result<Vec<u8>, usize>>>,
     label: &str,
     exit_code: Option<i32>,
     timeout_ms: u64,
-) -> Result<Vec<u8>, FormatError> {
+) -> Result<Result<Vec<u8>, usize>, FormatError> {
     match receiver.recv_timeout(OUTPUT_GRACE) {
         Ok(Ok(bytes)) => Ok(bytes),
         Ok(Err(error)) => Err(FormatError::FormatterFailed {
@@ -208,11 +237,34 @@ fn timeout_error(timeout_ms: u64) -> FormatError {
     }
 }
 
-fn read_all(mut pipe: Option<impl Read>) -> io::Result<Vec<u8>> {
+/// Read at most `limit + 1` bytes so an oversized output is detectable while
+/// still bounded; the extra byte distinguishes "exactly the limit" from
+/// "over the limit".
+fn read_all_bounded(pipe: Option<impl Read>, limit: usize) -> io::Result<Result<Vec<u8>, usize>> {
+    let Some(pipe) = pipe else {
+        return Ok(Ok(Vec::new()));
+    };
     let mut bytes = Vec::new();
-    if let Some(pipe) = pipe.as_mut() {
-        pipe.read_to_end(&mut bytes)?;
+    let mut limited = pipe.take(limit as u64 + 1);
+    limited.read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        Ok(Err(limit))
+    } else {
+        Ok(Ok(bytes))
     }
+}
+
+/// Read at most `limit` bytes and truncate the tail: stderr only explains a
+/// failure, and a flood must not grow memory. The caller already reports the
+/// exit code, so losing the tail is acceptable.
+fn read_capped(pipe: Option<impl Read>, limit: usize) -> io::Result<Vec<u8>> {
+    let Some(pipe) = pipe else {
+        return Ok(Vec::new());
+    };
+    let mut bytes = Vec::new();
+    let mut limited = pipe.take(limit as u64 + 1);
+    limited.read_to_end(&mut bytes)?;
+    bytes.truncate(limit);
     Ok(bytes)
 }
 

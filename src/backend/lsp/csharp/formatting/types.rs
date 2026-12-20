@@ -39,6 +39,8 @@ pub enum FormatError {
     },
     /// CSharpier succeeded but wrote output that is not UTF-8 C# text.
     InvalidOutput { message: String },
+    /// CSharpier wrote more than the output cap; nothing was buffered.
+    OutputTooLarge { message: String, limit: usize },
     /// The document changed or closed while CSharpier was running.
     StaleDocument { message: String },
 }
@@ -51,6 +53,7 @@ impl fmt::Display for FormatError {
             | Self::Timeout { message, .. }
             | Self::FormatterFailed { message, .. }
             | Self::InvalidOutput { message }
+            | Self::OutputTooLarge { message, .. }
             | Self::StaleDocument { message } => f.write_str(message),
         }
     }
@@ -67,6 +70,7 @@ impl From<FormatError> for LspError {
             FormatError::Timeout { message, .. }
             | FormatError::FormatterFailed { message, .. }
             | FormatError::InvalidOutput { message }
+            | FormatError::OutputTooLarge { message, .. }
             | FormatError::StaleDocument { message } => Self::RequestFailed { message },
         }
     }

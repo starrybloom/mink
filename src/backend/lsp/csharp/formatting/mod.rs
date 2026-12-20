@@ -22,7 +22,7 @@ pub use resolve::{
     CSHARPIER_EXECUTABLE, CSHARPIER_SHIM, DOTNET_EXECUTABLE, FormatCommand, format_args,
     resolve_command, resolve_command_in, resolve_program,
 };
-pub use run::{DEFAULT_FORMAT_TIMEOUT, run_formatter};
+pub use run::{DEFAULT_FORMAT_TIMEOUT, MAX_FORMAT_OUTPUT, run_formatter, run_formatter_bounded};
 pub use types::{FormatError, FormatResult};
 
 use std::path::Path;

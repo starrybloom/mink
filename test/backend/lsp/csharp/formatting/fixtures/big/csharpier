@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in formatter that emits more output than a bounded reader allows.
+# Fast and deterministic across platforms.
+head -c 4096 /dev/zero | tr '\0' x

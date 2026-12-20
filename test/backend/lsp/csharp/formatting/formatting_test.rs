@@ -2,7 +2,7 @@ use mink_lsp::csharp::completion::TextEdit;
 use mink_lsp::csharp::formatting::{
     CSHARPIER_EXECUTABLE, DEFAULT_FORMAT_TIMEOUT, DOTNET_EXECUTABLE, FormatCommand, FormatError,
     FormatResult, compute_format_result, format_args, format_snapshot, format_text,
-    resolve_command_in, resolve_program, run_formatter,
+    resolve_command_in, resolve_program, run_formatter, run_formatter_bounded,
 };
 use mink_lsp::csharp::requests::{Position, Range};
 use mink_lsp::csharp::resolver::ResolveEnv;
@@ -587,6 +587,28 @@ fn runner_rejects_invalid_utf8_output() {
         "{error:?}"
     );
     assert!(error.to_string().contains("UTF-8"), "{error}");
+}
+
+#[test]
+fn runner_bounds_runaway_output_instead_of_buffering_it() {
+    let tree = TempTree::new("runner-big");
+    let command = FormatCommand {
+        program: fixture_script("big"),
+        args: Vec::new(),
+    };
+    let error = run_formatter_bounded(
+        &command,
+        &tree.root,
+        "class A {}",
+        Duration::from_secs(5),
+        64,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, FormatError::OutputTooLarge { limit: 64, .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("64 bytes"), "{error}");
 }
 
 #[test]
