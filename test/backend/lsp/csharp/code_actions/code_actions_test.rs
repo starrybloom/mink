@@ -620,3 +620,18 @@ fn diagnostics_fingerprint_tracks_the_applicable_fix_context() {
     // An empty context differs from a caret with one diagnostic.
     assert_ne!(diagnostics_fingerprint(&[]), diagnostics_fingerprint(&base));
 }
+
+#[test]
+fn rejects_partial_or_disabled_fixes_even_with_inline_edits() {
+    for extra in [
+        json!({"command": {"command": "run", "title": "Run"}}),
+        json!({"disabled": {"reason": "unavailable"}}),
+    ] {
+        let mut action = extra;
+        action["edit"] = json!({"changes": {}});
+        assert!(matches!(
+            classify_resolved_action(&action),
+            Err(CodeActionError::Unsupported { .. })
+        ));
+    }
+}

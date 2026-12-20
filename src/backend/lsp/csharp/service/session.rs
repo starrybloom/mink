@@ -11,10 +11,10 @@ use crate::csharp::capabilities::DEFAULT_REQUEST_TIMEOUT;
 use crate::csharp::capabilities::LSP_METHOD_SIGNATURE_HELP;
 use crate::csharp::code_actions::{
     CodeActionCache, CodeActionError, CodeActionKey, CodeActionList, diagnostics_fingerprint,
-    proposal_from_resolved_action, request_code_actions, request_resolved_code_action,
+    classify_resolved_action, request_code_actions, request_resolved_code_action,
 };
 use crate::csharp::completion::{CompletionResult, request_completion};
-use crate::csharp::edits::{DocumentSnapshots, EditProposal, ProposalError, SyncedDocument};
+use crate::csharp::edits::{DocumentSnapshots, EditProposal, ProposalError, RawDocumentEdit, SyncedDocument, build_proposal, parse_workspace_edit};
 use crate::csharp::formatting::{FormatError, FormatResult, format_snapshot, DEFAULT_FORMAT_TIMEOUT};
 use crate::csharp::hover::hover_params;
 use crate::csharp::hover::request_hover;
@@ -22,7 +22,6 @@ use crate::csharp::listener::{LanguageDiagnostic, LanguageEvents, LanguageListen
 use crate::csharp::process::{RoslynHandle, RoslynOptions};
 use crate::csharp::rename::{
     PrepareRename, RenameError, request_prepare_rename, request_rename, validate_new_name,
-    workspace_edit_proposal,
 };
 use crate::csharp::requests::{
     Diagnostic, Position, Range, TypedRequest, file_uri, uri_path,
@@ -44,6 +43,7 @@ pub fn accepted_sync_version(current: Option<i64>, version: i64) -> Option<i64> 
     }
 }
 
+#[derive(Clone)]
 struct DocumentSnapshot {
     /// Shared with in-flight snapshots so requesting a completion does not copy
     /// the whole buffer again before the request itself takes ownership.
@@ -56,6 +56,7 @@ struct DocumentSnapshot {
 #[derive(uniffi::Object)]
 pub struct CSharpSession {
     handle: Arc<RoslynHandle>,
+    workspace_root: PathBuf,
     documents: Mutex<HashMap<PathBuf, DocumentSnapshot>>,
     /// Latest caret code action result per document, keyed by
     /// (path, version, position, diagnostics fingerprint).
@@ -113,6 +114,7 @@ impl CSharpSession {
         })?;
         Ok(Arc::new(Self {
             handle: Arc::new(handle),
+            workspace_root: workspace_root.into(),
             documents: Mutex::new(HashMap::new()),
             code_action_cache: Mutex::new(CodeActionCache::new()),
             timeout: DEFAULT_REQUEST_TIMEOUT,
@@ -150,6 +152,7 @@ impl CSharpSession {
             })?;
         Ok(Arc::new(Self {
             handle: Arc::new(handle),
+            workspace_root: workspace_root.into(),
             documents: Mutex::new(HashMap::new()),
             code_action_cache: Mutex::new(CodeActionCache::new()),
             timeout: DEFAULT_REQUEST_TIMEOUT,
@@ -293,20 +296,102 @@ impl CSharpSession {
     }
 }
 
-/// Borrowed view of the session's synced buffers as URI-keyed snapshots, so
-/// code action and rename proposals validate against the current revisions
-/// without copying every open document.
-struct SessionSnapshots<'a> {
-    documents: MutexGuard<'a, HashMap<PathBuf, DocumentSnapshot>>,
+struct SessionSnapshots {
+    documents: HashMap<PathBuf, DocumentSnapshot>,
 }
 
-impl DocumentSnapshots for SessionSnapshots<'_> {
+impl DocumentSnapshots for SessionSnapshots {
     fn synced_document(&self, uri: &str) -> Option<SyncedDocument<'_>> {
-        let path = uri_path(uri).unwrap_or_else(|| PathBuf::from(uri));
-        self.documents.get(&path).map(|document| SyncedDocument {
+        self.documents.get(&uri_path(uri)?).map(|document| SyncedDocument {
             version: document.version,
             text: document.text.as_str(),
         })
+    }
+}
+
+impl CSharpSession {
+    // Capture open buffers before Roslyn can return unversioned edits.
+    fn review_snapshots(&self) -> SessionSnapshots {
+        SessionSnapshots { documents: self.lock_documents().clone() }
+    }
+
+    fn load_destinations<'a>(
+        &self,
+        snapshots: &mut SessionSnapshots,
+        uris: impl Iterator<Item = &'a str>,
+    ) -> Result<(), ProposalError> {
+        let mut destinations = HashMap::new();
+        let mut disk_context = None;
+        for uri in uris {
+            let unavailable = || ProposalError::DocumentNotSynced { uri: uri.into() };
+            let path = uri_path(uri).ok_or_else(unavailable)?;
+            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if let Some(previous) = destinations.insert(canonical.clone(), uri)
+                && previous != uri
+            {
+                return Err(unavailable());
+            }
+            if snapshots.documents.contains_key(&path) {
+                continue;
+            }
+            let (workspace, open_paths) = disk_context.get_or_insert_with(|| {
+                let paths = snapshots.documents.keys()
+                    .filter_map(|path| path.canonicalize().ok())
+                    .collect::<std::collections::HashSet<_>>();
+                (self.workspace_root.canonicalize().ok(), paths)
+            });
+            if !workspace.as_ref().is_some_and(|dir| canonical.starts_with(dir))
+                || !is_csharp_path(&canonical)
+                || !canonical.is_file()
+                || open_paths.contains(&canonical)
+            {
+                return Err(unavailable());
+            }
+            let text = std::fs::read_to_string(canonical).map_err(|_| unavailable())?;
+            // Synced versions start at one. Zero binds a disk-only preview to its exact text.
+            snapshots.documents.insert(path, DocumentSnapshot { text: Arc::new(text), version: 0 });
+        }
+        Ok(())
+    }
+
+    fn review_edits(
+        &self,
+        mut snapshots: SessionSnapshots,
+        raw: &[RawDocumentEdit],
+    ) -> Result<EditProposal, ProposalError> {
+        self.load_destinations(&mut snapshots, raw.iter().filter(|d| !d.edits.is_empty()).map(|d| d.uri.as_str()))?;
+        let proposal = build_proposal(raw, &snapshots)?;
+        self.check_open_revisions(&proposal, &snapshots)?;
+        Ok(proposal)
+    }
+
+    fn check_open_revisions(&self, proposal: &EditProposal, snapshots: &SessionSnapshots) -> Result<(), ProposalError> {
+        let documents = self.lock_documents();
+        for doc in &proposal.documents {
+            let Some(path) = uri_path(&doc.uri) else {
+                return Err(ProposalError::DocumentNotSynced { uri: doc.uri.clone() });
+            };
+            let open = documents.get(&path);
+            let current = open.map_or(0, |d| d.version);
+            if current != doc.version {
+                return Err(ProposalError::VersionMismatch {
+                    uri: doc.uri.clone(), proposed: doc.version, current,
+                });
+            }
+            if let Some(open) = open
+                && !Arc::ptr_eq(&open.text, &snapshots.documents[&path].text)
+            {
+                return Err(ProposalError::ContentChanged { uri: doc.uri.clone(), version: current });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn revalidate_proposal(&self, proposal: &EditProposal) -> Result<(), ProposalError> {
+        let mut snapshots = self.review_snapshots();
+        self.load_destinations(&mut snapshots, proposal.affected_uris())?;
+        proposal.revalidate(&snapshots)?;
+        self.check_open_revisions(proposal, &snapshots)
     }
 }
 
@@ -382,30 +467,27 @@ impl CSharpSession {
         path: String,
         action: String,
     ) -> Result<EditProposal, CodeActionError> {
-        let (path, text, version) = self.snapshot(&path).map_err(|_| {
-            CodeActionError::Validation(ProposalError::DocumentNotSynced { uri: path.clone() })
+        let snapshots = self.review_snapshots();
+        let path = PathBuf::from(path);
+        let source = snapshots.documents.get(&path).ok_or_else(|| {
+            ProposalError::DocumentNotSynced { uri: file_uri(&path) }
         })?;
         let action: Value = serde_json::from_str(&action).map_err(|error| {
             CodeActionError::Malformed {
                 message: format!("Invalid code action payload: {error}"),
             }
         })?;
-        // The resolve request runs without the documents lock; only the pure
-        // in-memory validation below holds it, so typing syncs never wait on
-        // a Roslyn round-trip.
         let resolved = request_resolved_code_action(
             &self.handle,
             &path,
-            &text,
-            version,
+            &source.text,
+            source.version,
             &action,
             self.timeout,
         )
         .map_err(|message| CodeActionError::RequestFailed { message })?;
-        let snapshots = SessionSnapshots {
-            documents: self.lock_documents(),
-        };
-        proposal_from_resolved_action(&resolved, &snapshots)
+        let action = classify_resolved_action(&resolved)?;
+        Ok(self.review_edits(snapshots, &action.edits)?)
     }
 
     /// Prepare a rename at the caret. An unresolved symbol is a typed error
@@ -440,24 +522,21 @@ impl CSharpSession {
         new_name: String,
     ) -> Result<EditProposal, RenameError> {
         validate_new_name(&new_name)?;
-        let (path, text, version) = self.snapshot(&path).map_err(|_| {
-            RenameError::Validation(ProposalError::DocumentNotSynced { uri: path.clone() })
+        let snapshots = self.review_snapshots();
+        let path = PathBuf::from(path);
+        let source = snapshots.documents.get(&path).ok_or_else(|| {
+            ProposalError::DocumentNotSynced { uri: file_uri(&path) }
         })?;
-        // The rename request runs without the documents lock; only the pure
-        // proposal validation below holds it.
         let value = request_rename(
             &self.handle,
             &path,
-            &text,
-            version,
+            &source.text,
+            source.version,
             Position::new(line, character),
             &new_name,
             self.timeout,
         )?;
-        let snapshots = SessionSnapshots {
-            documents: self.lock_documents(),
-        };
-        workspace_edit_proposal(&value, &snapshots)
+        Ok(self.review_edits(snapshots, &parse_workspace_edit(&value)?)?)
     }
 
     /// Format one synced buffer with CSharpier. `formatter_dir` is the

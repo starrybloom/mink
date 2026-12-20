@@ -41,16 +41,20 @@ pub fn classify_resolved_action(value: &Value) -> Result<ResolvedCodeAction, Cod
         .get("kind")
         .and_then(Value::as_str)
         .map(str::to_string);
+    if object.get("disabled").is_some_and(|v| !v.is_null() && v != false) {
+        return Err(CodeActionError::Unsupported {
+            message: "This code action is disabled".into(),
+        });
+    }
+    if let Some(command) = object.get("command").filter(|v| !v.is_null()) {
+        let name = command.as_str().or_else(|| command["command"].as_str()).unwrap_or("unknown");
+        return Err(CodeActionError::Unsupported {
+            message: format!("Command '{name}' requires operations the review cannot represent"),
+        });
+    }
     if let Some(edit) = object.get("edit").filter(|edit| !edit.is_null()) {
         let edits = parse_workspace_edit(edit).map_err(map_workspace_edit_error)?;
         return Ok(ResolvedCodeAction { title, kind, edits });
-    }
-    if let Some(command) = object.get("command").and_then(Value::as_str) {
-        return Err(CodeActionError::Unsupported {
-            message: format!(
-                "Command '{command}' operations the review cannot represent"
-            ),
-        });
     }
     if let Some(kind) = kind {
         return Err(CodeActionError::Unsupported {

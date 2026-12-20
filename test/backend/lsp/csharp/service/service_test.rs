@@ -538,3 +538,41 @@ fn code_actions_and_resolve_report_the_failed_worker_and_malformed_payloads() {
     drop(session);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn inline_fix_reviews_unsaved_and_unopened_files_and_rechecks_disk() {
+    use mink_lsp::csharp::requests::file_uri;
+    use serde_json::json;
+
+    let (session, _recorder, root) = milestone14_session("inline-fix");
+    let a = root.join("A.cs");
+    let b = root.join("B.cs");
+    let path = a.to_string_lossy().into_owned();
+    session.sync_document(path.clone(), "unsaved".into(), 2).unwrap();
+    std::fs::write(&b, "disk").unwrap();
+    let edit = json!({
+        "range": {"start":{"line":0,"character":0},"end":{"line":0,"character":0}},
+        "newText": "// "
+    });
+    let action = json!({"title":"Comment","edit":{"changes":{
+        (file_uri(&a)): [edit], (file_uri(&b)): [edit]
+    }}});
+    let proposal = block_on(session.resolve_code_action(path.clone(), action.to_string())).unwrap();
+    assert_eq!(proposal.document(&file_uri(&a)).unwrap().after, "// unsaved");
+    assert_eq!(proposal.document(&file_uri(&b)).unwrap().after, "// disk");
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "disk");
+    session.revalidate_proposal(&proposal).unwrap();
+    std::fs::write(&b, "changed").unwrap();
+    assert!(session.revalidate_proposal(&proposal).is_err());
+    std::fs::write(&b, "disk").unwrap();
+    session.sync_document(path.clone(), "changed".into(), 3).unwrap();
+    assert!(session.revalidate_proposal(&proposal).is_err());
+
+    let outside = root.with_extension("cs");
+    std::fs::write(&outside, "outside").unwrap();
+    let unsafe_action = json!({"edit":{"changes":{(file_uri(&outside)): [edit]}}});
+    assert!(block_on(session.resolve_code_action(path, unsafe_action.to_string())).is_err());
+    std::fs::remove_file(outside).unwrap();
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -45,6 +45,9 @@ pub fn request_resolved_code_action(
     action: &Value,
     timeout: Duration,
 ) -> Result<Value, String> {
+    if !action["edit"].is_null() || !action["command"].is_null() || !action["disabled"].is_null() {
+        return Ok(action.clone());
+    }
     let params = code_action_resolve_params(action);
     let request = TypedRequest::new(path, text, version, LSP_METHOD_CODE_ACTION_RESOLVE, params)
         .with_timeout(timeout)
