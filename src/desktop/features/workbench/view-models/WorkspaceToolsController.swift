@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Observation
 
@@ -65,6 +66,11 @@ public final class WorkspaceToolsController {
             }
         }
 
+        trustObserver = NotificationCenter.default.publisher(for: Self.trustChanged)
+            .sink { [weak self] event in
+                guard let self, event.object as? WorkspaceToolsController !== self else { return }
+                self.syncTrust()
+            }
         if !workspacePath.isEmpty {
             trustLoadTask = Task { [weak self] in
                 let trusted = await Self.loadTrust(instance: instance)
@@ -76,7 +82,8 @@ public final class WorkspaceToolsController {
         }
     }
 
-    static let trustChanged = Notification.Name("MinkWorkspaceTrustChanged")
+    @ObservationIgnored private var trustObserver: AnyCancellable?
+    public static let trustChanged = Notification.Name("MinkWorkspaceTrustChanged")
 
     func syncTrust() {
         guard !isClosed, !isRevoking, !isGrantingTrust, hasLoadedTrust,
@@ -97,6 +104,10 @@ public final class WorkspaceToolsController {
     public var isTrustPromptPresented: Bool { pendingTrustRequest != nil }
 
     public var checkIsBlockedByTrust: Bool { !isTrusted }
+
+    var showsToolNotice: Bool {
+        canRetryToolAvailability || revocationNotice != nil || (lastErrorMessage != nil && pendingTrustRequest == nil)
+    }
 
     public var canRetryToolAvailability: Bool {
         isTrusted && !isClosed && availability.state.requiresRecovery && availabilityTask == nil
@@ -121,12 +132,13 @@ public final class WorkspaceToolsController {
     }
 
     /// Review trust without queuing a build or check.
-    public func requestWorkspaceTrust() {
+    public func requestWorkspaceTrust(onOpen: Bool = false) {
         guard !isClosed, !isTrusted, pendingTrustRequest == nil else { return }
         pendingTrustRequest = WorkspaceTrustRequest(
             scope: .workspaceTools,
             workspaceName: workspaceName,
-            path: trustPath
+            path: trustPath,
+            onOpen: onOpen
         )
     }
 
@@ -169,7 +181,7 @@ public final class WorkspaceToolsController {
             }
             return
         }
-        guard granted else {
+        guard granted, instance.isTrusted() else {
             isGrantingTrust = false
             lastErrorMessage = "Mink couldn’t save trust for this workspace. Nothing was started."
             return
@@ -482,6 +494,7 @@ public final class WorkspaceToolsController {
     public func close() {
         guard !isClosed else { return }
         isClosed = true
+        trustObserver = nil
         sessionGeneration &+= 1
         availabilityToken &+= 1
         availabilityTask = nil
@@ -531,9 +544,10 @@ public final class WorkspaceToolsController {
 
     private func applyInitialTrust(_ trusted: Bool) {
         guard !isClosed else { return }
+        // Settings can revoke while the off-main load is returning.
         hasLoadedTrust = true
-        isTrusted = trusted
-        if trusted {
+        isTrusted = trusted && instance?.isTrusted() == true
+        if isTrusted {
             if probesAutomatically {
                 Task { [weak self] in
                     await self?.refreshToolAvailability()

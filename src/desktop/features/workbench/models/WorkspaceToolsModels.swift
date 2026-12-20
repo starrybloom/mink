@@ -259,6 +259,7 @@ public enum WorkspaceTrustScope: Equatable, Sendable {
 
 public struct WorkspaceTrustRequest: Identifiable, Equatable, Sendable {
     public let id: UUID
+    public let onOpen: Bool
     public let scope: WorkspaceTrustScope
     public let workspaceName: String
     public let path: String
@@ -267,19 +268,26 @@ public struct WorkspaceTrustRequest: Identifiable, Equatable, Sendable {
         id: UUID = UUID(),
         scope: WorkspaceTrustScope,
         workspaceName: String,
-        path: String
+        path: String,
+        onOpen: Bool = false
     ) {
+        self.onOpen = onOpen
         self.id = id
         self.scope = scope
         self.workspaceName = workspaceName
         self.path = path
     }
 
-    public var title: String { scope.promptTitle(workspaceName: workspaceName) }
+    public var title: String { onOpen ? "Do you trust “\(workspaceName)”?" : scope.promptTitle(workspaceName: workspaceName) }
     public var actionSummary: String { scope.actionSummary }
     public var commandSummary: String { scope.commandSummary }
-    public var confirmTitle: String { scope.confirmTitle }
-    public var message: String { scope.message(workspaceName: workspaceName) }
+    public var confirmTitle: String { onOpen ? "Trust and Open" : scope.confirmTitle }
+    public var message: String {
+        if onOpen {
+            return "Language services and build tools can run project code and access local files. Restricted mode keeps these tools off. Mink remembers trusted locations until you revoke access in Settings → Workspace Trust."
+        }
+        return scope.message(workspaceName: workspaceName)
+    }
 }
 
 public struct WorkspaceTrustRevocationNotice: Equatable, Sendable {

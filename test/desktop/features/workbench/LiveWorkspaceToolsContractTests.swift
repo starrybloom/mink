@@ -1,5 +1,6 @@
 import Foundation
 import MinkFeatures
+import MinkRuntime
 import Testing
 
 private final class RecordingToolListener: WorkspaceToolEventListener, @unchecked Sendable {
@@ -23,6 +24,29 @@ struct LiveWorkspaceToolsContractTests {
             .appendingPathComponent("MinkLiveTools-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root.resolvingSymlinksInPath()
+    }
+
+    @MainActor
+    @Test("Settings revocation updates a live workspace even without a visible banner")
+    func settingsRevokesOpenWorkspace() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = root.appendingPathComponent("storage").path
+        let live = LiveWorkspaceToolsProvider()
+        let instance = live.makeWorkspaceTools(path: root.path, storageDir: storage)
+        defer { instance.close() }
+        try #require(instance.grant())
+        let tools = WorkspaceToolsController(
+            workspacePath: root.path, workspaceName: "Example", storageDirectory: storage,
+            provider: live, probesAutomatically: false
+        )
+        defer { tools.close() }
+        try #require(await tools.ensureTrustLoaded())
+        let entry = try #require(trustedWorkspaces(storageDir: storage).first)
+        #expect(revokeWorkspaceTrust(storageDir: storage, entry: entry))
+        NotificationCenter.default.post(name: WorkspaceToolsController.trustChanged, object: nil)
+        #expect(!tools.isTrusted)
+        #expect(trustedWorkspaces(storageDir: storage).isEmpty)
     }
 
     @Test("Live provider gates starts, keeps trust local to the exact folder, and persists revocation")

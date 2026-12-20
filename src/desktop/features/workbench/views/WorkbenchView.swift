@@ -275,7 +275,7 @@ public struct WorkbenchView: View {
             ? WorkbenchCheckpointCompactToolbarView.height
             : WorkbenchToolbarView.liveToolbarHeight
         let toolbarHeight = usesLiveResponsiveLayout ? liveToolbarHeight : MinkMetrics.toolbarHeight
-        let toolsBarHeight: CGFloat = viewModel.workspaceTools == nil ? 0 : WorkspaceTrustBarView.height
+        let toolsBarHeight: CGFloat = viewModel.workspaceTools?.showsToolNotice == true ? WorkspaceTrustBarView.height : 0
         let contentTop = toolbarHeight + toolsBarHeight
         let statusHeight = statusStripHeight
         let contentBottom = height - statusHeight
@@ -393,7 +393,7 @@ public struct WorkbenchView: View {
                 .offset(x: 0, y: 0)
             }
 
-            if let tools = viewModel.workspaceTools {
+            if let tools = viewModel.workspaceTools, tools.showsToolNotice {
                 WorkspaceTrustBarView(tools: tools)
                     .frame(width: editorColumnWidth, height: toolsBarHeight)
                     .offset(x: centralX, y: toolbarHeight)

@@ -909,7 +909,7 @@ public struct WorkbenchCheckpointNarrowShellView: View {
             let width = proxy.size.width
             let height = proxy.size.height
             let toolbarHeight: CGFloat = WorkbenchCheckpointCompactToolbarView.height
-            let toolsBarHeight: CGFloat = viewModel.workspaceTools == nil ? 0 : WorkspaceTrustBarView.height
+            let toolsBarHeight: CGFloat = viewModel.workspaceTools?.showsToolNotice == true ? WorkspaceTrustBarView.height : 0
             let operationsHeight = min(84, CGFloat(viewModel.workspaceTools?.operations.count ?? 0) * 28)
             let contentTop = toolbarHeight + toolsBarHeight + operationsHeight
             let tabHeight: CGFloat = MinkMetrics.tabStripHeight
@@ -955,7 +955,7 @@ public struct WorkbenchCheckpointNarrowShellView: View {
                 .opacity(isWindowActive ? 1.0 : WorkbenchColors.inactiveChromeOpacity)
                 .frame(width: width, height: toolbarHeight)
 
-                if let tools = viewModel.workspaceTools {
+                if let tools = viewModel.workspaceTools, tools.showsToolNotice {
                     WorkspaceTrustBarView(tools: tools)
                         .frame(width: tabStripWidth, height: toolsBarHeight)
                         .offset(x: tabStartX, y: toolbarHeight)

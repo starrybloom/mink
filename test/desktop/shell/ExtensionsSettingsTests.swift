@@ -52,6 +52,22 @@ extension DesktopAppKitTestSuite {
             )
         }
 
+        @Test("Workspace Trust is reachable and searchable in both appearances")
+        func workspaceTrustScreen() {
+            let (defaults, suiteName) = makeExtensionsTestDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                let view = makeSettingsView(
+                    preferences: DesktopPreferencesStore(defaults: defaults),
+                    plugins: LanguagePluginPreferencesStore(defaults: defaults),
+                    navigation: SettingsNavigationModel(selectedCategory: .workspaceTrust)
+                )
+                let ids = Set(audit(view, appearance: appearance).compactMap(\.identifier))
+                #expect(ids.contains("settings.category.workspaceTrust"))
+                #expect(ids.contains("settings.trust.search"))
+            }
+        }
+
         @Test("Extensions screen lists built-in plugins, details, and footer actions")
         func extensionsScreenMatchesPencilContent() throws {
             let (defaults, suiteName) = makeExtensionsTestDefaults()

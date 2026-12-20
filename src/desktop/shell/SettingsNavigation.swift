@@ -34,6 +34,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
     case testing
     case versionControl
     case terminal
+    case workspaceTrust
     case nuget
     case extensions
 
@@ -52,6 +53,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
         case .testing: return "Testing"
         case .versionControl: return "Version Control"
         case .terminal: return "Terminal"
+        case .workspaceTrust: return "Workspace Trust"
         case .nuget: return "NuGet"
         case .extensions: return "Extensions"
         }
@@ -61,7 +63,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
         switch self {
         case .general, .appearance, .keyBindings, .notifications:
             return .application
-        case .editor, .csharpDotNet, .buildAndRun, .debugger, .testing, .versionControl, .terminal:
+        case .editor, .csharpDotNet, .buildAndRun, .debugger, .testing, .versionControl, .terminal, .workspaceTrust:
             return .development
         case .nuget, .extensions:
             return .modules
@@ -81,6 +83,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
         case .testing: return .flaskConical
         case .versionControl: return .gitBranch
         case .terminal: return .terminal
+        case .workspaceTrust: return .shieldCheck
         case .nuget: return .package
         case .extensions: return .blocks
         }

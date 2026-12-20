@@ -820,3 +820,27 @@ fn project_trust_is_remembered_without_trusting_sibling_projects_or_the_folder()
     assert!(!open(&project).is_trusted());
     assert!(open(&folder).is_trusted());
 }
+
+#[test]
+fn settings_lists_and_revokes_exact_grants_even_after_a_project_moves() {
+    use mink_runtime::tools::{revoke_workspace_trust, trusted_workspaces};
+    let temp = TempDir::new("settings-trust");
+    let folder = temp.child("workspace");
+    let project = folder.join("Selected.csproj");
+    fs::write(&project, "<Project />").unwrap();
+    let storage = temp.path().join("storage").to_string_lossy().into_owned();
+    let open = |path: &Path| WorkspaceTools::new(path.to_string_lossy().into_owned(), storage.clone());
+    let first = open(&project);
+    let second = open(&project);
+    let parent = open(&folder);
+    assert!(first.grant() && parent.grant());
+    fs::remove_file(&project).unwrap();
+    let grants = trusted_workspaces(storage.clone());
+    assert_eq!(grants.len(), 2);
+    let file = grants.into_iter().find(|grant| grant.is_project).unwrap();
+    assert_eq!(file.path, folder.canonicalize().unwrap().join("Selected.csproj").to_string_lossy());
+    assert!(revoke_workspace_trust(storage.clone(), file));
+    assert!(!first.is_trusted() && !second.is_trusted());
+    assert!(parent.is_trusted());
+    assert_eq!(trusted_workspaces(storage).len(), 1);
+}

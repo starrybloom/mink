@@ -270,7 +270,7 @@ public struct PreferencesSettingsView: View {
         switch group {
         case .application: return 103
         case .development: return 272
-        case .modules: return 540
+        case .modules: return 573
         }
     }
 
@@ -278,7 +278,7 @@ public struct PreferencesSettingsView: View {
         switch group {
         case .application: return 127
         case .development: return 296
-        case .modules: return 564
+        case .modules: return 597
         }
     }
 
@@ -343,6 +343,8 @@ public struct PreferencesSettingsView: View {
                 availability: availability,
                 restartRoslyn: onRestartServer
             )
+        case .workspaceTrust:
+            WorkspaceTrustSettingsView()
         case .editor:
             EditorPreferencesContent(preferences: preferences)
         default:

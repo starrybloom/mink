@@ -392,6 +392,16 @@ uint64_t uniffi_mink_runtime_fn_func_subscribe_events(uint64_t listener, RustCal
 int8_t uniffi_mink_runtime_fn_func_unsubscribe_events(uint64_t subscription_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_REVOKE_WORKSPACE_TRUST
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_REVOKE_WORKSPACE_TRUST
+int8_t uniffi_mink_runtime_fn_func_revoke_workspace_trust(RustBuffer storage_dir, RustBuffer entry, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_TRUSTED_WORKSPACES
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_FUNC_TRUSTED_WORKSPACES
+RustBuffer uniffi_mink_runtime_fn_func_trusted_workspaces(RustBuffer storage_dir, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_FFI_MINK_RUNTIME_RUSTBUFFER_ALLOC
 #define UNIFFI_FFIDEF_FFI_MINK_RUNTIME_RUSTBUFFER_ALLOC
 RustBuffer ffi_mink_runtime_rustbuffer_alloc(uint64_t size, RustCallStatus *_Nonnull out_status
@@ -679,6 +689,18 @@ uint16_t uniffi_mink_runtime_checksum_func_subscribe_events(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_UNSUBSCRIBE_EVENTS
 #define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_UNSUBSCRIBE_EVENTS
 uint16_t uniffi_mink_runtime_checksum_func_unsubscribe_events(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_REVOKE_WORKSPACE_TRUST
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_REVOKE_WORKSPACE_TRUST
+uint16_t uniffi_mink_runtime_checksum_func_revoke_workspace_trust(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_TRUSTED_WORKSPACES
+#define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_CHECKSUM_FUNC_TRUSTED_WORKSPACES
+uint16_t uniffi_mink_runtime_checksum_func_trusted_workspaces(void
     
 );
 #endif

@@ -244,6 +244,11 @@ public struct MinkCommands: Commands {
             .keyboardShortcut("b", modifiers: [.command, .shift])
             .disabled(!(shellState?.commandAvailability.canCheck ?? false))
 
+            if let tools = shellState?.workbenchViewModel.workspaceTools, !tools.isTrusted {
+                Button("Review Workspace Trust…") { tools.requestWorkspaceTrust() }
+                    .disabled(!tools.hasLoadedTrust || shellState?.workspaceOpeningSession != nil)
+            }
+
             Button(runTitle) {
                 shellState?.run()
             }

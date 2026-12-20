@@ -22,6 +22,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub use crate::capability::ToolStatus;
 use crate::capability::{INSTALL, dotnet, probe_sdk};
 
+mod trust;
+pub use trust::{TrustedWorkspace, revoke_workspace_trust, trusted_workspaces};
+
 const SUPPORTED_ACTIONS: [&str; 2] = ["build", "check"];
 const MAX_PROGRESS_BYTES: usize = 4096;
 const MAX_TAIL_CHARS: usize = 400;
@@ -95,11 +98,7 @@ impl WorkspaceTools {
         };
         // The build working directory may contain several unrelated projects.
         let scope = target.as_ref().unwrap_or(&workspace);
-        let mut storage_dir = PathBuf::from(storage_dir);
-        // A folder replacing a project at the same path must not inherit its grant.
-        if target.is_some() {
-            storage_dir.push("projects");
-        }
+        let storage_dir = trust::grant_directory(&storage_dir, target.is_some());
         let mut sessions = lock(&SESSIONS);
         sessions.retain(|_, visits| {
             visits.retain(|visit| visit.strong_count() > 0);
@@ -152,43 +151,7 @@ impl WorkspaceTools {
     /// Revokes trust immediately, stops all active operations owned by this
     /// workspace and returns the names of interrupted operations.
     pub fn revoke(&self) -> Revocation {
-        let (result, claimed) = {
-            let sessions = lock(&SESSIONS);
-            let visits: Vec<_> = self.visits(&sessions).collect();
-            let mut windows: Vec<_> = visits.iter().map(|visit| lock(visit)).collect();
-            let mut interrupted = Vec::new();
-            let mut claimed = Vec::new();
-            for inner in &mut windows {
-                inner.trusted = false;
-                stop_probe(inner);
-                for op in inner.ops.values() {
-                    if op.emission.claim() {
-                        interrupted.push(op.action.clone());
-                        claimed.push(Arc::clone(op));
-                    }
-                }
-            }
-            drop(windows);
-            for op in &claimed {
-                op.signal_group(SIGKILL);
-            }
-            let persisted = persist_decision(&self.storage_dir, self.trust_scope(), false).is_ok();
-            (
-                Revocation {
-                    interrupted,
-                    persisted,
-                },
-                claimed,
-            )
-        };
-
-        for op in &claimed {
-            wait_group_gone(op.pgid, GROUP_GONE_TIMEOUT);
-        }
-        for op in claimed {
-            op.emit_cancelled(" because workspace trust was revoked");
-        }
-        result
+        trust::revoke(&self.storage_dir, self.trust_scope())
     }
 
     /// Stops all owned processes and ignores late output. The trust decision

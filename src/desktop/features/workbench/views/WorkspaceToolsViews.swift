@@ -59,9 +59,6 @@ public struct WorkspaceTrustBarView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workspace.trust.bar")
-        .onReceive(NotificationCenter.default.publisher(for: WorkspaceToolsController.trustChanged)) { event in
-            if event.object as? WorkspaceToolsController !== tools { tools.syncTrust() }
-        }
     }
 
     private var iconName: MinkIconName {
@@ -331,7 +328,7 @@ public struct WorkspaceTrustPromptView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 11) {
                 MinkIcon(
-                    .lockKeyhole,
+                    request.onOpen ? .shieldCheck : .lockKeyhole,
                     size: MinkMetrics.dialogIconSize,
                     tint: MinkPalette.warn.color
                 )
@@ -366,8 +363,8 @@ public struct WorkspaceTrustPromptView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 detailRow(
-                    label: "Requested action",
-                    value: "\(request.actionSummary) (\(request.commandSummary))",
+                    label: request.onOpen ? "Project or solution" : "Requested action",
+                    value: request.onOpen ? request.workspaceName : "\(request.actionSummary) (\(request.commandSummary))",
                     identifier: "workspaceTrust.action",
                     monospaced: false
                 )
@@ -401,7 +398,7 @@ public struct WorkspaceTrustPromptView: View {
                 Spacer(minLength: MinkMetrics.spacingMD)
                 HStack(spacing: MinkMetrics.spacingSM) {
                     let cancelAction = MinkWindowDialogAction(
-                        title: "Cancel",
+                        title: request.onOpen ? "Open in Restricted Mode" : "Cancel",
                         role: .secondary,
                         isEnabled: !isGranting,
                         accessibilityIdentifier: "workspaceTrust.cancel",

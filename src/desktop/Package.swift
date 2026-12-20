@@ -73,6 +73,7 @@ let featureDependencies: [Target.Dependency] = domainDependencies + [
     .target(name: "MinkShared"),
 ]
 let shellDependencies: [Target.Dependency] = [
+    .target(name: "MinkRuntime"),
     .target(name: "MinkDesignSystem"),
     .target(name: "MinkFeatures"),
     .target(name: "MinkShared"),

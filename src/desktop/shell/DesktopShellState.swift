@@ -1789,7 +1789,7 @@ public final class DesktopShellState {
             commitAsyncWorkspaceOpen(operationId: operationId, payload: payload, url: url, kind: recentKind)
             if isProject, !isLaunch, let tools = workbenchViewModel.workspaceTools,
                tools.trustPath == selected.path, !(await tools.ensureTrustLoaded()) {
-                tools.requestWorkspaceTrust()
+                tools.requestWorkspaceTrust(onOpen: true)
             }
             return true
         } catch is CancellationError {

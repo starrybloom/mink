@@ -1772,6 +1772,60 @@ public func FfiConverterTypeToolStatus_lift(_ buf: RustBuffer) throws -> ToolSta
 }
 
 
+public struct TrustedWorkspace: Equatable, Hashable {
+    public var path: String
+    public var isProject: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String, isProject: Bool) {
+        self.path = path
+        self.isProject = isProject
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TrustedWorkspace: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTrustedWorkspace: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TrustedWorkspace {
+        return
+            try TrustedWorkspace(
+                path: FfiConverterString.read(from: &buf), 
+                isProject: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TrustedWorkspace, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterBool.write(value.isProject, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTrustedWorkspace_lift(_ buf: RustBuffer) throws -> TrustedWorkspace {
+    return try FfiConverterTypeTrustedWorkspace.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTrustedWorkspace_lower(_ value: TrustedWorkspace) -> RustBuffer {
+    return FfiConverterTypeTrustedWorkspace.lower(value)
+}
+
+
 /**
  * Payload for [`Event::WorkspaceOpened`].
  */
@@ -2059,6 +2113,31 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTrustedWorkspace: FfiConverterRustBuffer {
+    typealias SwiftType = [TrustedWorkspace]
+
+    public static func write(_ value: [TrustedWorkspace], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTrustedWorkspace.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TrustedWorkspace] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TrustedWorkspace]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTrustedWorkspace.read(from: &buf))
+        }
+        return seq
+    }
+}
 /**
  * Dispatches a typed event to every listener (Rust and Swift) and returns how
  * many listeners were notified.
@@ -2111,6 +2190,23 @@ public func unsubscribeEvents(subscriptionId: UInt64) -> Bool  {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_func_unsubscribe_events(
         FfiConverterUInt64.lower(subscriptionId),uniffiCallStatus
+    )
+})
+}
+public func revokeWorkspaceTrust(storageDir: String, entry: TrustedWorkspace) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_func_revoke_workspace_trust(
+        FfiConverterString.lower(storageDir),
+        FfiConverterTypeTrustedWorkspace_lower(entry),uniffiCallStatus
+    )
+})
+}
+public func trustedWorkspaces(storageDir: String) -> [TrustedWorkspace]  {
+    return try!  FfiConverterSequenceTypeTrustedWorkspace.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_func_trusted_workspaces(
+        FfiConverterString.lower(storageDir),uniffiCallStatus
     )
 })
 }
