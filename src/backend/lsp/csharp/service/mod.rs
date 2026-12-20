@@ -10,4 +10,4 @@ mod types;
 
 pub use error::LspError;
 pub use session::{CSharpSession, accepted_sync_version};
-pub use types::HoverResult;
+pub use types::{HoverResult, QuickAction, ReviewChange};

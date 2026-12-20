@@ -619,7 +619,37 @@ public protocol CSharpSessionProtocol: AnyObject, Sendable {
      */
     func hover(path: String, line: UInt32, character: UInt32) async throws  -> HoverResult
     
+    /**
+     * Synchronous FFI wrapper for Swift: enabled, reviewable quick actions at
+     * the caret. Disabled entries and command-only actions are omitted.
+     */
+    func quickActions(path: String, line: UInt32, character: UInt32, diagnostics: [LanguageDiagnostic]) throws  -> [QuickAction]
+    
+    /**
+     * Synchronous FFI wrapper: the placeholder name for a rename at the
+     * caret.
+     */
+    func renamePlaceholder(path: String, line: UInt32, character: UInt32) throws  -> String
+    
     func resolveCompletion(path: String, data: String) async throws  -> CompletionItem
+    
+    /**
+     * Synchronous FFI wrapper: resolve a quick action payload into typed
+     * per-document review changes.
+     */
+    func reviewAction(path: String, payload: String) throws  -> [ReviewChange]
+    
+    /**
+     * Synchronous FFI wrapper: format the synced buffer with CSharpier. A
+     * no-op format returns an empty change list.
+     */
+    func reviewFormat(path: String) throws  -> [ReviewChange]
+    
+    /**
+     * Synchronous FFI wrapper: prepare, validate and propose a symbol rename
+     * as typed per-document review changes.
+     */
+    func reviewRename(path: String, line: UInt32, character: UInt32, newName: String) throws  -> [ReviewChange]
     
     func signatureHelp(path: String, line: UInt32, character: UInt32) async throws  -> SignatureHelp?
     
@@ -629,6 +659,12 @@ public protocol CSharpSessionProtocol: AnyObject, Sendable {
      * machine so another language's edits stay isolated.
      */
     func syncDocument(path: String, text: String, version: Int64) throws 
+    
+    /**
+     * Synchronous FFI wrapper: revalidate every reviewed change against the
+     * session's current synced revisions before applying.
+     */
+    func validateReview(changes: [ReviewChange]) throws 
     
 }
 /**
@@ -776,6 +812,39 @@ open func hover(path: String, line: UInt32, character: UInt32)async throws  -> H
         )
 }
     
+    /**
+     * Synchronous FFI wrapper for Swift: enabled, reviewable quick actions at
+     * the caret. Disabled entries and command-only actions are omitted.
+     */
+open func quickActions(path: String, line: UInt32, character: UInt32, diagnostics: [LanguageDiagnostic])throws  -> [QuickAction]  {
+    return try  FfiConverterSequenceTypeQuickAction.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_quick_actions(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterUInt32.lower(line),
+        FfiConverterUInt32.lower(character),
+        FfiConverterSequenceTypeLanguageDiagnostic.lower(diagnostics),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Synchronous FFI wrapper: the placeholder name for a rename at the
+     * caret.
+     */
+open func renamePlaceholder(path: String, line: UInt32, character: UInt32)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_rename_placeholder(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterUInt32.lower(line),
+        FfiConverterUInt32.lower(character),uniffiCallStatus
+    )
+})
+}
+    
 open func resolveCompletion(path: String, data: String)async throws  -> CompletionItem  {
     return
         try  await uniffiRustCallAsync(
@@ -790,6 +859,52 @@ open func resolveCompletion(path: String, data: String)async throws  -> Completi
             liftFunc: FfiConverterTypeCompletionItem_lift,
             errorHandler: FfiConverterTypeLspError_lift
         )
+}
+    
+    /**
+     * Synchronous FFI wrapper: resolve a quick action payload into typed
+     * per-document review changes.
+     */
+open func reviewAction(path: String, payload: String)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_review_action(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(payload),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Synchronous FFI wrapper: format the synced buffer with CSharpier. A
+     * no-op format returns an empty change list.
+     */
+open func reviewFormat(path: String)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_review_format(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Synchronous FFI wrapper: prepare, validate and propose a symbol rename
+     * as typed per-document review changes.
+     */
+open func reviewRename(path: String, line: UInt32, character: UInt32, newName: String)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_review_rename(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterUInt32.lower(line),
+        FfiConverterUInt32.lower(character),
+        FfiConverterString.lower(newName),uniffiCallStatus
+    )
+})
 }
     
 open func signatureHelp(path: String, line: UInt32, character: UInt32)async throws  -> SignatureHelp?  {
@@ -820,6 +935,19 @@ open func syncDocument(path: String, text: String, version: Int64)throws   {try 
         FfiConverterString.lower(path),
         FfiConverterString.lower(text),
         FfiConverterInt64.lower(version),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Synchronous FFI wrapper: revalidate every reviewed change against the
+     * session's current synced revisions before applying.
+     */
+open func validateReview(changes: [ReviewChange])throws   {try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_validate_review(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeReviewChange.lower(changes),uniffiCallStatus
     )
 }
 }
@@ -1624,6 +1752,135 @@ public func FfiConverterTypePosition_lift(_ buf: RustBuffer) throws -> Position 
 }
 
 
+/**
+ * One enabled quick action offered at the caret. `payload` is the full
+ * resolve payload to pass back to [`super::CSharpSession::review_action`];
+ * `description` carries the action kind (`quickfix`, `refactor`, ...).
+ */
+public struct QuickAction: Equatable, Hashable {
+    public var title: String
+    public var description: String
+    public var payload: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, description: String, payload: String) {
+        self.title = title
+        self.description = description
+        self.payload = payload
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension QuickAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeQuickAction: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> QuickAction {
+        return
+            try QuickAction(
+                title: FfiConverterString.read(from: &buf), 
+                description: FfiConverterString.read(from: &buf), 
+                payload: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: QuickAction, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.description, into: &buf)
+        FfiConverterString.write(value.payload, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeQuickAction_lift(_ buf: RustBuffer) throws -> QuickAction {
+    return try FfiConverterTypeQuickAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeQuickAction_lower(_ value: QuickAction) -> RustBuffer {
+    return FfiConverterTypeQuickAction.lower(value)
+}
+
+
+/**
+ * One document's proposed change bound to its synced revision, with exact
+ * before/after text for review and per-document undo.
+ */
+public struct ReviewChange: Equatable, Hashable {
+    public var uri: String
+    public var version: Int64
+    public var before: String
+    public var after: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(uri: String, version: Int64, before: String, after: String) {
+        self.uri = uri
+        self.version = version
+        self.before = before
+        self.after = after
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ReviewChange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReviewChange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReviewChange {
+        return
+            try ReviewChange(
+                uri: FfiConverterString.read(from: &buf), 
+                version: FfiConverterInt64.read(from: &buf), 
+                before: FfiConverterString.read(from: &buf), 
+                after: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ReviewChange, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.uri, into: &buf)
+        FfiConverterInt64.write(value.version, into: &buf)
+        FfiConverterString.write(value.before, into: &buf)
+        FfiConverterString.write(value.after, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReviewChange_lift(_ buf: RustBuffer) throws -> ReviewChange {
+    return try FfiConverterTypeReviewChange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeReviewChange_lower(_ value: ReviewChange) -> RustBuffer {
+    return FfiConverterTypeReviewChange.lower(value)
+}
+
+
 public struct SignatureHelp: Equatable, Hashable {
     public var signatures: [CallSignature]
     public var selected: UInt32
@@ -2087,6 +2344,56 @@ fileprivate struct FfiConverterSequenceTypeLanguageDiagnostic: FfiConverterRustB
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeLanguageDiagnostic.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeQuickAction: FfiConverterRustBuffer {
+    typealias SwiftType = [QuickAction]
+
+    public static func write(_ value: [QuickAction], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeQuickAction.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [QuickAction] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [QuickAction]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeQuickAction.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeReviewChange: FfiConverterRustBuffer {
+    typealias SwiftType = [ReviewChange]
+
+    public static func write(_ value: [ReviewChange], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeReviewChange.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ReviewChange] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ReviewChange]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeReviewChange.read(from: &buf))
         }
         return seq
     }

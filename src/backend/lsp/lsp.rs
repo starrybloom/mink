@@ -9,6 +9,7 @@ pub mod typescript;
 
 pub use csharp::{
     CSharpSession, CompletionResult, HoverResult, LanguageDiagnostic, LanguageListener, LspError,
+    QuickAction, ReviewChange,
 };
 
 /// Description of how to launch a language server for a language.

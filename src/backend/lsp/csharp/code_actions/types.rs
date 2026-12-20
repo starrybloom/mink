@@ -121,9 +121,41 @@ fn disabled_reason(value: Option<&Value>) -> Option<String> {
     }
 }
 
-fn parse_item(value: &Value) -> Option<CodeActionItem> {
+/// Roslyn bundles nested quick actions into a parent command
+/// (`roslyn.client.nestedCodeAction`) whose `data.NestedCodeActions` are the
+/// independently resolvable child actions.
+fn nested_children(object: &serde_json::Map<String, Value>) -> Option<&[Value]> {
+    let command = object.get("command").filter(|command| !command.is_null())?;
+    let name = command
+        .as_str()
+        .or_else(|| command.get("command").and_then(Value::as_str))?;
+    if name != "roslyn.client.nestedCodeAction" {
+        return None;
+    }
+    let children = object
+        .get("data")?
+        .get("NestedCodeActions")?
+        .as_array()?;
+    (!children.is_empty()).then_some(children.as_slice())
+}
+
+/// Roslyn's nested actions carry their full hierarchy in `CodeActionPath`;
+/// joining it keeps flattened children unambiguous in a single menu.
+fn nested_title(object: &serde_json::Map<String, Value>) -> Option<String> {
+    let path = object
+        .get("data")?
+        .get("CodeActionPath")?
+        .as_array()?;
+    let segments: Vec<&str> = path.iter().filter_map(Value::as_str).collect();
+    (!segments.is_empty()).then(|| segments.join(" → "))
+}
+
+fn parse_item(value: &Value, nested: bool) -> Option<CodeActionItem> {
     let object = value.as_object()?;
-    let title = object.get("title")?.as_str()?.to_string();
+    let title = match nested.then(|| nested_title(object)).flatten() {
+        Some(title) => title,
+        None => object.get("title")?.as_str()?.to_string(),
+    };
     let kind = object
         .get("kind")
         .and_then(Value::as_str)
@@ -132,12 +164,11 @@ fn parse_item(value: &Value) -> Option<CodeActionItem> {
         .get("isPreferred")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let has_command = object
+    // Roslyn sends commands as strings or `{command, title, arguments}`
+    // objects; any command is declined by the review.
+    let is_command = object
         .get("command")
-        .and_then(Value::as_str)
-        .is_some();
-    let has_edit = object.get("edit").is_some_and(|edit| !edit.is_null());
-    let is_command = has_command && !has_edit;
+        .is_some_and(|command| !command.is_null());
     Some(CodeActionItem {
         title,
         kind,
@@ -150,16 +181,31 @@ fn parse_item(value: &Value) -> Option<CodeActionItem> {
 
 /// Parse a `(Command | CodeAction)[]` result. Null, non-array, and entries
 /// without a title yield an empty/skip result without failing the request.
+/// Roslyn nested-action containers are flattened into their resolvable
+/// children in server order.
 pub fn parse_code_actions(
     value: &Value,
     path: &Path,
     version: i64,
     position: Position,
 ) -> CodeActionList {
-    let actions = value
+    let mut actions = Vec::new();
+    let mut stack: Vec<(&Value, bool)> = value
         .as_array()
-        .map(|items| items.iter().filter_map(parse_item).collect())
+        .map(|items| items.iter().rev().map(|item| (item, false)).collect())
         .unwrap_or_default();
+    while let Some((value, nested)) = stack.pop() {
+        let Some(object) = value.as_object() else {
+            continue;
+        };
+        if let Some(children) = nested_children(object) {
+            stack.extend(children.iter().rev().map(|child| (child, true)));
+            continue;
+        }
+        if let Some(item) = parse_item(value, nested) {
+            actions.push(item);
+        }
+    }
     CodeActionList {
         key: CodeActionKey::new(path, version, position),
         actions,

@@ -13,6 +13,7 @@ mod types;
 mod workspace_edit;
 
 pub use error::{ProposalError, RangeBoundsError, WorkspaceEditError};
+pub(crate) use position::LineIndex;
 pub use proposal::build_proposal;
 pub use snapshot::{DocumentSnapshots, SnapshotMap, SyncedDocument};
 pub use types::{DocumentProposal, EditProposal, RawDocumentEdit, TextEdit};

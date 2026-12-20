@@ -21,6 +21,7 @@ struct Recorder {
     statuses: Mutex<Vec<Status>>,
     diagnostics: Mutex<Vec<(String, i64, Vec<LanguageDiagnostic>)>>,
     changed: Condvar,
+    diagnostics_changed: Condvar,
 }
 
 impl Recorder {
@@ -49,6 +50,31 @@ impl Recorder {
     }
 }
 
+impl Recorder {
+    fn wait_for_diagnostic(&self, timeout: Duration) -> Option<LanguageDiagnostic> {
+        let deadline = Instant::now() + timeout;
+        let mut diagnostics = self.diagnostics.lock().unwrap();
+        loop {
+            if let Some(found) = diagnostics
+                .iter()
+                .flat_map(|(_, _, items)| items)
+                .find(|item| item.code == "CS0103")
+            {
+                return Some(found.clone());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (guard, _) = self
+                .diagnostics_changed
+                .wait_timeout(diagnostics, deadline.saturating_duration_since(now))
+                .unwrap();
+            diagnostics = guard;
+        }
+    }
+}
+
 impl LanguageListener for Recorder {
     fn status(&self, state: String, detail: String, attempt: u32, delay_seconds: u32) {
         self.statuses.lock().unwrap().push(Status {
@@ -66,6 +92,7 @@ impl LanguageListener for Recorder {
             .unwrap()
             .push((path, version, items));
         self.changed.notify_all();
+        self.diagnostics_changed.notify_all();
     }
 }
 
@@ -277,6 +304,18 @@ EndGlobal
     assert!(proposal.documents.iter().all(|doc| doc.after.contains("Greeting")));
     session.revalidate_proposal(&proposal).unwrap();
 
+    // Synchronous exported wrappers return typed review changes.
+    let placeholder = session
+        .rename_placeholder(path.clone(), caret.line, caret.character)
+        .unwrap();
+    assert_eq!(placeholder, "Message");
+    let changes = session
+        .review_rename(path.clone(), caret.line, caret.character, "Greeting".into())
+        .unwrap();
+    assert_eq!(changes.len(), 2);
+    assert!(changes.iter().all(|change| change.after.contains("Greeting")));
+    session.validate_review(changes).unwrap();
+
     let list = block_on(session.code_actions(path, caret.line, caret.character, &[])).unwrap();
     assert_eq!(
         list.key.diagnostics_fingerprint,
@@ -470,6 +509,99 @@ class Program {{
                 .collect::<Vec<_>>()
         );
     }
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+
+#[test]
+fn live_nested_quick_actions_resolve_into_review_changes() {
+    let Some(roslyn_dir) = bundled_roslyn_dir().filter(|_| dotnet_available()) else {
+        eprintln!("skipping live Roslyn test: bundled language server or dotnet is unavailable");
+        return;
+    };
+    let root = temp_workspace("nested-actions");
+    write(
+        &root.join("App.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
+"#,
+    );
+    let source = "using System;\n\nclass Program\n{\n    static void Main()\n    {\n        Console.WriteLine(UndefinedName);\n    }\n}\n";
+    let program = root.join("Program.cs");
+    write(&program, source);
+    restore(&root.join("App.csproj"));
+
+    let recorder = Recorder::new();
+    let listener: Arc<dyn LanguageListener> = recorder.clone();
+    let session = CSharpSession::open_project(
+        root.to_string_lossy().into_owned(),
+        Some(roslyn_dir.to_string_lossy().into_owned()),
+        Some("App.csproj".into()),
+        listener,
+    )
+    .expect("session starts");
+    let path = program.to_string_lossy().into_owned();
+    session
+        .sync_document(path.clone(), source.to_string(), 1)
+        .unwrap();
+    let statuses = recorder.wait_for_terminal(Duration::from_secs(90));
+    assert!(
+        statuses.iter().any(|status| status.state == "ready"),
+        "project never became ready: {statuses:#?}"
+    );
+    let diagnostic = recorder
+        .wait_for_diagnostic(Duration::from_secs(30))
+        .expect("Roslyn reports CS0103 for the undefined name");
+
+    let actions = session
+        .quick_actions(path.clone(), 6, 30, vec![diagnostic])
+        .unwrap();
+    assert!(!actions.is_empty(), "expected quick actions");
+    // Unsupported Roslyn commands never reach the Swift menu.
+    assert!(
+        actions.iter().all(|action| !action.title.contains("Fix All")),
+        "{actions:#?}"
+    );
+    assert!(
+        actions.iter().all(|action| action.description == "quickfix" || action.description == "refactor"),
+        "{actions:#?}"
+    );
+    // The nested "Generate variable" container is flattened into actionable
+    // children, each with its own resolvable payload.
+    let property = actions
+        .iter()
+        .find(|action| action.title.ends_with("Generate property 'UndefinedName'"))
+        .unwrap_or_else(|| panic!("missing generate property action: {actions:#?}"));
+    assert!(
+        !property.payload.contains("roslyn.client.nestedCodeAction"),
+        "{}",
+        property.payload
+    );
+    let changes = session
+        .review_action(path.clone(), property.payload.clone())
+        .unwrap();
+    assert_eq!(changes.len(), 1, "{changes:#?}");
+    assert_eq!(changes[0].version, 1);
+    assert_eq!(changes[0].before, source);
+    assert!(changes[0].after.contains("public static bool UndefinedName"));
+    session.validate_review(changes.clone()).unwrap();
+
+    // Once the buffer moves to another revision the review is stale.
+    session
+        .sync_document(
+            path.clone(),
+            "using System;\n\nclass Program\n{\n    static void Main()\n    {\n        Console.WriteLine(UndefinedName);\n    }\n}\n// edited\n".into(),
+            2,
+        )
+        .unwrap();
+    assert!(session.validate_review(changes).is_err());
+
     drop(session);
     std::fs::remove_dir_all(root).unwrap();
 }

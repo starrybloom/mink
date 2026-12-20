@@ -32,6 +32,6 @@ pub use diagnostics::{DiagnosticsReconciler, DiagnosticsSummary, ReportRejection
 pub use listener::{LanguageDiagnostic, LanguageListener};
 pub use process::{RoslynHandle, RoslynOptions};
 pub use resolver::{ResolveEnv, RoslynCommand};
-pub use service::{CSharpSession, HoverResult, LspError};
+pub use service::{CSharpSession, HoverResult, LspError, QuickAction, ReviewChange};
 pub use session::LanguageSession;
 pub use spec::SPEC;

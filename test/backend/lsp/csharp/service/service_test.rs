@@ -576,3 +576,137 @@ fn inline_fix_reviews_unsaved_and_unopened_files_and_rechecks_disk() {
     drop(session);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn synchronous_review_wrappers_map_errors_and_validate_against_the_session() {
+    use mink_lsp::csharp::requests::file_uri;
+    use mink_lsp::csharp::service::ReviewChange;
+
+    let (session, _recorder, root) = milestone14_session("ffi-review");
+    let document = root.join("A.cs");
+    let path = document.to_string_lossy().into_owned();
+
+    // Unsynced quick actions, action previews and rename placeholders map to
+    // the typed `LspError` error surface.
+    assert!(matches!(
+        session.quick_actions(path.clone(), 0, 0, vec![]).unwrap_err(),
+        LspError::InvalidDocument { .. }
+    ));
+    assert!(matches!(
+        session.review_action(path.clone(), "{".into()).unwrap_err(),
+        LspError::RequestFailed { .. }
+    ));
+    assert!(matches!(
+        session.rename_placeholder(path.clone(), 0, 0).unwrap_err(),
+        LspError::RequestFailed { .. }
+    ));
+    assert!(matches!(
+        session
+            .review_rename(path.clone(), 0, 0, "1abc".into())
+            .unwrap_err(),
+        LspError::RequestFailed { .. }
+    ));
+
+    let text = "class A {\n    int X;\n}\n";
+    session.sync_document(path.clone(), text.into(), 2).unwrap();
+
+    // A sync wrapper reaches the failed worker through the synced buffer.
+    assert!(matches!(
+        session.quick_actions(path.clone(), 0, 0, vec![]).unwrap_err(),
+        LspError::RequestFailed { .. }
+    ));
+
+    // Every review change is revalidated against synced revisions.
+    let change = ReviewChange {
+        uri: file_uri(&document),
+        version: 2,
+        before: text.into(),
+        after: "class A { int X; }\n".into(),
+    };
+    session.validate_review(vec![change.clone()]).unwrap();
+    let stale_version = ReviewChange {
+        version: 1,
+        ..change.clone()
+    };
+    assert!(matches!(
+        session.validate_review(vec![stale_version]).unwrap_err(),
+        LspError::RequestFailed { .. }
+    ));
+    let stale_text = ReviewChange {
+        before: "class A {}".into(),
+        ..change.clone()
+    };
+    assert!(matches!(
+        session.validate_review(vec![stale_text]).unwrap_err(),
+        LspError::RequestFailed { .. }
+    ));
+    let missing = ReviewChange {
+        uri: file_uri(&root.join("Missing.cs")),
+        ..change.clone()
+    };
+    assert!(matches!(
+        session.validate_review(vec![missing]).unwrap_err(),
+        LspError::InvalidDocument { .. }
+    ));
+
+    session
+        .sync_document(path.clone(), "class A { int Y; }\n".into(), 3)
+        .unwrap();
+    assert!(session.validate_review(vec![change]).is_err());
+
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn review_format_returns_no_changes_for_a_formatted_buffer_and_errors_when_unsynced() {
+    let (session, _recorder, root) = milestone14_session("ffi-format");
+    let document = root.join("A.cs");
+    let path = document.to_string_lossy().into_owned();
+    std::fs::write(&document, "SHOULD NOT CHANGE\n").unwrap();
+
+    let formatted = "class A\n{\n    int X;\n}\n";
+    session
+        .sync_document(path.clone(), formatted.into(), 1)
+        .unwrap();
+
+    let formatter_available = match session.review_format(path.clone()) {
+        Ok(changes) => {
+            assert!(changes.is_empty(), "{changes:?}");
+            true
+        }
+        // The host has no CSharpier; the formatting contract cannot be exercised.
+        Err(LspError::Unavailable { message } | LspError::RequestFailed { message })
+            if message.contains("CSharpier is not installed") =>
+        {
+            eprintln!("skipping formatting assertions: {message}");
+            false
+        }
+        Err(other) => panic!("unexpected formatting error: {other:?}"),
+    };
+
+    if formatter_available {
+        let unformatted = "class A {\n\tint X;\n}\n";
+        session
+            .sync_document(path.clone(), unformatted.into(), 2)
+            .unwrap();
+        let changes = session.review_format(path.clone()).unwrap();
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].version, 2);
+        assert_eq!(changes[0].before, unformatted);
+        assert_ne!(changes[0].after, unformatted);
+        assert!(changes[0].after.contains("int X;"), "{changes:?}");
+    }
+
+    let missing = session
+        .review_format(format!("{}/Missing.cs", root.display()))
+        .unwrap_err();
+    assert!(matches!(missing, LspError::RequestFailed { .. }), "{missing:?}");
+
+    assert_eq!(
+        std::fs::read_to_string(&document).unwrap(),
+        "SHOULD NOT CHANGE\n"
+    );
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}

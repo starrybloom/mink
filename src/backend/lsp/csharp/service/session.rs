@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::error::LspError;
-use super::types::HoverResult;
+use super::types::{HoverResult, QuickAction, ReviewChange};
 use crate::csharp::capabilities::DEFAULT_REQUEST_TIMEOUT;
 use crate::csharp::capabilities::LSP_METHOD_SIGNATURE_HELP;
 use crate::csharp::code_actions::{
@@ -14,7 +14,7 @@ use crate::csharp::code_actions::{
     classify_resolved_action, request_code_actions, request_resolved_code_action,
 };
 use crate::csharp::completion::{CompletionResult, request_completion};
-use crate::csharp::edits::{DocumentSnapshots, EditProposal, ProposalError, RawDocumentEdit, SyncedDocument, build_proposal, parse_workspace_edit};
+use crate::csharp::edits::{DocumentProposal, DocumentSnapshots, EditProposal, LineIndex, ProposalError, RawDocumentEdit, SyncedDocument, build_proposal, parse_workspace_edit};
 use crate::csharp::formatting::{FormatError, FormatResult, format_shared_snapshot, DEFAULT_FORMAT_TIMEOUT};
 use crate::csharp::hover::hover_params;
 use crate::csharp::hover::request_hover;
@@ -41,6 +41,41 @@ pub fn accepted_sync_version(current: Option<i64>, version: i64) -> Option<i64> 
         Some(_) => Some(version),
         None => Some(version.max(1)),
     }
+}
+
+/// Drive an immediately-ready language future from a synchronous UniFFI
+/// wrapper. The milestone 14 operations perform their file/worker I/O inline,
+/// so this only parks if a future genuinely pends.
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll, Wake, Waker};
+    struct ThreadWaker(std::thread::Thread);
+    impl Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let mut future = std::pin::pin!(future);
+    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::park();
+    }
+}
+
+fn review_changes(proposal: EditProposal) -> Vec<ReviewChange> {
+    proposal
+        .documents
+        .into_iter()
+        .map(|document| ReviewChange {
+            uri: document.uri,
+            version: document.version,
+            before: document.before,
+            after: document.after,
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -292,6 +327,115 @@ impl CSharpSession {
         )
         .map_err(Self::request_failed)?;
         Ok(hover.into())
+    }
+
+    /// Synchronous FFI wrapper for Swift: enabled, reviewable quick actions at
+    /// the caret. Disabled entries and command-only actions are omitted.
+    pub fn quick_actions(
+        &self,
+        path: String,
+        line: u32,
+        character: u32,
+        diagnostics: Vec<LanguageDiagnostic>,
+    ) -> Result<Vec<QuickAction>, LspError> {
+        let list = block_on(self.code_actions(path, line, character, &diagnostics))?;
+        Ok(list
+            .actions
+            .into_iter()
+            .filter(|action| !action.is_disabled() && !action.is_command)
+            .filter_map(|action| {
+                let payload = action.resolve_data?;
+                Some(QuickAction {
+                    title: action.title,
+                    description: action.kind.unwrap_or_default(),
+                    payload,
+                })
+            })
+            .collect())
+    }
+
+    /// Synchronous FFI wrapper: resolve a quick action payload into typed
+    /// per-document review changes.
+    pub fn review_action(
+        &self,
+        path: String,
+        payload: String,
+    ) -> Result<Vec<ReviewChange>, LspError> {
+        let proposal = block_on(self.resolve_code_action(path, payload))?;
+        Ok(review_changes(proposal))
+    }
+
+    /// Synchronous FFI wrapper: prepare, validate and propose a symbol rename
+    /// as typed per-document review changes.
+    pub fn review_rename(
+        &self,
+        path: String,
+        line: u32,
+        character: u32,
+        new_name: String,
+    ) -> Result<Vec<ReviewChange>, LspError> {
+        let proposal = block_on(self.rename(path, line, character, new_name))?;
+        Ok(review_changes(proposal))
+    }
+
+    /// Synchronous FFI wrapper: format the synced buffer with CSharpier. A
+    /// no-op format returns an empty change list.
+    pub fn review_format(&self, path: String) -> Result<Vec<ReviewChange>, LspError> {
+        let (path, version, result) = self.format_snapshot(path, None)?;
+        if !result.changed || result.edits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let raw = vec![RawDocumentEdit::new(
+            file_uri(&path),
+            Some(version),
+            result.edits,
+        )];
+        let proposal = self.review_edits(self.review_snapshots(), &raw)?;
+        Ok(review_changes(proposal))
+    }
+
+    /// Synchronous FFI wrapper: the placeholder name for a rename at the
+    /// caret.
+    pub fn rename_placeholder(
+        &self,
+        path: String,
+        line: u32,
+        character: u32,
+    ) -> Result<String, LspError> {
+        let prepare = block_on(self.prepare_rename(path.clone(), line, character))?;
+        if !prepare.placeholder.is_empty() {
+            return Ok(prepare.placeholder);
+        }
+        // Roslyn replies with only the identifier range; derive the placeholder
+        // from the synced buffer so the rename field starts with the symbol.
+        let (_, text, _) = self.snapshot(&path)?;
+        let lines = LineIndex::new(&text);
+        let start = lines.resolve(prepare.range.start).map_err(|error| {
+            Self::request_failed(format!("Invalid rename placeholder range: {error}"))
+        })?;
+        let end = lines.resolve(prepare.range.end).map_err(|error| {
+            Self::request_failed(format!("Invalid rename placeholder range: {error}"))
+        })?;
+        Ok(text.get(start..end).unwrap_or_default().to_string())
+    }
+
+    /// Synchronous FFI wrapper: revalidate every reviewed change against the
+    /// session's current synced revisions before applying.
+    pub fn validate_review(&self, changes: Vec<ReviewChange>) -> Result<(), LspError> {
+        let proposal = EditProposal {
+            documents: changes
+                .into_iter()
+                .map(|change| DocumentProposal {
+                    uri: change.uri,
+                    version: change.version,
+                    edits: Vec::new(),
+                    before: change.before,
+                    after: change.after,
+                })
+                .collect(),
+        };
+        self.revalidate_proposal(&proposal)?;
+        Ok(())
     }
 }
 
@@ -559,6 +703,15 @@ impl CSharpSession {
         path: String,
         formatter_dir: Option<String>,
     ) -> Result<FormatResult, FormatError> {
+        self.format_snapshot(path, formatter_dir)
+            .map(|(_, _, result)| result)
+    }
+
+    fn format_snapshot(
+        &self,
+        path: String,
+        formatter_dir: Option<String>,
+    ) -> Result<(PathBuf, i64, FormatResult), FormatError> {
         let (path, text, version) = self.snapshot(&path).map_err(|_| FormatError::StaleDocument {
             message: format!(
                 "{path} is not open in the C# language service; the buffer was kept"
@@ -577,6 +730,6 @@ impl CSharpSession {
                 message: "The document changed while formatting. The latest text was kept".into(),
             });
         }
-        Ok(result)
+        Ok((path, version, result))
     }
 }

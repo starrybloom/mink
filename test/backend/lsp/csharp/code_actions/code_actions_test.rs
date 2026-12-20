@@ -675,3 +675,106 @@ fn cache_reuses_fingerprinted_keys_and_rejects_other_contexts() {
         .get(&CodeActionKey::new(path, 8, position).with_diagnostics_fingerprint(42))
         .is_none());
 }
+
+#[test]
+fn flattens_roslyn_nested_quick_actions_and_flags_object_commands() {
+    let path = Path::new("/w/Program.cs");
+    let value = json!([
+        {
+            "title": "Generate variable 'UndefinedName'",
+            "kind": "quickfix",
+            "command": {
+                "title": "Generate variable 'UndefinedName'",
+                "command": "roslyn.client.nestedCodeAction",
+                "arguments": [{ "CodeActionPath": ["Generate variable 'UndefinedName'"] }]
+            },
+            "data": {
+                "CodeActionPath": ["Generate variable 'UndefinedName'"],
+                "NestedCodeActions": [
+                    {
+                        "title": "Generate property 'UndefinedName'",
+                        "kind": "quickfix",
+                        "data": {
+                            "CodeActionPath": [
+                                "Generate variable 'UndefinedName'",
+                                "Generate property 'UndefinedName'"
+                            ]
+                        }
+                    },
+                    {
+                        "title": "Generate local 'UndefinedName'",
+                        "kind": "quickfix",
+                        "data": {
+                            "CodeActionPath": [
+                                "Generate variable 'UndefinedName'",
+                                "Generate local 'UndefinedName'"
+                            ]
+                        }
+                    },
+                    {
+                        "title": "Disabled child",
+                        "kind": "quickfix",
+                        "disabled": { "reason": "not here" },
+                        "data": { "CodeActionPath": ["Generate variable 'UndefinedName'", "Disabled"] }
+                    }
+                ]
+            }
+        },
+        {
+            "title": "Fix All: Convert to top-level statements",
+            "kind": "quickfix",
+            "command": {
+                "title": "Fix All: Convert to top-level statements",
+                "command": "roslyn.client.fixAllCodeAction",
+                "arguments": []
+            },
+            "data": {
+                "CodeActionPath": ["Convert to top-level statements"],
+                "FixAllFlavors": ["Document", "Project"]
+            }
+        }
+    ]);
+
+    let list = parse_code_actions(&value, path, 1, at(6, 30));
+    assert_eq!(list.actions.len(), 4, "{:#?}", list.actions);
+
+    let property = &list.actions[0];
+    assert_eq!(
+        property.title,
+        "Generate variable 'UndefinedName' → Generate property 'UndefinedName'"
+    );
+    assert!(!property.is_command);
+    assert!(!property.is_disabled());
+    // The flattened payload is the resolvable child itself, not the container.
+    let payload: Value = serde_json::from_str(property.resolve_data.as_deref().unwrap()).unwrap();
+    assert_eq!(payload["title"], "Generate property 'UndefinedName'");
+    assert!(payload.get("command").is_none());
+
+    assert_eq!(
+        list.actions[1].title,
+        "Generate variable 'UndefinedName' → Generate local 'UndefinedName'"
+    );
+    assert!(list.actions[2].is_disabled());
+
+    // Roslyn sends commands as objects; they must be marked unsupported.
+    assert!(list.actions[3].is_command);
+    assert!(list.actions[3].title.starts_with("Fix All:"));
+}
+
+#[test]
+fn nested_container_with_empty_children_stays_a_command_and_is_not_resolvable() {
+    let path = Path::new("/w/Program.cs");
+    let list = parse_code_actions(
+        &json!([{
+            "title": "Empty container",
+            "kind": "quickfix",
+            "command": { "command": "roslyn.client.nestedCodeAction", "title": "Empty" },
+            "data": { "NestedCodeActions": [] }
+        }]),
+        path,
+        1,
+        at(0, 0),
+    );
+    assert_eq!(list.actions.len(), 1);
+    assert!(list.actions[0].is_command);
+}

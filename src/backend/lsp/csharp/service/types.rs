@@ -25,3 +25,23 @@ impl From<Option<Hover>> for HoverResult {
         }
     }
 }
+
+/// One enabled quick action offered at the caret. `payload` is the full
+/// resolve payload to pass back to [`super::CSharpSession::review_action`];
+/// `description` carries the action kind (`quickfix`, `refactor`, ...).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct QuickAction {
+    pub title: String,
+    pub description: String,
+    pub payload: String,
+}
+
+/// One document's proposed change bound to its synced revision, with exact
+/// before/after text for review and per-document undo.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ReviewChange {
+    pub uri: String,
+    pub version: i64,
+    pub before: String,
+    pub after: String,
+}

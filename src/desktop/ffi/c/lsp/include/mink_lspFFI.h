@@ -302,9 +302,34 @@ uint64_t uniffi_mink_lsp_fn_method_csharpsession_completion(uint64_t ptr, RustBu
 uint64_t uniffi_mink_lsp_fn_method_csharpsession_hover(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_QUICK_ACTIONS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_QUICK_ACTIONS
+RustBuffer uniffi_mink_lsp_fn_method_csharpsession_quick_actions(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character, RustBuffer diagnostics, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_RENAME_PLACEHOLDER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_RENAME_PLACEHOLDER
+RustBuffer uniffi_mink_lsp_fn_method_csharpsession_rename_placeholder(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_RESOLVE_COMPLETION
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_RESOLVE_COMPLETION
 uint64_t uniffi_mink_lsp_fn_method_csharpsession_resolve_completion(uint64_t ptr, RustBuffer path, RustBuffer data
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_REVIEW_ACTION
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_REVIEW_ACTION
+RustBuffer uniffi_mink_lsp_fn_method_csharpsession_review_action(uint64_t ptr, RustBuffer path, RustBuffer payload, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_REVIEW_FORMAT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_REVIEW_FORMAT
+RustBuffer uniffi_mink_lsp_fn_method_csharpsession_review_format(uint64_t ptr, RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_REVIEW_RENAME
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_REVIEW_RENAME
+RustBuffer uniffi_mink_lsp_fn_method_csharpsession_review_rename(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character, RustBuffer new_name, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_SIGNATURE_HELP
@@ -315,6 +340,11 @@ uint64_t uniffi_mink_lsp_fn_method_csharpsession_signature_help(uint64_t ptr, Ru
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_SYNC_DOCUMENT
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_SYNC_DOCUMENT
 void uniffi_mink_lsp_fn_method_csharpsession_sync_document(uint64_t ptr, RustBuffer path, RustBuffer text, int64_t version, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_VALIDATE_REVIEW
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_VALIDATE_REVIEW
+void uniffi_mink_lsp_fn_method_csharpsession_validate_review(uint64_t ptr, RustBuffer changes, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CLONE_LANGUAGELISTENER
@@ -642,9 +672,39 @@ uint16_t uniffi_mink_lsp_checksum_method_csharpsession_hover(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_QUICK_ACTIONS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_QUICK_ACTIONS
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_quick_actions(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_RENAME_PLACEHOLDER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_RENAME_PLACEHOLDER
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_rename_placeholder(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_RESOLVE_COMPLETION
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_RESOLVE_COMPLETION
 uint16_t uniffi_mink_lsp_checksum_method_csharpsession_resolve_completion(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_REVIEW_ACTION
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_REVIEW_ACTION
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_review_action(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_REVIEW_FORMAT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_REVIEW_FORMAT
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_review_format(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_REVIEW_RENAME
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_REVIEW_RENAME
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_review_rename(void
     
 );
 #endif
@@ -657,6 +717,12 @@ uint16_t uniffi_mink_lsp_checksum_method_csharpsession_signature_help(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_SYNC_DOCUMENT
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_SYNC_DOCUMENT
 uint16_t uniffi_mink_lsp_checksum_method_csharpsession_sync_document(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_VALIDATE_REVIEW
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_VALIDATE_REVIEW
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_validate_review(void
     
 );
 #endif
