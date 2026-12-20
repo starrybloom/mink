@@ -191,7 +191,8 @@ struct AsyncWorkspaceOpeningTests {
         loader: ControlledWorkspaceLoader = ControlledWorkspaceLoader(),
         picker: AsyncTestPickerService = AsyncTestPickerService(),
         access: FileAccessStatus = .accessible,
-        visibleFrame: CGRect? = nil
+        visibleFrame: CGRect? = nil,
+        tools: FakeWorkspaceToolsProvider? = nil
     ) -> DesktopShellState {
         let frame = visibleFrame ?? largeVisibleFrame
         return DesktopShellState(
@@ -199,7 +200,8 @@ struct AsyncWorkspaceOpeningTests {
             visibleFrameProvider: { frame },
             fileAccessChecker: { _ in access },
             openingMode: .asynchronous,
-            workspaceLoader: loader
+            workspaceLoader: loader,
+            workspaceToolsProvider: tools
         )
     }
 
@@ -466,7 +468,7 @@ struct AsyncWorkspaceOpeningTests {
     @Test("Cancelling from Home restores query and selection and ignores late completion (#805–#806)")
     func cancelFromHomeRestoresSnapshotAndIgnoresLateResult() async throws {
         let loader = ControlledWorkspaceLoader(honorsCancellation: false)
-        let state = makeState(loader: loader)
+        let state = makeState(loader: loader, tools: FakeWorkspaceToolsProvider())
         let alpha = RecentWorkspace(
             name: "Alpha.sln",
             displayPath: "/tmp",
@@ -496,7 +498,11 @@ struct AsyncWorkspaceOpeningTests {
         #expect(session.stage == .readingDirectory)
         #expect(state.activeTransition != nil)
 
+        let prepared = try #require(state.workbenchViewModel.workspaceTools)
+        #expect(prepared.trustPath == alpha.fullPath)
+        #expect(prepared.pendingTrustRequest == nil)
         state.cancelOpeningWorkspace()
+        #expect(state.workbenchViewModel.workspaceTools == nil)
         #expect(state.surface == .home)
         #expect(state.workspaceOpeningSession == nil)
         #expect(state.activeTransition == nil)

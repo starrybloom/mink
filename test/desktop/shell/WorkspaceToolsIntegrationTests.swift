@@ -50,7 +50,7 @@ struct WorkspaceToolsIntegrationTests {
         return root
     }
 
-    @Test("Project and solution trust prompts name the folder used for execution")
+    @Test("Home reviews the exact project or solution before starting tools")
     func fileWorkspaceTrustScope() async throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -63,10 +63,11 @@ struct WorkspaceToolsIntegrationTests {
             try content.write(to: file, atomically: true, encoding: .utf8)
             try #require(await state.openWorkspaceAsync(at: file.path, kind: ext == "sln" ? .solution : .project))
             let tools = try #require(state.workbenchViewModel.workspaceTools)
-            await tools.perform(.build)
-            #expect(tools.pendingTrustRequest?.path == root.path)
-            #expect(provider.makeCallPaths.last == file.path)
+            #expect(tools.pendingTrustRequest?.path == file.path)
+            #expect(!tools.isTrusted)
+            #expect(provider.makeCallPaths.filter { $0 == file.path }.count == 1)
             #expect(state.workbenchViewModel.workspaceLocationPath == file.path)
+            state.closeWorkspace()
         }
     }
 

@@ -93,21 +93,29 @@ impl WorkspaceTools {
         } else {
             (canonical_workspace(&path), None)
         };
-        let storage_dir = PathBuf::from(storage_dir);
+        // The build working directory may contain several unrelated projects.
+        let scope = target.as_ref().unwrap_or(&workspace);
+        let mut storage_dir = PathBuf::from(storage_dir);
+        // A folder replacing a project at the same path must not inherit its grant.
+        if target.is_some() {
+            storage_dir.push("projects");
+        }
         let mut sessions = lock(&SESSIONS);
         sessions.retain(|_, visits| {
             visits.retain(|visit| visit.strong_count() > 0);
             !visits.is_empty()
         });
         let inner = Arc::new(Mutex::new(Inner {
-            trusted: workspace.is_dir() && is_persistently_trusted(&storage_dir, &workspace),
+            trusted: workspace.is_dir()
+                && is_persistently_trusted(&storage_dir, scope)
+                && fs::canonicalize(scope).is_ok_and(|path| path == *scope),
             closed: false,
             probe: None,
             next_id: 1,
             ops: BTreeMap::new(),
         }));
         sessions
-            .entry((storage_dir.clone(), workspace.clone()))
+            .entry((storage_dir.clone(), scope.clone()))
             .or_default()
             .push(Arc::downgrade(&inner));
         Arc::new(Self {
@@ -130,7 +138,7 @@ impl WorkspaceTools {
         let sessions = lock(&SESSIONS);
         if lock(&self.inner).closed
             || !self.valid_workspace()
-            || persist_decision(&self.storage_dir, &self.workspace, true).is_err()
+            || persist_decision(&self.storage_dir, self.trust_scope(), true).is_err()
         {
             return false;
         }
@@ -164,7 +172,7 @@ impl WorkspaceTools {
             for op in &claimed {
                 op.signal_group(SIGKILL);
             }
-            let persisted = persist_decision(&self.storage_dir, &self.workspace, false).is_ok();
+            let persisted = persist_decision(&self.storage_dir, self.trust_scope(), false).is_ok();
             (
                 Revocation {
                     interrupted,
@@ -305,14 +313,19 @@ impl WorkspaceTools {
         &self,
         sessions: &'a Sessions,
     ) -> impl Iterator<Item = Arc<Mutex<Inner>>> + use<'a> {
-        sessions[&(self.storage_dir.clone(), self.workspace.clone())]
+        sessions[&(self.storage_dir.clone(), self.trust_scope().to_owned())]
             .iter()
             .filter_map(Weak::upgrade)
     }
 
+    fn trust_scope(&self) -> &Path {
+        self.target.as_deref().unwrap_or(&self.workspace)
+    }
+
     fn valid_workspace(&self) -> bool {
         self.workspace.is_dir()
-            && fs::canonicalize(&self.workspace).is_ok_and(|path| path == self.workspace)
+            && self.target.as_ref().is_none_or(|target| target.is_file())
+            && fs::canonicalize(self.trust_scope()).is_ok_and(|path| path == self.trust_scope())
     }
 
     fn restricted_message(&self, action: Option<&str>) -> String {

@@ -790,3 +790,33 @@ fn targets_the_opened_project_and_resolves_sdk_in_its_directory() {
     assert_eq!(status.state, "incompatible");
     assert!(status.message.contains("99.0.100"));
 }
+
+#[test]
+fn project_trust_is_remembered_without_trusting_sibling_projects_or_the_folder() {
+    let temp = TempDir::new("project-trust");
+    let folder = temp.child("workspace");
+    let project = folder.join("Selected.csproj");
+    let other = folder.join("Other.sln");
+    fs::write(&project, "<Project />").unwrap();
+    fs::write(&other, "").unwrap();
+    let open = |path: &Path| WorkspaceTools::new(
+        path.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    let first = open(&project);
+    let sibling = open(&other);
+    assert!(first.grant());
+    assert!(open(&project).is_trusted());
+    assert!(!sibling.is_trusted());
+    assert!(!open(&folder).is_trusted());
+    assert!(open(&folder).grant());
+    assert!(!open(&other).is_trusted());
+    fs::remove_file(&project).unwrap();
+    fs::create_dir(&project).unwrap();
+    assert!(!open(&project).is_trusted());
+    fs::remove_dir(&project).unwrap();
+    fs::write(&project, "<Project />").unwrap();
+    assert!(first.revoke().persisted);
+    assert!(!open(&project).is_trusted());
+    assert!(open(&folder).is_trusted());
+}

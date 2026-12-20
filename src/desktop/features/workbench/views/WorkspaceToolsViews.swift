@@ -372,7 +372,7 @@ public struct WorkspaceTrustPromptView: View {
                     monospaced: false
                 )
                 detailRow(
-                    label: "Exact folder",
+                    label: "Trust scope",
                     value: request.path,
                     identifier: "workspaceTrust.path",
                     monospaced: true

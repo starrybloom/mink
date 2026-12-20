@@ -1763,6 +1763,19 @@ public final class DesktopShellState {
             return false
         }
 
+        let fromHome = openingContext?.didPresentPlaceholder == true
+        let selected = url.standardizedFileURL
+        let isProject = fromHome && pickerKind == .projectOrSolution && !selected.hasDirectoryPath
+        // Only Home has an empty workbench. A switch must preserve the old session on failure.
+        if isProject, workspaceToolsProvider != nil,
+           ["csproj", "sln", "slnx"].contains(selected.pathExtension.lowercased()) {
+            configureWorkspaceServices(
+                root: selected.deletingLastPathComponent().path,
+                path: selected.path,
+                name: FileSystemWorkspaceLoader.workspaceTitle(for: selected, kind: kind ?? .project)
+            )
+        }
+
         let progress: WorkspaceOpeningProgressHandler = { [weak self] stage in
             self?.updateOpeningStage(stage, operationId: operationId)
         }
@@ -1774,12 +1787,20 @@ public final class DesktopShellState {
             )
             guard !Task.isCancelled, isCurrentOpening(operationId) else { return false }
             commitAsyncWorkspaceOpen(operationId: operationId, payload: payload, url: url, kind: recentKind)
+            if isProject, !isLaunch, let tools = workbenchViewModel.workspaceTools,
+               tools.trustPath == selected.path, !(await tools.ensureTrustLoaded()) {
+                tools.requestWorkspaceTrust()
+            }
             return true
         } catch is CancellationError {
+            if isCurrentOpening(operationId) { cancelOpeningWorkspace() }
             return false
         } catch let error as WorkspaceOpeningError {
             guard isCurrentOpening(operationId) else { return false }
-            if case .cancelled = error { return false }
+            if case .cancelled = error {
+                cancelOpeningWorkspace()
+                return false
+            }
             failAsyncOpening(
                 operationId: operationId,
                 url: url,
@@ -1823,6 +1844,9 @@ public final class DesktopShellState {
         // Clear the operation before committing so completion callbacks can
         // never leave a progress overlay behind or commit twice (`#805`).
         let name = workspaceOpeningSession?.targetName
+        let reuseServices = openingContext?.didPresentPlaceholder == true
+            && workbenchViewModel.workspaceTools?.trustPath == payload.locationPath
+            && workbenchViewModel.workspaceTools?.workspacePath == payload.workspaceDirectory
         workspaceOpeningSession = nil
         openingContext = nil
         activeOpeningTask = nil
@@ -1833,6 +1857,7 @@ public final class DesktopShellState {
         installWorkspace(
             payload,
             displayName: name,
+            reuseServices: reuseServices,
             sessionPath: payload.locationPath.isEmpty
                 ? url.standardizedFileURL.path
                 : payload.locationPath
@@ -1842,9 +1867,26 @@ public final class DesktopShellState {
         }
     }
 
+    private func configureWorkspaceServices(root: String, path: String, name: String) {
+        workbenchViewModel.configureWorkspaceTools(
+            path: root,
+            selectedPath: path,
+            storageDir: workspaceToolsStorageDirectory,
+            provider: workspaceToolsProvider,
+            workspaceName: name
+        )
+        if workspaceToolsProvider != nil {
+            workbenchViewModel.configureWorkspaceLsp(
+                workspaceRoot: root,
+                selectedPath: path
+            )
+        }
+    }
+
     private func installWorkspace(
         _ payload: WorkspaceLoadPayload,
         displayName: String?,
+        reuseServices: Bool = false,
         sessionPath: String? = nil
     ) {
         persistCurrentSession()
@@ -1853,7 +1895,7 @@ public final class DesktopShellState {
             workbenchViewModel.recoveryDidDiscard(document)
         }
         reviewedSwitchRevisions.removeAll()
-        resetWorkbenchState()
+        if !reuseServices { resetWorkbenchState() }
         workbenchViewModel.workspaceTitle = payload.title
         workbenchViewModel.workspaceLocationPath = payload.locationPath
         workbenchViewModel.workspaceDisplayName = displayName
@@ -1874,18 +1916,8 @@ public final class DesktopShellState {
         let toolPath = payload.locationPath.isEmpty
             ? (sessionPath ?? "")
             : payload.locationPath
-        workbenchViewModel.configureWorkspaceTools(
-            path: payload.workspaceDirectory ?? toolPath,
-            selectedPath: toolPath,
-            storageDir: workspaceToolsStorageDirectory,
-            provider: workspaceToolsProvider,
-            workspaceName: payload.title
-        )
-        if workspaceToolsProvider != nil {
-            workbenchViewModel.configureWorkspaceLsp(
-                workspaceRoot: payload.workspaceDirectory ?? toolPath,
-                selectedPath: toolPath
-            )
+        if !reuseServices {
+            configureWorkspaceServices(root: payload.workspaceDirectory ?? toolPath, path: toolPath, name: payload.title)
         }
         workbenchViewModel.focusedRegion = workbenchViewModel.hasOpenDocuments
             ? .editor

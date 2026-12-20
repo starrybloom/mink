@@ -20,7 +20,7 @@ final class LanguageWorkspace {
         self.model = model
         self.root = root
         project = selectedPath.flatMap {
-            ["csproj", "sln", "slnx"].contains(($0 as NSString).pathExtension.lowercased()) ? $0 : nil
+            $0 != root && ["csproj", "sln", "slnx"].contains(($0 as NSString).pathExtension.lowercased()) ? $0 : nil
         }
         preferences = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .map { _ in UserDefaults.standard.object(forKey: "languagePlugin.csharp.enabled") as? Bool }
@@ -37,7 +37,7 @@ final class LanguageWorkspace {
         let documents = model.openDocuments.filter {
             $0.documentLanguage == .csharp && $0.fileURL != nil && $0.editableText != nil
         }
-        if !allowed || documents.isEmpty {
+        if !allowed || (project == nil && documents.isEmpty) {
             if listener != nil { stop() }
         } else {
             if listener == nil { start() }

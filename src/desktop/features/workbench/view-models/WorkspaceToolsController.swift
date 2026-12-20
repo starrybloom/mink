@@ -8,6 +8,7 @@ import Observation
 @MainActor
 public final class WorkspaceToolsController {
     public let workspacePath: String
+    public let trustPath: String
     public let workspaceName: String
     public let storageDirectory: String
 
@@ -48,13 +49,14 @@ public final class WorkspaceToolsController {
         probesAutomatically: Bool = true
     ) {
         self.workspacePath = workspacePath
+        trustPath = selectedPath ?? workspacePath
         self.workspaceName = workspaceName
         self.storageDirectory = storageDirectory
         self.provider = provider
         self.probesAutomatically = probesAutomatically
         let bridge = WorkspaceToolListenerBridge()
         self.listenerBridge = bridge
-        let instance = provider.makeWorkspaceTools(path: selectedPath ?? workspacePath, storageDir: storageDirectory)
+        let instance = provider.makeWorkspaceTools(path: trustPath, storageDir: storageDirectory)
         self.instance = instance
 
         bridge.setHandler { [weak self] id, kind, message in
@@ -118,15 +120,13 @@ public final class WorkspaceToolsController {
         return isTrusted
     }
 
-    /// Opens the explicit trust review from the restricted workspace banner.
-    /// The prompt explains both tools and the exact folder; granting it does
-    /// not start an operation.
+    /// Review trust without queuing a build or check.
     public func requestWorkspaceTrust() {
         guard !isClosed, !isTrusted, pendingTrustRequest == nil else { return }
         pendingTrustRequest = WorkspaceTrustRequest(
             scope: .workspaceTools,
             workspaceName: workspaceName,
-            path: workspacePath
+            path: trustPath
         )
     }
 
@@ -146,7 +146,7 @@ public final class WorkspaceToolsController {
         return true
     }
 
-    /// Grants trust to this exact folder on a background thread, then probes
+    /// Grants trust to this exact workspace on a background thread, then probes
     /// the tool availability and starts the action that requested trust (if
     /// any) when the tool is available.
     public func grantPendingTrust() async {
@@ -338,7 +338,7 @@ public final class WorkspaceToolsController {
                 pendingTrustRequest = WorkspaceTrustRequest(
                     scope: .action(action),
                     workspaceName: workspaceName,
-                    path: workspacePath
+                    path: trustPath
                 )
             }
             return

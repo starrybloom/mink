@@ -61,13 +61,15 @@ extension LanguageServiceTests {
                                       provider: provider, workspaceName: "Example")
         defer { model.closeWorkspaceTools() }
         model.configureWorkspaceLsp(workspaceRoot: root.path, selectedPath: project.path)
+        let tools = try #require(model.workspaceTools)
+        _ = await tools.ensureTrustLoaded()
+        #expect(model.openDocuments.isEmpty)
+        #expect(model.lspService is RoslynLspService)
         var document = WorkbenchDocument(id: "a", fileName: "Example.cs")
         document.fileURL = file
         document.baseline = try DocumentFile(data: Data(contentsOf: file))
         document.editableText = document.baseline?.text
         model.presentDocument(document)
-        let tools = try #require(model.workspaceTools)
-        _ = await tools.ensureTrustLoaded()
         model.editDocument("a", text: "class Example { int x = ; }")
         model.editDocument("a", text: "class Example { /* 😀 */ int x = ; }")
         let reported = await waitForWorkspaceToolsCondition(timeout: .seconds(30)) {

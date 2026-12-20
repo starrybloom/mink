@@ -250,9 +250,9 @@ public enum WorkspaceTrustScope: Equatable, Sendable {
     public func message(workspaceName: String) -> String {
         switch self {
         case let .action(action):
-            return "\(action.title) will run `\(action.commandLine)` in this folder. Trust allows both Build and Check here until revoked. Project code can access your files."
+            return "\(action.title) will run `\(action.commandLine)`. Trust enables Build, Check and Roslyn until revoked. Project code can access your files."
         case .workspaceTools:
-            return "Trust allows `dotnet build` and `dotnet build -t:Compile` in this folder until revoked. Project code can access your files."
+            return "Trust allows Roslyn to load projects and enables `dotnet build` and `dotnet build -t:Compile` until revoked. Project code can access your files."
         }
     }
 }
