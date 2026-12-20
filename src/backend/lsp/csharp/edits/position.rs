@@ -4,43 +4,64 @@
 use super::error::RangeBoundsError;
 use crate::csharp::requests::Position;
 
-fn logical_line_count(text: &str) -> usize {
-    let mut count = 1usize;
-    let mut rest = text;
-    while let Some(end) = rest.find(['\r', '\n']) {
-        let width = if rest[end..].starts_with("\r\n") { 2 } else { 1 };
-        rest = &rest[end + width..];
-        count += 1;
-    }
-    count
+/// Byte offsets of every logical line start, built once per validation pass so
+/// resolving many edit ranges costs O(edits) instead of O(edits × document).
+pub(crate) struct LineIndex<'a> {
+    text: &'a str,
+    starts: Vec<usize>,
 }
 
-/// Resolve an LSP UTF-16 position to a byte offset in `text`.
-pub(crate) fn resolve_position(text: &str, position: Position) -> Result<usize, RangeBoundsError> {
-    let line_count = logical_line_count(text);
-    if position.line as usize >= line_count {
-        return Err(RangeBoundsError::LineOutOfBounds {
-            line: position.line,
-            line_count,
-        });
-    }
-    let mut offset = 0usize;
-    let mut rest = text;
-    let mut line_index = 0u32;
-    loop {
-        let (line_text, width) = match rest.find(['\r', '\n']) {
-            Some(end) => {
-                let width = if rest[end..].starts_with("\r\n") { 2 } else { 1 };
-                (&rest[..end], width)
+impl<'a> LineIndex<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        let bytes = text.as_bytes();
+        let mut starts = Vec::with_capacity(bytes.len() / 32 + 1);
+        starts.push(0);
+        let mut index = 0usize;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'\n' => {
+                    index += 1;
+                    starts.push(index);
+                }
+                b'\r' => {
+                    index += if bytes.get(index + 1) == Some(&b'\n') {
+                        2
+                    } else {
+                        1
+                    };
+                    starts.push(index);
+                }
+                _ => index += 1,
             }
-            None => (rest, 0),
-        };
-        if line_index == position.line {
-            return resolve_in_line(line_text, offset, position);
         }
-        offset += line_text.len() + width;
-        rest = &rest[line_text.len() + width..];
-        line_index += 1;
+        Self { text, starts }
+    }
+
+    /// Resolve an LSP UTF-16 position to a byte offset in the indexed text.
+    pub(crate) fn resolve(&self, position: Position) -> Result<usize, RangeBoundsError> {
+        let Some(&start) = self.starts.get(position.line as usize) else {
+            return Err(RangeBoundsError::LineOutOfBounds {
+                line: position.line,
+                line_count: self.starts.len(),
+            });
+        };
+        let next = self.starts.get(position.line as usize + 1).copied();
+        let content_end = match next {
+            Some(next) => next - self.line_terminator_width(next),
+            None => self.text.len(),
+        };
+        resolve_in_line(&self.text[start..content_end], start, position)
+    }
+
+    /// Width of the line terminator that ends just before byte `next`.
+    fn line_terminator_width(&self, next: usize) -> usize {
+        let bytes = self.text.as_bytes();
+        if bytes[next - 1] == b'\n' {
+            if next >= 2 && bytes[next - 2] == b'\r' { 2 } else { 1 }
+        } else {
+            // A lone `\r` terminator.
+            1
+        }
     }
 }
 

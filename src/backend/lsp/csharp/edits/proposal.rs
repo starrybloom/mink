@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::error::ProposalError;
-use super::position::resolve_position;
+use super::position::LineIndex;
 use super::snapshot::DocumentSnapshots;
 use super::types::{DocumentProposal, EditProposal, RawDocumentEdit, TextEdit};
 use crate::csharp::requests::Position;
@@ -66,6 +66,9 @@ fn validate_group(
     edits: &[&TextEdit],
     text: &str,
 ) -> Result<Vec<ValidatedEdit>, ProposalError> {
+    // One line-start index for the whole group: each range resolves in O(1)
+    // plus its own line's width instead of rescanning the document per edit.
+    let lines = LineIndex::new(text);
     let mut validated = Vec::with_capacity(edits.len());
     for (index, edit) in edits.iter().enumerate() {
         if position_order(edit.range.start, edit.range.end) == Ordering::Greater {
@@ -75,7 +78,7 @@ fn validate_group(
                 range: edit.range,
             });
         }
-        let start = resolve_position(text, edit.range.start).map_err(|cause| {
+        let start = lines.resolve(edit.range.start).map_err(|cause| {
             ProposalError::RangeOutOfBounds {
                 uri: uri.to_string(),
                 edit_index: index,
@@ -83,7 +86,7 @@ fn validate_group(
                 cause,
             }
         })?;
-        let end = resolve_position(text, edit.range.end).map_err(|cause| {
+        let end = lines.resolve(edit.range.end).map_err(|cause| {
             ProposalError::RangeOutOfBounds {
                 uri: uri.to_string(),
                 edit_index: index,
@@ -131,21 +134,26 @@ fn validate_group(
     Ok(validated)
 }
 
+/// Rebuild `text` with the validated edits applied in one left-to-right pass:
+/// O(text + edits · log edits) instead of one tail shift per edit. Overlaps
+/// are rejected during validation, so spans never interleave.
 fn apply_edits(text: &str, validated: &[ValidatedEdit]) -> String {
-    let mut order: Vec<usize> = (0..validated.len()).collect();
-    order.sort_by(|&left, &right| {
-        let l = &validated[left];
-        let r = &validated[right];
-        l.start
-            .cmp(&r.start)
-            .then_with(|| l.end.cmp(&r.end))
-            .then(l.index.cmp(&r.index))
-    });
-    let mut after = text.to_string();
-    for &position in order.iter().rev() {
-        let edit = &validated[position];
-        after.replace_range(edit.start..edit.end, &edit.new_text);
+    let mut spans: Vec<(usize, usize, usize, &str)> = validated
+        .iter()
+        .map(|edit| (edit.start, edit.end, edit.index, edit.new_text.as_str()))
+        .collect();
+    // The original edit index breaks ties between insertions at a shared
+    // caret, matching the previous reverse-apply ordering.
+    spans.sort_unstable_by_key(|(start, end, index, _)| (*start, *end, *index));
+    let added: usize = spans.iter().map(|(_, _, _, new_text)| new_text.len()).sum();
+    let mut after = String::with_capacity(text.len() + added);
+    let mut cursor = 0usize;
+    for (start, end, _, new_text) in spans {
+        after.push_str(&text[cursor..start]);
+        after.push_str(new_text);
+        cursor = end;
     }
+    after.push_str(&text[cursor..]);
     after
 }
 
