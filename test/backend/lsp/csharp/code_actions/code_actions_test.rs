@@ -635,3 +635,43 @@ fn rejects_partial_or_disabled_fixes_even_with_inline_edits() {
         ));
     }
 }
+
+#[test]
+fn cache_reuses_fingerprinted_keys_and_rejects_other_contexts() {
+    use mink_lsp::csharp::code_actions::CodeActionList;
+
+    let mut cache = CodeActionCache::new();
+    let path = Path::new("/w/A.cs");
+    let position = Position::new(3, 4);
+    let list = CodeActionList {
+        key: CodeActionKey::new(path, 7, position).with_diagnostics_fingerprint(42),
+        actions: vec![CodeActionItem {
+            title: "Fix".into(),
+            kind: None,
+            is_preferred: false,
+            disabled_reason: None,
+            is_command: false,
+            resolve_data: None,
+        }],
+    };
+    cache.store(list.clone());
+
+    // The stored entry must be reachable under the exact key it was stored
+    // with, including the diagnostics fingerprint the session attaches.
+    assert!(cache.get(&list.key).is_some());
+
+    // Background analysis changed the caret's diagnostics at the same
+    // version: the same document, version and caret must NOT reuse the list.
+    assert!(cache
+        .get(&CodeActionKey::new(path, 7, position).with_diagnostics_fingerprint(43))
+        .is_none());
+    // A default (fingerprint 0) key is a different context as well.
+    assert!(cache.get(&CodeActionKey::new(path, 7, position)).is_none());
+    // A moved caret or a newer revision discards the entry.
+    assert!(cache
+        .get(&CodeActionKey::new(path, 7, Position::new(3, 5)).with_diagnostics_fingerprint(42))
+        .is_none());
+    assert!(cache
+        .get(&CodeActionKey::new(path, 8, position).with_diagnostics_fingerprint(42))
+        .is_none());
+}
