@@ -1,3 +1,4 @@
+import Combine
 import CoreGraphics
 import Foundation
 import MinkDesignSystem
@@ -191,13 +192,20 @@ public final class WorkbenchViewModel {
     public let completionController: CompletionController
     public let quickInfoController: QuickInfoController
 
+    // MARK: - Language plugins (#60)
+
+    @ObservationIgnored public let pluginPreferences: LanguagePluginPreferencesStore
+    @ObservationIgnored private var pluginObserver: AnyCancellable?
+
     // MARK: - Init
 
     public init(
         propertiesModel: WorkbenchPropertiesModel = .makeEmptyModel(),
-        lspService: any LspService = MockLspService()
+        lspService: any LspService = MockLspService(),
+        pluginPreferences: LanguagePluginPreferencesStore = .shared
     ) {
         self.lspService = lspService
+        self.pluginPreferences = pluginPreferences
         self.completionController = CompletionController(service: lspService)
         self.quickInfoController = QuickInfoController(service: lspService)
         self.propertiesModel = propertiesModel
@@ -208,6 +216,64 @@ public final class WorkbenchViewModel {
             self.isInspectorVisible = false
             self.restoreFocusIfHidden()
         }
+        pluginObserver = NotificationCenter.default.publisher(
+            for: LanguagePluginPreferencesStore.didChangeNotification, object: pluginPreferences
+        ).sink { [weak self] notification in
+            guard let raw = notification.userInfo?[LanguagePluginPreferencesStore.pluginUserInfoKey] as? String,
+                  let plugin = LanguagePluginID(rawValue: raw) else { return }
+            self?.pluginPreferencesDidChange(plugin)
+        }
+    }
+
+    private func pluginPreferencesDidChange(_ plugin: LanguagePluginID) {
+        if plugin.ownsLocalSyntaxFeatures {
+            for id in Array(documents.keys) {
+                guard let document = documents[id], document.documentLanguage.languagePlugin == plugin else { continue }
+                documents[id] = normalizedForLanguagePlugins(document)
+                invalidateOutline(for: id)
+            }
+        } else if !pluginPreferences.isEnabled(.csharp) {
+            completionController.dismiss()
+            quickInfoController.dismiss()
+        }
+        if plugin == .csharp || activeDocument?.documentLanguage.languagePlugin == plugin {
+            languageWorkspace?.refresh()
+        }
+    }
+
+    /// Effective language for local syntax features and outlines. C# keeps
+    /// local highlighting as the fallback while its Roslyn plugin is off;
+    /// Razor, Markdown and TypeScript fall back to plain text when disabled.
+    public func effectiveLanguage(for language: DocumentLanguage) -> DocumentLanguage {
+        return pluginPreferences.effectiveLanguage(for: language)
+    }
+
+    public func effectiveLanguage(for document: WorkbenchDocument) -> DocumentLanguage {
+        effectiveLanguage(for: document.documentLanguage)
+    }
+
+    public func effectiveLanguage(forDocumentId id: String) -> DocumentLanguage {
+        if let document = documents[id] {
+            return effectiveLanguage(for: document)
+        }
+        return effectiveLanguage(for: DocumentLanguage(fileName: id))
+    }
+
+    public func isLanguagePluginEnabled(_ plugin: LanguagePluginID) -> Bool {
+        return pluginPreferences.isEnabled(plugin)
+    }
+
+    private func normalizedForLanguagePlugins(_ document: WorkbenchDocument) -> WorkbenchDocument {
+        guard document.documentLanguage.languagePlugin?.ownsLocalSyntaxFeatures == true else { return document }
+        let language = effectiveLanguage(for: document)
+        guard document.tokenizedLanguage != language else { return document }
+        let text = DocumentEditorText.resolvedText(for: document).text
+        let limit = SourceSyntaxTokenizer.maximumDocumentByteCount
+        var normalized = document
+        normalized.tokenizedLanguage = language
+        normalized.codeLines = text.utf8.count <= limit && (document.baseline?.data.count ?? 0) <= limit
+            ? SourceSyntaxTokenizer.tokenize(text: text, documentLanguage: language) : []
+        return normalized
     }
 
     // MARK: - Computed state
@@ -289,7 +355,7 @@ public final class WorkbenchViewModel {
     ) {
         self.solutionTree = solutionTree.map { $0.normalizedDepth() }
         self.fileTree = fileTree.map { $0.normalizedDepth() }
-        self.documents = documents
+        self.documents = documents.mapValues { normalizedForLanguagePlugins($0) }
         resetOutlineCache()
     }
 
@@ -575,7 +641,15 @@ public final class WorkbenchViewModel {
         if let cached = cachedOutlines[targetId], cached.revision == revision {
             return cached.outline
         }
-        let derived = (outlineDeriver ?? DocumentOutline.derive)(document)
+        let derived: DocumentOutline
+        if let outlineDeriver {
+            derived = outlineDeriver(document)
+        } else {
+            derived = DocumentOutline.derive(
+                from: document,
+                language: effectiveLanguage(for: document)
+            )
+        }
         // If the document changed while deriving, discard entries that no
         // longer belong to its current revision and derive the current state.
         guard (outlineRevisions[targetId] ?? 0) == revision,
@@ -684,7 +758,8 @@ public final class WorkbenchViewModel {
     public func lspDocument(for documentId: String, text: String) -> LspDocument {
         let document = documents[documentId]
         let uri = document?.fileURL?.absoluteString ?? "untitled:\(documentId)"
-        let languageId = document?.documentLanguage.lspLanguageIdentifier ?? "csharp"
+        let languageId = document.map { effectiveLanguage(for: $0).lspLanguageIdentifier }
+            ?? "csharp"
         let version = document?.fileURL.flatMap { languageWorkspace?.version(for: $0.path) }
             ?? document?.recoveryRevision ?? 0
         return LspDocument(
@@ -742,6 +817,7 @@ public final class WorkbenchViewModel {
         // recompute the active language from the shared resolver.
         var updated = document
         updated.language = Self.resolvedLanguage(for: updated)
+        updated = normalizedForLanguagePlugins(updated)
         let fileLocationChanged = documents[document.id]?.fileURL != updated.fileURL
         if reloaded {
             sessions.removeValue(forKey: document.id)
@@ -761,6 +837,7 @@ public final class WorkbenchViewModel {
             // #47: derive the language on open regardless of what a loader
             // supplied, including extension case and unknown formats.
             document.language = Self.resolvedLanguage(for: document)
+            document = normalizedForLanguagePlugins(document)
             if documents[input.id] != nil {
                 document.id = UUID().uuidString
                 document.recoveryID = UUID().uuidString
@@ -980,7 +1057,7 @@ public final class WorkbenchViewModel {
             : "\(baseName) (Recovered).\(ext)"
 
         let source = documents[documentId]
-        let copyDoc = WorkbenchDocument(
+        var copyDoc = WorkbenchDocument(
             id: copyId,
             fileName: copyName,
             iconKind: source?.iconKind ?? .csharp,
@@ -997,6 +1074,7 @@ public final class WorkbenchViewModel {
             isDirty: true,
             isPinned: false
         )
+        copyDoc = normalizedForLanguagePlugins(copyDoc)
         documents[copyId] = copyDoc
         invalidateOutline(for: copyId)
         pendingTransition = nil
@@ -1266,6 +1344,7 @@ public final class WorkbenchViewModel {
         // #47: renaming a document recomputes its language.
         var updated = document
         updated.language = Self.resolvedLanguage(for: updated)
+        updated = normalizedForLanguagePlugins(updated)
         documents[updated.id] = updated
         invalidateOutline(for: updated.id)
         syncDocumentDerivedState()
@@ -1404,7 +1483,7 @@ public final class WorkbenchViewModel {
         }
         var activeID: String?
         for entry in loaded {
-            let document = entry.document
+            let document = normalizedForLanguagePlugins(entry.document)
             let item = entry.item
             guard documents[document.id] == nil else { continue }
             documents[document.id] = document

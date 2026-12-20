@@ -9,11 +9,13 @@ import Foundation
 /// unknown formats.
 public enum DocumentLanguage: String, Sendable, Hashable, CaseIterable {
     case csharp = "C#"
+    case razor = "Razor"
     case swift = "Swift"
     case rust = "Rust"
     case json = "JSON"
     case yaml = "YAML"
     case markdown = "Markdown"
+    case typescript = "TypeScript"
     case xml = "XML"
     case msbuild = "MSBuild"
     case solution = "Solution"
@@ -67,11 +69,13 @@ public enum DocumentLanguage: String, Sendable, Hashable, CaseIterable {
     private static func language(forExtension ext: String) -> DocumentLanguage? {
         switch ext {
         case "cs", "csx": return .csharp
+        case "razor", "cshtml": return .razor
         case "swift": return .swift
         case "rs": return .rust
         case "json": return .json
         case "yml", "yaml": return .yaml
         case "md", "markdown": return .markdown
+        case "ts", "tsx": return .typescript
         case "xml", "props", "targets", "config": return .xml
         case "csproj", "fsproj", "vbproj": return .msbuild
         case "sln", "slnx": return .solution
@@ -238,6 +242,7 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
     public var fileName: String
     public var iconKind: WorkspaceTreeIconKind
     public var breadcrumbs: [BreadcrumbSegment]
+    package var tokenizedLanguage: DocumentLanguage?
     public var codeLines: [CodeLine] {
         didSet {
             indentationStyle = Self.detectIndentation(codeLines)

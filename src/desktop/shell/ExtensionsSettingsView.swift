@@ -1,4 +1,5 @@
 import MinkDesignSystem
+import MinkFeatures
 import SwiftUI
 
 /// Settings → Extensions → Language plugins (#60), matching Pencil
@@ -406,7 +407,7 @@ public struct ExtensionsSettingsView: View {
         if plugins.isEnabled(selectedPlugin) {
             return "\(selectedPlugin.displayName) is on."
         }
-        return "\(selectedPlugin.displayName) is off. Only local syntax highlighting remains available."
+        return "\(selectedPlugin.displayName) is off. Its language features are disabled."
     }
 
     private func requestServerRestart() {

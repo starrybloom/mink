@@ -151,9 +151,16 @@ public struct DocumentOutline: Equatable, Sendable {
     /// Derives the outline from the document's current source, including any
     /// unsaved editable text. Display-only documents reconstruct text from
     /// their `codeLines` using the same fallback as the native editor.
-    public static func derive(from document: WorkbenchDocument) -> DocumentOutline {
+    ///
+    /// `language` lets the workbench pass the plugin-effective language so a
+    /// disabled plugin removes its outline contribution without changing the
+    /// document's identity.
+    public static func derive(
+        from document: WorkbenchDocument,
+        language: DocumentLanguage? = nil
+    ) -> DocumentOutline {
         let (text, _) = DocumentEditorText.resolvedText(for: document)
-        return parse(text, language: document.documentLanguage)
+        return parse(text, language: language ?? document.documentLanguage)
     }
 
     /// Flattens the tree into pre-order rows, hiding descendants of collapsed

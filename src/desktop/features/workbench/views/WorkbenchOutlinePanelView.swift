@@ -52,6 +52,7 @@ public struct WorkbenchOutlinePanelView: View {
     public var body: some View {
         let scale = resolvedTextScale
         let document = viewModel.activeDocument
+        let effectiveLanguage = document.map { viewModel.effectiveLanguage(for: $0) }
         let outline = viewModel.outline()
         let path = outline.path(at: document?.cursorLine ?? 0, column: document?.cursorColumn ?? 0)
         let selected = followsCaret ? path.last?.id : pinnedID
@@ -60,7 +61,11 @@ public struct WorkbenchOutlinePanelView: View {
         VStack(spacing: 0) {
             header(outline: outline, selected: selected, scale: scale)
             MinkPalette.line.color.frame(height: 1)
-            if let message = Self.emptyMessage(for: document, outline: outline) {
+            if let message = Self.emptyMessage(
+                for: document,
+                outline: outline,
+                effectiveLanguage: effectiveLanguage
+            ) {
                 emptyState(message: message).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if rows.isEmpty {
                 emptyState(message: "No matching symbols.").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -253,13 +258,20 @@ public struct WorkbenchOutlinePanelView: View {
 
     private static func emptyMessage(
         for document: WorkbenchDocument?,
-        outline: DocumentOutline
+        outline: DocumentOutline,
+        effectiveLanguage: DocumentLanguage? = nil
     ) -> String? {
         guard let document else {
             return "Open a document to see its outline."
         }
-        guard DocumentOutline.supports(document.documentLanguage) else {
-            return "Outline isn’t available for \(document.documentLanguage.displayName) documents."
+        let language = effectiveLanguage ?? document.documentLanguage
+        if language == .plainText,
+           let plugin = document.documentLanguage.languagePlugin,
+           plugin.ownsLocalSyntaxFeatures {
+            return "Outline is unavailable while the \(plugin.displayName) plugin is off. Enable it in Extensions."
+        }
+        guard DocumentOutline.supports(language) else {
+            return "Outline isn’t available for \(language.displayName) documents."
         }
         if outline.isEmpty {
             return "No symbols found in this document."

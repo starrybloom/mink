@@ -30,6 +30,8 @@ public struct WorkbenchCodeEditorView: View {
     public let completionController: CompletionController?
     public let quickInfoController: QuickInfoController?
     public let onAcceptCompletion: ((CompletionAcceptance) -> Void)?
+    /// False when the C# plugin's Roslyn contributions are switched off (#60).
+    public let isAssistanceEnabled: Bool
 
     public init(
         document: WorkbenchDocument,
@@ -41,7 +43,8 @@ public struct WorkbenchCodeEditorView: View {
         textScale: CGFloat? = nil,
         completionController: CompletionController? = nil,
         quickInfoController: QuickInfoController? = nil,
-        onAcceptCompletion: ((CompletionAcceptance) -> Void)? = nil
+        onAcceptCompletion: ((CompletionAcceptance) -> Void)? = nil,
+        isAssistanceEnabled: Bool = true
     ) {
         self.document = document
         self.openDocumentIds = openDocumentIds
@@ -51,6 +54,7 @@ public struct WorkbenchCodeEditorView: View {
         self.completionController = completionController
         self.quickInfoController = quickInfoController
         self.onAcceptCompletion = onAcceptCompletion
+        self.isAssistanceEnabled = isAssistanceEnabled
         self.onCaretChange = onCaretChange
         self.onScrollChange = onScrollChange
         let initialState = EditorDocumentState(document: document)
@@ -481,7 +485,7 @@ public struct WorkbenchCodeEditorView: View {
         tops: [Int: CGFloat],
         scroll: CGPoint
     ) {
-        guard document.documentLanguage == .csharp else {
+        guard document.documentLanguage == .csharp, isAssistanceEnabled else {
             completionController?.dismiss()
             quickInfoController?.dismiss()
             return
@@ -567,6 +571,7 @@ public struct WorkbenchCodeEditorView: View {
         scroll: CGPoint
     ) {
         guard document.documentLanguage == .csharp,
+              isAssistanceEnabled,
               let quickInfoController else {
             return
         }

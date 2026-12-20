@@ -1,4 +1,5 @@
 import AppKit
+import MinkFeatures
 import SwiftUI
 
 /// Hosts the native Settings window (`#35`, `#60`) and opens Extensions

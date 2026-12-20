@@ -1,5 +1,6 @@
 import CoreFoundation
 import Foundation
+import MinkFeatures
 import MinkShell
 import Testing
 

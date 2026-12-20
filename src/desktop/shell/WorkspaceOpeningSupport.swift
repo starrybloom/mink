@@ -151,7 +151,7 @@ public protocol WorkspaceContentLoading: Sendable {
 /// branch resolution, file reading, and standalone tokenization run in a
 /// nonisolated async function so cancellation reaches the enumeration loop.
 public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
-    public static let maximumDocumentByteCount = 256 * 1024
+    public static let maximumDocumentByteCount = SourceSyntaxTokenizer.maximumDocumentByteCount
     public static let skippedEntryNames: Set<String> = [
         ".git",
         ".build",
@@ -456,7 +456,8 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
         workspaceTitle: String,
         folderPath: [String],
         iconKind: WorkspaceTreeIconKind,
-        windows1252: Bool = false
+        windows1252: Bool = false,
+        pluginState: LanguagePluginState? = nil
     ) throws -> WorkbenchDocument {
         let fileName = url.lastPathComponent
         let breadcrumbs = makeBreadcrumbs(
@@ -469,13 +470,24 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
 
         let location = url.standardizedFileURL.resolvingSymlinksInPath()
         let file = try DocumentFile.read(location, windows1252: windows1252)
+        let resolvedLanguage = DocumentLanguage(fileName: fileName, iconKind: iconKind)
+        let effectiveLanguage: DocumentLanguage
+        if let plugin = resolvedLanguage.languagePlugin, plugin.ownsLocalSyntaxFeatures {
+            effectiveLanguage = (pluginState ?? .current).effectiveLanguage(for: resolvedLanguage)
+        } else {
+            effectiveLanguage = resolvedLanguage
+        }
         var document = WorkbenchDocument(
             id: id, fileName: fileName, iconKind: iconKind, breadcrumbs: breadcrumbs,
             codeLines: file.data.count <= maximumDocumentByteCount
-                ? SourceSyntaxTokenizer.tokenize(text: file.text, fileExtension: url.pathExtension) : [],
+                ? SourceSyntaxTokenizer.tokenize(
+                    text: file.text,
+                    language: SourceSyntaxTokenizer.Language(documentLanguage: effectiveLanguage)
+                ) : [],
             encoding: file.encodingLabel, lineEnding: file.lineEndingLabel,
-            language: language(for: url), sdkLabel: sdkLabel(for: url)
+            language: resolvedLanguage.displayName, sdkLabel: sdkLabel(for: url)
         )
+        document.tokenizedLanguage = effectiveLanguage
         document.fileURL = location
         document.baseline = file
         document.editableText = file.text
@@ -608,6 +620,8 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
             return .project
         case "cs":
             return .csharp
+        case "razor", "cshtml", "ts", "tsx":
+            return .fileCode
         case "swift", "rs", "fs", "vb":
             return .fileCode
         case "json":
@@ -654,39 +668,7 @@ public struct FileSystemWorkspaceLoader: WorkspaceContentLoading {
     }
 
     static func language(for url: URL) -> String {
-        let name = url.lastPathComponent.lowercased()
-        if name == ".gitignore" || name == ".gitattributes" {
-            return "Git"
-        }
-        if name == ".editorconfig" {
-            return "EditorConfig"
-        }
-        switch url.pathExtension.lowercased() {
-        case "cs":
-            return "C#"
-        case "fs":
-            return "F#"
-        case "vb":
-            return "Visual Basic"
-        case "swift":
-            return "Swift"
-        case "rs":
-            return "Rust"
-        case "json":
-            return "JSON"
-        case "md", "markdown":
-            return "Markdown"
-        case "yml", "yaml":
-            return "YAML"
-        case "sln", "slnx":
-            return "Solution"
-        case "csproj", "fsproj", "vbproj":
-            return "MSBuild"
-        case "props", "targets", "config", "xml":
-            return "XML"
-        default:
-            return "Plain Text"
-        }
+        DocumentLanguage(fileName: url.lastPathComponent).displayName
     }
 
     private static func sdkLabel(for url: URL) -> String {

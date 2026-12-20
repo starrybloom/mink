@@ -20,11 +20,13 @@ public extension DocumentLanguage {
     var lspLanguageIdentifier: String {
         switch self {
         case .csharp: return "csharp"
+        case .razor: return "razor"
         case .swift: return "swift"
         case .rust: return "rust"
         case .json: return "json"
         case .yaml: return "yaml"
         case .markdown: return "markdown"
+        case .typescript: return "typescript"
         case .xml, .msbuild, .solution: return "xml"
         case .fsharp: return "fsharp"
         case .visualBasic: return "vb"

@@ -478,7 +478,8 @@ public struct WorkbenchView: View {
                                     usesLiveTypography: usesLiveResponsiveLayout,
                                     textScale: editorScale == 1 ? nil : editorScale,
                                     completionController: viewModel.completionController,
-                                    quickInfoController: viewModel.quickInfoController
+                                    quickInfoController: viewModel.quickInfoController,
+                                    isAssistanceEnabled: viewModel.isLanguagePluginEnabled(.csharp)
                                 )
                                     .environment(\.displayScale, displayScale * appScale)
                             }

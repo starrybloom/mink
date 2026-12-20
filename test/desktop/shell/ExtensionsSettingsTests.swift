@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MinkFeatures
 import MinkDesignSystem
 import MinkShell
 import SwiftUI

@@ -8,13 +8,17 @@ import Foundation
 /// only the edited line range and any following lines whose entry state
 /// changed (for example when a multiline block comment is opened or closed).
 public enum SourceSyntaxTokenizer {
+    package static let maximumDocumentByteCount = 256 * 1024
+
     public enum Language: Sendable, Equatable, Hashable {
         case csharp
+        case razor
         case swift
         case rust
         case json
         case yaml
         case markdown
+        case typescript
         case xml
         case plain
 
@@ -35,6 +39,8 @@ public enum SourceSyntaxTokenizer {
             switch documentLanguage {
             case .csharp:
                 self = .csharp
+            case .razor:
+                self = .razor
             case .swift:
                 self = .swift
             case .rust:
@@ -45,6 +51,8 @@ public enum SourceSyntaxTokenizer {
                 self = .yaml
             case .markdown:
                 self = .markdown
+            case .typescript:
+                self = .typescript
             case .xml, .msbuild:
                 self = .xml
             case .solution, .plainText, .git, .editorConfig, .fsharp, .visualBasic:
@@ -58,6 +66,7 @@ public enum SourceSyntaxTokenizer {
         public var blockCommentDepth: Int = 0
         public var inMarkdownFence: Bool = false
         public var inXMLComment: Bool = false
+        public var inRazorComment: Bool = false
 
         public init() {}
     }
@@ -393,12 +402,26 @@ public enum SourceSyntaxTokenizer {
                 supportsMacros: true,
                 blockCommentDepth: &state.blockCommentDepth
             )
+        case .razor:
+            return tokenizeRazor(expanded, state: &state)
         case .json:
             return tokenizeJSON(expanded)
         case .yaml:
             return tokenizeYAML(expanded)
         case .markdown:
             return tokenizeMarkdown(expanded, inFence: &state.inMarkdownFence)
+        case .typescript:
+            return tokenizeCLike(
+                expanded,
+                keywords: typescriptKeywords,
+                flowKeywords: typescriptFlowKeywords,
+                supportsNestedBlockComments: false,
+                supportsCharLiterals: true,
+                supportsAtAttributes: false,
+                supportsVerbatimStrings: false,
+                supportsMacros: false,
+                blockCommentDepth: &state.blockCommentDepth
+            )
         case .xml:
             return tokenizeXML(expanded, inComment: &state.inXMLComment)
         case .plain:
@@ -898,6 +921,174 @@ public enum SourceSyntaxTokenizer {
         return builder.tokens
     }
 
+    // MARK: - Razor
+
+    /// Lightweight mixed HTML + Razor lexer: tags, attributes, lazy `@* *@`
+    /// comments, HTML comments and `@directive` / `@expression` transitions.
+    /// It runs locally without a language server and keeps only comment state
+    /// across lines so incremental edits converge on the same lines as XML.
+    private static func tokenizeRazor(
+        _ line: String,
+        state: inout TokenizerState
+    ) -> [SyntaxToken] {
+        guard !line.isEmpty else { return [] }
+        let chars = Array(line)
+        let count = chars.count
+        var index = 0
+        var builder = TokenBuilder()
+
+        while index < count {
+            if state.inRazorComment || state.inXMLComment {
+                let start = index
+                let end = state.inRazorComment ? Array("*@") : Array("-->")
+                while index < count {
+                    if chars[index...].starts(with: end) {
+                        index += end.count
+                        state.inRazorComment = false
+                        state.inXMLComment = false
+                        break
+                    }
+                    index += 1
+                }
+                builder.append(String(chars[start..<index]), .comment)
+                continue
+            }
+
+            let ch = chars[index]
+
+            // Razor comment `@* ... *@` (may span lines).
+            if ch == "@", index + 1 < count, chars[index + 1] == "*" {
+                let start = index
+                state.inRazorComment = true
+                index += 2
+                builder.append(String(chars[start..<index]), .comment)
+                continue
+            }
+
+            // HTML comment `<!-- ... -->`.
+            if ch == "<",
+               index + 3 < count,
+               chars[index + 1] == "!",
+               chars[index + 2] == "-",
+               chars[index + 3] == "-" {
+                let start = index
+                state.inXMLComment = true
+                index += 4
+                builder.append(String(chars[start..<index]), .comment)
+                continue
+            }
+
+            // `@directive` or `@Expression`.
+            if ch == "@" {
+                let start = index
+                index += 1
+                if index < count, isIdentifierStart(chars[index]) {
+                    while index < count, isIdentifierPart(chars[index]) {
+                        index += 1
+                    }
+                    builder.append(String(chars[start..<index]), .keyword)
+                } else {
+                    builder.append("@", .plain)
+                }
+                continue
+            }
+
+            // HTML tag.
+            if ch == "<",
+               index + 1 < count,
+               chars[index + 1] == "/"
+                   || chars[index + 1] == "!"
+                   || isIdentifierStart(chars[index + 1]) {
+                builder.append("<", .plain)
+                index += 1
+                if index < count, chars[index] == "/" {
+                    builder.append("/", .plain)
+                    index += 1
+                }
+                if index < count, isIdentifierStart(chars[index]) {
+                    let start = index
+                    while index < count, isXMLNamePart(chars[index]) {
+                        index += 1
+                    }
+                    builder.append(String(chars[start..<index]), .keyword)
+                }
+                while index < count, chars[index] != ">" {
+                    let c = chars[index]
+                    if c == "\"" || c == "'" {
+                        let quote = c
+                        let start = index
+                        index += 1
+                        while index < count {
+                            if chars[index] == quote {
+                                index += 1
+                                break
+                            }
+                            index += 1
+                        }
+                        builder.append(String(chars[start..<index]), .string)
+                    } else if c == "@" {
+                        let start = index
+                        index += 1
+                        if index < count, isIdentifierStart(chars[index]) {
+                            while index < count, isIdentifierPart(chars[index]) {
+                                index += 1
+                            }
+                        }
+                        builder.append(String(chars[start..<index]), .keyword)
+                    } else if isIdentifierStart(c) {
+                        let start = index
+                        while index < count, isXMLNamePart(chars[index]) {
+                            index += 1
+                        }
+                        builder.append(String(chars[start..<index]), .symbol)
+                    } else {
+                        builder.append(String(c), .plain)
+                        index += 1
+                    }
+                }
+                if index < count {
+                    builder.append(">", .plain)
+                    index += 1
+                }
+                continue
+            }
+
+            // Quoted attribute/text string.
+            if ch == "\"" || ch == "'" {
+                let quote = ch
+                let start = index
+                index += 1
+                while index < count {
+                    if chars[index] == "\\", index + 1 < count {
+                        index += 2
+                        continue
+                    }
+                    if chars[index] == quote {
+                        index += 1
+                        break
+                    }
+                    index += 1
+                }
+                builder.append(String(chars[start..<index]), .string)
+                continue
+            }
+
+            // Run of plain markup text until the next construct.
+            let start = index
+            index += 1
+            while index < count {
+                let next = chars[index]
+                if next == "@" || next == "<" || next == "\"" || next == "'" {
+                    break
+                }
+                index += 1
+            }
+            builder.append(String(chars[start..<index]), .plain)
+        }
+
+        return builder.tokens
+    }
+
     // MARK: - XML (project and config files)
 
     private static func tokenizeXML(_ line: String, inComment: inout Bool) -> [SyntaxToken] {
@@ -1120,5 +1311,23 @@ public enum SourceSyntaxTokenizer {
         "in", "isize", "let", "mod", "move", "mut", "pub", "ref", "Self",
         "self", "static", "str", "struct", "super", "trait", "true", "type",
         "u128", "u16", "u32", "u64", "u8", "unsafe", "use", "usize", "where",
+    ]
+
+    private static let typescriptFlowKeywords: Set<String> = [
+        "await", "break", "case", "catch", "continue", "default", "do",
+        "else", "finally", "for", "if", "return", "switch", "throw", "try",
+        "while", "yield",
+    ]
+
+    private static let typescriptKeywords: Set<String> = [
+        "abstract", "any", "as", "bigint", "boolean", "class", "const",
+        "constructor", "declare", "delete", "enum", "export", "extends",
+        "false", "from", "function", "get", "implements", "import", "in",
+        "infer", "instanceof", "interface", "is", "keyof", "let", "module",
+        "namespace", "never", "new", "null", "number", "object", "of",
+        "override", "private", "protected", "public", "readonly", "require",
+        "satisfies", "set", "static", "string", "super", "symbol", "this",
+        "true", "type", "typeof", "undefined", "unknown", "var", "void",
+        "with",
     ]
 }

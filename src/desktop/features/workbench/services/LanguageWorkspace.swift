@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import MinkLsp
 import MinkPlugins
@@ -9,7 +8,6 @@ final class LanguageWorkspace {
     private weak var model: WorkbenchViewModel?
     private let root: String
     private let project: String?
-    private var preferences: AnyCancellable?
     private var session: CSharpSession?
     private var versions: [String: (revision: Int, wire: Int)] = [:]
     private var nextVersion = 1
@@ -22,17 +20,13 @@ final class LanguageWorkspace {
         project = selectedPath.flatMap {
             $0 != root && ["csproj", "sln", "slnx"].contains(($0 as NSString).pathExtension.lowercased()) ? $0 : nil
         }
-        preferences = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
-            .map { _ in UserDefaults.standard.object(forKey: "languagePlugin.csharp.enabled") as? Bool }
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refresh() }
     }
 
     func refresh() {
         guard let model else { return }
         let trusted = model.workspaceTools?.isTrusted == true
-        let enabled = UserDefaults.standard.object(forKey: "languagePlugin.csharp.enabled") as? Bool
+        let plugins = model.pluginPreferences
+        let enabled = plugins.isEnabled(.csharp)
         let allowed = builtinProvider(language: "csharp", enabled: enabled, trusted: trusted) == "csharp"
         let documents = model.openDocuments.filter {
             $0.documentLanguage == .csharp && $0.fileURL != nil && $0.editableText != nil
@@ -59,9 +53,12 @@ final class LanguageWorkspace {
         } else {
             var reason = "No language service is available for this document."
             if active.documentLanguage == .csharp {
-                if enabled == false { reason = "The C# plugin is disabled." }
+                if !enabled { reason = "The C# plugin is disabled." }
                 else if !trusted { reason = "Trust this workspace to use Roslyn." }
                 else { reason = "Save this document to enable Roslyn." }
+            } else if let plugin = active.documentLanguage.languagePlugin,
+                      !plugins.isEnabled(plugin) {
+                reason = "The \(plugin.displayName) plugin is disabled."
             }
             model.languageStatus = LanguageStatus(state: "local", detail: reason, language: active.documentLanguage.displayName)
         }

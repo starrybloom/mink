@@ -1302,8 +1302,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
         // #47: resolve the language from the document name via the shared
         // resolver; explicit callers and the view model both feed this path.
+        // #60: the view model supplies the plugin-effective language.
         let resolvedLanguage = language
-            ?? configuredViewModel?.documents[documentId]?.documentLanguage
+            ?? configuredViewModel?.effectiveLanguage(forDocumentId: documentId)
             ?? DocumentLanguage(fileName: documentId)
         isApplyingState = true
         let textChanged = newSession.loadIfNeeded(
@@ -1576,7 +1577,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         if textChanged, !documentChanged {
             quickInfoController?.textDidChange()
         }
-        if language == .csharp {
+        if assistanceLanguageEnabled(language) {
             let document = lspDocument(for: documentId, text: text)
             completionController?.update(document: document, caretUTF16Location: caret)
         } else {
@@ -1595,7 +1596,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         let text = textView.string
         let caret = currentCaretOffset(in: textView)
         quickInfoController?.textDidChange()
-        if session.language == .csharp {
+        if assistanceLanguageEnabled(session.language) {
             let document = lspDocument(for: documentId, text: text)
             completionController?.update(document: document, caretUTF16Location: caret)
         } else {
@@ -1618,7 +1619,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             updateAssistanceGeometry()
             return
         }
-        if session.language == .csharp {
+        if assistanceLanguageEnabled(session.language) {
             let document = lspDocument(for: documentId, text: text)
             let textChanged = lastAssistanceText != text
             completionController?.update(document: document, caretUTF16Location: caret)
@@ -1638,6 +1639,11 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         lastAssistanceText = text
         lastAssistanceCaret = caret
         updateAssistanceGeometry()
+    }
+
+    private func assistanceLanguageEnabled(_ language: DocumentLanguage) -> Bool {
+        guard language == .csharp else { return false }
+        return configuredViewModel?.isLanguagePluginEnabled(.csharp) ?? true
     }
 
     private func lspDocument(for documentId: String, text: String) -> LspDocument {
@@ -1843,7 +1849,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             return completionActive || quickInfoActive
         case .showQuickInfo:
             guard let session, let documentId = currentDocumentId else { return false }
-            guard session.language == .csharp else { return false }
+            guard assistanceLanguageEnabled(session.language) else { return false }
             let textView = session.textView
             let text = textView.string
             let caret = currentCaretOffset(in: textView)
@@ -1870,7 +1876,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
     private func handleAssistanceHover(_ point: CGPoint?) {
         guard let session, let documentId = currentDocumentId else { return }
-        guard session.language == .csharp, let quickInfoController else {
+        guard assistanceLanguageEnabled(session.language), let quickInfoController else {
             quickInfoController?.dismiss()
             return
         }
@@ -2175,11 +2181,13 @@ public struct NativeDocumentEditor: View {
     }
 
     public var body: some View {
+        let language = viewModel.effectiveLanguage(for: document)
         ZStack(alignment: .topLeading) {
             NativeDocumentEditorRepresentable(
                 viewModel: viewModel,
                 document: document,
                 session: session,
+                language: language,
                 zoomPercent: viewModel.editorZoomPercent,
                 focusedRegion: viewModel.focusedRegion,
                 softWrap: viewModel.editorSoftWrap, // #53
@@ -2204,6 +2212,7 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
     let viewModel: WorkbenchViewModel
     let document: WorkbenchDocument
     let session: DocumentEditorSession
+    let language: DocumentLanguage
     let zoomPercent: Int
     let focusedRegion: WorkbenchRegionFocus
     // #53: Display-only editor options.
@@ -2247,7 +2256,7 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
             zoomPercent: zoomPercent,
             isFocused: focusedRegion == .editor,
             selection: document.selection,
-            language: document.documentLanguage,
+            language: language,
             softWrap: softWrap, // #53
             showsWhitespace: showsWhitespace // #53
         )
