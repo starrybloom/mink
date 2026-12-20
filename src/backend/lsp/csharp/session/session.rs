@@ -14,9 +14,10 @@ use crate::csharp::capabilities::{
     LSP_METHOD_CODE_ACTION, LSP_METHOD_CODE_ACTION_RESOLVE, LSP_METHOD_COMPLETION,
     LSP_METHOD_COMPLETION_RESOLVE, LSP_METHOD_DEFINITION, LSP_METHOD_DIAGNOSTIC,
     LSP_METHOD_DID_CHANGE, LSP_METHOD_DID_CLOSE, LSP_METHOD_DID_OPEN, LSP_METHOD_EXECUTE_COMMAND,
-    LSP_METHOD_HOVER, LSP_METHOD_IMPLEMENTATION, LSP_METHOD_INITIALIZE,
-    LSP_METHOD_PUBLISH_DIAGNOSTICS, LSP_METHOD_REFERENCES, LSP_METHOD_SIGNATURE_HELP,
-    LSP_METHOD_TYPE_DEFINITION, LanguageCapabilities, MAX_PENDING_REQUESTS,
+    LSP_METHOD_HOVER, LSP_METHOD_IMPLEMENTATION, LSP_METHOD_INITIALIZE, LSP_METHOD_PREPARE_RENAME,
+    LSP_METHOD_PUBLISH_DIAGNOSTICS, LSP_METHOD_REFERENCES, LSP_METHOD_RENAME,
+    LSP_METHOD_SIGNATURE_HELP, LSP_METHOD_TYPE_DEFINITION, LanguageCapabilities,
+    MAX_PENDING_REQUESTS,
 };
 use crate::csharp::protocol::Message;
 use crate::csharp::requests::{
@@ -687,14 +688,15 @@ impl LanguageSession {
         if let Some((_, title)) = self.progress.last() {
             return title;
         }
-        if self
-            .pending
-            .values()
-            .any(|request| request.method == LSP_METHOD_DIAGNOSTIC)
-        {
-            return "Analyzing";
+        let mut activity = "";
+        for request in self.pending.values() {
+            match request.method.as_str() {
+                LSP_METHOD_PREPARE_RENAME | LSP_METHOD_RENAME => return "Refactoring",
+                LSP_METHOD_DIAGNOSTIC => activity = "Analyzing",
+                _ => {}
+            }
         }
-        ""
+        activity
     }
 
     fn update_progress(&mut self, params: &Value) {

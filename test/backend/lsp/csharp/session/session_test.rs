@@ -1043,3 +1043,19 @@ fn activity_tracks_overlapping_work_and_diagnostics_until_restart() {
     session.begin_restart();
     assert_eq!(session.activity(), "");
 }
+
+#[test]
+fn rename_shows_refactoring_without_server_progress() {
+    use mink_lsp::csharp::capabilities::{LSP_METHOD_PREPARE_RENAME, LSP_METHOD_RENAME};
+
+    let mut session = LanguageSession::new();
+    session.set_capabilities(capabilities_json()).unwrap();
+    for method in [LSP_METHOD_PREPARE_RENAME, LSP_METHOD_RENAME] {
+        let (request, _reply) =
+            request_spec("/w/a.cs", "class A {}", 1, method, Duration::from_secs(5));
+        let id = last_request_id(&session.submit(request, Instant::now()));
+        assert_eq!(session.activity(), "Refactoring");
+        session.cancel(id);
+        assert_eq!(session.activity(), "");
+    }
+}
