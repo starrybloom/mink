@@ -329,6 +329,9 @@ final class EditorScrollProbeView: NSView {
 
     private func attach() {
         guard let scrollView = enclosingScrollView else { return }
+        // The probe drives `clipView.scroll(to:)` with left-to-right origin
+        // math; force the scroll view to never mirror in RTL environments.
+        scrollView.userInterfaceLayoutDirection = .leftToRight
         let clipView = scrollView.contentView
         guard observedClipView !== clipView else { return }
         if let observedClipView {

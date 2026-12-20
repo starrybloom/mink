@@ -356,6 +356,10 @@ public final class DocumentEditorSession {
         textView.isAutomaticDataDetectionEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
+        // Source code is always left-to-right, whatever the app's layout
+        // direction: never mirror text or start the horizontal scroll at the
+        // right edge.
+        textView.baseWritingDirection = .leftToRight
         textView.textContainerInset = NSSize(width: 12, height: 8)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = true
@@ -1231,6 +1235,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
     private func install(scrollView: NativeEditorScrollView) {
         self.scrollView = scrollView
+        // Pin the code editor to left-to-right: in RTL environments AppKit
+        // mirrors NSScrollView, which would open documents at the right edge.
+        scrollView.userInterfaceLayoutDirection = .leftToRight
         let canvas = MinkPalette.canvas.dynamicNSColor
         scrollView.drawsBackground = true
         scrollView.backgroundColor = canvas

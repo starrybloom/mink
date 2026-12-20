@@ -475,6 +475,10 @@ public struct WorkbenchCodeEditorView: View {
         .onChange(of: document.scrollOffset) { _, _ in
             adoptDocumentPropsIfNeeded()
         }
+        // Source code is always left-to-right: pin the editor regardless of
+        // the app's layout direction so the scroll origin and canvas culling
+        // never mirror (documents must open at the left edge).
+        .environment(\.layoutDirection, .leftToRight)
     }
 
     // MARK: - Editor assistance (#67–#69, #71)
