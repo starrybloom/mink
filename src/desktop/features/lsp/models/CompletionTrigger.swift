@@ -42,15 +42,19 @@ public enum CompletionTriggerParser {
         }
         let separator = prefixStart - 1
         guard separator >= 0, ns.character(at: separator) == 0x2E else {
-            // Type names after new need completion even without a member separator.
-            if prefixStart >= 4, caret - prefixStart >= 2,
+            guard prefixStart < caret, isIdentifierStartUnit(ns.character(at: prefixStart)),
+                  caret == length || !isIdentifierUnit(ns.character(at: caret)) else { return nil }
+            let range = UTF16Range(location: prefixStart, length: caret - prefixStart)
+            if prefixStart >= 4,
                ns.substring(with: NSRange(location: prefixStart - 4, length: 4)) == "new ",
                prefixStart == 4 || !isIdentifierUnit(ns.character(at: prefixStart - 5)) {
-                let range = UTF16Range(location: prefixStart, length: caret - prefixStart)
                 return CompletionTrigger(receiver: "new", receiverRange: UTF16Range(location: prefixStart - 4, length: 3),
                                          separatorLocation: separator, prefix: ns.substring(with: range.nsRange), prefixRange: range)
             }
-            return nil
+            return CompletionTrigger(
+                receiver: "", receiverRange: UTF16Range(location: prefixStart, length: 0),
+                separatorLocation: separator, prefix: ns.substring(with: range.nsRange), prefixRange: range
+            )
         }
 
         var receiverEnd = separator

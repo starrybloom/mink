@@ -502,7 +502,7 @@ public struct WorkbenchCodeEditorView: View {
             column: head.column,
             in: text
         )
-        completionController?.update(document: lspDocument, caretUTF16Location: offset)
+        completionController?.update(document: lspDocument, caretUTF16Location: offset, typing: false)
         quickInfoController?.caretDidMove(toUTF16Location: offset, document: lspDocument)
         updateAssistanceGeometry(text: text, metrics: metrics, tops: tops, scroll: scroll)
     }

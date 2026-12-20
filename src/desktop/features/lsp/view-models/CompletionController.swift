@@ -70,7 +70,8 @@ public final class CompletionController {
     }
 
     public var receiver: String {
-        active?.receiver ?? ""
+        guard let active else { return "" }
+        return active.receiver.isEmpty ? active.prefix : active.receiver
     }
 
     public var prefix: String {
@@ -106,7 +107,7 @@ public final class CompletionController {
     /// Updates completion state for the caret position. A valid active session
     /// narrows its prefix without changing the receiver or re-requesting; a
     /// moved caret or new separator dismisses the old request and starts over.
-    public func update(document: LspDocument, caretUTF16Location: Int) {
+    public func update(document: LspDocument, caretUTF16Location: Int, typing: Bool = true) {
         let text = document.text
         let ns = text as NSString
         let caret = min(max(0, caretUTF16Location), ns.length)
@@ -141,9 +142,7 @@ public final class CompletionController {
         guard let trigger = CompletionTriggerParser.trigger(
             in: text,
             caretUTF16Location: caret
-        ) else {
-            return
-        }
+        ), typing || !trigger.receiver.isEmpty else { return }
         active = ActiveSession(
             receiver: trigger.receiver,
             receiverRange: trigger.receiverRange,
@@ -160,7 +159,6 @@ public final class CompletionController {
 
         generation += 1
         let token = generation
-        let position = LspTextIndex.position(forUTF16Offset: caret, in: text)
         let service = self.service
         let delay = debounce
         requestTask?.cancel()
@@ -170,6 +168,7 @@ public final class CompletionController {
                     try await Task.sleep(for: delay)
                 }
                 try Task.checkCancellation()
+                let position = LspTextIndex.position(forUTF16Offset: caret, in: text)
                 let fetched = try await service.completion(
                     at: position.line,
                     character: position.character,
@@ -191,6 +190,10 @@ public final class CompletionController {
         caret: Int
     ) -> Bool {
         let ns = text as NSString
+        // Global lists can be incomplete. Requery as the prefix changes.
+        if session.receiver.isEmpty {
+            return caret == session.prefixRange.end && text == session.document.text
+        }
         let start = session.prefixRange.location
         guard caret >= start + session.requestedPrefix.utf16.count,
               ns.substring(with: NSRange(location: start, length: session.requestedPrefix.utf16.count)) == session.requestedPrefix,
@@ -329,7 +332,7 @@ public final class CompletionController {
         dismissMenu()
     }
 
-    private func dismissMenu() {
+    func dismissMenu() {
         resolution?.cancel()
         resolution = nil
         pendingAcceptance = nil

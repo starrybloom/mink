@@ -1579,7 +1579,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         }
         if assistanceLanguageEnabled(language) {
             let document = lspDocument(for: documentId, text: text)
-            completionController?.update(document: document, caretUTF16Location: caret)
+            completionController?.update(document: document, caretUTF16Location: caret, typing: false)
         } else {
             completionController?.dismiss()
             quickInfoController?.dismiss()
@@ -1622,7 +1622,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         if assistanceLanguageEnabled(session.language) {
             let document = lspDocument(for: documentId, text: text)
             let textChanged = lastAssistanceText != text
-            completionController?.update(document: document, caretUTF16Location: caret)
+            completionController?.update(document: document, caretUTF16Location: caret, typing: false)
             if textChanged {
                 quickInfoController?.textDidChange()
             } else {

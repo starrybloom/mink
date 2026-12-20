@@ -84,6 +84,22 @@ struct EditorAssistanceWiringTests {
         ))
     }
 
+    @Test("Typing C suggests Console and accepting does not reopen the menu")
+    func firstLetterInEditor() async throws {
+        let service = FixedCompletionLspService(items: [CompletionItem(label: "Console", kind: .type)])
+        let model = try makeModel(text: "    ", service: service)
+        let (coordinator, scroll, session) = makeCoordinator(model: model, text: "    ", caretUTF16Location: 4)
+        defer { coordinator.dismantle(scrollView: scroll) }
+
+        let editor = session.textView
+        editor.insertText("C", replacementRange: editor.selectedRange())
+        await waitUntil { model.completionController.isPresented }
+        #expect(model.completionController.selectedItem?.label == "Console")
+        editor.keyDown(with: try keyEvent(characters: "\r", keyCode: 36))
+        #expect(editor.string == "    Console")
+        #expect(!model.completionController.hasActiveSession)
+    }
+
     @Test("Typing a member separator triggers completion anchored to the receiver")
     func typingSeparatorTriggersCompletion() async throws {
         let text = "using System;\n\nclass C\n{\n    void M()\n    {\n        var total = Order\n    }\n}\n"

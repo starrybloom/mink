@@ -268,15 +268,25 @@ struct CompletionControllerTests {
         #expect(controller.receiver == "")
     }
 
-    @Test("Non-separator text does not request completions")
-    func noTriggerWithoutSeparator() async throws {
-        let service = ControllableLspService()
-        let controller = CompletionController(service: service, debounce: .zero)
-        let text = "var total = Order"
-        controller.update(document: makeLspDocument(text), caretUTF16Location: utf16Length(text))
-        await Task.yield()
-        #expect(await service.completionRequests.isEmpty)
-        #expect(!controller.isPresented)
+    @Test("A single letter requests suggestions at the start of a line or an expression")
+    func firstCharacter() async throws {
+        let service = FixedCompletionLspService(items: [CompletionItem(label: "Console", kind: .type)])
+        for text in ["C", "    c", "return C", "new C"] {
+            let controller = CompletionController(service: service, debounce: .zero)
+            controller.update(document: makeLspDocument(text), caretUTF16Location: text.utf16.count)
+            await waitUntil { controller.isPresented }
+            #expect(controller.selectedItem?.label == "Console")
+            #expect(controller.accept()?.resultingText == String(text.dropLast()) + "Console")
+        }
+    }
+
+    @Test("Whitespace and numbers do not trigger suggestions")
+    func nonIdentifiers() {
+        let controller = CompletionController(service: MockLspService())
+        for text in [" ", "123", "42;", "C "] {
+            controller.update(document: makeLspDocument(text), caretUTF16Location: text.utf16.count)
+            #expect(!controller.hasActiveSession)
+        }
     }
 
     @Test("Results are bounded to the configured limit")

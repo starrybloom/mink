@@ -355,6 +355,24 @@ EndGlobal
             .iter()
             .any(|e| e.new_text.contains("System.Text"))
     );
+    let source = app_source.replace("System.Console.WriteLine(greeter.Message);", "C");
+    let caret = position(&source, source.find("C\n").unwrap() + 1);
+    session
+        .sync_document(app_path.to_string_lossy().into_owned(), source, 3)
+        .unwrap();
+    let results = block_on(session.completion(
+        app_path.to_string_lossy().into_owned(),
+        caret.line,
+        caret.character,
+    ))
+    .unwrap();
+    assert!(
+        results
+            .items
+            .iter()
+            .take(50)
+            .any(|item| item.label == "Console")
+    );
     drop(session);
     std::fs::remove_dir_all(root).unwrap();
 }

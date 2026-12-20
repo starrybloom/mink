@@ -34,7 +34,8 @@ pub fn request_completion(
             .unwrap_or_default();
         let start = crate::csharp::requests::utf16_to_byte(line, prefix.start.character as usize);
         let end = crate::csharp::requests::utf16_to_byte(line, position.character as usize);
-        let needle = line[start..end].to_lowercase();
+        let typed = &line[start..end];
+        let needle = typed.to_lowercase();
         if let Some(items) = value
             .get_mut("items")
             .and_then(serde_json::Value::as_array_mut)
@@ -44,6 +45,17 @@ pub fn request_completion(
                     .as_str()
                     .is_some_and(|label| label.to_lowercase().starts_with(&needle))
             });
+            // Keep local symbols ahead of imports, then favour short, case-matching names.
+            if !line[..start].ends_with('.') && items.len() > 50 {
+                items.sort_by_key(|item| {
+                    let label = item["label"].as_str().unwrap_or_default();
+                    (
+                        !label.starts_with(typed),
+                        item["labelDetails"]["description"].is_string(),
+                        label.len(),
+                    )
+                });
+            }
         }
     }
     Ok(parse_completion(&value, text, position))

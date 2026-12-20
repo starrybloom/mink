@@ -5,9 +5,10 @@ extension CompletionController {
         let text = textView.string
         let selection = textView.selectedRange()
         guard matches(text: text, selection: selection) else { dismiss(); return false }
-        return acceptWhenReady { [weak textView] acceptance in
+        return acceptWhenReady { [weak self, weak textView] acceptance in
             guard let textView, textView.string == text, textView.selectedRange() == selection else { return }
             textView.applyEditorEdits(acceptance)
+            self?.dismissMenu()
         }
     }
 }
