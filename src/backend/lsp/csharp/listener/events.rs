@@ -13,8 +13,12 @@ pub const STATE_RESTARTING: &str = "restarting";
 pub const STATE_FAILED: &str = "failed";
 pub const STATE_LOAD_FAILED: &str = "loadFailed";
 
+/// Background work is independent of the server lifecycle. Empty detail clears it.
+pub const STATE_ACTIVITY: &str = "activity";
+
 /// Every status state the Rust side can emit.
-pub const LANGUAGE_LISTENER_STATES: [&str; 5] = [
+pub const LANGUAGE_LISTENER_STATES: [&str; 6] = [
+    STATE_ACTIVITY,
     STATE_LOADING,
     STATE_READY,
     STATE_RESTARTING,
@@ -27,7 +31,7 @@ pub const LANGUAGE_LISTENER_STATES: [&str; 5] = [
 /// Callbacks run synchronously on the worker thread; hop to the main actor
 /// before touching UI state.
 ///
-/// * `status(state, detail, attempt, delay_seconds)` reports lifecycle
+/// * `status(state, detail, attempt, delay_seconds)` reports activity or lifecycle
 ///   transitions. `state` is one of [`LANGUAGE_LISTENER_STATES`]. `attempt` is
 ///   0 for the first launch and the 1-based automatic-restart number after a
 ///   crash; `delay_seconds` is the countdown before the next spawn while

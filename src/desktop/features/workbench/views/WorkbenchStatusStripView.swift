@@ -52,22 +52,12 @@ public struct WorkbenchStatusStripView: View {
         }
     }
 
-    @ViewBuilder private var runStatus: some View {
-        let available = viewModel.runActionsAvailable
-        let state = viewModel.runState
-        let title = viewModel.runStatusTitle
-        if available {
-            WorkbenchIcon(state.statusIcon, x: 14, y: 5, width: 14, height: 14, tint: state.statusColor)
-        } else {
-            WorkbenchCircleAlertIcon(x: 5, y: 5, width: 14, height: 14, tint: WorkbenchColors.checkpointWarning)
-        }
-        WorkbenchLabel(
-            text: title, x: available ? 35 : 23, y: 5,
-            font: available ? WorkbenchNSFonts.ui12Medium : MinkTypography.nsFont(size: 11, weight: .medium, family: .ui),
-            color: MinkPalette.sub.color
-        )
-        .accessibilityLabel(title)
-        .accessibilityIdentifier("workbench.status.ready")
+    private var runStatus: some View {
+        WorkspaceActivityLabel(activity: viewModel.workspaceActivity, width: 86, strip: true)
+            .offset(x: 7, y: -1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(viewModel.workspaceActivity.rawValue)
+            .accessibilityIdentifier("workbench.status.ready")
     }
 
     // MARK: - Legacy 26pt status strip
@@ -530,5 +520,48 @@ public struct WorkbenchStatusStripView: View {
         .accessibilityLabel(label)
         .help(label)
         .accessibilityIdentifier(identifier)
+    }
+}
+
+/// Keep the full label readable in the fixed space before Build or Output.
+struct WorkspaceActivityLabel: View {
+    let activity: WorkspaceActivity
+    let width: CGFloat
+    var strip = false
+
+    private var icon: MinkIconName {
+        switch activity {
+        case .ready: .circleCheck
+        case .paused: .pause
+        case .building: .hammer
+        case .restoring, .restarting: .refreshCw
+        case .failed: .triangleAlert
+        case .local: .fileCode
+        default: .activity
+        }
+    }
+
+    private var tint: Color {
+        switch activity {
+        case .ready: MinkPalette.pass.color
+        case .paused: MinkPalette.paused.color
+        case .failed: WorkbenchColors.checkpointWarning
+        case .local: MinkPalette.sub.color
+        default: MinkPalette.running.color
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            MinkIcon(icon, size: 14, tint: tint)
+            Text(activity.rawValue)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(strip ? MinkPalette.sub.color : tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.leading, strip && activity == .ready ? 7 : 0)
+        .frame(width: width, height: 26, alignment: .leading)
+        .accessibilityHidden(!strip)
     }
 }

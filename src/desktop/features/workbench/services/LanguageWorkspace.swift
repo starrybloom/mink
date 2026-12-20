@@ -112,13 +112,22 @@ final class LanguageWorkspace {
 
     func receive(_ sender: LanguageEvents, state: String, detail: String, attempt: UInt32, delay: UInt32) {
         guard listener === sender else { return }
+        if state == "activity" {
+            status.activity = WorkspaceActivity(rawValue: detail)
+        } else {
+            if state != "ready" { status.activity = nil }
+            updateStatus(state: state, detail: detail, attempt: attempt, delay: delay)
+        }
+        if model?.activeDocument?.documentLanguage == .csharp, model?.activeDocument?.fileURL != nil {
+            model?.languageStatus = status
+        }
+    }
+
+    private func updateStatus(state: String, detail: String, attempt: UInt32, delay: UInt32) {
         status.state = state
         status.detail = state == "loadFailed" || (state == "failed" && attempt == 0) ? detail : ""
         status.attempt = Int(attempt)
         status.retryAt = delay > 0 ? Date().addingTimeInterval(Double(delay)) : nil
-        if model?.activeDocument?.documentLanguage == .csharp, model?.activeDocument?.fileURL != nil {
-            model?.languageStatus = status
-        }
     }
 
     func receive(_ sender: LanguageEvents, path: String, version: Int64, items: [LanguageDiagnostic]) {

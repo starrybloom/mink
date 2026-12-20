@@ -7,4 +7,5 @@ public struct LanguageStatus: Equatable, Sendable {
     public var retryAt: Date?
     public var project = ""
     public var language = "C#"
+    var activity: WorkspaceActivity?
 }

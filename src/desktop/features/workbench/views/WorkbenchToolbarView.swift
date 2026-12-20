@@ -605,8 +605,7 @@ public struct WorkbenchToolbarView: View {
         let stepsOpacity: Double = state == .running ? 0.35 : 1.0
         let runAvailable = areRunActionsAvailable
         let buildAvailable = areBuildActionsAvailable
-        let statusTint: Color = runAvailable ? statusColor : WorkbenchColors.checkpointWarning
-        let statusTitle = viewModel.runStatusTitle
+        let activity = viewModel.workspaceActivity
         let actionTint: Color = buildAvailable ? MinkPalette.ink.color : MinkPalette.checkpointDisabledText.color
         let runTint: Color = runAvailable ? statusColor : MinkPalette.checkpointDisabledText.color
 
@@ -620,32 +619,8 @@ public struct WorkbenchToolbarView: View {
                 hoverHighlight(id: "hotReload", x: 268, y: 13, width: 28, height: 26)
             }
 
-            if runAvailable {
-                WorkbenchIcon(
-                    viewModel.runState.statusIcon,
-                    x: 10,
-                    y: 19,
-                    width: 14,
-                    height: 14,
-                    tint: statusTint
-                )
-            } else {
-                WorkbenchCircleAlertIcon(
-                    x: 10,
-                    y: 19,
-                    width: 14,
-                    height: 14,
-                    tint: statusTint
-                )
-            }
-            WorkbenchLabel(
-                text: statusTitle,
-                x: 30,
-                y: 18,
-                font: WorkbenchNSFonts.ui12Medium,
-                color: statusTint,
-                accessibilityHidden: true
-            )
+            WorkspaceActivityLabel(activity: activity, width: 82)
+                .offset(x: 6, y: 13)
 
             Rectangle()
                 .fill(WorkbenchColors.runDivider)
@@ -695,9 +670,9 @@ public struct WorkbenchToolbarView: View {
 
             // Hit targets
             WorkbenchToolbarHitButton(
-                label: "Run status \(statusTitle)",
+                label: "Run status \(activity.rawValue)",
                 identifier: "workbench.toolbar.status",
-                width: 64,
+                width: 82,
                 height: 26,
                 onHoverChange: { _ in }
             ) {}

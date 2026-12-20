@@ -1009,3 +1009,37 @@ fn csharp_script_uses_the_same_session_as_source() {
     let messages = session.sync(Path::new("/w/app.CSX"), "1 + 1", 1);
     assert_eq!(notify_method(&messages[0]), LSP_METHOD_DID_OPEN);
 }
+
+#[test]
+fn activity_tracks_overlapping_work_and_diagnostics_until_restart() {
+    let mut session = LanguageSession::new();
+    session.set_capabilities(capabilities_json()).unwrap();
+    let (pull, _reply) = diagnostic_pull_spec("/w/a.cs", "class A {}", 1);
+    session.submit(pull, Instant::now());
+    assert_eq!(session.activity(), "Analyzing");
+    session.notification(
+        "$/progress",
+        &json!({"token":1,"value":{"kind":"begin","title":"Restoring packages"}}),
+    );
+    session.notification(
+        "$/progress",
+        &json!({"token":"rename","value":{"kind":"begin","title":"Refactoring"}}),
+    );
+    assert_eq!(session.activity(), "Refactoring");
+    session.notification(
+        "$/progress",
+        &json!({"token":"rename","value":{"kind":"end"}}),
+    );
+    assert_eq!(session.activity(), "Restoring");
+    session.notification("$/progress", &json!({"token":1,"value":{"kind":"end"}}));
+    assert_eq!(session.activity(), "Analyzing");
+    session.cancel_pending_pulls();
+    assert_eq!(session.activity(), "");
+    session.notification(
+        "$/progress",
+        &json!({"token":2,"value":{"kind":"begin","title":"Building project"}}),
+    );
+    assert_eq!(session.activity(), "Building");
+    session.begin_restart();
+    assert_eq!(session.activity(), "");
+}

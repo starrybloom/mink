@@ -70,6 +70,7 @@ public struct WorkbenchCompactToolbarView: View {
     public let targetName: String
     public let buildConfiguration: BuildConfiguration
     public let runState: ToolbarRunState
+    private var activity: WorkspaceActivity
     public let isSidebarVisible: Bool
     public let isOverflowOpen: Bool
     public let showsTrafficLights: Bool
@@ -122,6 +123,7 @@ public struct WorkbenchCompactToolbarView: View {
         self.targetName = targetName
         self.buildConfiguration = buildConfiguration
         self.runState = runState
+        self.activity = WorkspaceActivity(runState: runState)
         self.isSidebarVisible = isSidebarVisible
         self.isOverflowOpen = isOverflowOpen
         self.showsTrafficLights = showsTrafficLights
@@ -183,6 +185,7 @@ public struct WorkbenchCompactToolbarView: View {
             onExitFullScreen: onExitFullScreen,
             canBuildWithWorkspaceTools: viewModel.managesWorkspaceTools
         )
+        activity = viewModel.workspaceActivity
     }
 
     private var hasBuildTarget: Bool {
@@ -200,10 +203,6 @@ public struct WorkbenchCompactToolbarView: View {
             : trimmed
     }
 
-    private var statusTitle: String {
-        buildActionsAvailable ? runState.statusTitle : "Unavailable"
-    }
-
     public var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
@@ -216,7 +215,6 @@ public struct WorkbenchCompactToolbarView: View {
             let sidebarToggleX: CGFloat = isFullScreen ? 56 : 94
             let available = buildActionsAvailable
             let buildEnabled = available || canBuildWithWorkspaceTools
-            let statusTint: Color = available ? runState.statusColor : WorkbenchColors.checkpointWarning
             let actionTint: Color = buildEnabled
                 ? MinkPalette.ink.color
                 : MinkPalette.checkpointDisabledText.color
@@ -395,36 +393,12 @@ public struct WorkbenchCompactToolbarView: View {
                     onSelectConfiguration?()
                 }
 
-                if available {
-                    WorkbenchIcon(
-                        runState.statusIcon,
-                        x: 443,
-                        y: 19 + dy,
-                        width: 14,
-                        height: 14,
-                        tint: statusTint
-                    )
-                } else {
-                    WorkbenchCircleAlertIcon(
-                        x: 443,
-                        y: 19 + dy,
-                        width: 14,
-                        height: 14,
-                        tint: statusTint
-                    )
-                }
-                WorkbenchLabel(
-                    text: statusTitle,
-                    x: 462,
-                    y: 18 + dy,
-                    font: WorkbenchNSFonts.ui12Regular,
-                    color: statusTint,
-                    accessibilityHidden: true
-                )
+                WorkspaceActivityLabel(activity: activity, width: 76)
+                    .offset(x: 440, y: 13 + dy)
                 WorkbenchToolbarHitButton(
-                    label: "Run status \(statusTitle)",
+                    label: "Run status \(activity.rawValue)",
                     identifier: "workbench.compactToolbar.status",
-                    width: 64,
+                    width: 76,
                     height: 26,
                     onHoverChange: { _ in }
                 ) {}
@@ -1038,7 +1012,7 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                     y: 12,
                     font: WorkbenchNSFonts.ui13Semibold,
                     color: MinkPalette.ink.color,
-                    width: 105,
+                    width: 65,
                     alignment: .leading,
                     truncationMode: .tail
                 )
@@ -1048,12 +1022,12 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                 // Target and activity pill
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(WorkbenchColors.checkpointSurfaceControl)
-                    .frame(width: 320, height: 28)
-                    .offset(x: 256, y: 6)
+                    .frame(width: 360, height: 28)
+                    .offset(x: 216, y: 6)
 
                 WorkbenchIcon(
                     .box,
-                    x: 268,
+                    x: 228,
                     y: 12,
                     width: 16,
                     height: 16,
@@ -1061,7 +1035,7 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                 )
                 WorkbenchLabel(
                     text: viewModel.targetName,
-                    x: 292,
+                    x: 252,
                     y: 12,
                     font: WorkbenchNSFonts.ui13Medium,
                     color: MinkPalette.ink.color,
@@ -1072,7 +1046,7 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                 )
                 WorkbenchIcon(
                     .chevronDown,
-                    x: 366,
+                    x: 326,
                     y: 14,
                     width: 12,
                     height: 12,
@@ -1081,7 +1055,7 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
 
                 WorkbenchLabel(
                     text: viewModel.buildConfiguration.title,
-                    x: 397,
+                    x: 357,
                     y: 12,
                     font: WorkbenchNSFonts.ui13Medium,
                     color: MinkPalette.sub.color,
@@ -1092,31 +1066,15 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                 )
                 WorkbenchIcon(
                     .chevronDown,
-                    x: 444,
+                    x: 404,
                     y: 14,
                     width: 12,
                     height: 12,
                     tint: MinkPalette.sub.color
                 )
 
-                if available {
-                    WorkbenchIcon(
-                        viewModel.runState.statusIcon,
-                        x: 472,
-                        y: 13,
-                        width: 14,
-                        height: 14,
-                        tint: viewModel.runState.statusColor
-                    )
-                } else {
-                    WorkbenchCircleAlertIcon(
-                        x: 472,
-                        y: 13,
-                        width: 14,
-                        height: 14,
-                        tint: WorkbenchColors.checkpointWarning
-                    )
-                }
+                WorkspaceActivityLabel(activity: viewModel.workspaceActivity, width: 80)
+                    .offset(x: 422, y: 7)
 
                 workbenchToolbarIcon(
                     .hammer,
@@ -1161,7 +1119,7 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                 // Hit targets
                 hitButton(
                     id: "target",
-                    x: 256,
+                    x: 216,
                     y: 6,
                     width: 128,
                     height: 28,
@@ -1172,7 +1130,7 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                 }
                 hitButton(
                     id: "config",
-                    x: 384,
+                    x: 344,
                     y: 6,
                     width: 76,
                     height: 28,
@@ -1186,13 +1144,13 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                     }
                 }
                 WorkbenchToolbarHitButton(
-                    label: "Run status \(viewModel.runStatusTitle)",
+                    label: "Run status \(viewModel.workspaceActivity.rawValue)",
                     identifier: "workbench.compactToolbar.status",
-                    width: 76,
+                    width: 80,
                     height: 28,
                     onHoverChange: { _ in }
                 ) {}
-                .offset(x: 466, y: 6)
+                .offset(x: 422, y: 6)
 
                 hitButton(
                     id: "build",
@@ -1504,17 +1462,6 @@ extension ToolbarRunState {
             return MinkPalette.running.color
         case .paused:
             return MinkPalette.paused.color
-        }
-    }
-
-    var statusIcon: MinkIconName {
-        switch self {
-        case .ready:
-            return .circleCheck
-        case .running:
-            return .activity
-        case .paused:
-            return .pause
         }
     }
 }

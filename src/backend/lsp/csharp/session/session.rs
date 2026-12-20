@@ -59,6 +59,7 @@ pub struct PullAnswer {
 #[derive(Default)]
 pub struct LanguageSession {
     next_id: i64,
+    progress: Vec<(Value, &'static str)>,
     pub(crate) awaiting_semantics: bool,
     generation: u64,
     capabilities: Option<LanguageCapabilities>,
@@ -648,6 +649,7 @@ impl LanguageSession {
         self.generation += 1;
         self.capabilities = None;
         self.diagnostic_results.clear();
+        self.progress.clear();
         out
     }
 
@@ -681,7 +683,62 @@ impl LanguageSession {
         self.disconnect_messages(reason)
     }
 
+    pub fn activity(&self) -> &'static str {
+        if let Some((_, title)) = self.progress.last() {
+            return title;
+        }
+        if self
+            .pending
+            .values()
+            .any(|request| request.method == LSP_METHOD_DIAGNOSTIC)
+        {
+            return "Analyzing";
+        }
+        ""
+    }
+
+    fn update_progress(&mut self, params: &Value) {
+        let token = &params["token"];
+        if !(token.is_i64() || token.as_str().is_some_and(|s| s.len() <= 256)) {
+            return;
+        }
+        let value = &params["value"];
+        match value["kind"].as_str() {
+            Some("end") => self.progress.retain(|(id, _)| id != token),
+            Some("begin") => {
+                let title = value["title"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let activity = if title.contains("refactor") || title.contains("renam") {
+                    "Refactoring"
+                } else if title.contains("restor") {
+                    "Restoring"
+                } else if title.contains("build") {
+                    "Building"
+                } else if title.contains("analy") || title.contains("diagnostic") {
+                    "Analyzing"
+                } else if title.contains("index") {
+                    "Indexing"
+                } else if title.contains("load") {
+                    "Loading"
+                } else {
+                    return;
+                };
+                self.progress.retain(|(id, _)| id != token);
+                if self.progress.len() < MAX_PENDING_REQUESTS {
+                    self.progress.push((token.clone(), activity));
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn notification(&mut self, method: &str, params: &Value) -> Option<SessionNotification> {
+        if method == "$/progress" {
+            self.update_progress(params);
+            return None;
+        }
         if method != LSP_METHOD_PUBLISH_DIAGNOSTICS {
             return None;
         }

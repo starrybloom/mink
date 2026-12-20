@@ -319,14 +319,69 @@ struct LanguageServiceViewsTests {
         #expect(retried.isSet)
     }
 
+    @Test("Active workspace operations temporarily supersede language activity")
+    func workspaceActivity() async throws {
+        let path = "/tmp/MinkActivity"
+        let provider = FakeWorkspaceToolsProvider(trustStore: FakeWorkspaceTrustStore(trustedPaths: [path]))
+        let vm = WorkbenchViewModel()
+        vm.configureWorkspaceTools(path: path, selectedPath: path, storageDir: path,
+                                   provider: provider, workspaceName: "Example")
+        defer { vm.closeWorkspaceTools() }
+        let tools = try #require(vm.workspaceTools)
+        let instance = try #require(provider.instance(for: path))
+        instance.setNextStatus(.available)
+        _ = await tools.ensureTrustLoaded()
+        vm.languageStatus = LanguageStatus(state: "ready", activity: .refactoring)
+        #expect(vm.workspaceActivity == .refactoring)
+        await tools.perform(.build)
+        let build = try #require(tools.operations.last?.id)
+        #expect(vm.workspaceActivity == .building)
+        instance.emit(id: build, kind: "progress", message: "  Determining projects to restore...")
+        #expect(await waitForWorkspaceToolsCondition { vm.workspaceActivity == .restoring })
+        instance.emit(id: build, kind: "progress", message: "  All projects are up-to-date for restore.")
+        #expect(await waitForWorkspaceToolsCondition { vm.workspaceActivity == .building })
+        await tools.perform(.check)
+        let check = try #require(tools.operations.last?.id)
+        #expect(vm.workspaceActivity == .analyzing)
+        await tools.cancelOperation(id: check)
+        #expect(vm.workspaceActivity == .cancelling)
+        instance.emit(id: check, kind: "cancelled", message: "")
+        #expect(await waitForWorkspaceToolsCondition { vm.workspaceActivity == .building })
+        instance.emit(id: build, kind: "success", message: "")
+        #expect(await waitForWorkspaceToolsCondition { vm.workspaceActivity == .refactoring })
+        vm.languageStatus.activity = nil
+        #expect(vm.workspaceActivity == .ready)
+    }
+
+    @Test("Both bars show the same language activity even without an executable")
+    func sharedActivity() throws {
+        let vm = WorkbenchCheckpointFixtures.makeViewModel()
+        vm.targetName = ""
+        vm.isRunAvailable = false
+        vm.languageStatus = LanguageStatus(state: "ready", activity: .refactoring)
+        let elements = audit(
+            WorkbenchView(viewModel: vm, showsWindowChrome: true, statusStripHeight: 24, usesCheckpointChrome: true),
+            size: MinkMetrics.checkpointWorkbenchWindowSize
+        )
+        #expect(elements.first { $0.identifier == "workbench.toolbar.status" }?.label == "Run status Refactoring")
+        #expect(text(of: elements.first { $0.identifier == "workbench.status.ready" }) == "Refactoring")
+        #expect(elements.first { $0.identifier == "workbench.toolbar.run" }?.isEnabled == false)
+        vm.languageStatus = LanguageStatus(state: "loading")
+        #expect(vm.workspaceActivity == .loading)
+        vm.languageStatus.state = "restarting"
+        #expect(vm.workspaceActivity == .restarting)
+        vm.languageStatus.state = "loadFailed"
+        #expect(vm.workspaceActivity == .failed)
+    }
+
     @Test("The status strip follows debug state without a second provider badge")
     func statusStripRunState() throws {
         let vm = WorkbenchCheckpointFixtures.makeViewModel()
         vm.languageStatus = LanguageStatus(state: "ready", project: "Harbor.Api.csproj", language: "C#")
         let cases: [(ToolbarRunState, String, Bool, String)] = [
             (.ready, "Api", true, "Ready"), (.running, "Api", true, "Running"),
-            (.paused, "Api", true, "Paused"), (.ready, "  ", true, "Unavailable"),
-            (.ready, "Api", false, "Unavailable")
+            (.paused, "Api", true, "Paused"), (.ready, "  ", true, "Ready"),
+            (.ready, "Api", false, "Ready")
         ]
         for (state, target, enabled, expected) in cases {
             vm.runState = state

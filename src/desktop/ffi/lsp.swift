@@ -880,7 +880,7 @@ public func FfiConverterTypeCSharpSession_lift(_ handle: UInt64) throws -> CShar
  * Callbacks run synchronously on the worker thread; hop to the main actor
  * before touching UI state.
  *
- * * `status(state, detail, attempt, delay_seconds)` reports lifecycle
+ * * `status(state, detail, attempt, delay_seconds)` reports activity or lifecycle
  * transitions. `state` is one of [`LANGUAGE_LISTENER_STATES`]. `attempt` is
  * 0 for the first launch and the 1-based automatic-restart number after a
  * crash; `delay_seconds` is the countdown before the next spawn while
@@ -903,7 +903,7 @@ public protocol LanguageListener: AnyObject, Sendable {
  * Callbacks run synchronously on the worker thread; hop to the main actor
  * before touching UI state.
  *
- * * `status(state, detail, attempt, delay_seconds)` reports lifecycle
+ * * `status(state, detail, attempt, delay_seconds)` reports activity or lifecycle
  * transitions. `state` is one of [`LANGUAGE_LISTENER_STATES`]. `attempt` is
  * 0 for the first launch and the 1-based automatic-restart number after a
  * crash; `delay_seconds` is the countdown before the next spawn while

@@ -24,7 +24,9 @@ use crate::csharp::capabilities::{
     LSP_METHOD_INITIALIZED, LanguageCapabilities,
 };
 use crate::csharp::diagnostics::{DiagnosticsReconciler, dispatch_server_state};
-use crate::csharp::listener::{LanguageEvents, LoadState, STATE_FAILED, STATE_RESTARTING};
+use crate::csharp::listener::{
+    LanguageEvents, LoadState, STATE_ACTIVITY, STATE_FAILED, STATE_RESTARTING,
+};
 use crate::csharp::protocol::{Message, read_message, write_message};
 use crate::csharp::requests::{file_uri, initialize_params};
 use crate::csharp::resolver::resolve_command_with;
@@ -370,6 +372,7 @@ impl Worker<'_> {
         writer: &mut W,
         pulls: &mut PullSchedule,
     ) -> LoopEnd {
+        let mut last_activity = "";
         loop {
             let now = Instant::now();
             for message in self.session.expire(now) {
@@ -406,6 +409,12 @@ impl Worker<'_> {
             }
             if let Ok(Some(status)) = child.try_wait() {
                 return LoopEnd::Failed(format!("Roslyn language server exited ({status})"));
+            }
+            let activity = self.session.activity();
+            if activity != last_activity {
+                self.events
+                    .status(STATE_ACTIVITY, activity, self.load.attempt(), 0);
+                last_activity = activity;
             }
             let wait = self.next_wait(now, pulls);
             let incoming = match wait {

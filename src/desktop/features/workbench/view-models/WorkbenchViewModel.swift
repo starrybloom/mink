@@ -333,8 +333,27 @@ public final class WorkbenchViewModel {
         isRunAvailable && !targetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    var runStatusTitle: String {
-        runActionsAvailable ? runState.statusTitle : "Unavailable"
+    var workspaceActivity: WorkspaceActivity {
+        if runState == .paused { return .paused }
+        if let operation = workspaceTools?.operations.last(where: { !$0.state.isTerminal }) {
+            if operation.isCancelRequested { return .cancelling }
+            let message = operation.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if message.hasPrefix("Determining projects to restore") || message.hasPrefix("Restoring ") {
+                return .restoring
+            }
+            return operation.action == .build ? .building : .analyzing
+        }
+        if runState == .running { return .running }
+        if isRestoringSession { return .restoring }
+        switch languageStatus.state {
+        case "failed", "loadFailed": return .failed
+        case "restarting": return .restarting
+        default: break
+        }
+        if let activity = languageStatus.activity { return activity }
+        if languageStatus.state == "loading" { return .loading }
+        if workspaceTools?.availability.state == .checking { return .checking }
+        return languageStatus.state == "local" ? .local : .ready
     }
 
     /// User-facing explanation for why Run is unavailable.

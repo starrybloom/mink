@@ -222,7 +222,7 @@ extension DesktopAppKitTestSuite {
             #expect(toggle.isEnabled)
             #expect((build.value ?? "").contains(Self.targetlessExplanation))
             #expect((run.value ?? "").contains(Self.targetlessExplanation))
-            #expect(status.label == "Run status Unavailable")
+            #expect(status.label == "Run status Ready")
             #expect(elements["workbench.compactToolbar.branch"] == nil)
 
             let searchFrame = relativeFrame(search, in: result.windowFrame)

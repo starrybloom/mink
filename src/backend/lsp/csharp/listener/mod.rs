@@ -10,7 +10,7 @@ mod load;
 
 pub use diagnostic::LanguageDiagnostic;
 pub use events::{
-    LANGUAGE_LISTENER_STATES, LanguageEvents, LanguageListener, STATE_FAILED, STATE_LOAD_FAILED,
-    STATE_LOADING, STATE_READY, STATE_RESTARTING,
+    LANGUAGE_LISTENER_STATES, LanguageEvents, LanguageListener, STATE_ACTIVITY, STATE_FAILED,
+    STATE_LOAD_FAILED, STATE_LOADING, STATE_READY, STATE_RESTARTING,
 };
 pub use load::{LoadPhase, LoadState};
