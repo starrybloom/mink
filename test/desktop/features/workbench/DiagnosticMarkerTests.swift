@@ -330,6 +330,15 @@ struct DiagnosticMarkerTests {
         #expect(resolutions == 2)
     }
 
+    @Test func noTextScanForEmptyReport() {
+        var state = DocumentDiagnosticMarkerState()
+        let markers = state.update(documentId: "A", diagnostics: [], documentPath: nil, fileName: "A.cs") {
+            Issue.record("An empty report does not need a line index")
+            return ""
+        }
+        #expect(markers.isEmpty)
+    }
+
     // MARK: - Editor integration
 
     @Test("Current diagnostics underline their range with temporary attributes only")

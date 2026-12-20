@@ -41,7 +41,7 @@ enum DocumentDiagnosticMarkers {
                let documentPath,
                !documentPath.isEmpty,
                !diagnosticPath.isEmpty {
-                return standardizedPath(diagnosticPath) == standardizedPath(documentPath)
+                return diagnosticPath == documentPath || standardizedPath(diagnosticPath) == standardizedPath(documentPath)
             }
             return diagnostic.fileName == fileName
         }
@@ -190,7 +190,6 @@ struct DocumentDiagnosticMarkerState {
     private(set) var resolutionCount = 0
 
     private var resolvedDiagnostics: [WorkbenchDiagnostic] = []
-    private var resolvedRevision = -1
     private var hasResolvedReport = false
     private var cachedLineStarts: [Int] = [0]
     private var cachedLineStartsRevision = -1
@@ -201,7 +200,6 @@ struct DocumentDiagnosticMarkerState {
         textRevision &+= 1
         markers = []
         resolvedDiagnostics = []
-        resolvedRevision = -1
         hasResolvedReport = false
         cachedLineStarts = [0]
         cachedLineStartsRevision = -1
@@ -233,18 +231,15 @@ struct DocumentDiagnosticMarkerState {
             documentPath: documentPath,
             fileName: fileName
         )
-        if hasResolvedReport,
-           resolvedRevision == textRevision,
-           relevant == resolvedDiagnostics {
+        if hasResolvedReport, relevant == resolvedDiagnostics {
+            // invalidateText already retired any stale markers.
             return markers
         }
-        if hasResolvedReport,
-           resolvedRevision != textRevision,
-           relevant == resolvedDiagnostics {
-            // The unchanged report describes the previous revision: retire
-            // rather than underlining newly edited text.
+        guard !relevant.isEmpty else {
             markers = []
-            return markers
+            resolvedDiagnostics = []
+            hasResolvedReport = true
+            return []
         }
 
         let text = textProvider()
@@ -262,7 +257,6 @@ struct DocumentDiagnosticMarkerState {
             lineStarts: starts
         )
         resolvedDiagnostics = relevant
-        resolvedRevision = textRevision
         hasResolvedReport = true
         resolutionCount &+= 1
         return markers
