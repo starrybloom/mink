@@ -197,6 +197,8 @@ impl LanguageSession {
         } else {
             Some(did_change_params(&uri, version, text))
         };
+        // The editor retires markers on sync, so an unchanged response cannot restore them.
+        self.diagnostic_results.remove(path);
         document.version = version;
         document.text = text.to_string();
         Ok(change

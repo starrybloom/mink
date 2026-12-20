@@ -809,6 +809,14 @@ fn pull_diagnostics_full_reports_publish_primary_and_related_documents() {
         })
         .unwrap();
     assert_eq!(wire["previousResultId"], json!("r1"));
+
+    // The editor retires old markers immediately on sync. A new revision needs a full report.
+    session.sync(Path::new("/w/a.cs"), "class A { }", 2);
+    let (pull, _reply) = diagnostic_pull_spec("/w/a.cs", "class A { }", 2);
+    let out = session.submit(pull, Instant::now());
+    assert!(out.iter().any(|message| matches!(message,
+        Message::Request { params, .. } if params.get("previousResultId").is_none()
+    )));
 }
 
 #[test]
