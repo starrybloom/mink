@@ -1,9 +1,10 @@
+import struct MinkLsp.SignatureHelp
 import AppKit
 import Foundation
 @testable import MinkFeatures
 import Testing
 
-@Suite("Editor assistance wiring (#67–#69, #71)")
+@Suite("Editor assistance wiring (#67–#71)")
 @MainActor
 struct EditorAssistanceWiringTests {
     private func makeModel(
@@ -297,11 +298,7 @@ struct EditorAssistanceWiringTests {
         )
 
         textView.onAssistanceHoverPoint?(hoverPoint)
-        // The native editor uses a real debounce. Task yields can finish before it fires.
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !model.quickInfoController.isPresented && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil { model.quickInfoController.isPresented }
 
         #expect(model.quickInfoController.info == MockLspService.methodQuickInfo)
         #expect(model.quickInfoController.anchor == SymbolAnchor(symbol: "Total", range: total))
@@ -355,5 +352,73 @@ struct EditorAssistanceWiringTests {
         let elements = helper.snapshotElements()
         #expect(elements.contains { $0.identifier == "editor.completion.popover" })
         #expect(elements.contains { $0.identifier == "editor.completion.row.0" })
+    }
+}
+
+private struct CallService: LspService {
+    func completion(at line: Int, character: Int, in document: LspDocument) async throws -> [CompletionItem] {
+        [CompletionItem(label: "StringBuilder", kind: .type, detail: "System.Text", resolveData: "resolve")]
+    }
+
+    func resolve(_ item: CompletionItem, in document: LspDocument) async throws -> CompletionItem {
+        CompletionItem(label: item.label, kind: item.kind, additionalTextEdits: [
+            TextEdit(range: LspRange(line: 0, startCharacter: 0, endCharacter: 0), newText: "using System.Text;\n")
+        ])
+    }
+
+    func hover(at line: Int, character: Int, in document: LspDocument) async throws -> QuickInfo? { nil }
+
+    func signatureHelp(at line: Int, character: Int, in document: LspDocument) async throws -> MinkLsp.SignatureHelp? {
+        MinkLsp.SignatureHelp(signatures: [
+            .init(before: "F(", parameter: "int n", after: ")"),
+            .init(before: "F(", parameter: "double n", after: ")")
+        ], selected: 0)
+    }
+}
+
+extension EditorAssistanceWiringTests {
+    @Test("An auto-closed call cycles overloads and dismisses without editing")
+    func signatureKeys() async throws {
+        let model = try makeModel(text: "F()", service: CallService())
+        let (coordinator, scroll, session) = makeCoordinator(model: model, text: "F()", caretUTF16Location: 2)
+        defer { coordinator.dismantle(scrollView: scroll) }
+        let help = model.completionController.signatureHelp
+        await waitUntil { help.signatures.count == 2 }
+        #expect(help.signatures.first?.parameter == "int n")
+        session.textView.keyDown(with: try keyEvent(characters: "\u{F701}", keyCode: 125))
+        #expect(help.selected == 1)
+        session.textView.keyDown(with: try keyEvent(characters: "\u{1B}", keyCode: 53))
+        #expect(!help.isActive)
+        #expect(session.textView.string == "F()")
+        #expect(!session.undoManager.canUndo)
+    }
+
+    @Test("Escape cancels acceptance while the selected type is being resolved")
+    func cancelResolution() async throws {
+        let controller = CompletionController(service: CallService(), debounce: .zero)
+        let text = "new StringB"
+        controller.update(document: makeLspDocument(text), caretUTF16Location: text.utf16.count)
+        await waitUntil { controller.isPresented }
+        var applied = false
+        #expect(controller.acceptWhenReady { _ in applied = true })
+        controller.dismiss()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!applied)
+        #expect(!controller.isPresented)
+    }
+
+    @Test("Return waits for a type's import and undo restores both edits")
+    func resolvedType() async throws {
+        let text = "var x = new StringB"
+        let model = try makeModel(text: text, service: CallService())
+        let (coordinator, scroll, session) = makeCoordinator(model: model, text: text, caretUTF16Location: text.utf16.count)
+        defer { coordinator.dismantle(scrollView: scroll) }
+        await waitUntil { model.completionController.isPresented }
+        #expect(model.completionController.selectedItem?.detail == "System.Text")
+        session.textView.keyDown(with: try keyEvent(characters: "\r", keyCode: 36))
+        await waitUntil { session.textView.string != text }
+        #expect(session.textView.string == "using System.Text;\nvar x = new StringBuilder")
+        session.textView.undo(nil)
+        #expect(session.textView.string == text)
     }
 }

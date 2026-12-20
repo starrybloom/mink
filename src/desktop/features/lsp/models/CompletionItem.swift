@@ -21,10 +21,31 @@ public struct CompletionItem: Identifiable, Sendable, Equatable {
     public let documentation: String?
     public let insertText: String?
     public let replacementRange: LspRange?
+    let resolveData: String?
     public let additionalTextEdits: [TextEdit]
 
     public var id: String {
         "\(label)|\(kind.rawValue)|\(insertText ?? label)|\(detail ?? "")"
+    }
+
+    var quickInfo: QuickInfo? {
+        guard let documentation, !documentation.isEmpty else { return nil }
+        if let info = RoslynHoverParser.parse(contents: documentation, documentURI: "", rangeStartLine: nil) {
+            return info
+        }
+        return QuickInfo(signature: label, documentation: documentation, kind: kind == .method ? .method : .property)
+    }
+
+    var importHint: String? {
+        for edit in additionalTextEdits {
+            for line in edit.newText.split(whereSeparator: \.isNewline) {
+                let directive = line.trimmingCharacters(in: .whitespaces)
+                if directive.hasPrefix("using "), directive.hasSuffix(";") {
+                    return String(directive.dropFirst(6).dropLast())
+                }
+            }
+        }
+        return nil
     }
 
     public var resolvedInsertText: String {
@@ -38,8 +59,10 @@ public struct CompletionItem: Identifiable, Sendable, Equatable {
         documentation: String? = nil,
         insertText: String? = nil,
         replacementRange: LspRange? = nil,
-        additionalTextEdits: [TextEdit] = []
+        additionalTextEdits: [TextEdit] = [],
+        resolveData: String? = nil
     ) {
+        self.resolveData = resolveData
         self.label = label
         self.kind = kind
         self.detail = detail

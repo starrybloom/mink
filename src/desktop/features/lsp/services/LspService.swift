@@ -1,4 +1,5 @@
 import Foundation
+import MinkLsp
 
 /// The seam between the desktop UI and the language service backend.
 ///
@@ -13,9 +14,17 @@ public protocol LspService: Sendable {
         in document: LspDocument
     ) async throws -> [CompletionItem]
 
+    func resolve(_ item: CompletionItem, in document: LspDocument) async throws -> CompletionItem
+    func signatureHelp(at line: Int, character: Int, in document: LspDocument) async throws -> SignatureHelp?
+
     func hover(
         at line: Int,
         character: Int,
         in document: LspDocument
     ) async throws -> QuickInfo?
+}
+
+public extension LspService {
+    func resolve(_ item: CompletionItem, in document: LspDocument) async throws -> CompletionItem { item }
+    func signatureHelp(at line: Int, character: Int, in document: LspDocument) async throws -> SignatureHelp? { nil }
 }

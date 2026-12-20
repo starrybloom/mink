@@ -54,12 +54,38 @@ public struct RoslynLspService: LspService {
     ) async throws -> [CompletionItem] {
         guard document.languageId == "csharp", let path = Self.path(for: document.uri) else { return [] }
         if !workspaceManaged { try sync(document, path: path) }
-        let result = try await session.completion(
+        var result = try await session.completion(
             path: path,
             line: UInt32(clamping: line),
             character: UInt32(clamping: character)
         )
+        // The first type request starts Roslyn's unimported namespace index.
+        if result.items.isEmpty {
+            let caret = LspTextIndex.utf16Offset(for: LspPosition(line: line, character: character), in: document.text)
+            if CompletionTriggerParser.trigger(in: document.text, caretUTF16Location: caret)?.receiver == "new" {
+                for delay in [300, 900] where result.items.isEmpty {
+                    try await Task.sleep(for: .milliseconds(delay))
+                    result = try await session.completion(
+                        path: path, line: UInt32(clamping: line), character: UInt32(clamping: character)
+                    )
+                }
+            }
+        }
         return result.items.map(RoslynCompletionMapper.domainItem)
+    }
+
+    public func resolve(_ item: CompletionItem, in document: LspDocument) async throws -> CompletionItem {
+        guard let data = item.resolveData, let path = Self.path(for: document.uri) else { return item }
+        let resolved = try await session.resolveCompletion(path: path, data: data)
+        return RoslynCompletionMapper.domainItem(resolved)
+    }
+
+    public func signatureHelp(at line: Int, character: Int, in document: LspDocument) async throws -> SignatureHelp? {
+        guard document.languageId == "csharp", let path = Self.path(for: document.uri) else { return nil }
+        if !workspaceManaged { try sync(document, path: path) }
+        return try await session.signatureHelp(
+            path: path, line: UInt32(clamping: line), character: UInt32(clamping: character)
+        )
     }
 
     public func hover(
@@ -116,7 +142,8 @@ public enum RoslynCompletionMapper {
             documentation: item.documentation,
             insertText: item.insertText,
             replacementRange: domainRange(item.replacementRange),
-            additionalTextEdits: item.additionalTextEdits.map(domainTextEdit)
+            additionalTextEdits: item.additionalTextEdits.map(domainTextEdit),
+            resolveData: item.resolveData
         )
     }
 

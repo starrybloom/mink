@@ -143,12 +143,12 @@ struct FixedCompletionLspService: LspService {
 
 @MainActor
 func waitUntil(
-    iterations: Int = 20_000,
+    iterations: Int = 500,
     _ condition: @MainActor () -> Bool
 ) async {
     for _ in 0..<iterations {
         if condition() { return }
-        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(5))
     }
 }
 

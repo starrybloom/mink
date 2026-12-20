@@ -295,4 +295,24 @@ struct CompletionControllerTests {
         #expect(controller.items.first?.label == "Member0")
         #expect(controller.items.last?.label == "Member49")
     }
+
+    @Test("Narrowing finds matches beyond the initial display limit")
+    func narrowBeyondLimit() async {
+        let controller = CompletionController(service: MockLspService(), maxResults: 1, debounce: .zero)
+        controller.update(document: makeLspDocument("Order."), caretUTF16Location: 6)
+        await waitUntil { controller.isPresented }
+        controller.update(document: makeLspDocument("Order.Id"), caretUTF16Location: 8)
+        #expect(controller.selectedItem?.label == "Id")
+    }
+
+    @Test("An overlapping import aborts the entire acceptance")
+    func conflictingImport() async {
+        let item = CompletionItem(label: "Total", kind: .method, additionalTextEdits: [
+            TextEdit(range: LspRange(line: 0, startCharacter: 5, endCharacter: 8), newText: "using A;")
+        ])
+        let controller = CompletionController(service: FixedCompletionLspService(items: [item]), debounce: .zero)
+        controller.update(document: makeLspDocument("Order.To"), caretUTF16Location: 8)
+        await waitUntil { controller.isPresented }
+        #expect(controller.accept() == nil)
+    }
 }

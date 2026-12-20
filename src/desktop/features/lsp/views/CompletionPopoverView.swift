@@ -88,7 +88,7 @@ public struct CompletionPopoverView: View {
                         )
                         .frame(
                             width: CompletionPopoverLayout.width,
-                            height: CompletionPopoverLayout.height(forRowCount: items.count),
+                            height: CompletionPopoverLayout.rowPitch * CGFloat(items.count),
                             alignment: .topLeading
                         )
                     }
@@ -175,10 +175,12 @@ public struct CompletionPopoverView: View {
         accept: @escaping (Int) -> Void
     ) -> some View {
         ZStack(alignment: .topLeading) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            ForEach(items.indices, id: \.self) { index in
+                let item = items[index]
                 row(item: item, index: index, isSelected: index == selectedIndex)
                     .offset(y: CompletionPopoverLayout.rowPitch * CGFloat(index))
                     .id(index)
+                    .accessibilityAction { accept(index) }
                     .onTapGesture {
                         accept(index)
                     }
@@ -218,7 +220,7 @@ public struct CompletionPopoverView: View {
                 width: 95,
                 truncationMode: .tail
             )
-            if let detail = item.detail {
+            if let detail = item.importHint ?? item.detail {
                 WorkbenchLabel(
                     text: detail,
                     x: 129,
@@ -244,7 +246,7 @@ public struct CompletionPopoverView: View {
     }
 
     private static func accessibilityLabel(for item: CompletionItem) -> String {
-        if let detail = item.detail, !detail.isEmpty {
+        if let detail = item.importHint ?? item.detail, !detail.isEmpty {
             return "\(item.label), \(item.kind.rawValue), \(detail)"
         }
         return "\(item.label), \(item.kind.rawValue)"

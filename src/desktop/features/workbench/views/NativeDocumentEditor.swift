@@ -1671,7 +1671,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         let length = (textView.string as NSString).length
         let caret = currentCaretOffset(in: textView)
         if let completionController,
-           completionController.hasActiveSession,
+           completionController.hasActiveSession || completionController.signatureHelp.isActive,
            let rect = viewportRect(
                forCharacterRange: NSRange(location: caret, length: 0),
                in: textView,
@@ -1827,11 +1827,15 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private func handleAssistanceKey(_ key: EditorAssistanceKey) -> Bool {
         switch key {
         case .moveDown:
-            guard completionController?.isPresented == true else { return false }
+            guard completionController?.isPresented == true else {
+                return completionController?.signatureHelp.cycle(1) == true
+            }
             completionController?.moveSelectionDown()
             return true
         case .moveUp:
-            guard completionController?.isPresented == true else { return false }
+            guard completionController?.isPresented == true else {
+                return completionController?.signatureHelp.cycle(-1) == true
+            }
             completionController?.moveSelectionUp()
             return true
         case .accept:
@@ -1839,7 +1843,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             return acceptCompletionFromActiveSession()
         case .dismiss:
             let completionActive = completionController?.hasActiveSession == true
-            let quickInfoActive = quickInfoController?.isPresented == true
+                || completionController?.signatureHelp.isActive == true
+            let quickInfoActive = quickInfoController?.anchor != nil
             if completionActive {
                 completionController?.dismiss()
             }
@@ -1865,13 +1870,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
     @discardableResult
     func acceptCompletionFromActiveSession() -> Bool {
-        guard let completionController,
-              let acceptance = completionController.accept(),
-              let session else {
-            return false
-        }
-        session.textView.applyEditorEdits(acceptance)
-        return true
+        guard let completionController, let session else { return false }
+        return completionController.accept(in: session.textView)
     }
 
     private func handleAssistanceHover(_ point: CGPoint?) {

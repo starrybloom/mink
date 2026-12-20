@@ -402,9 +402,7 @@ public struct WorkbenchCodeEditorView: View {
                         quickInfoController: quickInfoController,
                         onAcceptCompletion: { index in
                             completionController?.select(index: index)
-                            if let acceptance = completionController?.accept() {
-                                onAcceptCompletion?(acceptance)
-                            }
+                            if let onAcceptCompletion { completionController?.acceptWhenReady(onAcceptCompletion) }
                         }
                     )
                 }
@@ -433,6 +431,7 @@ public struct WorkbenchCodeEditorView: View {
                     }
                     .onChange(of: effectiveScroll) { _, _ in
                         guard completionController?.hasActiveSession == true
+                            || completionController?.signatureHelp.isActive == true
                             || quickInfoController?.symbolRange != nil else { return }
                         updateAssistanceGeometry(
                             text: DocumentEditorText.resolvedText(for: document).text,
@@ -515,7 +514,7 @@ public struct WorkbenchCodeEditorView: View {
         scroll: CGPoint
     ) {
         let head = currentSelection.head
-        if completionController?.hasActiveSession == true,
+        if completionController?.hasActiveSession == true || completionController?.signatureHelp.isActive == true,
            let top = tops[head.line] {
             let caretRect = EditorViewportGeometry.caretRect(
                 lineTop: top,

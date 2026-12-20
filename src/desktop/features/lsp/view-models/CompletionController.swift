@@ -18,7 +18,8 @@ public final class CompletionController {
         let separatorLocation: Int
         var prefix: String
         var prefixRange: UTF16Range
-        var text: String
+        var document: LspDocument
+        let requestedPrefix: String
         var allItems: [CompletionItem]
         var filteredItems: [CompletionItem]
         var selectedIndex: Int
@@ -31,6 +32,10 @@ public final class CompletionController {
     @ObservationIgnored private var requestTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
 
+    let signatureHelp = SignatureHelpController()
+    @ObservationIgnored private var resolution: Task<Void, Never>?
+    @ObservationIgnored private var pendingAcceptance: ((CompletionAcceptance) -> Void)?
+    private(set) var selectedInfo: QuickInfo?
     private var active: ActiveSession?
     /// Caret anchor in editor viewport coordinates, supplied by the host view.
     public private(set) var anchorRect: CGRect = .zero
@@ -106,8 +111,11 @@ public final class CompletionController {
         let ns = text as NSString
         let caret = min(max(0, caretUTF16Location), ns.length)
 
+        signatureHelp.update(document, caret: caret, service: service, delay: debounce)
         if var session = active {
-            if isStillValid(session: session, text: text, caret: caret) {
+            if session.document.uri == document.uri,
+               isStillValid(session: session, text: text, caret: caret),
+               session.document.text == text || (session.receiver != "new" && caret != session.prefixRange.end) {
                 let oldPrefix = session.prefix
                 let prefixStart = session.separatorLocation + 1
                 let newPrefix = ns.substring(
@@ -118,17 +126,16 @@ public final class CompletionController {
                     location: prefixStart,
                     length: caret - prefixStart
                 )
-                session.text = text
-                if session.requestCompleted {
-                    session.filteredItems = Self.filter(items: session.allItems, prefix: newPrefix)
-                }
+                session.document = document
                 if newPrefix != oldPrefix {
+                    session.filteredItems = filter(items: session.allItems, prefix: newPrefix)
                     session.selectedIndex = 0
                 }
                 active = session
+                if newPrefix != oldPrefix { resolveSelection() }
                 return
             }
-            dismiss()
+            dismissMenu()
         }
 
         guard let trigger = CompletionTriggerParser.trigger(
@@ -143,7 +150,8 @@ public final class CompletionController {
             separatorLocation: trigger.separatorLocation,
             prefix: trigger.prefix,
             prefixRange: trigger.prefixRange,
-            text: text,
+            document: document,
+            requestedPrefix: trigger.prefix,
             allItems: [],
             filteredItems: [],
             selectedIndex: 0,
@@ -183,11 +191,14 @@ public final class CompletionController {
         caret: Int
     ) -> Bool {
         let ns = text as NSString
-        guard caret >= session.separatorLocation + 1,
+        let start = session.prefixRange.location
+        guard caret >= start + session.requestedPrefix.utf16.count,
+              ns.substring(with: NSRange(location: start, length: session.requestedPrefix.utf16.count)) == session.requestedPrefix,
+              ns.length - caret == (session.document.text as NSString).length - session.prefixRange.end,
               caret <= ns.length,
               session.receiverRange.end <= ns.length,
               session.separatorLocation < ns.length,
-              ns.character(at: session.separatorLocation) == 0x2E,
+              ns.character(at: session.separatorLocation) == (session.receiver == "new" ? 0x20 : 0x2E),
               ns.substring(with: session.receiverRange.nsRange) == session.receiver
         else {
             return false
@@ -203,11 +214,40 @@ public final class CompletionController {
     private func completeRequest(token: Int, items: [CompletionItem]) {
         guard token == generation, var session = active else { return }
         requestTask = nil
-        session.allItems = Array(items.prefix(maxResults))
-        session.filteredItems = Self.filter(items: session.allItems, prefix: session.prefix)
+        session.allItems = items
+        session.filteredItems = filter(items: session.allItems, prefix: session.prefix)
         session.selectedIndex = 0
         session.requestCompleted = true
         active = session
+        resolveSelection()
+    }
+
+    private func resolveSelection() {
+        resolution?.cancel()
+        resolution = nil
+        pendingAcceptance = nil
+        selectedInfo = nil
+        guard let item = selectedItem, let document = active?.document else { return }
+        guard item.resolveData != nil else {
+            selectedInfo = item.quickInfo
+            return
+        }
+        let service = self.service
+        resolution = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(70))
+            guard !Task.isCancelled else { return }
+            let result = try? await service.resolve(item, in: document)
+            guard !Task.isCancelled, let self, var session = active else { return }
+            resolution = nil
+            guard let result, result.label == item.label else {
+                if pendingAcceptance != nil || item.detail != nil { dismissMenu() }
+                return
+            }
+            session.filteredItems[session.selectedIndex] = result
+            active = session
+            selectedInfo = result.quickInfo
+            if let apply = pendingAcceptance, let edit = accept() { apply(edit) }
+        }
     }
 
     private func failRequest(token: Int) {
@@ -216,10 +256,10 @@ public final class CompletionController {
         active = nil
     }
 
-    private static func filter(items: [CompletionItem], prefix: String) -> [CompletionItem] {
-        guard !prefix.isEmpty else { return items }
+    private func filter(items: [CompletionItem], prefix: String) -> [CompletionItem] {
+        guard !prefix.isEmpty else { return Array(items.prefix(maxResults)) }
         let needle = prefix.lowercased()
-        return items.filter { $0.label.lowercased().hasPrefix(needle) }
+        return Array(items.lazy.filter { $0.label.lowercased().hasPrefix(needle) }.prefix(maxResults))
     }
 
     // MARK: - Keyboard selection
@@ -230,29 +270,43 @@ public final class CompletionController {
         else {
             return
         }
+        guard session.selectedIndex != index else { return }
         session.selectedIndex = index
         active = session
+        resolveSelection()
     }
 
     public func moveSelectionDown() {
-        guard var session = active, !session.filteredItems.isEmpty else { return }
-        session.selectedIndex = (session.selectedIndex + 1) % session.filteredItems.count
-        active = session
+        guard let session = active, !session.filteredItems.isEmpty else { return }
+        select(index: (session.selectedIndex + 1) % session.filteredItems.count)
     }
 
     public func moveSelectionUp() {
-        guard var session = active, !session.filteredItems.isEmpty else { return }
+        guard let session = active, !session.filteredItems.isEmpty else { return }
         let count = session.filteredItems.count
-        session.selectedIndex = (session.selectedIndex - 1 + count) % count
-        active = session
+        select(index: (session.selectedIndex - 1 + count) % count)
     }
 
     // MARK: - Acceptance and dismissal
 
-    /// Accepts the selected item once and returns the complete undoable edit.
-    /// The completion menu closes immediately, so a repeated Return cannot
-    /// insert the member twice.
+    @discardableResult
+    func acceptWhenReady(_ apply: @escaping (CompletionAcceptance) -> Void) -> Bool {
+        guard isPresented else { return false }
+        if resolution != nil {
+            pendingAcceptance = apply
+        } else if let edit = accept() {
+            apply(edit)
+        }
+        return true
+    }
+
+    func matches(text: String, selection: NSRange) -> Bool {
+        guard let active else { return false }
+        return selection.length == 0 && selection.location == active.prefixRange.end && active.document.text == text
+    }
+
     public func accept() -> CompletionAcceptance? {
+        guard resolution == nil else { return nil }
         guard let session = active,
               session.filteredItems.indices.contains(session.selectedIndex)
         else {
@@ -262,15 +316,24 @@ public final class CompletionController {
         let item = session.filteredItems[session.selectedIndex]
         let acceptance = CompletionEditBuilder.acceptance(
             for: item,
-            text: session.text,
+            text: session.document.text,
             prefixRange: session.prefixRange
         )
-        dismiss()
+        dismissMenu()
         return acceptance
     }
 
     /// Closes the menu without editing and cancels any in-flight request.
     public func dismiss() {
+        signatureHelp.dismiss()
+        dismissMenu()
+    }
+
+    private func dismissMenu() {
+        resolution?.cancel()
+        resolution = nil
+        pendingAcceptance = nil
+        selectedInfo = nil
         requestTask?.cancel()
         requestTask = nil
         generation += 1

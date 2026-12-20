@@ -774,10 +774,8 @@ public final class WorkbenchViewModel {
     /// single undoable edit. Shared by the popover click path and tests.
     @discardableResult
     public func acceptCompletionInActiveEditor() -> Bool {
-        guard let acceptance = completionController.accept() else { return false }
         guard let textView = activeEditorTextView() else { return false }
-        textView.applyEditorEdits(acceptance)
-        return true
+        return completionController.accept(in: textView)
     }
 
     package func configureDraftAutosaver(_ autosaver: DraftAutosaver) {
