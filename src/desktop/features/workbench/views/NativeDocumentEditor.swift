@@ -692,6 +692,7 @@ final class NativeDocumentTextView: NSTextView {
     /// to the owning workbench document (`#79`).
     var onSessionTextChange: ((String) -> Void)?
     // #67–#69, #71: editor-assistance key routing and pointer tracking.
+    private var formatPrefix: (timestamp: TimeInterval, selection: NSRange)?
     var onAssistanceKey: ((EditorAssistanceKey) -> Bool)?
     var onAssistanceHoverPoint: ((CGPoint?) -> Void)?
     private var assistanceTrackingArea: NSTrackingArea?
@@ -1072,7 +1073,14 @@ final class NativeDocumentTextView: NSTextView {
         }
     }
 
-    private func handleEditorShortcut(_ event: NSEvent) -> Bool {
+    override func resignFirstResponder() -> Bool {
+        formatPrefix = nil
+        return super.resignFirstResponder()
+    }
+
+    func handleEditorShortcut(_ event: NSEvent) -> Bool {
+        let prefix = formatPrefix
+        formatPrefix = nil
         guard event.type == .keyDown, !hasMarkedText() else { return false }
         let flags = event.modifierFlags.intersection([
             .command, .option, .control, .shift,
@@ -1080,6 +1088,16 @@ final class NativeDocumentTextView: NSTextView {
         let key = event.charactersIgnoringModifiers?.lowercased()
         let keyCode = event.keyCode
         if flags == [.command] {
+            if language == .csharp, isEditable, selectedRange().length > 0 {
+                if key == "k" {
+                    formatPrefix = (event.timestamp, selectedRange())
+                    return true
+                }
+                if key == "f", let prefix, prefix.selection == selectedRange(),
+                   (0...2).contains(event.timestamp - prefix.timestamp) {
+                    return onAssistanceKey?(.formatSelection) == true
+                }
+            }
             if key == "i" || keyCode == 34 {
                 if onAssistanceKey?(.showQuickInfo) == true {
                     return true
@@ -2034,6 +2052,11 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
     private func handleAssistanceKey(_ key: EditorAssistanceKey) -> Bool {
         switch key {
+        case .formatSelection:
+            guard let model = configuredViewModel, model.activeDocumentId == currentDocumentId,
+                  model.canUseSourceCommands else { return false }
+            model.performSourceCommand(.formatSelection)
+            return true
         case .moveDown:
             guard completionController?.isPresented == true else {
                 return completionController?.signatureHelp.cycle(1) == true

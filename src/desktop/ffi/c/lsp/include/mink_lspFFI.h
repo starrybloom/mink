@@ -327,6 +327,11 @@ RustBuffer uniffi_mink_lsp_fn_method_csharpsession_review_action(uint64_t ptr, R
 RustBuffer uniffi_mink_lsp_fn_method_csharpsession_review_format(uint64_t ptr, RustBuffer path, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_REVIEW_FORMAT_SELECTION
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_REVIEW_FORMAT_SELECTION
+RustBuffer uniffi_mink_lsp_fn_method_csharpsession_review_format_selection(uint64_t ptr, RustBuffer path, RustBuffer range, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_REVIEW_RENAME
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_REVIEW_RENAME
 RustBuffer uniffi_mink_lsp_fn_method_csharpsession_review_rename(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character, RustBuffer new_name, RustCallStatus *_Nonnull out_status
@@ -699,6 +704,12 @@ uint16_t uniffi_mink_lsp_checksum_method_csharpsession_review_action(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_REVIEW_FORMAT
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_REVIEW_FORMAT
 uint16_t uniffi_mink_lsp_checksum_method_csharpsession_review_format(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_REVIEW_FORMAT_SELECTION
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_REVIEW_FORMAT_SELECTION
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_review_format_selection(void
     
 );
 #endif

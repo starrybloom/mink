@@ -378,6 +378,49 @@ impl CSharpSession {
         Ok(review_changes(proposal))
     }
 
+    /// Roslyn can expand a formatting range to neighboring syntax. Keep only
+    /// edits entirely inside the selection, including its UTF-16 boundaries.
+    pub fn review_format_selection(
+        &self,
+        path: String,
+        range: Range,
+    ) -> Result<Vec<ReviewChange>, LspError> {
+        let (path, text, version) = self.snapshot(&path)?;
+        let point = |p: Position| (p.line, p.character);
+        if point(range.start) >= point(range.end) {
+            return Ok(Vec::new());
+        }
+        let uri = file_uri(&path);
+        let params = serde_json::json!({
+            "textDocument": { "uri": uri },
+            "range": range,
+            "options": { "tabSize": 4, "insertSpaces": true }
+        });
+        let request = TypedRequest::new(
+            &path,
+            text.as_ref(),
+            version,
+            "textDocument/rangeFormatting",
+            params,
+        )
+        .with_timeout(self.timeout)
+        .with_cancel_key(format!("format_selection|{}", path.display()))
+        .with_supersede(true);
+        let response = self.handle.request(request).map_err(Self::request_failed)?;
+        if response.is_null() {
+            return Ok(Vec::new());
+        }
+        let mut edits: Vec<crate::csharp::edits::TextEdit> = serde_json::from_value(response)
+            .map_err(|_| Self::request_failed("Invalid selection formatting response".into()))?;
+        edits.retain(|edit| {
+            point(range.start) <= point(edit.range.start)
+                && point(edit.range.end) <= point(range.end)
+        });
+        let raw = RawDocumentEdit::new(uri, Some(version), edits);
+        let proposal = self.review_edits(self.review_snapshots(), &[raw])?;
+        Ok(review_changes(proposal))
+    }
+
     /// Synchronous FFI wrapper: format the synced buffer with CSharpier. A
     /// no-op format returns an empty change list.
     pub fn review_format(&self, path: String) -> Result<Vec<ReviewChange>, LspError> {

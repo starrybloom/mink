@@ -139,6 +139,8 @@ public struct MinkCommands: Commands {
             Button("Format Document…") { shellState?.workbenchViewModel.performSourceCommand(.format) }
                 .disabled(!enabled)
                 .keyboardShortcut("f", modifiers: [.option, .shift])
+            Button("Format Selection…    ⌘K ⌘F") { shellState?.workbenchViewModel.performSourceCommand(.formatSelection) }
+                .disabled(!enabled || (shellState?.workbenchViewModel.activeDocument?.selection?.length ?? 0) == 0)
         }
 
         CommandGroup(after: .sidebar) {

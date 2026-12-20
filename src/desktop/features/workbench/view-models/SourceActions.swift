@@ -2,7 +2,7 @@ import AppKit
 import MinkLsp
 import Observation
 
-public enum SourceCommand { case quickActions, rename, format }
+public enum SourceCommand { case quickActions, rename, format, formatSelection }
 
 extension WorkbenchViewModel {
     public var canUseSourceCommands: Bool {
@@ -36,6 +36,7 @@ final class SourceActions {
         let path: String
         let version: Int
         let selection: NSRange
+        let selectionStart: LspPosition
         let position: LspPosition
         let session: CSharpSession
 
@@ -50,14 +51,14 @@ final class SourceActions {
                   let session = workspace.session, let version = workspace.version(for: path) else { return nil }
             let editor = model.editorSession(for: document.id).textView
             let selection = editor.selectedRange()
-            let offset = NSMaxRange(selection)
             let starts = (editor.enclosingScrollView?.verticalRulerView as? LineNumberRulerView)?.lineStarts
-            if let starts {
+                ?? LspTextIndex.lineStarts(in: editor.string)
+            func location(_ offset: Int) -> LspPosition {
                 let line = DocumentEditorText.lineIndex(forUTF16Location: offset, lineStarts: starts)
-                position = LspPosition(line: line, character: offset - starts[line])
-            } else {
-                position = LspTextIndex.position(forUTF16Offset: offset, in: editor.string)
+                return LspPosition(line: line, character: offset - starts[line])
             }
+            position = location(NSMaxRange(selection))
+            selectionStart = selection.length == 0 ? position : location(selection.location)
             self.id = document.id
             self.path = path
             self.version = version
@@ -119,6 +120,18 @@ final class SourceActions {
             run(in: model, title: "Finding symbol…") { source in
                 try source.session.renamePlaceholder(path: source.path, line: line, character: character)
             } finish: { self.panel = .rename($0) }
+        case .formatSelection:
+            guard current.selection.length > 0 else {
+                panel = .message("Select C# code to format.")
+                return
+            }
+            preview(in: model, title: "Format Selection") { source in
+                let start = source.selectionStart
+                return try source.session.reviewFormatSelection(path: source.path, range: .init(
+                    start: .init(line: UInt32(start.line), character: UInt32(start.character)),
+                    end: .init(line: line, character: character)
+                ))
+            }
         case .format:
             preview(in: model, title: "Format Document") { source in
                 try source.session.reviewFormat(path: source.path)

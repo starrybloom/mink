@@ -142,6 +142,18 @@ extension SourceActionsTests {
             try await settled()
             #expect(model.activeDocument?.editableText == formatted.first?.after)
         }
+        let unsaved = "class Sample { /* 😀 */ int x=1; int y=2; }"
+        model.editDocument("a", text: unsaved)
+        session.textView.string = unsaved
+        session.textView.setSelectedRange((unsaved as NSString).range(of: "int x=1;"))
+        model.performSourceCommand(.formatSelection)
+        try await settled()
+        guard case .review("Format Selection", let selectionChanges) = actions.panel else {
+            Issue.record("Missing selection preview")
+            return
+        }
+        #expect(selectionChanges.first?.after == "class Sample { /* 😀 */ int x = 1; int y=2; }")
+        #expect(model.activeDocument?.editableText == unsaved)
         #expect(try String(contentsOf: file, encoding: .utf8) == original)
     }
 }

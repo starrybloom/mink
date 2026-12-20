@@ -65,6 +65,28 @@ struct EditorInteractionTests {
         ))
     }
 
+    @Test func formatSelectionRequiresCommandKThenCommandF() throws {
+        let (coordinator, scroll, session) = makeEditor(text: "int x=1;")
+        defer { coordinator.dismantle(scrollView: scroll) }
+        let editor = session.textView
+        var commands: [EditorAssistanceKey] = []
+        editor.onAssistanceKey = { commands.append($0); return true }
+        let k = try keyEvent(characters: "k", keyCode: 40, flags: .command)
+        let f = try keyEvent(characters: "f", keyCode: 3, flags: .command)
+        #expect(!editor.handleEditorShortcut(k))
+        editor.setSelectedRange(NSRange(location: 0, length: 8))
+        #expect(!editor.handleEditorShortcut(f))
+        #expect(editor.handleEditorShortcut(k))
+        #expect(editor.handleEditorShortcut(f))
+        #expect(!editor.handleEditorShortcut(f))
+        #expect(editor.handleEditorShortcut(k))
+        let x = try keyEvent(characters: "x", keyCode: 7, flags: .command)
+        #expect(!editor.handleEditorShortcut(x))
+        #expect(!editor.handleEditorShortcut(f))
+        #expect(commands == [.formatSelection])
+        #expect(editor.string == "int x=1;")
+    }
+
     // MARK: - #49 Bracket highlighting
 
     @Test("Bracket highlight marks only the corresponding nested pair without touching selection or undo")

@@ -646,6 +646,12 @@ public protocol CSharpSessionProtocol: AnyObject, Sendable {
     func reviewFormat(path: String) throws  -> [ReviewChange]
     
     /**
+     * Roslyn can expand a formatting range to neighboring syntax. Keep only
+     * edits entirely inside the selection, including its UTF-16 boundaries.
+     */
+    func reviewFormatSelection(path: String, range: LspRange) throws  -> [ReviewChange]
+    
+    /**
      * Synchronous FFI wrapper: prepare, validate and propose a symbol rename
      * as typed per-document review changes.
      */
@@ -886,6 +892,21 @@ open func reviewFormat(path: String)throws  -> [ReviewChange]  {
     uniffi_mink_lsp_fn_method_csharpsession_review_format(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(path),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Roslyn can expand a formatting range to neighboring syntax. Keep only
+     * edits entirely inside the selection, including its UTF-16 boundaries.
+     */
+open func reviewFormatSelection(path: String, range: LspRange)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_review_format_selection(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterTypeLspRange_lower(range),uniffiCallStatus
     )
 })
 }
