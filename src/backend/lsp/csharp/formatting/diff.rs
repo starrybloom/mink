@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use crate::csharp::completion::TextEdit;
-use crate::csharp::requests::{Range, position};
+use crate::csharp::requests::{Position, Range};
 
 use super::types::FormatResult;
 
@@ -178,12 +178,26 @@ pub fn compute_format_result(old_text: &str, new_text: &str) -> FormatResult {
         .collect();
     let matches = lcs_matches(&old_ids, &new_ids);
 
+    // Byte offset and UTF-16 position of every token boundary in one pass, so
+    // each hunk looks its range up instead of rescanning the document from
+    // the top. Tokens keep their terminators, so a boundary after a token
+    // that ends in `\n`, `\r\n` or `\r` starts the next logical line.
     let mut offsets = Vec::with_capacity(old_tokens.len() + 1);
-    let mut offset = 0usize;
+    let mut positions = Vec::with_capacity(old_tokens.len() + 1);
     offsets.push(0);
+    positions.push(Position::new(0, 0));
+    let mut offset = 0usize;
+    let mut line = 0u32;
+    let mut units = 0usize;
     for token in &old_tokens {
         offset += token.len();
+        units += token.encode_utf16().count();
+        if token.ends_with(['\n', '\r']) {
+            line += 1;
+            units = 0;
+        }
         offsets.push(offset);
+        positions.push(Position::new(line, units as u32));
     }
 
     let mut edits = Vec::new();
@@ -192,8 +206,8 @@ pub fn compute_format_result(old_text: &str, new_text: &str) -> FormatResult {
     let sentinel = (old_tokens.len(), new_tokens.len());
     for (match_old, match_new) in matches.into_iter().chain(std::iter::once(sentinel)) {
         if old_index < match_old || new_index < match_new {
-            let start = position(old_text, offsets[old_index]);
-            let end = position(old_text, offsets[match_old]);
+            let start = positions[old_index];
+            let end = positions[match_old];
             let mut replacement = String::new();
             for token in &new_tokens[new_index..match_new] {
                 replacement.push_str(token);
