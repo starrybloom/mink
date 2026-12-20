@@ -54,18 +54,18 @@ fn group(raw: &[RawDocumentEdit]) -> Result<Vec<GroupedEdit<'_>>, ProposalError>
     Ok(groups)
 }
 
-struct ValidatedEdit {
+struct ValidatedEdit<'a> {
     index: usize,
     start: usize,
     end: usize,
-    new_text: String,
+    new_text: &'a str,
 }
 
-fn validate_group(
+fn validate_group<'a>(
     uri: &str,
-    edits: &[&TextEdit],
+    edits: &[&'a TextEdit],
     text: &str,
-) -> Result<Vec<ValidatedEdit>, ProposalError> {
+) -> Result<Vec<ValidatedEdit<'a>>, ProposalError> {
     // One line-start index for the whole group: each range resolves in O(1)
     // plus its own line's width instead of rescanning the document per edit.
     let lines = LineIndex::new(text);
@@ -98,37 +98,18 @@ fn validate_group(
             index,
             start,
             end,
-            new_text: edit.new_text.clone(),
+            new_text: &edit.new_text,
         });
     }
-    let mut order: Vec<usize> = (0..validated.len()).collect();
-    order.sort_by(|&left, &right| {
-        let l = &validated[left];
-        let r = &validated[right];
-        l.start
-            .cmp(&r.start)
-            .then_with(|| l.end.cmp(&r.end))
-            .then(l.index.cmp(&r.index))
-    });
-    let mut active: Option<(usize, usize)> = None;
-    for &position in &order {
-        let (index, start, end) = {
-            let edit = &validated[position];
-            (edit.index, edit.start, edit.end)
-        };
-        if let Some((active_end, active_index)) = active {
-            if start < active_end {
-                return Err(ProposalError::OverlappingEdits {
-                    uri: uri.to_string(),
-                    first_edit: active_index,
-                    second_edit: index,
-                });
-            }
-            if end > active_end {
-                active = Some((end, index));
-            }
-        } else {
-            active = Some((end, index));
+    // Preserve server order for multiple insertions at the same caret.
+    validated.sort_unstable_by_key(|edit| (edit.start, edit.end, edit.index));
+    for pair in validated.windows(2) {
+        if pair[1].start < pair[0].end {
+            return Err(ProposalError::OverlappingEdits {
+                uri: uri.to_string(),
+                first_edit: pair[0].index,
+                second_edit: pair[1].index,
+            });
         }
     }
     Ok(validated)
@@ -138,20 +119,15 @@ fn validate_group(
 /// O(text + edits · log edits) instead of one tail shift per edit. Overlaps
 /// are rejected during validation, so spans never interleave.
 fn apply_edits(text: &str, validated: &[ValidatedEdit]) -> String {
-    let mut spans: Vec<(usize, usize, usize, &str)> = validated
-        .iter()
-        .map(|edit| (edit.start, edit.end, edit.index, edit.new_text.as_str()))
-        .collect();
-    // The original edit index breaks ties between insertions at a shared
-    // caret, matching the previous reverse-apply ordering.
-    spans.sort_unstable_by_key(|(start, end, index, _)| (*start, *end, *index));
-    let added: usize = spans.iter().map(|(_, _, _, new_text)| new_text.len()).sum();
-    let mut after = String::with_capacity(text.len() + added);
-    let mut cursor = 0usize;
-    for (start, end, _, new_text) in spans {
-        after.push_str(&text[cursor..start]);
-        after.push_str(new_text);
-        cursor = end;
+    let size = validated.iter().fold(text.len(), |size, edit| {
+        size - (edit.end - edit.start) + edit.new_text.len()
+    });
+    let mut after = String::with_capacity(size);
+    let mut cursor = 0;
+    for edit in validated {
+        after.push_str(&text[cursor..edit.start]);
+        after.push_str(edit.new_text);
+        cursor = edit.end;
     }
     after.push_str(&text[cursor..]);
     after
