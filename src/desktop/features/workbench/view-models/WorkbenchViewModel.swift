@@ -4,6 +4,34 @@ import Foundation
 import MinkDesignSystem
 import Observation
 
+private struct EditorReviewOpenTarget {
+    let uri: String
+    let canonicalURL: URL
+    let documentID: String
+    let change: EditorReviewChange
+    let isNoOp: Bool
+}
+
+private struct EditorReviewDiskTarget {
+    let uri: String
+    let canonicalURL: URL
+    let change: EditorReviewChange
+    let isNoOp: Bool
+    let file: DocumentFile
+    let existing: WorkbenchDocument?
+}
+
+private enum EditorReviewTarget {
+    case open(EditorReviewOpenTarget)
+    case disk(EditorReviewDiskTarget)
+}
+
+private struct EditorReviewSessionPlan {
+    let documentID: String
+    let session: DocumentEditorSession
+    let edit: EditorReviewTextViewEdit
+}
+
 /// Owns all Workbench shell state: explorer trees, documents/tabs, editor
 /// cursor and scroll positions, bottom panel, run state, and focus.
 @Observable
@@ -631,14 +659,18 @@ public final class WorkbenchViewModel {
     func editorSession(for id: String) -> DocumentEditorSession {
         if let existing = sessions[id] { return existing }
         let session = DocumentEditorSession()
+        session.textView.onSessionTextChange = { [weak self, weak session] text in
+            guard let self, let session, let documentID = session.boundDocumentId else { return }
+            self.editDocument(documentID, text: text)
+        }
         sessions[id] = session
         return session
     }
 
     public func editDocument(_ id: String, text: String) {
-        guard let existing = documents[id], let baseline = existing.baseline else { return }
+        guard let existing = documents[id] else { return }
         guard existing.editableText?.utf8.elementsEqual(text.utf8) != true else { return }
-        let dirty = !text.utf8.elementsEqual(baseline.text.utf8)
+        let dirty = existing.baseline.map { !text.utf8.elementsEqual($0.text.utf8) } ?? true
         let changed = existing.isDirty != dirty
         documents[id]?.editableText = text
         if changed { markDocumentDirty(dirty, for: id) }
@@ -647,6 +679,465 @@ public final class WorkbenchViewModel {
         if let updated = documents[id] {
             languageWorkspace?.sync(updated)
             draftAutosaver?.documentEdited(updated)
+        }
+    }
+
+    // MARK: - Atomic review apply (#79)
+
+    /// Applies a validated multi-document review proposal to workbench buffers
+    /// without writing any file to disk.
+    ///
+    /// Every destination, revision, buffer/disk text, and live editor is
+    /// validated before the first mutation, so a stale or conflicting change
+    /// rejects the whole proposal. Open buffers keep their accepted text
+    /// unsaved; files that are not open yet are opened as dirty background tabs
+    /// from their current disk contents. Each affected document records the
+    /// change as one undoable edit in its own editor session, and the active
+    /// document, focused region, and first responder are preserved.
+    func applyReview(_ changes: [EditorReviewChange]) throws {
+        guard !changes.isEmpty else { return }
+
+        // Phase 1: resolve and validate every destination without mutating state.
+        var seenPaths = Set<String>()
+        var targets: [EditorReviewTarget] = []
+        for change in changes {
+            guard let url = Self.reviewCanonicalURL(forURI: change.uri) else {
+                throw EditorReviewError.invalidURI(uri: change.uri)
+            }
+            guard seenPaths.insert(url.path).inserted else {
+                throw EditorReviewError.duplicateDocument(uri: change.uri)
+            }
+            if let open = openDocuments.first(where: { document in
+                guard let fileURL = document.fileURL else { return false }
+                return Self.reviewCanonicalURL(forFileURL: fileURL) == url
+            }) {
+                guard let text = open.editableText else {
+                    throw EditorReviewError.notEditable(uri: change.uri)
+                }
+                let currentVersion = reviewVersion(for: open)
+                guard currentVersion == change.version else {
+                    throw EditorReviewError.staleVersion(
+                        uri: change.uri,
+                        proposed: change.version,
+                        current: currentVersion
+                    )
+                }
+                guard text.utf8.elementsEqual(change.before.utf8) else {
+                    throw EditorReviewError.contentChanged(uri: change.uri)
+                }
+                let isNoOp = change.before.utf8.elementsEqual(change.after.utf8)
+                if !isNoOp, let live = sessions[open.id], live.boundDocumentId == open.id {
+                    guard !live.textView.hasMarkedText() else {
+                        throw EditorReviewError.editorBusy(uri: change.uri)
+                    }
+                    guard live.textView.isEditable, live.isEditable else {
+                        throw EditorReviewError.notEditable(uri: change.uri)
+                    }
+                    guard live.textView.string.utf8.elementsEqual(change.before.utf8) else {
+                        throw EditorReviewError.contentChanged(uri: change.uri)
+                    }
+                }
+                targets.append(.open(EditorReviewOpenTarget(
+                    uri: change.uri,
+                    canonicalURL: url,
+                    documentID: open.id,
+                    change: change,
+                    isNoOp: isNoOp
+                )))
+            } else {
+                // Disk-only destinations are bound to version 0 by the reviewer.
+                guard change.version == 0 else {
+                    throw EditorReviewError.staleVersion(
+                        uri: change.uri,
+                        proposed: change.version,
+                        current: 0
+                    )
+                }
+                let file: DocumentFile
+                do {
+                    file = try DocumentFile.read(url)
+                } catch {
+                    throw EditorReviewError.documentUnavailable(uri: change.uri)
+                }
+                guard file.text.utf8.elementsEqual(change.before.utf8) else {
+                    throw EditorReviewError.contentChanged(uri: change.uri)
+                }
+                targets.append(.disk(EditorReviewDiskTarget(
+                    uri: change.uri,
+                    canonicalURL: url,
+                    change: change,
+                    isNoOp: change.before.utf8.elementsEqual(change.after.utf8),
+                    file: file,
+                    existing: reviewExistingDocument(for: url)
+                )))
+            }
+        }
+
+        // Phase 2: preflight already-bound sessions before binding or changing
+        // any session or document.
+        var boundEdits: [String: EditorReviewTextViewEdit] = [:]
+        for target in targets {
+            guard case let .open(open) = target, !open.isNoOp,
+                  let live = sessions[open.documentID],
+                  live.boundDocumentId == open.documentID else { continue }
+            guard let edit = live.reviewEdit(
+                from: open.change.before,
+                to: open.change.after
+            ) else {
+                throw EditorReviewError.contentChanged(uri: open.uri)
+            }
+            guard live.preflightReviewEdit(edit) else {
+                throw EditorReviewError.editRejected(uri: open.uri)
+            }
+            boundEdits[open.documentID] = edit
+        }
+
+        // Phase 3: prepare sessions for documents that are not yet mounted and
+        // for newly opened disk documents.
+        var plans: [EditorReviewSessionPlan] = []
+        var newDocuments: [WorkbenchDocument] = []
+        for target in targets {
+            switch target {
+            case let .open(open):
+                guard !open.isNoOp else { continue }
+                if let edit = boundEdits[open.documentID],
+                   let live = sessions[open.documentID] {
+                    plans.append(EditorReviewSessionPlan(
+                        documentID: open.documentID,
+                        session: live,
+                        edit: edit
+                    ))
+                    continue
+                }
+                let document = documents[open.documentID]
+                let live = editorSession(for: open.documentID)
+                let beforeLength = open.change.before.utf16.count
+                let selection = document?.selection.map {
+                    $0.clamped(toUTF16Length: beforeLength).range
+                } ?? document.map {
+                    DocumentEditorText.utf16Selection(
+                        line: $0.cursorLine,
+                        column: $0.cursorColumn,
+                        in: open.change.before
+                    )
+                }
+                live.bindForReview(
+                    documentId: open.documentID,
+                    text: open.change.before,
+                    lineEnding: document?.lineEnding ?? "LF",
+                    selection: selection,
+                    language: document.map { effectiveLanguage(for: $0) } ?? .plainText,
+                    zoomPercent: editorZoomPercent
+                )
+                guard let edit = live.reviewEdit(
+                    from: open.change.before,
+                    to: open.change.after
+                ), live.preflightReviewEdit(edit) else {
+                    throw EditorReviewError.editRejected(uri: open.uri)
+                }
+                plans.append(EditorReviewSessionPlan(
+                    documentID: open.documentID,
+                    session: live,
+                    edit: edit
+                ))
+            case let .disk(disk):
+                guard !disk.isNoOp else { continue }
+                let document = makeReviewedDocument(for: disk)
+                newDocuments.append(document)
+                let live = editorSession(for: document.id)
+                live.bindForReview(
+                    documentId: document.id,
+                    text: disk.change.before,
+                    lineEnding: document.lineEnding,
+                    selection: nil,
+                    language: effectiveLanguage(for: document),
+                    zoomPercent: editorZoomPercent
+                )
+                guard let edit = live.reviewEdit(
+                    from: disk.change.before,
+                    to: disk.change.after
+                ), live.preflightReviewEdit(edit) else {
+                    throw EditorReviewError.editRejected(uri: disk.uri)
+                }
+                plans.append(EditorReviewSessionPlan(
+                    documentID: document.id,
+                    session: live,
+                    edit: edit
+                ))
+            }
+        }
+
+        // Phase 4: commit model state, then apply each preflight-approved text
+        // edit as a single undoable action in its own document session.
+        var changed = false
+        for target in targets {
+            guard case let .open(open) = target, !open.isNoOp,
+                  var document = documents[open.documentID] else { continue }
+            let after = open.change.after
+            let dirty = document.baseline.map {
+                !after.utf8.elementsEqual($0.text.utf8)
+            } ?? true
+            document.editableText = after
+            document.isDirty = dirty
+            document.recoveryRevision = document.recoveryRevision + 1
+            documents[open.documentID] = document
+            invalidateOutline(for: open.documentID)
+            languageWorkspace?.sync(document)
+            draftAutosaver?.documentEdited(document)
+            changed = true
+        }
+        for document in newDocuments {
+            documents[document.id] = document
+            if !openDocumentIds.contains(document.id) {
+                openDocumentIds.append(document.id)
+            }
+            invalidateOutline(for: document.id)
+            draftAutosaver?.documentEdited(document)
+            changed = true
+        }
+        if activeDocumentId == nil, let first = newDocuments.first {
+            activeDocumentId = first.id
+        }
+        for plan in plans {
+            _ = plan.session.applyReviewEdit(plan.edit, preflighted: true)
+        }
+        if changed {
+            syncDocumentDerivedState()
+            notifySessionStateChange()
+        }
+    }
+
+    private func reviewVersion(for document: WorkbenchDocument) -> Int64 {
+        if let path = document.fileURL?.path,
+           let wireVersion = languageWorkspace?.version(for: path) {
+            return Int64(wireVersion)
+        }
+        return Int64(document.recoveryRevision)
+    }
+
+    private static func reviewCanonicalURL(forURI uri: String) -> URL? {
+        if let url = URL(string: uri), url.isFileURL {
+            if let host = url.host, !host.isEmpty, host.lowercased() != "localhost" {
+                return nil
+            }
+            let path = url.path
+            guard !path.isEmpty else { return nil }
+            return reviewCanonicalURL(forFileURL: URL(fileURLWithPath: path))
+        }
+        // Be tolerant of raw `file://` URIs with unescaped spaces or Unicode
+        // that Foundation's strict parser rejects; the backend percent-encodes
+        // paths, but callers may pass a plain filesystem path URI.
+        guard uri.hasPrefix("file://") else { return nil }
+        var rest = String(uri.dropFirst("file://".count))
+        if rest.lowercased().hasPrefix("localhost/") {
+            rest.removeFirst("localhost".count)
+        }
+        guard rest.hasPrefix("/"),
+              let decoded = rest.removingPercentEncoding,
+              !decoded.isEmpty else { return nil }
+        return reviewCanonicalURL(forFileURL: URL(fileURLWithPath: decoded))
+    }
+
+    private static func reviewCanonicalURL(forFileURL url: URL) -> URL {
+        URL(fileURLWithPath: url.path).standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    private func reviewExistingDocument(for url: URL) -> WorkbenchDocument? {
+        documents.values.first { document in
+            guard let fileURL = document.fileURL else { return false }
+            return Self.reviewCanonicalURL(forFileURL: fileURL) == url
+        }
+    }
+
+    private func reviewWorkspaceRelativePath(for url: URL) -> String? {
+        guard !workspaceLocationPath.isEmpty else { return nil }
+        let location = Self.reviewCanonicalURL(
+            forFileURL: URL(fileURLWithPath: workspaceLocationPath)
+        )
+        let path = url.path
+        let locationPath = location.path
+        let parentPath = location.deletingLastPathComponent().path
+        var roots: [String] = []
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: locationPath, isDirectory: &isDirectory),
+           isDirectory.boolValue {
+            roots.append(locationPath)
+        }
+        if !roots.contains(parentPath), path.hasPrefix(parentPath + "/") {
+            roots.append(parentPath)
+        }
+        if !roots.contains(locationPath), path.hasPrefix(locationPath + "/") {
+            roots.append(locationPath)
+        }
+        for root in roots {
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            if path.hasPrefix(prefix) {
+                let relative = String(path.dropFirst(prefix.count))
+                if !relative.isEmpty { return relative }
+            }
+        }
+        return nil
+    }
+
+    private func reviewContainsDocumentID(_ id: String) -> Bool {
+        func contains(_ nodes: [WorkspaceTreeNode]) -> Bool {
+            for node in nodes {
+                if node.documentId == id || node.id == id { return true }
+                if contains(node.children) { return true }
+            }
+            return false
+        }
+        return contains(solutionTree) || contains(fileTree)
+    }
+
+    private func reviewTreeNode(
+        for url: URL
+    ) -> (id: String, iconKind: WorkspaceTreeIconKind)? {
+        let target = url.pathComponents
+        var matches: [String: WorkspaceTreeIconKind] = [:]
+        func walk(_ nodes: [WorkspaceTreeNode], ancestors: [String]) {
+            for node in nodes {
+                if let documentId = node.documentId, node.name == url.lastPathComponent {
+                    let components = ancestors + [node.name]
+                    if target.count >= components.count,
+                       Array(target.suffix(components.count)) == components,
+                       matches[documentId] == nil {
+                        matches[documentId] = node.iconKind
+                    }
+                }
+                if !node.children.isEmpty {
+                    let next = node.documentId == nil
+                        ? ancestors + [node.name]
+                        : ancestors
+                    walk(node.children, ancestors: next)
+                }
+            }
+        }
+        walk(fileTree, ancestors: [])
+        walk(solutionTree, ancestors: [])
+        guard matches.count == 1, let match = matches.first else { return nil }
+        return (match.key, match.value)
+    }
+
+    private func reviewDocumentID(for url: URL, existing: WorkbenchDocument?) -> String {
+        if let existing {
+            return existing.id
+        }
+        let relative = reviewWorkspaceRelativePath(for: url)
+        var candidates: [String] = []
+        if reviewContainsDocumentID(url.path) {
+            candidates.append(url.path)
+        }
+        if let relative {
+            let relativeID = "file." + relative
+            if reviewContainsDocumentID(relativeID) || documentLoaders[relativeID] != nil {
+                candidates.append(relativeID)
+            }
+        }
+        if let node = reviewTreeNode(for: url) {
+            candidates.append(node.id)
+        }
+        if let relative {
+            candidates.append("file." + relative)
+        }
+        for candidate in candidates {
+            if let occupant = documents[candidate] {
+                guard let occupantURL = occupant.fileURL,
+                      Self.reviewCanonicalURL(forFileURL: occupantURL) == url else {
+                    continue
+                }
+            }
+            if openDocumentIds.contains(candidate) || sessions[candidate] != nil {
+                continue
+            }
+            return candidate
+        }
+        let fallback = "review." + url.path
+        if documents[fallback] == nil, !openDocumentIds.contains(fallback),
+           sessions[fallback] == nil {
+            return fallback
+        }
+        return "review.\(UUID().uuidString).\(url.lastPathComponent)"
+    }
+
+    private func makeReviewedDocument(for target: EditorReviewDiskTarget) -> WorkbenchDocument {
+        let url = target.canonicalURL
+        let file = target.file
+        let existing = target.existing
+        let treeNode = reviewTreeNode(for: url)
+        let fileName = url.lastPathComponent
+        let iconKind = existing?.iconKind
+            ?? treeNode?.iconKind
+            ?? Self.reviewIconKind(for: url)
+        let relative = reviewWorkspaceRelativePath(for: url)
+        let folders = relative.map {
+            $0.split(separator: "/").dropLast().map(String.init)
+        } ?? []
+        let breadcrumbs: [BreadcrumbSegment]
+        if let existing, !existing.breadcrumbs.isEmpty {
+            breadcrumbs = existing.breadcrumbs
+        } else {
+            let title = workspaceTitle.isEmpty
+                ? url.deletingLastPathComponent().lastPathComponent
+                : workspaceTitle
+            let baseID = "review-\(url.path)"
+            var segments = [
+                BreadcrumbSegment(
+                    id: "\(baseID)-project",
+                    icon: .project,
+                    title: title
+                ),
+            ]
+            for (index, folder) in folders.enumerated() {
+                segments.append(BreadcrumbSegment(
+                    id: "\(baseID)-folder-\(index)",
+                    icon: .folder,
+                    title: folder
+                ))
+            }
+            segments.append(BreadcrumbSegment(
+                id: "\(baseID)-file",
+                icon: url.pathExtension.lowercased() == "json" ? .braces : .fileCode,
+                title: fileName,
+                isCurrent: true
+            ))
+            breadcrumbs = segments
+        }
+        let resolvedLanguage = DocumentLanguage(fileName: fileName, iconKind: iconKind)
+        let effective = effectiveLanguage(for: resolvedLanguage)
+        let limit = SourceSyntaxTokenizer.maximumDocumentByteCount
+        let after = target.change.after
+        let codeLines = after.utf8.count <= limit && file.data.count <= limit
+            ? SourceSyntaxTokenizer.tokenize(text: after, documentLanguage: effective)
+            : []
+        let id = reviewDocumentID(for: url, existing: existing)
+        var document = WorkbenchDocument(
+            id: id,
+            fileName: fileName,
+            iconKind: iconKind,
+            breadcrumbs: breadcrumbs,
+            codeLines: codeLines,
+            encoding: file.encodingLabel,
+            lineEnding: file.lineEndingLabel,
+            language: resolvedLanguage.displayName,
+            isDirty: !after.utf8.elementsEqual(file.text.utf8),
+            recoveryRevision: 1
+        )
+        document.tokenizedLanguage = effective
+        document.fileURL = url
+        document.baseline = file
+        document.editableText = after
+        return document
+    }
+
+    private static func reviewIconKind(for url: URL) -> WorkspaceTreeIconKind {
+        switch url.pathExtension.lowercased() {
+        case "cs", "csx": return .csharp
+        case "json": return .braces
+        case "sln", "slnx": return .solution
+        case "csproj", "fsproj", "vbproj", "props", "targets": return .fileCog
+        case "md", "markdown", "txt", "yml", "yaml", "toml": return .fileText
+        default: return .fileCode
         }
     }
 

@@ -175,6 +175,37 @@ enum DocumentEditorText {
         )
     }
 
+    /// Minimal UTF-16 replacement that turns `old` into `new` (`#79`).
+    /// Review proposals carry complete before/after text; replacing only the
+    /// differing span keeps large documents cheap while preserving exact text.
+    static func reviewReplacement(
+        from old: String,
+        to new: String
+    ) -> (range: NSRange, replacement: String)? {
+        let oldNS = old as NSString
+        let newNS = new as NSString
+        let oldLength = oldNS.length
+        let newLength = newNS.length
+        var prefix = 0
+        while prefix < oldLength, prefix < newLength,
+              oldNS.character(at: prefix) == newNS.character(at: prefix) {
+            prefix += 1
+        }
+        if prefix == oldLength, prefix == newLength { return nil }
+        var oldEnd = oldLength
+        var newEnd = newLength
+        while oldEnd > prefix, newEnd > prefix,
+              oldNS.character(at: oldEnd - 1) == newNS.character(at: newEnd - 1) {
+            oldEnd -= 1
+            newEnd -= 1
+        }
+        let range = NSRange(location: prefix, length: oldEnd - prefix)
+        let replacement = newNS.substring(
+            with: NSRange(location: prefix, length: newEnd - prefix)
+        )
+        return (range, replacement)
+    }
+
     static func lineContentEnd(
         lineStart: Int,
         nextLineStart: Int,
@@ -197,6 +228,15 @@ enum DocumentEditorText {
 }
 
 // MARK: - Session
+
+/// A prepared review replacement in UTF-16 editor coordinates (`#79`). It is
+/// validated against the live text view before any document is committed and
+/// then applied as one undoable edit.
+struct EditorReviewTextViewEdit: Equatable {
+    let range: NSRange
+    let replacement: String
+    let resultingText: String
+}
 
 /// Per-tab editor state. The workbench retains one session per open tab so
 /// undo history, selection, scroll position, and the persistent native text
@@ -324,6 +364,106 @@ public final class DocumentEditorSession {
             }
         }
         return false
+    }
+
+    // MARK: - Review edit application (#79)
+
+    /// Binds an unmounted session to a document's pre-change review text so a
+    /// proposed change can be applied as one undoable edit. Undo history starts
+    /// empty; the review edit itself becomes the single undoable action.
+    func bindForReview(
+        documentId: String,
+        text: String,
+        lineEnding rawLineEnding: String,
+        selection: NSRange?,
+        language: DocumentLanguage,
+        zoomPercent: Int
+    ) {
+        let resolvedEnding = DocumentEditorText.resolveLineEnding(
+            named: rawLineEnding,
+            text: text
+        )
+        lineEnding = resolvedEnding
+        textView.lineEnding = resolvedEnding
+        self.language = language
+        textView.language = language
+        self.zoomPercent = Self.clampedZoomPercent(zoomPercent)
+        applyFont(scale: Self.scale(forZoomPercent: zoomPercent), force: true)
+        applyEditable(true)
+        boundDocumentId = documentId
+        undoManager.removeAllActions()
+        replaceStoredText(text)
+        if syntaxHighlighter.hasHighlighted {
+            syntaxHighlighter.reset(text: text, language: language)
+        }
+        let initial = DocumentEditorText.clampedSelection(
+            selection ?? NSRange(location: 0, length: 0),
+            in: text
+        )
+        textView.setSelectedRange(initial)
+        savedSelection = initial
+        savedScrollOffset = .zero
+        hasSavedScrollOffset = true
+    }
+
+    /// Computes the minimal replacement that turns the reviewed `current` text
+    /// into `next`, or `nil` when the text view no longer matches `current`.
+    func reviewEdit(from current: String, to next: String) -> EditorReviewTextViewEdit? {
+        guard textView.string.utf8.elementsEqual(current.utf8),
+              let replacement = DocumentEditorText.reviewReplacement(
+                  from: current,
+                  to: next
+              ) else {
+            return nil
+        }
+        return EditorReviewTextViewEdit(
+            range: replacement.range,
+            replacement: replacement.replacement,
+            resultingText: next
+        )
+    }
+
+    /// Asks the text view (and its delegate) to permit the prepared review
+    /// edit before any workbench state is mutated.
+    func preflightReviewEdit(_ edit: EditorReviewTextViewEdit) -> Bool {
+        guard textView.isEditable, !textView.hasMarkedText() else { return false }
+        // Close any in-progress typing coalescing before the review edit is
+        // registered so its undo action stays distinct from prior edits.
+        textView.breakUndoCoalescing()
+        return textView.shouldChangeText(
+            inRanges: [NSValue(range: edit.range)],
+            replacementStrings: [edit.replacement]
+        )
+    }
+
+    /// Applies a prepared review replacement as exactly one undoable edit.
+    /// Callers preflight every affected session before committing so this
+    /// method cannot partially apply a multi-document proposal.
+    @discardableResult
+    func applyReviewEdit(
+        _ edit: EditorReviewTextViewEdit,
+        preflighted: Bool
+    ) -> Bool {
+        guard textView.isEditable, !textView.hasMarkedText(),
+              let storage = textView.textStorage,
+              NSMaxRange(edit.range) <= storage.length else {
+            return false
+        }
+        if !preflighted, !preflightReviewEdit(edit) { return false }
+        let previousSelection = textView.selectedRange()
+        storage.replaceCharacters(in: edit.range, with: edit.replacement)
+        let clamped = DocumentEditorText.clampedSelection(
+            previousSelection,
+            in: textView.string
+        )
+        textView.setSelectedRange(clamped)
+        savedSelection = clamped
+        textView.didChangeText()
+        textView.breakUndoCoalescing()
+        if textView.delegate == nil, syntaxHighlighter.hasHighlighted {
+            syntaxHighlighter.highlightAfterEdit(in: textView)
+        }
+        return true
     }
 
     // MARK: Private configuration
@@ -540,6 +680,9 @@ final class NativeDocumentTextView: NSTextView {
     // Display language for line-comment toggling (`#50`).
     var language: DocumentLanguage = .plainText
     var onFocusGained: (() -> Void)?
+    /// Mirrors text changes (including undo/redo on an unmounted session) back
+    /// to the owning workbench document (`#79`).
+    var onSessionTextChange: ((String) -> Void)?
     // #67–#69, #71: editor-assistance key routing and pointer tracking.
     var onAssistanceKey: ((EditorAssistanceKey) -> Bool)?
     var onAssistanceHoverPoint: ((CGPoint?) -> Void)?
@@ -628,6 +771,7 @@ final class NativeDocumentTextView: NSTextView {
             // the previous revision's underlines.
             invalidateDiagnosticTextRevision()
             refreshBracketHighlight()
+            onSessionTextChange?(string)
         }
     }
 
