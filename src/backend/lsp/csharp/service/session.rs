@@ -10,8 +10,8 @@ use super::types::HoverResult;
 use crate::csharp::capabilities::DEFAULT_REQUEST_TIMEOUT;
 use crate::csharp::capabilities::LSP_METHOD_SIGNATURE_HELP;
 use crate::csharp::code_actions::{
-    CodeActionError, CodeActionList, proposal_from_resolved_action, request_code_actions,
-    request_resolved_code_action,
+    CodeActionCache, CodeActionError, CodeActionKey, CodeActionList, diagnostics_fingerprint,
+    proposal_from_resolved_action, request_code_actions, request_resolved_code_action,
 };
 use crate::csharp::completion::{CompletionResult, request_completion};
 use crate::csharp::edits::{DocumentSnapshots, EditProposal, ProposalError, SyncedDocument};
@@ -57,12 +57,21 @@ struct DocumentSnapshot {
 pub struct CSharpSession {
     handle: Arc<RoslynHandle>,
     documents: Mutex<HashMap<PathBuf, DocumentSnapshot>>,
+    /// Latest caret code action result per document, keyed by
+    /// (path, version, position, diagnostics fingerprint).
+    code_action_cache: Mutex<CodeActionCache>,
     timeout: Duration,
 }
 
 impl CSharpSession {
     fn lock_documents(&self) -> MutexGuard<'_, HashMap<PathBuf, DocumentSnapshot>> {
         self.documents
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_code_action_cache(&self) -> MutexGuard<'_, CodeActionCache> {
+        self.code_action_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -105,6 +114,7 @@ impl CSharpSession {
         Ok(Arc::new(Self {
             handle: Arc::new(handle),
             documents: Mutex::new(HashMap::new()),
+            code_action_cache: Mutex::new(CodeActionCache::new()),
             timeout: DEFAULT_REQUEST_TIMEOUT,
         }))
     }
@@ -141,6 +151,7 @@ impl CSharpSession {
         Ok(Arc::new(Self {
             handle: Arc::new(handle),
             documents: Mutex::new(HashMap::new()),
+            code_action_cache: Mutex::new(CodeActionCache::new()),
             timeout: DEFAULT_REQUEST_TIMEOUT,
         }))
     }
@@ -183,6 +194,9 @@ impl CSharpSession {
             .close_document(path.clone())
             .map_err(Self::request_failed)?;
         documents.remove(&path);
+        drop(documents);
+        // The caret menu for a closed document can never be valid again.
+        self.lock_code_action_cache().invalidate(&path);
         Ok(())
     }
 
@@ -327,8 +341,10 @@ fn to_lsp_diagnostic(diagnostic: &LanguageDiagnostic) -> Diagnostic {
 /// like.
 impl CSharpSession {
     /// Discover code actions at the caret. Only the stored diagnostics that
-    /// intersect the caret are sent as request context; results are keyed by
-    /// `(path, version, position)` and go stale on caret moves or edits.
+    /// intersect the caret are sent as request context. Results are cached
+    /// per `(path, version, position, diagnostics fingerprint)` and go stale
+    /// on caret moves, edits, or when background analysis changes the
+    /// caret's diagnostics at the same version.
     pub async fn code_actions(
         &self,
         path: String,
@@ -337,17 +353,25 @@ impl CSharpSession {
         diagnostics: &[LanguageDiagnostic],
     ) -> Result<CodeActionList, LspError> {
         let (path, text, version) = self.snapshot(&path)?;
+        let position = Position::new(line, character);
         let diagnostics: Vec<Diagnostic> = diagnostics.iter().map(to_lsp_diagnostic).collect();
-        request_code_actions(
+        let key = CodeActionKey::new(path.clone(), version, position)
+            .with_diagnostics_fingerprint(diagnostics_fingerprint(&diagnostics));
+        if let Some(list) = self.lock_code_action_cache().get(&key) {
+            return Ok(list.clone());
+        }
+        let list = request_code_actions(
             &self.handle,
             &path,
             &text,
             version,
-            Position::new(line, character),
+            position,
             &diagnostics,
             self.timeout,
         )
-        .map_err(Self::request_failed)
+        .map_err(Self::request_failed)?;
+        self.lock_code_action_cache().store(list.clone());
+        Ok(list)
     }
 
     /// Fully resolve a selected code action and convert its workspace edit

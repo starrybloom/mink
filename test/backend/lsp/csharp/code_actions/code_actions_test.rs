@@ -573,3 +573,50 @@ fn resolved_proposal_surfaces_version_and_range_validation_errors() {
         "{error:?}"
     );
 }
+
+#[test]
+fn diagnostics_fingerprint_tracks_the_applicable_fix_context() {
+    use mink_lsp::csharp::code_actions::diagnostics_fingerprint;
+    use serde_json::json;
+
+    let diagnostic = |code: &str, start_line: u32| Diagnostic {
+        range: Range::new(
+            Position::new(start_line, 4),
+            Position::new(start_line, 9),
+        ),
+        severity: Some(2),
+        code: Some(json!(code)),
+        source: None,
+        message: "message".to_string(),
+        related_information: None,
+    };
+
+    let base = vec![diagnostic("CS0103", 2), diagnostic("CS0117", 7)];
+    // Stable for the same set.
+    assert_eq!(
+        diagnostics_fingerprint(&base),
+        diagnostics_fingerprint(&base)
+    );
+    // Sensitive to range, severity and code — background analysis moving a
+    // diagnostic invalidates cached menus even at the same document version.
+    assert_ne!(
+        diagnostics_fingerprint(&base),
+        diagnostics_fingerprint(&[diagnostic("CS0103", 3)])
+    );
+    assert_ne!(
+        diagnostics_fingerprint(&base),
+        diagnostics_fingerprint(&[diagnostic("CS0104", 2)])
+    );
+    let mut lowered = base.clone();
+    lowered[0].severity = Some(1);
+    assert_ne!(diagnostics_fingerprint(&base), diagnostics_fingerprint(&lowered));
+    // The message alone does not change which fixes apply.
+    let mut rewritten = base.clone();
+    rewritten[0].message = "rewritten".to_string();
+    assert_eq!(
+        diagnostics_fingerprint(&base),
+        diagnostics_fingerprint(&rewritten)
+    );
+    // An empty context differs from a caret with one diagnostic.
+    assert_ne!(diagnostics_fingerprint(&[]), diagnostics_fingerprint(&base));
+}

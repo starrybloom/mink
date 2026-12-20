@@ -50,3 +50,39 @@ pub fn caret_code_action_params(
 pub fn code_action_resolve_params(action: &Value) -> Value {
     action.clone()
 }
+
+/// FNV-1a fingerprint of the diagnostic set sent as code action context.
+/// Range, severity and code shape the applicable fixes; the message does not.
+/// Cached results are only reused while this fingerprint is unchanged.
+pub fn diagnostics_fingerprint(diagnostics: &[Diagnostic]) -> u64 {
+    const OFFSET: u64 = 0xcbf29ce484222325;
+    const PRIME: u64 = 0x100000001b3;
+    fn mix(hash: u64, bytes: &[u8]) -> u64 {
+        bytes
+            .iter()
+            .fold(hash, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(PRIME))
+    }
+    fn mix_u32(hash: u64, value: u32) -> u64 {
+        mix(hash, &value.to_le_bytes())
+    }
+    let mut hash = OFFSET;
+    for diagnostic in diagnostics {
+        hash = mix_u32(hash, diagnostic.range.start.line);
+        hash = mix_u32(hash, diagnostic.range.start.character);
+        hash = mix_u32(hash, diagnostic.range.end.line);
+        hash = mix_u32(hash, diagnostic.range.end.character);
+        hash = mix_u32(hash, diagnostic.severity.unwrap_or(0));
+        hash = match &diagnostic.code {
+            Some(Value::String(code)) => mix(hash, code.as_bytes()),
+            Some(Value::Number(number)) => {
+                mix_u32(hash, number.as_u64().unwrap_or_default() as u32)
+            }
+            Some(other) => {
+                let text = other.to_string();
+                mix(hash, text.as_bytes())
+            }
+            None => hash,
+        };
+    }
+    hash
+}

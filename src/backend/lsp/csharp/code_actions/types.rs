@@ -9,12 +9,15 @@ use super::error::CodeActionError;
 use crate::csharp::requests::Position;
 
 /// Identity of a caret code action request: results are only valid for the
-/// exact document revision and caret position they were produced for.
+/// exact document revision, caret position, and diagnostic set they were
+/// produced for. The fingerprint changes when background analysis updates the
+/// caret's diagnostics at the same version, so stale menus are never reused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeActionKey {
     pub path: PathBuf,
     pub version: i64,
     pub position: Position,
+    pub diagnostics_fingerprint: u64,
 }
 
 impl CodeActionKey {
@@ -23,7 +26,15 @@ impl CodeActionKey {
             path: path.into(),
             version,
             position,
+            diagnostics_fingerprint: 0,
         }
+    }
+
+    /// Bind the key to a specific diagnostic set (see
+    /// [`crate::csharp::code_actions::diagnostics_fingerprint`]).
+    pub fn with_diagnostics_fingerprint(mut self, fingerprint: u64) -> Self {
+        self.diagnostics_fingerprint = fingerprint;
+        self
     }
 }
 

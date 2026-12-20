@@ -11,6 +11,7 @@ pub use cache::CodeActionCache;
 pub use error::CodeActionError;
 pub use params::{
     caret_code_action_params, code_action_params, code_action_resolve_params, diagnostics_at_caret,
+    diagnostics_fingerprint,
 };
 pub use request::{
     request_code_actions, request_resolved_code_action, resolve_code_action_proposal,
