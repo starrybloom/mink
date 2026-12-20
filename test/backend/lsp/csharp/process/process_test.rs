@@ -348,6 +348,25 @@ fn worker_load_timeout_surfaces_failure_preserves_edits_and_allows_manual_retry(
 }
 
 #[test]
+fn diagnostics_yield_between_documents_without_spinning_or_losing_work() {
+    let now = Instant::now();
+    let mut pulls = PullSchedule::new();
+    pulls.set_enabled(true);
+    let paths = [PathBuf::from("A.cs"), PathBuf::from("B.cs")];
+    pulls.schedule_all(paths.iter().cloned(), now);
+    assert_eq!(pulls.due_now(now), vec![paths[0].clone()]);
+    pulls.mark_submitted(&paths[0], now);
+    assert!(pulls.due_now(now).is_empty());
+    assert_eq!(
+        pulls.next_deadline(now),
+        Some(now + DIAGNOSTIC_PULL_TIMEOUT)
+    );
+    pulls.finished(&paths[0]);
+    assert_eq!(pulls.due_now(now), vec![paths[1].clone()]);
+    assert!(pulls.due_now(now).is_empty());
+}
+
+#[test]
 fn pull_schedule_debounces_yields_and_retries() {
     let now = Instant::now();
     let mut schedule = PullSchedule::new();
@@ -1302,6 +1321,20 @@ fn interactive_request_cancels_inflight_pull_and_analysis_resumes_after_quiet() 
 
 #[test]
 fn newer_completion_supersedes_pending_one_and_stale_reply_is_rejected() {
+    check_completion_supersession(false);
+}
+
+#[test]
+fn cold_completion_supersedes_the_semantic_probe_and_drops_stale_replies() {
+    check_completion_supersession(true);
+}
+
+fn check_completion_supersession(cold: bool) {
+    let expected = if cold {
+        LSP_METHOD_HOVER
+    } else {
+        LSP_METHOD_COMPLETION
+    };
     let options = RoslynOptions::new("/w");
     let (inbound, commands) = mpsc::sync_channel::<Incoming>(8);
     let capabilities = Arc::new(RwLock::new(None));
@@ -1324,6 +1357,18 @@ fn newer_completion_supersedes_pending_one_and_stale_reply_is_rejected() {
             events: &events,
             load: &mut load,
         };
+        if cold {
+            worker
+                .handle_server_message(
+                    &mut writer,
+                    Message::Notification {
+                        method: "workspace/projectInitializationComplete".into(),
+                        params: json!({}),
+                    },
+                    &mut pulls,
+                )
+                .unwrap();
+        }
         worker
             .handle_command(
                 &mut writer,
@@ -1366,7 +1411,7 @@ fn newer_completion_supersedes_pending_one_and_stale_reply_is_rejected() {
     ));
     let first_id = match read_message(&mut reader).unwrap() {
         Message::Request { id, method, .. } => {
-            assert_eq!(method, LSP_METHOD_COMPLETION);
+            assert_eq!(method, expected);
             id
         }
         other => panic!("expected first completion, got {other:?}"),
@@ -1380,7 +1425,7 @@ fn newer_completion_supersedes_pending_one_and_stale_reply_is_rejected() {
     }
     let second_id = match read_message(&mut reader).unwrap() {
         Message::Request { id, method, .. } => {
-            assert_eq!(method, LSP_METHOD_COMPLETION);
+            assert_eq!(method, expected);
             id
         }
         other => panic!("expected second completion, got {other:?}"),

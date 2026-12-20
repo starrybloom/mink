@@ -108,19 +108,21 @@ impl PullSchedule {
 
     // exposed for integration tests
     pub fn due_now(&mut self, now: Instant) -> Vec<PathBuf> {
-        if !self.enabled {
+        if !self.enabled || !self.in_flight.is_empty() {
             return Vec::new();
         }
-        let due: Vec<PathBuf> = self
+        // Oldest first so repeated edits cannot starve the other documents.
+        let Some((path, _)) = self
             .due
             .iter()
             .filter(|(_, at)| **at <= now)
-            .map(|(path, _)| path.clone())
-            .collect();
-        for path in &due {
-            self.due.remove(path);
-        }
-        due
+            .min_by_key(|(_, at)| **at)
+        else {
+            return Vec::new();
+        };
+        let path = path.clone();
+        self.due.remove(&path);
+        vec![path]
     }
 
     // exposed for integration tests
@@ -177,7 +179,9 @@ impl PullSchedule {
             .map(|at| at + self.quiet_delay)
             .filter(|until| *until > now);
         let mut next: Option<Instant> = None;
-        if let Some(due_at) = self.due.values().min().copied() {
+        if self.in_flight.is_empty()
+            && let Some(due_at) = self.due.values().min().copied()
+        {
             // A due pull still has to wait for the interactive quiet window.
             next = Some(quiet_until.map_or(due_at, |until| due_at.max(until)));
         }

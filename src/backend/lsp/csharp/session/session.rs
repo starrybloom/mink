@@ -59,6 +59,7 @@ pub struct PullAnswer {
 #[derive(Default)]
 pub struct LanguageSession {
     next_id: i64,
+    pub(crate) awaiting_semantics: bool,
     generation: u64,
     capabilities: Option<LanguageCapabilities>,
     documents: BTreeMap<PathBuf, OpenDocument>,
@@ -286,11 +287,23 @@ impl LanguageSession {
             .get(&spec.path)
             .map(|document| document.version)
             .unwrap_or(spec.version);
+        // Before the first semantic report Roslyn can cache an empty completion
+        // for the whole revision. Resolve the caret first under the same deadline
+        // and cancellation key so a newer request can supersede both steps.
+        let mut method = spec.method.clone();
+        let mut deferred_completion = None;
+        if self.awaiting_semantics && method == LSP_METHOD_COMPLETION {
+            method = LSP_METHOD_HOVER.to_owned();
+            let hover =
+                json!({"textDocument": params["textDocument"], "position": params["position"]});
+            deferred_completion = Some(Box::new(std::mem::replace(&mut params, hover)));
+        }
         self.pending.insert(
             id,
             PendingRequest {
+                deferred_completion,
                 generation: self.generation,
-                method: spec.method.clone(),
+                method: spec.method,
                 cancel_key,
                 path: Some(spec.path),
                 version: Some(current_version),
@@ -298,12 +311,25 @@ impl LanguageSession {
                 reply: spec.reply,
             },
         );
-        out.push(Message::Request {
-            id,
-            method: spec.method,
-            params,
-        });
+        out.push(Message::Request { id, method, params });
         Ok(out)
+    }
+
+    pub(crate) fn resume_completion(&mut self, id: i64) -> Option<Message> {
+        let pending = self.pending.get_mut(&id)?;
+        let params = pending.deferred_completion.take()?;
+        if self.documents.get(pending.path.as_ref()?)?.version != pending.version? {
+            return None;
+        }
+        let pending = self.pending.remove(&id)?;
+        self.next_id += 1;
+        self.pending.insert(self.next_id, pending);
+        self.awaiting_semantics = false;
+        Some(Message::Request {
+            id: self.next_id,
+            method: LSP_METHOD_COMPLETION.into(),
+            params: *params,
+        })
     }
 
     /// Cancel one in-flight request and send `$/cancelRequest` on the wire.
@@ -607,6 +633,7 @@ impl LanguageSession {
             });
         }
         self.documents.clear();
+        self.awaiting_semantics = false;
         self.generation += 1;
         self.capabilities = None;
         out
@@ -617,6 +644,7 @@ impl LanguageSession {
     /// Pull-diagnostic result ids belong to the old process and are dropped.
     pub fn begin_restart(&mut self) -> Vec<Message> {
         let out = self.disconnect_messages("Language server restarted");
+        self.awaiting_semantics = false;
         self.generation += 1;
         self.capabilities = None;
         self.diagnostic_results.clear();

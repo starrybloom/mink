@@ -252,6 +252,19 @@ EndGlobal
         "selected project never became ready: {statuses:#?}"
     );
 
+    // A hover warms Roslyn's semantic model, so completion must come first.
+    let caret = position(app_source, app_source.find("Message").unwrap());
+    let completion = block_on(session.completion(
+        app_path.to_string_lossy().into_owned(),
+        caret.line,
+        caret.character,
+    ))
+    .unwrap();
+    assert!(
+        completion.items.iter().any(|item| item.label == "Message"),
+        "first completion should include the referenced property"
+    );
+
     let hover = |needle: &str| {
         let offset = app_source.find(needle).unwrap();
         let position = position(app_source, offset);

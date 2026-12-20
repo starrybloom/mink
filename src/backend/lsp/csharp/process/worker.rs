@@ -394,7 +394,10 @@ impl Worker<'_> {
                 Err(TryRecvError::Disconnected) => return LoopEnd::Shutdown,
                 Err(TryRecvError::Empty) => {}
             }
-            if pulls.enabled() && !self.session.has_interactive_pending() && pulls.may_pull(now) {
+            if self.load.deadline().is_none()
+                && !self.session.has_interactive_pending()
+                && pulls.may_pull(now)
+            {
                 for path in pulls.due_now(now) {
                     if let Err(error) = self.submit_pull(writer, &path, pulls, now) {
                         return LoopEnd::Failed(error);
@@ -471,7 +474,8 @@ impl Worker<'_> {
     fn next_wait(&self, now: Instant, pulls: &PullSchedule) -> Option<Duration> {
         let mut next: Option<Instant> = self.session.next_deadline();
         // An overdue pull cannot start until the interactive request completes.
-        if !self.session.has_interactive_pending()
+        if self.load.deadline().is_none()
+            && !self.session.has_interactive_pending()
             && let Some(pull_deadline) = pulls.next_deadline(now)
         {
             next = Some(next.map_or(pull_deadline, |at| at.min(pull_deadline)));
@@ -623,6 +627,13 @@ impl Worker<'_> {
         message: Message,
         pulls: &mut PullSchedule,
     ) -> Result<(), String> {
+        // A failed hover should not prevent a completion on servers that
+        // don't support Quick Info. Cancelled probes have no pending entry.
+        if let Message::Response { id, .. } | Message::Error { id, .. } = &message
+            && let Some(completion) = self.session.resume_completion(*id)
+        {
+            return write_message(writer, &completion).map_err(|error| error.to_string());
+        }
         match message {
             Message::Response { id, result } => {
                 let pending_pull_path = self.session.pending_diagnostics_pull(id);
@@ -633,6 +644,11 @@ impl Worker<'_> {
                     .or(pending_pull_path)
                 {
                     pulls.finished(&path);
+                }
+                if self.session.awaiting_semantics
+                    && (pull.is_some() || self.session.semantic_response(id, &result).is_some())
+                {
+                    self.session.awaiting_semantics = false;
                 }
                 let completed = self.session.complete(id, Ok(result));
                 if completed && let Some(answer) = pull {
@@ -662,9 +678,12 @@ impl Worker<'_> {
                 let _ = self.session.complete(id, Err(message));
             }
             Message::Notification { method, params } => {
-                if method == "workspace/projectInitializationComplete" {
-                    self.load
-                        .mark_ready(self.events.as_ref(), &self.options.load_detail());
+                if method == "workspace/projectInitializationComplete"
+                    && self
+                        .load
+                        .mark_ready(self.events.as_ref(), &self.options.load_detail())
+                {
+                    self.session.awaiting_semantics = true;
                     if !self.session.has_interactive_pending() {
                         pulls.clear_interactive_quiet();
                     }

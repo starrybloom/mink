@@ -28,6 +28,7 @@ pub struct RequestSpec {
 
 #[derive(Debug)]
 pub(super) struct PendingRequest {
+    pub(super) deferred_completion: Option<Box<Value>>,
     pub(super) generation: u64,
     pub(super) method: String,
     pub(super) cancel_key: String,
