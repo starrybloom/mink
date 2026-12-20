@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stand-in formatter that fails like CSharpier does on syntax errors.
+cat >/dev/null
+echo "Error /tmp/Program.cs - Was not formatted due to syntax errors." >&2
+exit 2

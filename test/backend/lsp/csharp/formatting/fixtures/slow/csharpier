@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stand-in formatter that records its pid next to the document and blocks.
+# The timeout path must kill this process (exec keeps the shell pid).
+# Uses only shell builtins before blocking so the pid is written promptly.
+log=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--stdin-path" ]; then
+    log="$arg"
+  fi
+  prev="$arg"
+done
+if [ -n "$log" ]; then
+  printf '%s' "$$" > "${log%/*}/formatter.pid"
+fi
+exec sleep 30

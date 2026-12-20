@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in formatter that reports the working directory it was launched in.
+# Exits without reading stdin, exercising the early-close path too.
+pwd -P

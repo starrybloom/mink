@@ -1,0 +1,6 @@
+#!/bin/sh
+# Deterministic stand-in for `csharpier format --write-stdout`.
+# Reads C# from stdin and writes canonical C# to stdout: tabs expand to four
+# spaces, trailing whitespace is trimmed, and output ends with a newline.
+# Already-canonical input is returned byte-for-byte unchanged.
+awk '{ gsub(/\t/, "    "); sub(/[ \t]+$/, ""); print }'

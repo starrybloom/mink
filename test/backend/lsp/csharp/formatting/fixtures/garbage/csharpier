@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stand-in formatter that emits bytes that are not valid UTF-8.
+cat >/dev/null
+printf '\377\376'
+exit 0
