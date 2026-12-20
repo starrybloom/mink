@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::csharp::requests::{Diagnostic, Position, Range};
 
-fn position_in_range(position: Position, range: Range) -> bool {
+pub(crate) fn position_in_range(position: Position, range: Range) -> bool {
     let point = (position.line, position.character);
     let start = (range.start.line, range.start.character);
     let end = (range.end.line, range.end.character);

@@ -197,7 +197,6 @@ impl CSharpSession {
             .close_document(path.clone())
             .map_err(Self::request_failed)?;
         documents.remove(&path);
-        drop(documents);
         // The caret menu for a closed document can never be valid again.
         self.lock_code_action_cache().invalidate(&path);
         Ok(())
@@ -397,24 +396,28 @@ impl CSharpSession {
 
 /// Convert the editor-facing diagnostic shape into the LSP payload shape for
 /// the code action request context.
-fn to_lsp_diagnostic(diagnostic: &LanguageDiagnostic) -> Diagnostic {
+fn to_lsp_diagnostic(diagnostic: &LanguageDiagnostic, caret: Position) -> Option<Diagnostic> {
+    let range = Range::new(
+        Position::new(diagnostic.start_line, diagnostic.start_column),
+        Position::new(diagnostic.end_line, diagnostic.end_column),
+    );
+    if !crate::csharp::code_actions::position_in_range(caret, range) {
+        return None;
+    }
     let severity = match diagnostic.severity.as_str() {
         "error" => 1,
         "warning" => 2,
         "info" => 3,
         _ => 4,
     };
-    Diagnostic {
-        range: Range::new(
-            Position::new(diagnostic.start_line, diagnostic.start_column),
-            Position::new(diagnostic.end_line, diagnostic.end_column),
-        ),
+    Some(Diagnostic {
+        range,
         severity: Some(severity),
         code: (!diagnostic.code.is_empty()).then(|| Value::String(diagnostic.code.clone())),
         source: None,
         message: diagnostic.message.clone(),
         related_information: None,
-    }
+    })
 }
 
 /// Milestone 14 entry points: code actions, rename and formatting.
@@ -439,13 +442,15 @@ impl CSharpSession {
     ) -> Result<CodeActionList, LspError> {
         let (path, text, version) = self.snapshot(&path)?;
         let position = Position::new(line, character);
-        let diagnostics: Vec<Diagnostic> = diagnostics.iter().map(to_lsp_diagnostic).collect();
+        let diagnostics: Vec<Diagnostic> = diagnostics.iter()
+            .filter_map(|item| to_lsp_diagnostic(item, position))
+            .collect();
         let key = CodeActionKey::new(path.clone(), version, position)
             .with_diagnostics_fingerprint(diagnostics_fingerprint(&diagnostics));
         if let Some(list) = self.lock_code_action_cache().get(&key) {
             return Ok(list.clone());
         }
-        let list = request_code_actions(
+        let mut list = request_code_actions(
             &self.handle,
             &path,
             &text,
@@ -455,6 +460,11 @@ impl CSharpSession {
             self.timeout,
         )
         .map_err(Self::request_failed)?;
+        list.key = key;
+        let documents = self.lock_documents();
+        if !documents.get(&path).is_some_and(|doc| Arc::ptr_eq(&doc.text, &text)) {
+            return Err(Self::request_failed("Document changed while loading code actions".into()));
+        }
         self.lock_code_action_cache().store(list.clone());
         Ok(list)
     }

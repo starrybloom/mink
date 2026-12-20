@@ -9,6 +9,7 @@ mod types;
 
 pub use cache::CodeActionCache;
 pub use error::CodeActionError;
+pub(crate) use params::position_in_range;
 pub use params::{
     caret_code_action_params, code_action_params, code_action_resolve_params, diagnostics_at_caret,
     diagnostics_fingerprint,

@@ -268,6 +268,21 @@ EndGlobal
         "first completion should include the referenced property"
     );
 
+    let path = app_path.to_string_lossy().into_owned();
+    block_on(session.prepare_rename(path.clone(), caret.line, caret.character)).unwrap();
+    let proposal = block_on(session.rename(
+        path.clone(), caret.line, caret.character, "Greeting".into(),
+    )).unwrap();
+    assert_eq!(proposal.documents.len(), 2);
+    assert!(proposal.documents.iter().all(|doc| doc.after.contains("Greeting")));
+    session.revalidate_proposal(&proposal).unwrap();
+
+    let list = block_on(session.code_actions(path, caret.line, caret.character, &[])).unwrap();
+    assert_eq!(
+        list.key.diagnostics_fingerprint,
+        mink_lsp::csharp::code_actions::diagnostics_fingerprint(&[])
+    );
+
     let hover = |needle: &str| {
         let offset = app_source.find(needle).unwrap();
         let position = position(app_source, offset);

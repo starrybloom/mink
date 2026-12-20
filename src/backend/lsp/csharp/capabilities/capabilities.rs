@@ -95,8 +95,7 @@ pub fn client_capabilities() -> Value {
         },
         "rename": {
             "dynamicRegistration": true,
-            "prepareSupport": true,
-            "prepareSupportDefaultBehavior": 1
+            "prepareSupport": true
         }
     });
 
@@ -110,8 +109,7 @@ pub fn client_capabilities() -> Value {
             "didChangeConfiguration": { "dynamicRegistration": true },
             "diagnostic": { "refreshSupport": true },
             "workspaceEdit": {
-                "documentChanges": true,
-                "resourceOperations": ["create", "rename", "delete"]
+                "documentChanges": true
             }
         }
     })
