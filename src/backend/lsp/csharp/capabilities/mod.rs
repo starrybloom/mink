@@ -8,8 +8,8 @@ mod methods;
 pub use capabilities::{LanguageCapabilities, PositionEncoding, client_capabilities};
 pub use limits::{
     DEFAULT_REQUEST_TIMEOUT, MAX_PENDING_REQUESTS, MAX_RESTARTS_PER_MINUTE, MAX_RESTARTS_WINDOW,
-    RESTART_BASE_DELAY_SECONDS, restart_allowed, restart_delay, restart_delay_seconds,
-    roslyn_log_dir,
+    PROJECT_LOAD_TIMEOUT, RESTART_BASE_DELAY_SECONDS, restart_allowed, restart_delay,
+    restart_delay_seconds, roslyn_log_dir,
 };
 pub use methods::{
     LSP_METHOD_CANCEL_REQUEST, LSP_METHOD_CODE_ACTION, LSP_METHOD_CODE_ACTION_RESOLVE,

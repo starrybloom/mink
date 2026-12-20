@@ -11,6 +11,7 @@ path = "lsp.rs"
 mink-runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+roxmltree = "0.21"
 uniffi = "0.33.0"
 
 [[test]]
@@ -56,3 +57,7 @@ path = "../../../test/backend/lsp/csharp/hover/hover_test.rs"
 [[test]]
 name = "csharp_service"
 path = "../../../test/backend/lsp/csharp/service/service_test.rs"
+
+[[test]]
+name = "csharp_live_roslyn"
+path = "../../../test/backend/lsp/csharp/process/live_roslyn_test.rs"

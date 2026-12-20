@@ -250,6 +250,7 @@ impl Worker<'_> {
                     pulls.set_enabled(capabilities.pull_diagnostics);
                 }
                 pulls.schedule_all(self.session.documents().keys().cloned(), Instant::now());
+                self.load.arm_timeout(self.options.load_timeout);
                 dispatch_running();
                 self.service_loop(&mut guard.child, &mut writer, &mut pulls)
             }
@@ -362,7 +363,8 @@ impl Worker<'_> {
         }
     }
 
-    fn service_loop<W: Write>(
+    // exposed for integration tests
+    pub fn service_loop<W: Write>(
         &mut self,
         child: &mut Child,
         writer: &mut W,
@@ -374,6 +376,9 @@ impl Worker<'_> {
                 if let Err(error) = write_message(writer, &message) {
                     return LoopEnd::Failed(error.to_string());
                 }
+            }
+            if let Some(end) = self.expire_load(now) {
+                return end;
             }
             pulls.watchdog(now);
             // Interactive commands and server frames already queued take
@@ -450,6 +455,19 @@ impl Worker<'_> {
         None
     }
 
+    fn expire_load(&mut self, now: Instant) -> Option<LoopEnd> {
+        if self.load.deadline().is_none_or(|deadline| now < deadline) {
+            return None;
+        }
+        let detail = format!(
+            "Timed out loading {}. Retry to reload the project.",
+            self.options.load_detail()
+        );
+        self.load
+            .expire(self.events.as_ref(), &detail, now)
+            .then_some(LoopEnd::LoadFailed(detail))
+    }
+
     fn next_wait(&self, now: Instant, pulls: &PullSchedule) -> Option<Duration> {
         let mut next: Option<Instant> = self.session.next_deadline();
         // An overdue pull cannot start until the interactive request completes.
@@ -457,6 +475,9 @@ impl Worker<'_> {
             && let Some(pull_deadline) = pulls.next_deadline(now)
         {
             next = Some(next.map_or(pull_deadline, |at| at.min(pull_deadline)));
+        }
+        if let Some(load_deadline) = self.load.deadline() {
+            next = Some(next.map_or(load_deadline, |at| at.min(load_deadline)));
         }
         next.map(|at| at.saturating_duration_since(now))
     }

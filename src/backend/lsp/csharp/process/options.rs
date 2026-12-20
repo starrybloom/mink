@@ -1,8 +1,10 @@
 //! Workspace and launch options for one Roslyn worker.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
-use crate::csharp::capabilities::roslyn_log_dir;
+use super::references::expand_project_references;
+use crate::csharp::capabilities::{PROJECT_LOAD_TIMEOUT, roslyn_log_dir};
 use crate::csharp::protocol::Message;
 use crate::csharp::requests::{file_uri, project_open_params, solution_open_params};
 
@@ -22,6 +24,8 @@ pub struct RoslynOptions {
     /// Why the explicitly chosen project/solution could not be classified
     /// (for example an unsupported extension). Reported as `loadFailed`.
     pub project_error: Option<String>,
+    /// Post-initialization bound on waiting for project readiness.
+    pub load_timeout: Duration,
 }
 
 impl RoslynOptions {
@@ -39,6 +43,7 @@ impl RoslynOptions {
             log_dir: roslyn_log_dir(),
             roslyn_dir: None,
             project_error: None,
+            load_timeout: PROJECT_LOAD_TIMEOUT,
         }
     }
 
@@ -149,6 +154,11 @@ impl RoslynOptions {
         self
     }
 
+    pub fn with_load_timeout(mut self, load_timeout: Duration) -> Self {
+        self.load_timeout = load_timeout;
+        self
+    }
+
     // exposed for integration tests
     pub fn auto_load(&self) -> bool {
         self.auto_load_projects || (self.solution.is_none() && self.projects.is_empty())
@@ -163,7 +173,8 @@ impl RoslynOptions {
             });
         }
         if !self.projects.is_empty() {
-            let uris: Vec<String> = self.projects.iter().map(|path| file_uri(path)).collect();
+            let projects = expand_project_references(&self.projects);
+            let uris: Vec<String> = projects.iter().map(|path| file_uri(path)).collect();
             return Some(Message::Notification {
                 method: "project/open".to_string(),
                 params: project_open_params(&uris),

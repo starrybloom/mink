@@ -4,12 +4,12 @@ use mink_lsp::csharp::capabilities::{
 };
 use mink_lsp::csharp::diagnostics::DiagnosticsReconciler;
 use mink_lsp::csharp::listener::{
-    LanguageDiagnostic, LanguageEvents, LanguageListener, LoadState, STATE_FAILED,
+    LanguageDiagnostic, LanguageEvents, LanguageListener, LoadPhase, LoadState, STATE_FAILED,
     STATE_LOAD_FAILED, STATE_LOADING, STATE_READY, STATE_RESTARTING,
 };
 use mink_lsp::csharp::process::{
     CommandControl, CommandMessage, DIAGNOSTIC_PULL_DEBOUNCE, DIAGNOSTIC_PULL_QUIET,
-    DIAGNOSTIC_PULL_RETRY_DELAY, DIAGNOSTIC_PULL_TIMEOUT, DownOutcome, Incoming, PROVIDER,
+    DIAGNOSTIC_PULL_RETRY_DELAY, DIAGNOSTIC_PULL_TIMEOUT, DownOutcome, Incoming, LoopEnd, PROVIDER,
     PullSchedule, RestartBudget, RoslynOptions, Worker, wait_for_manual_retry,
     wait_for_restart_countdown,
 };
@@ -80,6 +80,271 @@ fn options_build_workspace_open_notifications() {
     let auto = RoslynOptions::new(root);
     assert!(auto.auto_load());
     assert!(auto.workspace_open_notification().is_none());
+}
+
+#[test]
+fn project_references_expand_transitively_without_cycles_or_comments() {
+    let root = temp_workspace("references").canonicalize().unwrap();
+    std::fs::write(root.join("Excluded.csproj"), "<Project />").unwrap();
+    std::fs::create_dir_all(root.join("Lib")).unwrap();
+    std::fs::create_dir_all(root.join("Shared")).unwrap();
+    std::fs::write(
+        root.join("App.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <!-- <ProjectReference Include="Excluded.csproj" /> -->
+  <ItemGroup>
+    <ProjectReference Include=".\Lib\Lib.csproj" />
+    <ProjectReference Include="Missing/Missing.csproj" />
+    <ProjectReference Include="Excluded.csproj" Condition="false" />
+  </ItemGroup>
+</Project>
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Lib/Lib.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\Shared\Shared.csproj" />
+    <ProjectReference Include="../App.csproj" />
+  </ItemGroup>
+</Project>
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Shared/Shared.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../Lib/Lib.csproj" /></ItemGroup></Project>"#,
+    )
+    .unwrap();
+
+    let notification = RoslynOptions::new(&root)
+        .select_project("App.csproj")
+        .workspace_open_notification()
+        .unwrap();
+    match notification {
+        Message::Notification { method, params } => {
+            assert_eq!(method, "project/open");
+            assert_eq!(
+                params["projects"],
+                json!([
+                    file_uri(&root.join("App.csproj")),
+                    file_uri(&root.join("Lib/Lib.csproj")),
+                    file_uri(&root.join("Shared/Shared.csproj")),
+                ])
+            );
+        }
+        other => panic!("expected project/open, got {other:?}"),
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn load_state_times_out_once_and_ignores_late_transitions() {
+    let recorder = RecordingListener::new();
+    let events = LanguageEvents::new(Some(recorder.clone()));
+    let mut load = LoadState::new(0);
+    load.begin_loading(&events, "/w/App.csproj");
+    load.arm_timeout(Duration::from_millis(50));
+    let deadline = load.deadline().expect("loading deadline armed");
+    assert!(!load.expire(
+        &events,
+        "Timed out loading /w/App.csproj after 50 ms",
+        deadline - Duration::from_millis(1),
+    ));
+    assert!(load.expire(
+        &events,
+        "Timed out loading /w/App.csproj after 50 ms",
+        deadline,
+    ));
+    assert_eq!(load.phase(), LoadPhase::LoadFailed);
+    assert!(load.deadline().is_none());
+    assert!(!load.expire(&events, "duplicate", deadline));
+    assert!(
+        !load.mark_ready(&events, "/w/App.csproj"),
+        "late readiness after timeout must be ignored"
+    );
+    let statuses = recorder.statuses();
+    assert_eq!(statuses.len(), 2, "{statuses:?}");
+    assert_eq!(statuses[0].0, STATE_LOADING);
+    assert_eq!(
+        statuses[1],
+        (
+            STATE_LOAD_FAILED.into(),
+            "Timed out loading /w/App.csproj after 50 ms".into(),
+            0,
+            0,
+        )
+    );
+}
+
+#[test]
+fn ready_or_explicit_failure_clears_the_loading_timeout() {
+    let recorder = RecordingListener::new();
+    let events = LanguageEvents::new(Some(recorder.clone()));
+
+    let mut ready = LoadState::new(0);
+    ready.begin_loading(&events, "/w/App.csproj");
+    ready.arm_timeout(Duration::from_millis(50));
+    assert!(ready.mark_ready(&events, "/w/App.csproj"));
+    assert!(ready.deadline().is_none());
+    assert!(!ready.expire(
+        &events,
+        "late timeout",
+        Instant::now() + Duration::from_secs(1)
+    ));
+    assert!(
+        !ready.mark_load_failed(&events, "late error"),
+        "a completed analysis stays ready"
+    );
+
+    let mut failed = LoadState::new(0);
+    failed.begin_loading(&events, "/w/App.csproj");
+    failed.arm_timeout(Duration::from_millis(50));
+    assert!(failed.mark_load_failed(&events, "SDK missing"));
+    assert!(failed.deadline().is_none());
+    assert!(!failed.expire(
+        &events,
+        "late timeout",
+        Instant::now() + Duration::from_secs(1)
+    ));
+    assert!(
+        !failed.mark_ready(&events, "/w/App.csproj"),
+        "late readiness after load failure must be ignored"
+    );
+    let statuses = recorder.statuses();
+    assert_eq!(statuses.len(), 4, "{statuses:?}");
+    assert_eq!(statuses[1].0, STATE_READY);
+    assert_eq!(statuses[3].0, STATE_LOAD_FAILED);
+}
+
+#[cfg(unix)]
+#[test]
+fn worker_load_timeout_surfaces_failure_preserves_edits_and_allows_manual_retry() {
+    let recorder = RecordingListener::new();
+    let events = Arc::new(LanguageEvents::new(Some(recorder.clone())));
+    let options = RoslynOptions::new("/w")
+        .with_projects(["/w/App.csproj"])
+        .with_load_timeout(Duration::from_millis(80));
+    let (inbound, commands) = mpsc::sync_channel::<Incoming>(8);
+    let capabilities = Arc::new(RwLock::new(None));
+    let mut session = test_session();
+    let mut reconciler = DiagnosticsReconciler::new("csharp-test-load-timeout", PROVIDER)
+        .with_events(Arc::clone(&events));
+    let mut pulls = PullSchedule::new();
+    let mut writer = Vec::new();
+    let mut load = LoadState::new(0);
+    load.begin_loading(events.as_ref(), &options.load_detail());
+    load.arm_timeout(options.load_timeout);
+
+    // Typing continues while the project is still loading.
+    inbound
+        .send(Incoming::Command(CommandMessage::Sync {
+            path: PathBuf::from("/w/App.cs"),
+            text: "class App { int edited; }".into(),
+            version: 2,
+        }))
+        .unwrap();
+
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "sleep 5"])
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    let outcome = {
+        let mut worker = Worker {
+            options: &options,
+            commands: &commands,
+            inbound: &inbound,
+            capabilities: &capabilities,
+            session: &mut session,
+            reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
+        };
+        worker.service_loop(&mut child, &mut writer, &mut pulls)
+    };
+    let elapsed = started.elapsed();
+    let _ = child.kill();
+    let _ = child.wait();
+    match outcome {
+        LoopEnd::LoadFailed(detail) => assert!(
+            detail.contains("Timed out loading /w/App.csproj"),
+            "{detail}"
+        ),
+        _ => panic!("expected load timeout failure"),
+    }
+    assert!(
+        elapsed >= Duration::from_millis(60) && elapsed < Duration::from_secs(4),
+        "worker should idle until the load deadline: {elapsed:?}"
+    );
+    let statuses = recorder.statuses();
+    assert_eq!(statuses.len(), 2, "{statuses:?}");
+    assert_eq!(statuses[0].0, STATE_LOADING);
+    assert_eq!(statuses[1].0, STATE_LOAD_FAILED);
+    assert!(statuses[1].1.contains("Timed out loading"), "{statuses:?}");
+    assert_eq!((statuses[1].2, statuses[1].3), (0, 0));
+
+    // A late readiness notification after the timeout cannot regress state.
+    {
+        let mut worker = Worker {
+            options: &options,
+            commands: &commands,
+            inbound: &inbound,
+            capabilities: &capabilities,
+            session: &mut session,
+            reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
+        };
+        worker
+            .handle_server_message(
+                &mut writer,
+                Message::Notification {
+                    method: "workspace/projectInitializationComplete".into(),
+                    params: json!({}),
+                },
+                &mut pulls,
+            )
+            .unwrap();
+    }
+    assert_eq!(recorder.statuses().len(), 2);
+
+    // The edit made while loading is retained in memory for replay.
+    let document = session.documents().get(Path::new("/w/App.cs")).unwrap();
+    assert_eq!(document.version, 2);
+    assert_eq!(document.text, "class App { int edited; }");
+
+    // Another edit made while failed is kept, and manual retry replays latest.
+    inbound
+        .send(Incoming::Command(CommandMessage::Sync {
+            path: PathBuf::from("/w/App.cs"),
+            text: "class App { int retried; }".into(),
+            version: 3,
+        }))
+        .unwrap();
+    inbound
+        .send(Incoming::Command(CommandMessage::Restart))
+        .unwrap();
+    let mut budget = RestartBudget::new();
+    let outcome = wait_for_manual_retry(
+        &commands,
+        &mut session,
+        &mut reconciler,
+        &mut budget,
+        "Timed out loading /w/App.csproj",
+    );
+    assert_eq!(outcome, DownOutcome::ManualRetry);
+    let replay = session.replay_open_documents();
+    assert_eq!(replay.len(), 1, "{replay:?}");
+    match &replay[0] {
+        Message::Notification { method, params } => {
+            assert_eq!(method, LSP_METHOD_DID_OPEN);
+            assert_eq!(params["textDocument"]["version"], 3);
+            assert_eq!(params["textDocument"]["text"], "class App { int retried; }");
+        }
+        other => panic!("expected didOpen replay, got {other:?}"),
+    }
 }
 
 #[test]

@@ -18,6 +18,7 @@ mod handle;
 mod options;
 mod pull;
 mod recovery;
+mod references;
 mod worker;
 
 pub const LANGUAGE: &str = "csharp";
@@ -26,7 +27,7 @@ pub const PROVIDER: &str = "roslyn";
 const SERVICE_QUEUE: usize = 32;
 
 pub use budget::{RestartBudget, RestartPlan};
-pub use commands::{CommandControl, CommandMessage, Incoming};
+pub use commands::{CommandControl, CommandMessage, Incoming, LoopEnd};
 pub use handle::RoslynHandle;
 pub use options::RoslynOptions;
 pub use pull::{

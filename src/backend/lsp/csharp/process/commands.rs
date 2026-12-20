@@ -37,7 +37,8 @@ pub enum Incoming {
     },
 }
 
-pub(super) enum LoopEnd {
+// exposed for integration tests
+pub enum LoopEnd {
     Failed(String),
     Fatal(String),
     LoadFailed(String),

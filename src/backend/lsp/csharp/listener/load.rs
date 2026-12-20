@@ -1,5 +1,7 @@
 //! Project/server load state per worker attempt.
 
+use std::time::{Duration, Instant};
+
 use super::events::{LanguageEvents, STATE_LOAD_FAILED, STATE_LOADING, STATE_READY};
 
 /// Load phase of the current worker attempt.
@@ -17,6 +19,7 @@ pub enum LoadPhase {
 pub struct LoadState {
     phase: LoadPhase,
     attempt: u32,
+    deadline: Option<Instant>,
 }
 
 impl LoadState {
@@ -24,6 +27,7 @@ impl LoadState {
         Self {
             phase: LoadPhase::Loading,
             attempt,
+            deadline: None,
         }
     }
 
@@ -42,7 +46,30 @@ impl LoadState {
     /// Start a new attempt: reset the phase to loading and emit `loading`.
     pub fn begin_loading(&mut self, events: &LanguageEvents, detail: &str) {
         self.phase = LoadPhase::Loading;
+        self.deadline = None;
         events.status(STATE_LOADING, detail, self.attempt, 0);
+    }
+
+    /// Arm the bounded post-initialization loading timeout. Only a still
+    /// loading attempt gets a deadline; ready or failed attempts stay idle.
+    pub fn arm_timeout(&mut self, timeout: Duration) {
+        self.deadline = (self.phase == LoadPhase::Loading).then(|| Instant::now() + timeout);
+    }
+
+    /// Current loading deadline while the attempt is still loading.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    /// Emit `loadFailed` when the loading deadline elapsed, at most once.
+    pub fn expire(&mut self, events: &LanguageEvents, detail: &str, now: Instant) -> bool {
+        let Some(deadline) = self.deadline() else {
+            return false;
+        };
+        if now < deadline {
+            return false;
+        }
+        self.mark_load_failed(events, detail)
     }
 
     /// Emit `ready` only once per attempt while still loading. Later
@@ -53,6 +80,7 @@ impl LoadState {
             return false;
         }
         self.phase = LoadPhase::Ready;
+        self.deadline = None;
         events.status(STATE_READY, detail, self.attempt, 0);
         true
     }
@@ -63,6 +91,7 @@ impl LoadState {
             return false;
         }
         self.phase = LoadPhase::LoadFailed;
+        self.deadline = None;
         events.status(STATE_LOAD_FAILED, detail, self.attempt, 0);
         true
     }

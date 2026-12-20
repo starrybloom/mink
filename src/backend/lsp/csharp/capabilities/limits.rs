@@ -15,6 +15,11 @@ pub const RESTART_BASE_DELAY_SECONDS: u32 = 1;
 pub const MAX_PENDING_REQUESTS: usize = 64;
 /// Default per-request deadline. The UI has the same timeout plus a small grace.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bound on post-initialization project loading. If Roslyn never reports
+/// project readiness (or a load failure) within this window, the worker
+/// surfaces `loadFailed` and waits for manual retry instead of staying
+/// `loading` forever.
+pub const PROJECT_LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether a restart is allowed: fewer than [`MAX_RESTARTS_PER_MINUTE`]
 /// attempts inside the rolling window. Used to bound automatic recovery before
