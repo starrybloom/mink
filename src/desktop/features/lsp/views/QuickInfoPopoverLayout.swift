@@ -39,33 +39,53 @@ public struct QuickInfoPopoverLayout: Sendable, Equatable {
 
     public let width: CGFloat
     public let height: CGFloat
+    let summaryY: CGFloat
+    let labelWidth: CGFloat
+    let fileWidth: CGFloat
     public let dividerY: CGFloat?
     public let footerY: CGFloat?
     public let showsMethodSections: Bool
     public let sections: [Section]
 
-    public static func layout(for info: QuickInfo) -> QuickInfoPopoverLayout {
+    @MainActor
+    public static func layout(for info: QuickInfo, availableWidth: CGFloat = maximumWidth) -> QuickInfoPopoverLayout {
         let signatureFont = MinkTypography.nsFont(size: signatureSize, weight: .medium, family: .monospaced)
         let signatureWidth = MinkTypography.measuredTextWidth(info.signature, font: signatureFont)
         let baseWidth = info.kind == .property ? propertyBaseWidth : methodBaseWidth
-        let width = min(max(baseWidth, 31 + signatureWidth + 10), maximumWidth)
+        let width = min(max(baseWidth, 41 + ceil(signatureWidth)), maximumWidth, max(120, availableWidth))
+        let body = LspPopoverFonts.ui12Regular
+        let mono = LspPopoverFonts.mono12Medium
+        func extra(_ text: String?, _ font: NSFont, _ width: CGFloat) -> CGFloat {
+            guard let text, !text.isEmpty else { return 0 }
+            let height = WorkbenchPencilCrispText.wrappedHeight(text, font: font, width: width)
+            return max(0, height - ceil(font.ascender - font.descender))
+        }
+        let summaryY = 30 + extra(info.signature, signatureFont, width - 41)
+        let contentEnd = summaryY + extra(info.documentation, body, width - 20)
+        let longest = info.parameters.map { ceil(MinkTypography.measuredTextWidth($0.name, font: mono)) }.max() ?? 0
+        let labelWidth = min(max(74, longest), width * 0.4)
+        let valueWidth = width - 26 - labelWidth
+        let fileFont = LspPopoverFonts.ui12Medium
+        let fileWidth = min(ceil(MinkTypography.measuredTextWidth(info.sourceLocation?.fileLabel ?? "", font: fileFont)), width * 0.6)
 
         let hasSummary = !(info.documentation ?? "").isEmpty
         let showsMethodSections = info.kind != .property && info.hasMethodSections
 
         var sections: [Section] = []
-        var currentY = sectionStartY
+        var currentY = contentEnd + 30
         if showsMethodSections {
-            for (index, _) in info.parameters.enumerated() {
+            for (index, parameter) in info.parameters.enumerated() {
                 sections.append(Section(kind: .parameter, y: currentY, itemIndex: index))
-                currentY += rowPitch
+                currentY += rowPitch + max(extra(parameter.name, mono, labelWidth),
+                                           extra(parameter.documentation, body, valueWidth))
             }
             if info.returns != nil {
                 sections.append(Section(kind: .returns, y: currentY, itemIndex: 0))
-                currentY += rowPitch
+                currentY += rowPitch + extra(info.returns, body, valueWidth)
             }
             for (index, exception) in info.exceptions.enumerated() {
                 sections.append(Section(kind: .exceptionType, y: currentY, itemIndex: index))
+                currentY += extra(exception.type, mono, valueWidth)
                 let hasCondition = !(exception.condition ?? "").isEmpty
                 if hasCondition {
                     sections.append(Section(
@@ -73,7 +93,7 @@ public struct QuickInfoPopoverLayout: Sendable, Equatable {
                         y: currentY + exceptionConditionOffset,
                         itemIndex: index
                     ))
-                    currentY += exceptionWithConditionPitch
+                    currentY += exceptionWithConditionPitch + extra(exception.condition, body, valueWidth)
                 } else {
                     currentY += rowPitch
                 }
@@ -89,29 +109,33 @@ public struct QuickInfoPopoverLayout: Sendable, Equatable {
             if showsMethodSections {
                 divider = currentY + 2
             } else if hasSummary {
-                divider = 52
+                divider = contentEnd + 22
             } else {
-                divider = 30
+                divider = summaryY
             }
             let footer = divider + 6
             dividerY = divider
             footerY = footer
-            height = footer + 20
+            height = footer + 20 + max(extra(info.sourceLocation?.fileLabel, fileFont, fileWidth),
+                                       extra(info.sourceLocation?.namespace, body, width - 46 - fileWidth))
         } else {
             dividerY = nil
             footerY = nil
             if showsMethodSections {
                 height = currentY + 8
             } else if hasSummary {
-                height = 53
+                height = contentEnd + 23
             } else {
-                height = 31
+                height = summaryY + 1
             }
         }
 
         return QuickInfoPopoverLayout(
             width: width,
             height: height,
+            summaryY: summaryY,
+            labelWidth: labelWidth,
+            fileWidth: fileWidth,
             dividerY: dividerY,
             footerY: footerY,
             showsMethodSections: showsMethodSections,

@@ -56,6 +56,38 @@ struct LspPopoverLayoutTests {
         #expect(CompletionPopoverView.size(itemCount: 50).width == 214)
     }
 
+    @Test("Long type names and namespaces expand the completion menu")
+    func longTypeNames() {
+        let item = CompletionItem(label: "StringComparison", kind: .type, detail: "System.Collections.Generic")
+        let view = CompletionPopoverView(receiver: "new", items: [item], selectedIndex: 0)
+        let size = NSHostingView(rootView: view).fittingSize
+        #expect(size.width > 310)
+        #expect(size.height == 53)
+
+        let narrow = CompletionPopoverView.Metrics(
+            receiver: "new", items: [item], maxRows: 9, viewport: CGSize(width: 270, height: 400)
+        )
+        #expect(narrow.size.width == 270)
+        #expect(narrow.size.height > size.height)
+        #expect(narrow.detailOffsets[0] > 0)
+    }
+
+    @Test("Quick Info grows for full summaries and long signatures")
+    func longDocumentation() {
+        let info = QuickInfo(
+            signature: "class System.StringComparer",
+            documentation: "Represents a string comparison operation that uses specific case and culture-based or ordinal comparison rules.",
+            kind: .type
+        )
+        let size = NSHostingView(rootView: QuickInfoPopoverView(info: info)).fittingSize
+        #expect(size.height > 53)
+        let method = QuickInfo(signature: String(repeating: "VeryLongMethod", count: 8),
+                               parameters: [.init(name: "cancellationToken", documentation: String(repeating: "detail ", count: 30))],
+                               kind: .method)
+        let methodSize = NSHostingView(rootView: QuickInfoPopoverView(info: method)).fittingSize
+        #expect(methodSize.height > 130)
+    }
+
     // MARK: - Quick Info popover
 
     @Test("Method Quick Info matches the Pencil method documentation geometry")

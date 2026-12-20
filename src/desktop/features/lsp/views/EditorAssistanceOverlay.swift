@@ -30,16 +30,14 @@ public struct EditorAssistanceOverlay: View {
                 if hasQuickInfo,
                    let quickInfoController,
                    let info = quickInfoController.info {
-                    let size = QuickInfoPopoverView.size(for: info)
+                    let layout = QuickInfoPopoverLayout.layout(for: info, availableWidth: proxy.size.width)
+                    let size = CGSize(width: layout.width, height: min(layout.height, proxy.size.height))
                     let origin = EditorPopoverPlacement.place(
                         anchor: quickInfoController.anchorRect,
                         size: size,
                         in: proxy.size
                     )
-                    QuickInfoPopoverView(
-                        info: info,
-                        onGoToDefinition: onGoToDefinition
-                    )
+                    documentation(info, layout: layout, height: size.height)
                     .offset(x: origin.x, y: origin.y)
                 }
 
@@ -58,26 +56,29 @@ public struct EditorAssistanceOverlay: View {
                 }
 
                 if hasCompletion, let completionController {
-                    let size = CompletionPopoverView.size(
-                        itemCount: completionController.items.count
+                    let metrics = CompletionPopoverView.Metrics(
+                        receiver: completionController.receiver, items: completionController.items,
+                        maxRows: CompletionPopoverLayout.maxVisibleRows, viewport: proxy.size
                     )
+                    let size = metrics.size
                     let origin = EditorPopoverPlacement.place(
-                        anchor: completionController.anchorRect,
-                        size: size,
-                        in: proxy.size
+                        anchor: completionController.anchorRect, size: size, in: proxy.size
                     )
-                    if !hasQuickInfo, let info = completionController.selectedInfo {
-                        let panel = QuickInfoPopoverView.size(for: info)
-                        let right = origin.x + size.width + EditorPopoverPlacement.gap
-                        let left = origin.x - panel.width - EditorPopoverPlacement.gap
-                        if right + panel.width <= proxy.size.width || left >= 0 {
-                            QuickInfoPopoverView(info: info)
-                                .offset(x: right + panel.width <= proxy.size.width ? right : left,
-                                        y: min(origin.y, max(0, proxy.size.height - panel.height)))
-                        }
+                    let right = origin.x + size.width + EditorPopoverPlacement.gap
+                    let leftRoom = origin.x - EditorPopoverPlacement.gap
+                    let rightRoom = proxy.size.width - right
+                    let useLeft = rightRoom < QuickInfoPopoverLayout.methodBaseWidth && leftRoom > rightRoom
+                    let room = useLeft ? leftRoom : rightRoom
+                    if !hasQuickInfo, room >= 200, let info = completionController.selectedInfo {
+                        let panel = QuickInfoPopoverLayout.layout(for: info, availableWidth: room)
+                        let height = min(panel.height, proxy.size.height)
+                        documentation(info, layout: panel, height: height)
+                            .offset(x: useLeft ? origin.x - panel.width - EditorPopoverPlacement.gap : right,
+                                    y: min(origin.y, proxy.size.height - height))
                     }
                     CompletionPopoverView(
-                        controller: completionController,
+                        receiver: completionController.receiver, items: completionController.items,
+                        selectedIndex: completionController.selectedIndex,
                         onSelect: { index in
                             completionController.select(index: index)
                         },
@@ -90,10 +91,21 @@ public struct EditorAssistanceOverlay: View {
                             }
                         }
                     )
+                    .measured(metrics)
                     .offset(x: origin.x, y: origin.y)
                 }
             }
         }
         .allowsHitTesting(hasQuickInfo || hasCompletion || hasSignature)
+    }
+
+    @ViewBuilder
+    private func documentation(_ info: QuickInfo, layout: QuickInfoPopoverLayout, height: CGFloat) -> some View {
+        let view = QuickInfoPopoverView(info: info, layout: layout, onGoToDefinition: onGoToDefinition)
+        if layout.height > height {
+            ScrollView { view }.frame(width: layout.width, height: height)
+        } else {
+            view
+        }
     }
 }

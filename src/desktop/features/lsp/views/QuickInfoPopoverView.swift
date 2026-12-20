@@ -9,7 +9,14 @@ public struct QuickInfoPopoverView: View {
     public let info: QuickInfo
     public let onGoToDefinition: (() -> Void)?
 
+    let layout: QuickInfoPopoverLayout
+
     public init(info: QuickInfo, onGoToDefinition: (() -> Void)? = nil) {
+        self.init(info: info, layout: .layout(for: info), onGoToDefinition: onGoToDefinition)
+    }
+
+    init(info: QuickInfo, layout: QuickInfoPopoverLayout, onGoToDefinition: (() -> Void)? = nil) {
+        self.layout = layout
         self.info = info
         self.onGoToDefinition = onGoToDefinition
     }
@@ -20,7 +27,6 @@ public struct QuickInfoPopoverView: View {
     }
 
     public var body: some View {
-        let layout = QuickInfoPopoverLayout.layout(for: info)
         ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: QuickInfoPopoverLayout.cornerRadius, style: .continuous)
                 .fill(MinkPalette.rail.color)
@@ -40,18 +46,18 @@ public struct QuickInfoPopoverView: View {
                 font: LspPopoverFonts.mono13Medium,
                 color: MinkPalette.ink.color,
                 width: layout.width - 41,
-                truncationMode: .tail
+                lineLimit: nil
             )
 
             if let documentation = info.documentation, !documentation.isEmpty {
                 WorkbenchLabel(
                     text: documentation,
                     x: 10,
-                    y: 30,
+                    y: layout.summaryY,
                     font: LspPopoverFonts.ui12Regular,
                     color: MinkPalette.ink.color,
                     width: layout.width - 20,
-                    truncationMode: .tail
+                    lineLimit: nil
                 )
             }
 
@@ -96,18 +102,18 @@ public struct QuickInfoPopoverView: View {
                     y: section.y,
                     font: LspPopoverFonts.mono12Medium,
                     color: MinkPalette.link.color,
-                    width: 74,
-                    truncationMode: .tail
+                    width: layout.labelWidth,
+                    lineLimit: nil
                 )
                 if let description = parameter.documentation, !description.isEmpty {
                     WorkbenchLabel(
                         text: description,
-                        x: 90,
+                        x: 16 + layout.labelWidth,
                         y: section.y,
                         font: LspPopoverFonts.ui12Regular,
                         color: MinkPalette.ink.color,
-                        width: width - 100,
-                        truncationMode: .tail
+                        width: width - 26 - layout.labelWidth,
+                        lineLimit: nil
                     )
                 }
             }
@@ -122,12 +128,12 @@ public struct QuickInfoPopoverView: View {
                 )
                 WorkbenchLabel(
                     text: returns,
-                    x: 90,
+                    x: 16 + layout.labelWidth,
                     y: section.y,
                     font: LspPopoverFonts.ui12Regular,
                     color: MinkPalette.ink.color,
-                    width: width - 100,
-                    truncationMode: .tail
+                    width: width - 26 - layout.labelWidth,
+                    lineLimit: nil
                 )
             }
         case .exceptionType:
@@ -144,12 +150,12 @@ public struct QuickInfoPopoverView: View {
                 }
                 WorkbenchLabel(
                     text: exception.type,
-                    x: 90,
+                    x: 16 + layout.labelWidth,
                     y: section.y,
                     font: LspPopoverFonts.mono12Medium,
                     color: MinkPalette.link.color,
-                    width: width - 100,
-                    truncationMode: .tail
+                    width: width - 26 - layout.labelWidth,
+                    lineLimit: nil
                 )
             }
         case .exceptionCondition:
@@ -158,12 +164,12 @@ public struct QuickInfoPopoverView: View {
                !condition.isEmpty {
                 WorkbenchLabel(
                     text: condition,
-                    x: 90,
+                    x: 16 + layout.labelWidth,
                     y: section.y,
                     font: LspPopoverFonts.ui12Regular,
                     color: MinkPalette.ink.color,
-                    width: width - 100,
-                    truncationMode: .tail
+                    width: width - 26 - layout.labelWidth,
+                    lineLimit: nil
                 )
             }
         }
@@ -177,7 +183,7 @@ public struct QuickInfoPopoverView: View {
     ) -> some View {
         let linkFont = LspPopoverFonts.ui12Medium
         let linkLabel = source.fileLabel
-        let linkWidth = ceil(MinkTypography.measuredTextWidth(linkLabel, font: linkFont))
+        let linkWidth = layout.fileWidth
         let iconX = width - 22
         let linkX = max(10, iconX - 6 - linkWidth)
         let namespaceWidth = max(0, linkX - 18)
@@ -189,7 +195,7 @@ public struct QuickInfoPopoverView: View {
             font: LspPopoverFonts.ui12Regular,
             color: MinkPalette.sub.color,
             width: namespaceWidth,
-            truncationMode: .tail
+            lineLimit: nil
         )
         WorkbenchLabel(
             text: linkLabel,
@@ -198,7 +204,7 @@ public struct QuickInfoPopoverView: View {
             font: linkFont,
             color: MinkPalette.link.color,
             width: linkWidth,
-            truncationMode: .tail
+            lineLimit: nil
         )
         WorkbenchIcon(
             .arrowUpRight,

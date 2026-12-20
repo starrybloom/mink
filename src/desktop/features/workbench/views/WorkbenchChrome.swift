@@ -98,6 +98,7 @@ struct WorkbenchLabel: View {
     var height: CGFloat?
     var alignment: Alignment = .leading
     var truncationMode: Text.TruncationMode = .tail
+    var lineLimit: Int? = 1
     var accessibilityHidden: Bool = false
 
     var body: some View {
@@ -107,7 +108,7 @@ struct WorkbenchLabel: View {
             color: color,
             horizontalAlignment: alignment.horizontal,
             verticalAlignment: alignment.vertical,
-            lineLimit: 1,
+            lineLimit: lineLimit,
             truncationMode: truncationMode,
             accessibilityHidden: accessibilityHidden
         )
@@ -226,6 +227,13 @@ struct WorkbenchPencilCrispText: View {
             }
         }
         .modifier(WorkbenchPencilTextAccessibility(text: text, isHidden: accessibilityHidden))
+    }
+}
+
+extension WorkbenchPencilCrispText {
+    static func wrappedHeight(_ text: String, font: NSFont, width: CGFloat) -> CGFloat {
+        buildLayout(text: text, font: font, cgColor: NSColor.black.cgColor, maxWidth: width,
+                    lineLimit: nil, truncationMode: .tail, lineSpacing: 0).totalHeight
     }
 }
 
