@@ -63,7 +63,12 @@ enum DocumentEditorText {
     /// standalone CR and LF each count as one break, and a trailing break
     /// yields a final empty line.
     static func lineStarts(in text: String) -> [Int] {
-        let ns = text as NSString
+        lineStarts(in: text as NSString)
+    }
+
+    /// UTF-16 start offset of every logical line in an `NSString` without
+    /// bridging/copying the caller's text storage.
+    static func lineStarts(in ns: NSString) -> [Int] {
         let length = ns.length
         var starts = [0]
         var index = 0
@@ -170,7 +175,7 @@ enum DocumentEditorText {
         )
     }
 
-    private static func lineContentEnd(
+    static func lineContentEnd(
         lineStart: Int,
         nextLineStart: Int,
         in ns: NSString
@@ -542,6 +547,12 @@ final class NativeDocumentTextView: NSTextView {
     // #49: transient bracket highlight state (never stored in text storage).
     private(set) var bracketMatch: DocumentBracketMatch?
     private(set) var bracketHighlightRanges: [NSRange] = []
+    // #58: Inline diagnostic markers (temporary attributes only).
+    var diagnosticMarkerState = DocumentDiagnosticMarkerState()
+    var diagnosticMarkers: [WorkbenchDiagnosticMarker] = []
+    var appliedDiagnosticRanges: [NSRange] = []
+    var diagnosticToolTipTag: NSView.ToolTipTag?
+    var diagnosticToolTipBounds: NSRect = .zero
 
     override var undoManager: UndoManager? { sessionUndoManager }
 
@@ -556,6 +567,11 @@ final class NativeDocumentTextView: NSTextView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.acceptsMouseMovedEvents = true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateDiagnosticToolTipBoundsIfNeeded()
     }
 
     override func updateTrackingAreas() {
@@ -608,6 +624,9 @@ final class NativeDocumentTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         if !hasMarkedText() {
+            // #58: Retire diagnostic marks before any new text is drawn with
+            // the previous revision's underlines.
+            invalidateDiagnosticTextRevision()
             refreshBracketHighlight()
         }
     }
@@ -690,6 +709,7 @@ final class NativeDocumentTextView: NSTextView {
             bracketHighlightRanges = []
             return
         }
+        let hadBracketHighlight = !bracketHighlightRanges.isEmpty
         for range in bracketHighlightRanges {
             guard range.location < length else { continue }
             let clampedLength = min(range.length, length - range.location)
@@ -711,6 +731,9 @@ final class NativeDocumentTextView: NSTextView {
         guard let match else {
             bracketMatch = nil
             bracketHighlightRanges = []
+            if hadBracketHighlight {
+                applyDiagnosticMarkerUnderlines()
+            }
             return
         }
         let ranges = [match.openingRange, match.closingRange]
@@ -735,6 +758,9 @@ final class NativeDocumentTextView: NSTextView {
         }
         bracketMatch = match
         bracketHighlightRanges = ranges
+        // #58: Keep diagnostic underlines visible where bracket temporary
+        // attributes overlap a marked range.
+        applyDiagnosticMarkerUnderlines()
     }
 
     // MARK: - #50 Toggle line comment
@@ -1281,7 +1307,10 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         selection: WorkbenchSelection? = nil,
         language: DocumentLanguage? = nil,
         softWrap: Bool = false,
-        showsWhitespace: Bool = false
+        showsWhitespace: Bool = false,
+        diagnostics: [WorkbenchDiagnostic]? = nil,
+        documentPath: String? = nil,
+        documentFileName: String? = nil
     ) {
         guard let scrollView else { return }
         let textView = newSession.textView
@@ -1421,6 +1450,23 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
         // #49: reflect the restored caret/selection in the bracket highlight.
         textView.refreshBracketHighlight()
+        // #58: Resolve current Roslyn diagnostics against this exact text
+        // revision and present them as temporary underlines. Old reports are
+        // rejected after an edit until a fresh report arrives.
+        if textChanged, previousDocumentId == documentId {
+            textView.invalidateDiagnosticTextRevision()
+        }
+        let markerFileName = documentFileName
+            ?? configuredViewModel?.documents[documentId]?.fileName
+            ?? (documentId as NSString).lastPathComponent
+        let markerPath = documentPath
+            ?? configuredViewModel?.documents[documentId]?.fileURL?.path
+        textView.updateDiagnosticMarkers(
+            diagnostics: diagnostics ?? configuredViewModel?.issues ?? [],
+            documentId: documentId,
+            documentPath: markerPath,
+            fileName: markerFileName
+        )
         synchronizeAssistanceAfterUpdate(
             previousDocumentId: previousDocumentId,
             documentId: documentId,
@@ -1480,6 +1526,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         isReady = false
         guard let oldSession = session else { return }
         let oldTextView = oldSession.textView
+        oldTextView.removeDiagnosticToolTip()
         if oldTextView.delegate === self {
             oldTextView.delegate = nil
         }
@@ -1503,6 +1550,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         scrollView.contentView.postsBoundsChangedNotifications = false
         if let session {
             let textView = session.textView
+            textView.removeDiagnosticToolTip()
             if textView.delegate === self {
                 textView.delegate = nil
             }
@@ -1926,6 +1974,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         // #48: incremental syntax coloring. Only foreground attributes change;
         // the text, caret and document dirty state are left untouched.
         session.syntaxHighlighter.highlightAfterEdit(in: textView)
+        // #58: Any edit retires markers resolved for the previous revision;
+        // an unchanged old diagnostic report will not be re-applied.
+        textView.invalidateDiagnosticTextRevision()
         // #49: text changes can create or remove a matching bracket.
         textView.refreshBracketHighlight()
         onTextChange?(documentId, text)
@@ -2196,6 +2247,9 @@ public struct NativeDocumentEditor: View {
 
     public var body: some View {
         let language = viewModel.effectiveLanguage(for: document)
+        // #58: Reading issues here makes SwiftUI update the representable
+        // whenever current diagnostics change.
+        let diagnostics = viewModel.issues
         ZStack(alignment: .topLeading) {
             NativeDocumentEditorRepresentable(
                 viewModel: viewModel,
@@ -2205,7 +2259,8 @@ public struct NativeDocumentEditor: View {
                 zoomPercent: viewModel.editorZoomPercent,
                 focusedRegion: viewModel.focusedRegion,
                 softWrap: viewModel.editorSoftWrap, // #53
-                showsWhitespace: viewModel.editorShowWhitespace // #53
+                showsWhitespace: viewModel.editorShowWhitespace, // #53
+                diagnostics: diagnostics // #58
             )
             EditorAssistanceOverlay(
                 completionController: viewModel.completionController,
@@ -2232,6 +2287,8 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
     // #53: Display-only editor options.
     let softWrap: Bool
     let showsWhitespace: Bool
+    // #58: Current inline diagnostic candidates (filtered per document).
+    let diagnostics: [WorkbenchDiagnostic]
 
     func makeCoordinator() -> Coordinator {
         DocumentEditorCoordinator()
@@ -2272,7 +2329,10 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
             selection: document.selection,
             language: language,
             softWrap: softWrap, // #53
-            showsWhitespace: showsWhitespace // #53
+            showsWhitespace: showsWhitespace, // #53
+            diagnostics: diagnostics, // #58
+            documentPath: document.fileURL?.path,
+            documentFileName: document.fileName
         )
     }
 }
