@@ -50,14 +50,15 @@ public struct RoslynLspService: LspService {
     public func completion(
         at line: Int,
         character: Int,
-        in document: LspDocument
-    ) async throws -> [CompletionItem] {
-        guard document.languageId == "csharp", let path = Self.path(for: document.uri) else { return [] }
+        in document: LspDocument,
+        reason: CompletionReason
+    ) async throws -> CompletionPage {
+        guard document.languageId == "csharp", let path = Self.path(for: document.uri) else { return CompletionPage([]) }
         if !workspaceManaged { try sync(document, path: path) }
         var result = try await session.completion(
             path: path,
             line: UInt32(clamping: line),
-            character: UInt32(clamping: character)
+            character: UInt32(clamping: character), reason: reason
         )
         // The first type request starts Roslyn's unimported namespace index.
         if result.items.isEmpty {
@@ -66,12 +67,12 @@ public struct RoslynLspService: LspService {
                 for delay in [300, 900] where result.items.isEmpty {
                     try await Task.sleep(for: .milliseconds(delay))
                     result = try await session.completion(
-                        path: path, line: UInt32(clamping: line), character: UInt32(clamping: character)
+                        path: path, line: UInt32(clamping: line), character: UInt32(clamping: character), reason: reason
                     )
                 }
             }
         }
-        return result.items.map(RoslynCompletionMapper.domainItem)
+        return CompletionPage(result.items.map(RoslynCompletionMapper.domainItem), isIncomplete: result.isIncomplete)
     }
 
     public func resolve(_ item: CompletionItem, in document: LspDocument) async throws -> CompletionItem {
@@ -143,6 +144,7 @@ public enum RoslynCompletionMapper {
             insertText: item.insertText,
             replacementRange: domainRange(item.replacementRange),
             additionalTextEdits: item.additionalTextEdits.map(domainTextEdit),
+            filterText: item.filterText, preselect: item.preselect,
             resolveData: item.resolveData
         )
     }

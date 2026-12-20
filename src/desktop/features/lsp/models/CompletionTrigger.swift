@@ -30,7 +30,8 @@ public struct CompletionTrigger: Sendable, Equatable {
 public enum CompletionTriggerParser {
     public static func trigger(
         in text: String,
-        caretUTF16Location: Int
+        caretUTF16Location: Int,
+        explicit: Bool = false
     ) -> CompletionTrigger? {
         let ns = text as NSString
         let length = ns.length
@@ -42,6 +43,18 @@ public enum CompletionTriggerParser {
         }
         let separator = prefixStart - 1
         guard separator >= 0, ns.character(at: separator) == 0x2E else {
+            if prefixStart == caret {
+                let before = ns.substring(with: NSRange(location: max(0, caret - 12), length: min(caret, 12)))
+                let contextual = ["new ", "using ", "override ", "await ", "return ", "= "].contains { token in
+                    guard before.hasSuffix(token) else { return false }
+                    guard let prior = before.dropLast(token.count).last else { return true }
+                    return !prior.isLetter && !prior.isNumber && prior != "_"
+                }
+                guard explicit || contextual else { return nil }
+                let range = UTF16Range(location: caret, length: 0)
+                return CompletionTrigger(receiver: "", receiverRange: range, separatorLocation: separator,
+                                         prefix: "", prefixRange: range)
+            }
             guard prefixStart < caret, isIdentifierStartUnit(ns.character(at: prefixStart)),
                   caret == length || !isIdentifierUnit(ns.character(at: caret)) else { return nil }
             let range = UTF16Range(location: prefixStart, length: caret - prefixStart)
@@ -62,11 +75,15 @@ public enum CompletionTriggerParser {
             receiverEnd -= 1
         }
         var receiverStart = receiverEnd
+        while receiverStart > 0, [41, 93].contains(ns.character(at: receiverStart - 1)),
+              let match = DocumentBracketMatcher.match(in: ns, caretUTF16Location: receiverStart) {
+            receiverStart = match.openingOffset
+        }
         while receiverStart > 0, isIdentifierUnit(ns.character(at: receiverStart - 1)) {
             receiverStart -= 1
         }
         guard receiverStart < receiverEnd else { return nil }
-        guard isIdentifierStartUnit(ns.character(at: receiverStart)) else { return nil }
+        guard isIdentifierStartUnit(ns.character(at: receiverStart)) || ns.character(at: receiverStart) == 40 else { return nil }
 
         let receiver = ns.substring(
             with: NSRange(location: receiverStart, length: receiverEnd - receiverStart)

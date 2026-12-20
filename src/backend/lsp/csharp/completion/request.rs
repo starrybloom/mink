@@ -18,8 +18,9 @@ pub fn request_completion(
     version: i64,
     position: Position,
     timeout: Duration,
+    reason: super::CompletionReason,
 ) -> Result<CompletionResult, String> {
-    let params = completion_params(&file_uri(path), position);
+    let params = completion_params(&file_uri(path), position, reason);
     let request = TypedRequest::new(path, text, version, LSP_METHOD_COMPLETION, params)
         .with_timeout(timeout)
         .with_cancel_key(format!("completion|{}", path.to_string_lossy()))
@@ -41,21 +42,11 @@ pub fn request_completion(
             .and_then(serde_json::Value::as_array_mut)
         {
             items.retain(|item| {
-                item["label"]
+                item["filterText"]
                     .as_str()
+                    .or_else(|| item["label"].as_str())
                     .is_some_and(|label| label.to_lowercase().starts_with(&needle))
             });
-            // Keep local symbols ahead of imports, then favour short, case-matching names.
-            if !line[..start].ends_with('.') && items.len() > 50 {
-                items.sort_by_key(|item| {
-                    let label = item["label"].as_str().unwrap_or_default();
-                    (
-                        !label.starts_with(typed),
-                        item["labelDetails"]["description"].is_string(),
-                        label.len(),
-                    )
-                });
-            }
         }
     }
     Ok(parse_completion(&value, text, position))

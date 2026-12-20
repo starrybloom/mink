@@ -100,6 +100,18 @@ struct EditorAssistanceWiringTests {
         #expect(!model.completionController.hasActiveSession)
     }
 
+    @Test("Control-Space invokes completion without typing or editing")
+    func manualCompletion() async throws {
+        let service = ControllableLspService()
+        let model = try makeModel(text: "    ", service: service)
+        let (coordinator, scroll, session) = makeCoordinator(model: model, text: "    ", caretUTF16Location: 4)
+        defer { coordinator.dismantle(scrollView: scroll) }
+        session.textView.keyDown(with: try keyEvent(characters: " ", keyCode: 49, flags: .control))
+        await waitUntil { model.completionController.isPresented }
+        #expect(await service.reasons == [.explicit])
+        #expect(session.textView.string == "    ")
+    }
+
     @Test("Typing a member separator triggers completion anchored to the receiver")
     func typingSeparatorTriggersCompletion() async throws {
         let text = "using System;\n\nclass C\n{\n    void M()\n    {\n        var total = Order\n    }\n}\n"
@@ -372,8 +384,8 @@ struct EditorAssistanceWiringTests {
 }
 
 private struct CallService: LspService {
-    func completion(at line: Int, character: Int, in document: LspDocument) async throws -> [CompletionItem] {
-        [CompletionItem(label: "StringBuilder", kind: .type, detail: "System.Text", resolveData: "resolve")]
+    func completion(at line: Int, character: Int, in document: LspDocument, reason: CompletionReason) async throws -> CompletionPage {
+        CompletionPage([CompletionItem(label: "StringBuilder", kind: .type, detail: "System.Text", resolveData: "resolve")])
     }
 
     func resolve(_ item: CompletionItem, in document: LspDocument) async throws -> CompletionItem {

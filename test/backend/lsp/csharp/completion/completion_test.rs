@@ -1,3 +1,4 @@
+use mink_lsp::csharp::completion::CompletionReason;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -34,7 +35,11 @@ fn edit(sl: u32, sc: u32, el: u32, ec: u32, new_text: &str) -> TextEdit {
 
 #[test]
 fn completion_params_target_uri_and_position() {
-    let params = completion_params("file:///w/Program.cs", at(4, 12));
+    let params = completion_params(
+        "file:///w/Program.cs",
+        at(4, 12),
+        CompletionReason::Explicit,
+    );
     assert_eq!(params["textDocument"]["uri"], "file:///w/Program.cs");
     assert_eq!(params["position"], json!({ "line": 4, "character": 12 }));
     assert_eq!(params["context"]["triggerKind"], 1);
@@ -76,6 +81,7 @@ fn parses_roslyn_completion_list_into_lean_items() {
             replacement_range: range(4, 16, 4, 18),
             additional_text_edits: vec![],
             sort_text: Some("1".to_string()),
+            preselect: false,
             resolve_data: None,
             filter_text: Some("WriteLine".to_string()),
         }]
@@ -328,7 +334,7 @@ fn typed_request_defaults_to_supersede_with_method_path_key() {
         "class A {}",
         3,
         LSP_METHOD_COMPLETION,
-        completion_params("file:///w/Program.cs", at(0, 0)),
+        completion_params("file:///w/Program.cs", at(0, 0), CompletionReason::Explicit),
     );
     assert_eq!(request.timeout, DEFAULT_REQUEST_TIMEOUT);
     assert!(request.supersede);
@@ -367,4 +373,32 @@ fn await_reply_returns_immediate_cancellation_disconnect_and_timeout() {
     let (_sender, receiver) = mpsc::channel::<Result<Value, String>>();
     let error = await_reply(receiver, Duration::ZERO).unwrap_err();
     assert!(error.contains("timed out"), "unexpected error: {error}");
+}
+
+#[test]
+fn completion_context_and_order_follow_the_provider() {
+    let context = |reason| completion_params("file:///C.cs", at(0, 1), reason)["context"].clone();
+    assert_eq!(
+        context(CompletionReason::Automatic),
+        json!({"triggerKind":1})
+    );
+    assert_eq!(
+        context(CompletionReason::MemberAccess),
+        json!({"triggerKind":2,"triggerCharacter":"."})
+    );
+    assert_eq!(
+        context(CompletionReason::Incomplete),
+        json!({"triggerKind":3})
+    );
+    let list = parse_completion(
+        &json!([
+            {"label":"Alpha","sortText":"02"},
+            {"label":"Zeta","sortText":"01","filterText":"Beta","preselect":true}
+        ]),
+        "",
+        at(0, 0),
+    );
+    assert_eq!(list.items[0].label, "Zeta");
+    assert_eq!(list.items[0].filter_text.as_deref(), Some("Beta"));
+    assert!(list.items[0].preselect);
 }

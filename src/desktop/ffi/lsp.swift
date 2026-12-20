@@ -612,7 +612,7 @@ public protocol CSharpSessionProtocol: AnyObject, Sendable {
     /**
      * Request completions at the UTF-16 position in a synced document.
      */
-    func completion(path: String, line: UInt32, character: UInt32) async throws  -> CompletionResult
+    func completion(path: String, line: UInt32, character: UInt32, reason: CompletionReason) async throws  -> CompletionResult
     
     /**
      * Request Quick Info at the UTF-16 position in a synced document.
@@ -741,12 +741,12 @@ open func closeDocument(path: String)throws   {try rustCallWithError(FfiConverte
     /**
      * Request completions at the UTF-16 position in a synced document.
      */
-open func completion(path: String, line: UInt32, character: UInt32)async throws  -> CompletionResult  {
+open func completion(path: String, line: UInt32, character: UInt32, reason: CompletionReason)async throws  -> CompletionResult  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_mink_lsp_fn_method_csharpsession_completion(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterTypeCompletionReason_lower(reason)
                 )
             },
             pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
@@ -1229,11 +1229,12 @@ public struct CompletionItem: Equatable, Hashable {
     public var additionalTextEdits: [TextEdit]
     public var sortText: String?
     public var filterText: String?
+    public var preselect: Bool
     public var resolveData: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(label: String, kind: UInt32?, detail: String?, documentation: String?, insertText: String, replacementRange: LspRange, additionalTextEdits: [TextEdit], sortText: String?, filterText: String?, resolveData: String?) {
+    public init(label: String, kind: UInt32?, detail: String?, documentation: String?, insertText: String, replacementRange: LspRange, additionalTextEdits: [TextEdit], sortText: String?, filterText: String?, preselect: Bool, resolveData: String?) {
         self.label = label
         self.kind = kind
         self.detail = detail
@@ -1243,6 +1244,7 @@ public struct CompletionItem: Equatable, Hashable {
         self.additionalTextEdits = additionalTextEdits
         self.sortText = sortText
         self.filterText = filterText
+        self.preselect = preselect
         self.resolveData = resolveData
     }
 
@@ -1271,6 +1273,7 @@ public struct FfiConverterTypeCompletionItem: FfiConverterRustBuffer {
                 additionalTextEdits: FfiConverterSequenceTypeTextEdit.read(from: &buf), 
                 sortText: FfiConverterOptionString.read(from: &buf), 
                 filterText: FfiConverterOptionString.read(from: &buf), 
+                preselect: FfiConverterBool.read(from: &buf), 
                 resolveData: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -1285,6 +1288,7 @@ public struct FfiConverterTypeCompletionItem: FfiConverterRustBuffer {
         FfiConverterSequenceTypeTextEdit.write(value.additionalTextEdits, into: &buf)
         FfiConverterOptionString.write(value.sortText, into: &buf)
         FfiConverterOptionString.write(value.filterText, into: &buf)
+        FfiConverterBool.write(value.preselect, into: &buf)
         FfiConverterOptionString.write(value.resolveData, into: &buf)
     }
 }
@@ -1729,6 +1733,86 @@ public func FfiConverterTypeTextEdit_lift(_ buf: RustBuffer) throws -> TextEdit 
 @Sendable public func FfiConverterTypeTextEdit_lower(_ value: TextEdit) -> RustBuffer {
     return FfiConverterTypeTextEdit.lower(value)
 }
+
+
+
+public enum CompletionReason: Equatable, Hashable {
+    
+    case automatic
+    case memberAccess
+    case explicit
+    case incomplete
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CompletionReason: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCompletionReason: FfiConverterRustBuffer {
+    typealias SwiftType = CompletionReason
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CompletionReason {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .automatic
+        
+        case 2: return .memberAccess
+        
+        case 3: return .explicit
+        
+        case 4: return .incomplete
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CompletionReason, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .automatic:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .memberAccess:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .explicit:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .incomplete:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCompletionReason_lift(_ buf: RustBuffer) throws -> CompletionReason {
+    return try FfiConverterTypeCompletionReason.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCompletionReason_lower(_ value: CompletionReason) -> RustBuffer {
+    return FfiConverterTypeCompletionReason.lower(value)
+}
+
 
 
 /**

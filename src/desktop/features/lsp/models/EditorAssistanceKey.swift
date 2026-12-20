@@ -6,5 +6,6 @@ public enum EditorAssistanceKey: Sendable, Equatable {
     case moveDown
     case accept
     case dismiss
+    case showCompletion
     case showQuickInfo
 }

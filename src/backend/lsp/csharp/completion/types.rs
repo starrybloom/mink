@@ -43,6 +43,8 @@ pub struct CompletionItem {
         skip_serializing_if = "Option::is_none"
     )]
     pub filter_text: Option<String>,
+    #[serde(default)]
+    pub preselect: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolve_data: Option<String>,
 }
@@ -175,6 +177,7 @@ fn parse_item(
         replacement_range,
         additional_text_edits,
         sort_text: string_field(object, "sortText"),
+        preselect: value["preselect"].as_bool().unwrap_or(false),
         filter_text: string_field(object, "filterText"),
     })
 }
@@ -210,6 +213,14 @@ pub fn parse_completion(value: &Value, source: &str, caret: Position) -> Complet
                 .iter()
                 .filter_map(|item| parse_item(item, &defaults, source, caret)),
         );
+    }
+    if parsed.iter().any(|item| item.sort_text.is_some()) {
+        parsed.sort_by(|a, b| {
+            a.sort_text
+                .as_ref()
+                .unwrap_or(&a.label)
+                .cmp(b.sort_text.as_ref().unwrap_or(&b.label))
+        });
     }
     CompletionResult {
         items: parsed,

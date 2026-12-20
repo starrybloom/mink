@@ -64,8 +64,9 @@ public struct MockLspService: LspService {
     public func completion(
         at line: Int,
         character: Int,
-        in document: LspDocument
-    ) async throws -> [CompletionItem] {
+        in document: LspDocument,
+        reason: CompletionReason
+    ) async throws -> CompletionPage {
         let offset = LspTextIndex.utf16Offset(
             for: LspPosition(line: line, character: character),
             in: document.text
@@ -74,12 +75,12 @@ public struct MockLspService: LspService {
             in: document.text,
             caretUTF16Location: offset
         ) else {
-            return []
+            return CompletionPage([])
         }
         if trigger.receiver.lowercased() == "order" {
-            return Self.orderMembers
+            return CompletionPage(Self.orderMembers)
         }
-        return []
+        return CompletionPage([])
     }
 
     public func hover(

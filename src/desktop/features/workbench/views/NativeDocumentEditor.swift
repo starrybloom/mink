@@ -879,6 +879,7 @@ final class NativeDocumentTextView: NSTextView {
         let flags = event.modifierFlags.intersection([
             .command, .option, .control, .shift,
         ])
+        if flags == [.control], event.keyCode == 49 { return onAssistanceKey(.showCompletion) }
         guard flags.isEmpty else { return false }
         switch event.keyCode {
         case 125: return onAssistanceKey(.moveDown)
@@ -1852,13 +1853,19 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 quickInfoController?.dismiss()
             }
             return completionActive || quickInfoActive
-        case .showQuickInfo:
+        case .showCompletion, .showQuickInfo:
             guard let session, let documentId = currentDocumentId else { return false }
             guard assistanceLanguageEnabled(session.language) else { return false }
             let textView = session.textView
             let text = textView.string
             let caret = currentCaretOffset(in: textView)
             let document = lspDocument(for: documentId, text: text)
+            if key == .showCompletion {
+                quickInfoController?.dismiss()
+                completionController?.update(document: document, caretUTF16Location: caret, explicit: true)
+                updateAssistanceGeometry()
+                return true
+            }
             quickInfoController?.requestAtCaret(
                 caretUTF16Location: caret,
                 document: document

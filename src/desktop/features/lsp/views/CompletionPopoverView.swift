@@ -100,9 +100,11 @@ public struct CompletionPopoverView: View {
     }
 
     public var body: some View {
-        let receiver = controller?.receiver ?? receiverValue
-        let items = controller?.items ?? itemsValue
-        let selectedIndex = controller?.selectedIndex ?? selectedIndexValue
+        // The overlay measures one immutable snapshot, including its row indices.
+        let live = measured == nil ? controller : nil
+        let receiver = live?.receiver ?? receiverValue
+        let items = live?.items ?? itemsValue
+        let selectedIndex = live?.selectedIndex ?? selectedIndexValue
         let select: (Int) -> Void = onSelect ?? { controller?.select(index: $0) }
         let accept = onAccept ?? select
         let metrics = measured ?? Metrics(receiver: receiver, items: items, maxRows: maxVisibleRows,
@@ -121,7 +123,7 @@ public struct CompletionPopoverView: View {
             Rectangle().fill(MinkPalette.line.color).frame(height: 1)
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(items.indices, id: \.self) { index in
                             let item = items[index]
                             let selected = index == selectedIndex
@@ -160,12 +162,13 @@ public struct CompletionPopoverView: View {
                             .accessibilityAction { accept(index) }
                             .onTapGesture { accept(index) }
                             .onHover { if $0 { select(index) } }
+                            .onAppear { controller?.revealMore(after: index) }
                             .id(index)
                         }
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .onChange(of: selectedIndex) { _, index in proxy.scrollTo(index) }
+                .onChange(of: selectedIndex, initial: true) { _, index in proxy.scrollTo(index) }
             }
             .padding(.top, 3)
             .padding(.bottom, 2)

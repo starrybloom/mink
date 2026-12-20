@@ -1,3 +1,4 @@
+use mink_lsp::csharp::completion::CompletionReason;
 use mink_lsp::csharp::listener::{LanguageDiagnostic, LanguageListener};
 use mink_lsp::csharp::service::{CSharpSession, LspError, accepted_sync_version};
 use std::future::Future;
@@ -141,12 +142,16 @@ fn open_project_reports_loading_and_load_failed_while_keeps_editing_available() 
         .sync_document("/w/notes.txt".into(), "not C#".into(), 1)
         .unwrap();
 
-    let error = block_on(session.completion("/w/notes.txt".into(), 0, 0)).unwrap_err();
+    let error =
+        block_on(session.completion("/w/notes.txt".into(), 0, 0, CompletionReason::Explicit))
+            .unwrap_err();
     assert!(
         matches!(error, LspError::InvalidDocument { .. }),
         "{error:?}"
     );
-    let error = block_on(session.completion("/w/unknown.cs".into(), 0, 0)).unwrap_err();
+    let error =
+        block_on(session.completion("/w/unknown.cs".into(), 0, 0, CompletionReason::Explicit))
+            .unwrap_err();
     assert!(
         matches!(error, LspError::InvalidDocument { .. }),
         "{error:?}"
@@ -154,15 +159,18 @@ fn open_project_reports_loading_and_load_failed_while_keeps_editing_available() 
 
     // Tracked C# buffers reach the failed worker and get its unavailable error
     // (not InvalidDocument), proving the snapshot survived the normalized sync.
-    let error = block_on(session.completion("/w/A.cs".into(), 0, 0)).unwrap_err();
+    let error = block_on(session.completion("/w/A.cs".into(), 0, 0, CompletionReason::Explicit))
+        .unwrap_err();
     assert!(matches!(error, LspError::RequestFailed { .. }), "{error:?}");
     assert!(error.to_string().contains("unavailable"), "{error}");
-    let error = block_on(session.completion("/w/app.csx".into(), 0, 0)).unwrap_err();
+    let error = block_on(session.completion("/w/app.csx".into(), 0, 0, CompletionReason::Explicit))
+        .unwrap_err();
     assert!(matches!(error, LspError::RequestFailed { .. }), "{error:?}");
 
     // Closing drops the snapshot so later requests cannot use it.
     session.close_document("/w/A.cs".into()).unwrap();
-    let error = block_on(session.completion("/w/A.cs".into(), 0, 0)).unwrap_err();
+    let error = block_on(session.completion("/w/A.cs".into(), 0, 0, CompletionReason::Explicit))
+        .unwrap_err();
     assert!(
         matches!(error, LspError::InvalidDocument { .. }),
         "{error:?}"

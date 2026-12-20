@@ -449,7 +449,7 @@ struct LanguagePluginContributionsTests {
         #expect(vm.effectiveLanguage(for: document) == .csharp)
         #expect(vm.documents["A.cs"]?.editableText == "class A {}")
         let snapshot = vm.lspDocument(for: "A.cs", text: "class A {}")
-        #expect(try await vm.lspService.completion(at: 0, character: 0, in: snapshot).isEmpty)
+        #expect(try await vm.lspService.completion(at: 0, character: 0, in: snapshot, reason: .automatic).items.isEmpty)
         #expect(try await vm.lspService.hover(at: 0, character: 0, in: snapshot) == nil)
 
         store.setEnabled(true, for: .csharp)

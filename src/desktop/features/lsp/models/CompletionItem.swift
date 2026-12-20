@@ -21,6 +21,8 @@ public struct CompletionItem: Identifiable, Sendable, Equatable {
     public let documentation: String?
     public let insertText: String?
     public let replacementRange: LspRange?
+    let filterText: String?
+    let preselect: Bool
     let resolveData: String?
     public let additionalTextEdits: [TextEdit]
 
@@ -60,8 +62,12 @@ public struct CompletionItem: Identifiable, Sendable, Equatable {
         insertText: String? = nil,
         replacementRange: LspRange? = nil,
         additionalTextEdits: [TextEdit] = [],
+        filterText: String? = nil,
+        preselect: Bool = false,
         resolveData: String? = nil
     ) {
+        self.filterText = filterText
+        self.preselect = preselect
         self.resolveData = resolveData
         self.label = label
         self.kind = kind

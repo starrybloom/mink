@@ -294,7 +294,7 @@ void uniffi_mink_lsp_fn_method_csharpsession_close_document(uint64_t ptr, RustBu
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_COMPLETION
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_COMPLETION
-uint64_t uniffi_mink_lsp_fn_method_csharpsession_completion(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character
+uint64_t uniffi_mink_lsp_fn_method_csharpsession_completion(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character, RustBuffer reason
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_HOVER

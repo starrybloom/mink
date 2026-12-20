@@ -15,11 +15,12 @@ actor ControllableLspService: LspService {
         let document: LspDocument
     }
 
+    private(set) var reasons: [CompletionReason] = []
     private let completionResult: [CompletionItem]
     private let hoverResult: QuickInfo?
     private let holdsResponses: Bool
 
-    private var pendingCompletions: [CheckedContinuation<[CompletionItem], Error>] = []
+    private var pendingCompletions: [CheckedContinuation<CompletionPage, Error>] = []
     private var pendingHovers: [CheckedContinuation<QuickInfo?, Error>] = []
 
     private(set) var completionRequests: [Request] = []
@@ -39,10 +40,12 @@ actor ControllableLspService: LspService {
     func completion(
         at line: Int,
         character: Int,
-        in document: LspDocument
-    ) async throws -> [CompletionItem] {
+        in document: LspDocument,
+        reason: CompletionReason
+    ) async throws -> CompletionPage {
+        reasons.append(reason)
         completionRequests.append(Request(line: line, character: character, document: document))
-        guard holdsResponses else { return completionResult }
+        guard holdsResponses else { return CompletionPage(completionResult) }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pendingCompletions.append(continuation)
@@ -99,10 +102,10 @@ actor ControllableLspService: LspService {
     func pendingCompletionCount() -> Int { pendingCompletions.count }
     func pendingHoverCount() -> Int { pendingHovers.count }
 
-    func resumeCompletion(at index: Int = 0, with items: [CompletionItem]? = nil) {
+    func resumeCompletion(at index: Int = 0, with items: [CompletionItem]? = nil, incomplete: Bool = false) {
         guard pendingCompletions.indices.contains(index) else { return }
         let continuation = pendingCompletions.remove(at: index)
-        continuation.resume(returning: items ?? completionResult)
+        continuation.resume(returning: CompletionPage(items ?? completionResult, isIncomplete: incomplete))
     }
 
     func resumeHover(at index: Int = 0, with info: QuickInfo? = nil) {
@@ -127,9 +130,10 @@ struct FixedCompletionLspService: LspService {
     func completion(
         at line: Int,
         character: Int,
-        in document: LspDocument
-    ) async throws -> [CompletionItem] {
-        items
+        in document: LspDocument,
+        reason: CompletionReason
+    ) async throws -> CompletionPage {
+        CompletionPage(items)
     }
 
     func hover(

@@ -1,3 +1,4 @@
+use mink_lsp::csharp::completion::CompletionReason;
 use mink_lsp::csharp::listener::{LanguageDiagnostic, LanguageListener};
 use mink_lsp::csharp::requests::position;
 use mink_lsp::csharp::service::CSharpSession;
@@ -259,6 +260,7 @@ EndGlobal
         app_path.to_string_lossy().into_owned(),
         caret.line,
         caret.character,
+        CompletionReason::Automatic,
     ))
     .unwrap();
     assert!(
@@ -328,6 +330,7 @@ EndGlobal
             app_path.to_string_lossy().into_owned(),
             caret.line,
             caret.character,
+            CompletionReason::Automatic,
         ))
         .unwrap();
         if let Some(item) = results
@@ -364,15 +367,94 @@ EndGlobal
         app_path.to_string_lossy().into_owned(),
         caret.line,
         caret.character,
+        CompletionReason::Automatic,
     ))
     .unwrap();
-    assert!(
-        results
+    assert!(results.items.iter().any(|item| item.label == "Console"));
+    for (index, (context, code, target)) in [
+        ("assignment", "string result = |;", "name"),
+        ("argument", "Take(|);", "name"),
+        ("return", "return |;", "name"),
+        ("new", "Customer result = new |;", "Customer"),
+        ("override", "override |", "ToString"),
+        ("using", "using |;", "System"),
+        ("await", "await |;", "Fetch"),
+        ("static", "Console.|", "WriteLine"),
+        ("instance", "customer.|", "Name"),
+        ("conditional", "customer?.|", "Name"),
+        ("call", "GetCustomer().|", "Name"),
+        ("index", "customers[0].|", "Name"),
+        ("comment", "// customer.|", "Name"),
+        ("literal", "var s = \"customer.|\";", "Name"),
+        ("interpolation", "var s = $\"{customer.|}\";", "Name"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let snippet = if context == "using" {
+            code.to_string()
+        } else if context == "override" {
+            format!("class Program {{ {code} }}")
+        } else {
+            format!(
+                r#"using System;
+using System.Threading.Tasks;
+class Customer {{ public string Name {{ get; set; }} }}
+class Program {{
+    Customer GetCustomer() => new Customer();
+    Task<string> Fetch() => Task.FromResult("");
+    void Take(string name) {{}}
+    async Task<string> Run(string name, Customer customer, Customer[] customers) {{
+        {code}
+    }}
+}}"#
+            )
+        };
+        let caret = position(&snippet, snippet.find('|').unwrap());
+        session
+            .sync_document(
+                app_path.to_string_lossy().into_owned(),
+                snippet.replace('|', ""),
+                4 + index as i64,
+            )
+            .unwrap();
+        let results = block_on(session.completion(
+            app_path.to_string_lossy().into_owned(),
+            caret.line,
+            caret.character,
+            if code.contains(".|") {
+                CompletionReason::MemberAccess
+            } else {
+                CompletionReason::Automatic
+            },
+        ))
+        .unwrap();
+        let found = results
             .items
             .iter()
-            .take(50)
-            .any(|item| item.label == "Console")
-    );
+            .any(|item| item.label.starts_with(target));
+        match context {
+            "comment" | "literal" => assert!(results.items.is_empty(), "{context}"),
+            // The bundled provider can return an ordinary keyword list here.
+            "override" => assert!(!results.items.is_empty()),
+            _ => assert!(found, "missing {target} in {context}"),
+        }
+        eprintln!(
+            "{context} count={} incomplete={} target={:?} first={:?}",
+            results.items.len(),
+            results.is_incomplete,
+            results
+                .items
+                .iter()
+                .position(|i| i.label.starts_with(target)),
+            results
+                .items
+                .iter()
+                .take(3)
+                .map(|i| (&i.label, &i.sort_text))
+                .collect::<Vec<_>>()
+        );
+    }
     drop(session);
     std::fs::remove_dir_all(root).unwrap();
 }

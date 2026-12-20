@@ -178,6 +178,7 @@ impl CSharpSession {
         path: String,
         line: u32,
         character: u32,
+        reason: crate::csharp::completion::CompletionReason,
     ) -> Result<CompletionResult, LspError> {
         let (path, text, version) = self.snapshot(&path)?;
         request_completion(
@@ -187,6 +188,7 @@ impl CSharpSession {
             version,
             Position::new(line, character),
             self.timeout,
+            reason,
         )
         .map_err(Self::request_failed)
     }

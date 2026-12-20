@@ -77,8 +77,7 @@ public struct EditorAssistanceOverlay: View {
                                     y: min(origin.y, proxy.size.height - height))
                     }
                     CompletionPopoverView(
-                        receiver: completionController.receiver, items: completionController.items,
-                        selectedIndex: completionController.selectedIndex,
+                        controller: completionController,
                         onSelect: { index in
                             completionController.select(index: index)
                         },

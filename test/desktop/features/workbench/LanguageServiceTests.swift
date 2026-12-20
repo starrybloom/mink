@@ -14,7 +14,7 @@ struct LanguageServiceTests {
         #expect(model.languageStatus.state == "local")
         #expect(model.languageStatus.detail.localizedCaseInsensitiveContains("trust"))
         let snapshot = model.lspDocument(for: "a", text: "class A {}")
-        let items = try await model.lspService.completion(at: 0, character: 0, in: snapshot)
+        let items = try await model.lspService.completion(at: 0, character: 0, in: snapshot, reason: .automatic).items
         #expect(items.isEmpty)
         model.closeTab("a")
         #expect(model.languageStatus.state == "idle")

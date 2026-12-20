@@ -205,9 +205,9 @@ struct LspPopoverLayoutTests {
         let members = try await service.completion(
             at: 0,
             character: utf16Length(text),
-            in: makeLspDocument(text)
+            in: makeLspDocument(text), reason: .memberAccess
         )
-        #expect(members.map(\.label) == MockLspService.orderMembers.map(\.label))
+        #expect(members.items.map(\.label) == MockLspService.orderMembers.map(\.label))
 
         let orderText = "var total = Order.Total(discount);"
         let totalOffset = utf16Offset(of: "Total", in: orderText)

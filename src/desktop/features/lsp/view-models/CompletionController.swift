@@ -14,16 +14,18 @@ public final class CompletionController {
 
     private struct ActiveSession {
         let receiver: String
-        let receiverRange: UTF16Range
-        let separatorLocation: Int
         var prefix: String
         var prefixRange: UTF16Range
         var document: LspDocument
-        let requestedPrefix: String
+        var requestedPrefix: String
         var allItems: [CompletionItem]
         var filteredItems: [CompletionItem]
         var selectedIndex: Int
         var requestCompleted: Bool
+        var incomplete = false
+        var preferredIndex: Int?
+        var nextIndex = 0
+        var manualID: String?
     }
 
     @ObservationIgnored private var service: any LspService
@@ -71,7 +73,7 @@ public final class CompletionController {
 
     public var receiver: String {
         guard let active else { return "" }
-        return active.receiver.isEmpty ? active.prefix : active.receiver
+        return active.receiver.isEmpty ? (active.prefix.isEmpty ? "Suggestions" : active.prefix) : active.receiver
     }
 
     public var prefix: String {
@@ -107,46 +109,45 @@ public final class CompletionController {
     /// Updates completion state for the caret position. A valid active session
     /// narrows its prefix without changing the receiver or re-requesting; a
     /// moved caret or new separator dismisses the old request and starts over.
-    public func update(document: LspDocument, caretUTF16Location: Int, typing: Bool = true) {
+    public func update(document: LspDocument, caretUTF16Location: Int, typing: Bool = true, explicit: Bool = false) {
         let text = document.text
         let ns = text as NSString
         let caret = min(max(0, caretUTF16Location), ns.length)
 
         signatureHelp.update(document, caret: caret, service: service, delay: debounce)
-        if var session = active {
-            if session.document.uri == document.uri,
-               isStillValid(session: session, text: text, caret: caret),
-               session.document.text == text || (session.receiver != "new" && caret != session.prefixRange.end) {
-                let oldPrefix = session.prefix
-                let prefixStart = session.separatorLocation + 1
-                let newPrefix = ns.substring(
-                    with: NSRange(location: prefixStart, length: caret - prefixStart)
-                )
-                session.prefix = newPrefix
-                session.prefixRange = UTF16Range(
-                    location: prefixStart,
-                    length: caret - prefixStart
-                )
+        var reason: CompletionReason = explicit ? .explicit : .automatic
+        var manualID: String?
+        if !explicit, var session = active, session.document.uri == document.uri,
+           isStillValid(session: session, text: text, caret: caret) {
+            let start = session.prefixRange.location
+            let range = UTF16Range(location: start, length: caret - start)
+            let prefix = ns.substring(with: range.nsRange)
+            if prefix == session.prefix { return }
+            if session.incomplete {
+                reason = .incomplete
+                manualID = session.manualID
+            } else {
+                session.prefix = prefix
+                session.prefixRange = range
                 session.document = document
-                if newPrefix != oldPrefix {
-                    session.filteredItems = filter(items: session.allItems, prefix: newPrefix)
-                    session.selectedIndex = 0
+                if let id = session.manualID {
+                    session.preferredIndex = session.allItems.firstIndex { $0.id == id }
                 }
+                filter(&session)
                 active = session
-                if newPrefix != oldPrefix { resolveSelection() }
+                resolveSelection()
                 return
             }
-            dismissMenu()
         }
-
+        if active != nil { dismissMenu() }
         guard let trigger = CompletionTriggerParser.trigger(
-            in: text,
-            caretUTF16Location: caret
-        ), typing || !trigger.receiver.isEmpty else { return }
+            in: text, caretUTF16Location: caret, explicit: explicit
+        ), typing || reason == .incomplete || !trigger.receiver.isEmpty else { return }
+        if reason == .automatic, trigger.prefix.isEmpty, !trigger.receiver.isEmpty {
+            reason = .memberAccess
+        }
         active = ActiveSession(
             receiver: trigger.receiver,
-            receiverRange: trigger.receiverRange,
-            separatorLocation: trigger.separatorLocation,
             prefix: trigger.prefix,
             prefixRange: trigger.prefixRange,
             document: document,
@@ -154,13 +155,19 @@ public final class CompletionController {
             allItems: [],
             filteredItems: [],
             selectedIndex: 0,
-            requestCompleted: false
+            requestCompleted: false,
+            incomplete: reason == .incomplete,
+            manualID: manualID
         )
 
+        request(reason: reason)
+    }
+
+    private func request(reason: CompletionReason) {
         generation += 1
         let token = generation
         let service = self.service
-        let delay = debounce
+        let delay = reason == .explicit ? .zero : debounce
         requestTask?.cancel()
         requestTask = Task { [weak self] in
             do {
@@ -168,15 +175,18 @@ public final class CompletionController {
                     try await Task.sleep(for: delay)
                 }
                 try Task.checkCancellation()
-                let position = LspTextIndex.position(forUTF16Offset: caret, in: text)
+                guard let current = self?.active else { return }
+                let document = current.document
+                let prefix = current.prefix
+                let position = LspTextIndex.position(forUTF16Offset: current.prefixRange.end, in: document.text)
                 let fetched = try await service.completion(
                     at: position.line,
                     character: position.character,
-                    in: document
+                    in: document, reason: reason == .memberAccess && !prefix.isEmpty ? .automatic : reason
                 )
                 try Task.checkCancellation()
                 guard let self else { return }
-                self.completeRequest(token: token, items: fetched)
+                self.completeRequest(token: token, page: fetched, prefix: prefix)
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.failRequest(token: token)
@@ -190,37 +200,34 @@ public final class CompletionController {
         caret: Int
     ) -> Bool {
         let ns = text as NSString
-        // Global lists can be incomplete. Requery as the prefix changes.
-        if session.receiver.isEmpty {
-            return caret == session.prefixRange.end && text == session.document.text
-        }
         let start = session.prefixRange.location
-        guard caret >= start + session.requestedPrefix.utf16.count,
-              ns.substring(with: NSRange(location: start, length: session.requestedPrefix.utf16.count)) == session.requestedPrefix,
+        if session.document.text == text { return caret == session.prefixRange.end }
+        guard caret >= start, caret != session.prefixRange.end,
               ns.length - caret == (session.document.text as NSString).length - session.prefixRange.end,
-              caret <= ns.length,
-              session.receiverRange.end <= ns.length,
-              session.separatorLocation < ns.length,
-              ns.character(at: session.separatorLocation) == (session.receiver == "new" ? 0x20 : 0x2E),
-              ns.substring(with: session.receiverRange.nsRange) == session.receiver
-        else {
-            return false
-        }
-        var prefixStart = caret
-        while prefixStart > session.separatorLocation + 1,
-              CompletionTriggerParser.isIdentifierUnit(ns.character(at: prefixStart - 1)) {
-            prefixStart -= 1
-        }
-        return prefixStart == session.separatorLocation + 1
+              caret > start || !session.receiver.isEmpty else { return false }
+        let prefix = ns.substring(with: NSRange(location: start, length: caret - start))
+        guard prefix.hasPrefix(session.requestedPrefix) || session.incomplete,
+              prefix.utf16.allSatisfy(CompletionTriggerParser.isIdentifierUnit) else { return false }
+        let old = session.document.text.utf16
+        return text.utf16.prefix(start).elementsEqual(old.prefix(start))
+            && text.utf16.suffix(ns.length - caret).elementsEqual(old.suffix(ns.length - caret))
     }
 
-    private func completeRequest(token: Int, items: [CompletionItem]) {
+    private func completeRequest(token: Int, page: CompletionPage, prefix: String) {
         guard token == generation, var session = active else { return }
         requestTask = nil
-        session.allItems = items
-        session.filteredItems = filter(items: session.allItems, prefix: session.prefix)
-        session.selectedIndex = 0
+        session.requestedPrefix = prefix
+        session.incomplete = page.isIncomplete
+        if page.isIncomplete && prefix != session.prefix {
+            active = session
+            request(reason: .incomplete)
+            return
+        }
+        session.allItems = page.items
+        session.preferredIndex = session.manualID.flatMap { id in page.items.firstIndex { $0.id == id } }
+            ?? page.items.indices.first { page.items[$0].preselect }
         session.requestCompleted = true
+        filter(&session)
         active = session
         resolveSelection()
     }
@@ -259,10 +266,34 @@ public final class CompletionController {
         active = nil
     }
 
-    private func filter(items: [CompletionItem], prefix: String) -> [CompletionItem] {
-        guard !prefix.isEmpty else { return Array(items.prefix(maxResults)) }
-        let needle = prefix.lowercased()
-        return Array(items.lazy.filter { $0.label.lowercased().hasPrefix(needle) }.prefix(maxResults))
+    private func filter(_ session: inout ActiveSession) {
+        session.filteredItems = []
+        session.nextIndex = 0
+        session.selectedIndex = 0
+        appendPage(&session)
+    }
+
+    private func appendPage(_ session: inout ActiveSession) {
+        let needle = session.prefix.lowercased()
+        let limit = session.filteredItems.count + maxResults
+        let preferred = session.preferredIndex
+        let through = preferred ?? -1
+        while session.nextIndex < session.allItems.count,
+              session.filteredItems.count < limit || session.nextIndex <= through {
+            let index = session.nextIndex
+            session.nextIndex += 1
+            let item = session.allItems[index]
+            guard needle.isEmpty || (item.filterText ?? item.label).lowercased().hasPrefix(needle) else { continue }
+            if index == preferred { session.selectedIndex = session.filteredItems.count }
+            session.filteredItems.append(item)
+        }
+    }
+
+    func revealMore(after index: Int) {
+        guard var session = active, index == session.filteredItems.count - 1,
+              session.nextIndex < session.allItems.count else { return }
+        appendPage(&session)
+        active = session
     }
 
     // MARK: - Keyboard selection
@@ -273,13 +304,15 @@ public final class CompletionController {
         else {
             return
         }
-        guard session.selectedIndex != index else { return }
+        session.manualID = session.filteredItems[index].id
+        guard session.selectedIndex != index else { active = session; return }
         session.selectedIndex = index
         active = session
         resolveSelection()
     }
 
     public func moveSelectionDown() {
+        revealMore(after: selectedIndex)
         guard let session = active, !session.filteredItems.isEmpty else { return }
         select(index: (session.selectedIndex + 1) % session.filteredItems.count)
     }

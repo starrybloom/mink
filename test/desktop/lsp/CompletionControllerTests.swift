@@ -326,3 +326,99 @@ struct CompletionControllerTests {
         #expect(controller.accept() == nil)
     }
 }
+
+extension CompletionControllerTests {
+    @Test("Narrow a large complete list while typing")
+    func largeListTyping() async {
+        let items = (0..<1000).map { CompletionItem(label: "Candidate\($0)", kind: .type) }
+        let service = ControllableLspService(completionResult: items)
+        let controller = CompletionController(service: service, debounce: .zero)
+        var samples = [Double]()
+        for run in 0..<5 {
+            controller.dismiss()
+            var text = ""
+            for letter in "Candidate" {
+                text.append(letter)
+                let start = ContinuousClock.now
+                controller.update(document: makeLspDocument(text, version: run * 10 + text.count), caretUTF16Location: text.count)
+                while !controller.isPresented && start.duration(to: .now) < .seconds(2) { await Task.yield() }
+                #expect(controller.isPresented)
+                samples.append(Double(start.duration(to: .now).components.attoseconds) / 1e15)
+            }
+        }
+        let count = await service.completionRequests.count
+        samples.sort()
+        print("Completion requests: \(count), median ms: \(samples[22]), p95 ms: \(samples[42])")
+        #expect(count == 5)
+    }
+}
+
+extension CompletionControllerTests {
+    @Test("Rapid typing uses the latest revision, even when selection changes arrive first")
+    func rapidStandaloneTyping() async throws {
+        let service = ControllableLspService(
+            completionResult: [CompletionItem(label: "Console", kind: .type)], holdsResponses: true
+        )
+        let controller = CompletionController(service: service, debounce: .zero)
+        controller.update(document: makeLspDocument("C", version: 1), caretUTF16Location: 1)
+        controller.update(document: makeLspDocument("Co", version: 2), caretUTF16Location: 2)
+        await service.waitForCompletionRequests(1)
+        #expect(await service.completionRequests.first?.document.version == 2)
+        await service.resumeCompletion(incomplete: true)
+        await waitUntil { controller.isPresented }
+        controller.update(document: makeLspDocument("Con", version: 3), caretUTF16Location: 3, typing: false)
+        try #require(controller.hasActiveSession)
+        await service.waitForCompletionRequests(2)
+        #expect(await service.reasons == [.automatic, .incomplete])
+        await service.resumeCompletion()
+    }
+
+    @Test("An incomplete reply refreshes against the current revision and retains a manual choice")
+    func incompleteRefresh() async {
+        let items = [
+            CompletionItem(label: "ToString", kind: .method),
+            CompletionItem(label: "Total", kind: .property, preselect: true)
+        ]
+        let service = ControllableLspService(completionResult: items, holdsResponses: true)
+        let controller = CompletionController(service: service, debounce: .zero)
+        controller.update(document: makeLspDocument("Order."), caretUTF16Location: 6)
+        await service.waitForCompletionRequests(1)
+        await service.resumeCompletion(incomplete: true)
+        await waitUntil { controller.isPresented }
+        #expect(controller.selectedIndex == 1)
+        controller.select(index: 0)
+        controller.update(document: makeLspDocument("Order.T", version: 2), caretUTF16Location: 7)
+        await service.waitForCompletionRequests(2)
+        #expect(await service.reasons == [.memberAccess, .incomplete])
+        #expect(await service.completionRequests.last?.document.version == 2)
+        await service.resumeCompletion(with: items.reversed())
+        await waitUntil { controller.isPresented }
+        #expect(controller.selectedItem?.label == "ToString")
+        #expect(controller.selectedIndex == 1)
+    }
+
+    @Test("Expression receivers survive acceptance and filterText can differ from the label")
+    func expressions() async {
+        let service = FixedCompletionLspService(items: [
+            CompletionItem(label: "Name", kind: .property, filterText: "DisplayName")
+        ])
+        for receiver in ["customer", "customer?", "GetCustomer()", "customers[0]", "Find(list[0])"] {
+            let controller = CompletionController(service: service, debounce: .zero)
+            let text = receiver + ".Di"
+            controller.update(document: makeLspDocument(text), caretUTF16Location: text.utf16.count)
+            await waitUntil { controller.isPresented }
+            #expect(controller.accept()?.resultingText == receiver + ".Name")
+        }
+    }
+
+    @Test("Provider results remain reachable past the initial window")
+    func moreResults() async {
+        var items = (0..<203).map { CompletionItem(label: "Candidate\($0)", kind: .type) }
+        items.append(CompletionItem(label: "Console", kind: .type))
+        let controller = CompletionController(service: FixedCompletionLspService(items: items), debounce: .zero)
+        controller.update(document: makeLspDocument("C"), caretUTF16Location: 1)
+        await waitUntil { controller.isPresented }
+        for _ in 0..<203 { controller.moveSelectionDown() }
+        #expect(controller.selectedItem?.label == "Console")
+    }
+}

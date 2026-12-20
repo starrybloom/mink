@@ -63,12 +63,15 @@ struct RoslynLspServiceTests {
                 ),
             ],
             sortText: nil,
-            filterText: nil,
+            filterText: "Filter",
+            preselect: true,
             resolveData: nil
         )
 
         let domain = RoslynCompletionMapper.domainItem(generated)
 
+        #expect(domain.filterText == "Filter")
+        #expect(domain.preselect)
         #expect(domain.label == "Total")
         #expect(domain.kind == .method)
         #expect(domain.detail == "decimal")
