@@ -16,7 +16,7 @@ extension LanguageStatus {
         return trimmed.isEmpty ? "C#" : trimmed
     }
 
-    /// Builds the Pencil-matched copy for the status chip and service popover.
+    /// Builds the status tooltip and language service popover.
     public func presentation(at now: Date = Date(), fileName: String = "") -> LanguageServicePresentation {
         guard isActive else { return .hidden }
 
@@ -293,16 +293,12 @@ public enum WorkbenchLanguageServiceActions {
 
 // MARK: - Layout
 
-/// Pencil-matched geometry for `Status / Language service` (`JPcjx`) and
 /// `Editor / Language service details` (`f18oFB`).
 @MainActor
 public enum WorkbenchLanguageServiceLayout {
-    public static let statusSize = CGSize(width: 262, height: 24)
     public static let popoverWidth: CGFloat = 396
     public static let popoverCornerRadius: CGFloat = 10
     public static let popoverGap: CGFloat = 8
-    public static let statusMetricsGap: CGFloat = 19
-    public static let statusMinimumX: CGFloat = 380
 
     public static let headerHeight: CGFloat = 44
     public static let detailsPadding: CGFloat = 16
@@ -364,18 +360,6 @@ public enum WorkbenchLanguageServiceLayout {
 
     public static func popoverSize(for presentation: LanguageServicePresentation) -> CGSize {
         CGSize(width: popoverWidth, height: popoverHeight(for: presentation))
-    }
-
-    /// X origin of the 262pt status chip, anchored 19pt before the document
-    /// metrics. Hidden when it would collide with the zoom control.
-    public static func statusOriginX(width: CGFloat, metricsX: CGFloat) -> CGFloat? {
-        let x = metricsX - statusMetricsGap - statusSize.width
-        return x >= statusMinimumX ? x : nil
-    }
-
-    /// Popover is horizontally centered over the status chip.
-    public static func popoverOriginX(statusX: CGFloat) -> CGFloat {
-        statusX + (statusSize.width - popoverWidth) / 2
     }
 }
 
@@ -461,60 +445,6 @@ private extension WorkbenchLanguageServiceTint {
         case .fail:
             return MinkPalette.fail.color
         }
-    }
-}
-
-// MARK: - Status chip (`JPcjx`)
-
-@MainActor
-struct WorkbenchLanguageServiceStatusView: View {
-    let presentation: LanguageServicePresentation
-    let isPresented: Bool
-    let onToggle: (() -> Void)?
-
-    var body: some View {
-        Button {
-            onToggle?()
-        } label: {
-            ZStack {
-                Rectangle()
-                    .fill(MinkPalette.selection.color)
-
-                HStack(spacing: 7) {
-                    WorkbenchLanguageServiceGlyph(
-                        icon: presentation.icon,
-                        size: 14,
-                        tint: presentation.tint.color
-                    )
-                    MinkCrispText(
-                        presentation.statusText,
-                        font: WorkbenchNSFonts.ui12Medium,
-                        color: MinkPalette.ink.color,
-                        lineLimit: 1
-                    )
-                    .fixedSize()
-                    .accessibilityHidden(true)
-                    MinkIcon(
-                        .chevronUp,
-                        size: 12,
-                        appliesBakedRotation: false,
-                        tint: MinkPalette.sub.color
-                    )
-                    .accessibilityHidden(true)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(
-                width: WorkbenchLanguageServiceLayout.statusSize.width,
-                height: WorkbenchLanguageServiceLayout.statusSize.height
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Language service")
-        .accessibilityValue(presentation.statusText)
-        .accessibilityHint(isPresented ? "Hide language service details" : "Show language service details")
-        .accessibilityIdentifier("workbench.status.languageService")
     }
 }
 

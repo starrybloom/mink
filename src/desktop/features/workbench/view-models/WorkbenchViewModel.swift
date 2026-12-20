@@ -329,6 +329,14 @@ public final class WorkbenchViewModel {
     /// Compact metrics line used by 720pt compact windows.
     public var compactStatusMetricsText: String { activeDocument?.compactStatusMetricsText ?? "" }
 
+    var runActionsAvailable: Bool {
+        isRunAvailable && !targetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var runStatusTitle: String {
+        runActionsAvailable ? runState.statusTitle : "Unavailable"
+    }
+
     /// User-facing explanation for why Run is unavailable.
     public var runUnavailableExplanation: String {
         let trimmed = runUnavailableReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

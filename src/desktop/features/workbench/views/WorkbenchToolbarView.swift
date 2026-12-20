@@ -564,13 +564,7 @@ public struct WorkbenchToolbarView: View {
 
     // MARK: - Run and debug cluster
 
-    private var hasBuildTarget: Bool {
-        !viewModel.targetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var areRunActionsAvailable: Bool {
-        viewModel.isRunAvailable && hasBuildTarget
-    }
+    private var areRunActionsAvailable: Bool { viewModel.runActionsAvailable }
 
     private var areBuildActionsAvailable: Bool {
         if viewModel.managesWorkspaceTools { return true }
@@ -581,10 +575,6 @@ public struct WorkbenchToolbarView: View {
         viewModel.runUnavailableExplanation
     }
 
-    private var runStatusTitle: String {
-        areRunActionsAvailable ? viewModel.runState.statusTitle : "Unavailable"
-    }
-
     private var statusColor: Color {
         switch viewModel.runState {
         case .ready:
@@ -593,17 +583,6 @@ public struct WorkbenchToolbarView: View {
             return MinkPalette.running.color
         case .paused:
             return MinkPalette.paused.color
-        }
-    }
-
-    private var statusIcon: MinkIconName {
-        switch viewModel.runState {
-        case .ready:
-            return .circleCheck
-        case .running:
-            return .activity
-        case .paused:
-            return .pause
         }
     }
 
@@ -627,7 +606,7 @@ public struct WorkbenchToolbarView: View {
         let runAvailable = areRunActionsAvailable
         let buildAvailable = areBuildActionsAvailable
         let statusTint: Color = runAvailable ? statusColor : WorkbenchColors.checkpointWarning
-        let statusTitle = runStatusTitle
+        let statusTitle = viewModel.runStatusTitle
         let actionTint: Color = buildAvailable ? MinkPalette.ink.color : MinkPalette.checkpointDisabledText.color
         let runTint: Color = runAvailable ? statusColor : MinkPalette.checkpointDisabledText.color
 
@@ -643,7 +622,7 @@ public struct WorkbenchToolbarView: View {
 
             if runAvailable {
                 WorkbenchIcon(
-                    statusIcon,
+                    viewModel.runState.statusIcon,
                     x: 10,
                     y: 19,
                     width: 14,

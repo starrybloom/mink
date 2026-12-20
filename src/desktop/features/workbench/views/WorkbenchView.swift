@@ -634,33 +634,23 @@ public struct WorkbenchView: View {
                 let snapshot = viewModel.languageStatus
                 let presentation = snapshot.presentation(fileName: viewModel.activeDocument?.fileName ?? "")
                 if presentation.isVisible {
-                    let metricsAnchorX = WorkbenchStatusStripView.resolvedMetricsX(
-                        width: width,
-                        metricsX: nil,
-                        document: viewModel.activeDocument
+                    let popoverSize = WorkbenchLanguageServiceLayout.popoverSize(for: presentation)
+                    WorkbenchLanguageServicePopoverView(
+                        snapshot: snapshot,
+                        fileName: viewModel.activeDocument?.fileName ?? "",
+                        onRetry: { viewModel.retryLanguageService() },
+                        onDismiss: { isLanguageServicePopoverOpen = false },
+                        onOpenExtensions: {
+                            WorkbenchLanguageServiceActions.postShowExtensions()
+                            isLanguageServicePopoverOpen = false
+                        }
                     )
-                    if let chipX = WorkbenchLanguageServiceLayout.statusOriginX(
-                        width: width,
-                        metricsX: metricsAnchorX
-                    ) {
-                        let popoverSize = WorkbenchLanguageServiceLayout.popoverSize(for: presentation)
-                        WorkbenchLanguageServicePopoverView(
-                            snapshot: snapshot,
-                            fileName: viewModel.activeDocument?.fileName ?? "",
-                            onRetry: { viewModel.retryLanguageService() },
-                            onDismiss: { isLanguageServicePopoverOpen = false },
-                            onOpenExtensions: {
-                                WorkbenchLanguageServiceActions.postShowExtensions()
-                                isLanguageServicePopoverOpen = false
-                            }
-                        )
-                        .offset(
-                            x: WorkbenchLanguageServiceLayout.popoverOriginX(statusX: chipX),
-                            y: contentBottom
-                                - WorkbenchLanguageServiceLayout.popoverGap
-                                - popoverSize.height
-                        )
-                    }
+                    .offset(
+                        x: 12,
+                        y: contentBottom
+                            - WorkbenchLanguageServiceLayout.popoverGap
+                            - popoverSize.height
+                    )
                 }
             }
 

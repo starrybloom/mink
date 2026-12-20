@@ -216,11 +216,11 @@ public struct WorkbenchCompactToolbarView: View {
             let sidebarToggleX: CGFloat = isFullScreen ? 56 : 94
             let available = buildActionsAvailable
             let buildEnabled = available || canBuildWithWorkspaceTools
-            let statusTint: Color = available ? statusColor : WorkbenchColors.checkpointWarning
+            let statusTint: Color = available ? runState.statusColor : WorkbenchColors.checkpointWarning
             let actionTint: Color = buildEnabled
                 ? MinkPalette.ink.color
                 : MinkPalette.checkpointDisabledText.color
-            let runTint: Color = available ? statusColor : MinkPalette.checkpointDisabledText.color
+            let runTint: Color = available ? runState.statusColor : MinkPalette.checkpointDisabledText.color
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -397,7 +397,7 @@ public struct WorkbenchCompactToolbarView: View {
 
                 if available {
                     WorkbenchIcon(
-                        statusIcon,
+                        runState.statusIcon,
                         x: 443,
                         y: 19 + dy,
                         width: 14,
@@ -530,28 +530,6 @@ public struct WorkbenchCompactToolbarView: View {
             .clipped()
         }
         .frame(height: toolbarHeight)
-    }
-
-    private var statusColor: Color {
-        switch runState {
-        case .ready:
-            return MinkPalette.pass.color
-        case .running:
-            return MinkPalette.running.color
-        case .paused:
-            return MinkPalette.paused.color
-        }
-    }
-
-    private var statusIcon: MinkIconName {
-        switch runState {
-        case .ready:
-            return .circleCheck
-        case .running:
-            return .activity
-        case .paused:
-            return .pause
-        }
     }
 
     private var runActionIcon: MinkIconName {
@@ -961,28 +939,6 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
         self.onExitFullScreen = onExitFullScreen
     }
 
-    private var statusIcon: MinkIconName {
-        switch viewModel.runState {
-        case .ready:
-            return .circleCheck
-        case .running:
-            return .activity
-        case .paused:
-            return .pause
-        }
-    }
-
-    private var statusColor: Color {
-        switch viewModel.runState {
-        case .ready:
-            return MinkPalette.pass.color
-        case .running:
-            return MinkPalette.running.color
-        case .paused:
-            return MinkPalette.paused.color
-        }
-    }
-
     private var runActionLabel: String {
         switch viewModel.runState {
         case .ready:
@@ -994,13 +950,7 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
         }
     }
 
-    private var hasBuildTarget: Bool {
-        !viewModel.targetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var buildActionsAvailable: Bool {
-        viewModel.isRunAvailable && hasBuildTarget
-    }
+    private var buildActionsAvailable: Bool { viewModel.runActionsAvailable }
 
     private var buildUnavailableExplanation: String {
         viewModel.runUnavailableExplanation
@@ -1151,12 +1101,12 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
 
                 if available {
                     WorkbenchIcon(
-                        statusIcon,
+                        viewModel.runState.statusIcon,
                         x: 472,
                         y: 13,
                         width: 14,
                         height: 14,
-                        tint: statusColor
+                        tint: viewModel.runState.statusColor
                     )
                 } else {
                     WorkbenchCircleAlertIcon(
@@ -1236,7 +1186,7 @@ public struct WorkbenchCheckpointCompactToolbarView: View {
                     }
                 }
                 WorkbenchToolbarHitButton(
-                    label: "Run status \(available ? viewModel.runState.statusTitle : "Unavailable")",
+                    label: "Run status \(viewModel.runStatusTitle)",
                     identifier: "workbench.compactToolbar.status",
                     width: 76,
                     height: 28,
@@ -1542,5 +1492,29 @@ private struct WorkbenchOverflowMenuRows: View {
         .offset(x: 6, y: rowY)
         .accessibilityLabel(trailingText.map { "\(title), \($0)" } ?? title)
         .accessibilityIdentifier(action.accessibilityIdentifier)
+    }
+}
+
+extension ToolbarRunState {
+    var statusColor: Color {
+        switch self {
+        case .ready:
+            return MinkPalette.pass.color
+        case .running:
+            return MinkPalette.running.color
+        case .paused:
+            return MinkPalette.paused.color
+        }
+    }
+
+    var statusIcon: MinkIconName {
+        switch self {
+        case .ready:
+            return .circleCheck
+        case .running:
+            return .activity
+        case .paused:
+            return .pause
+        }
     }
 }

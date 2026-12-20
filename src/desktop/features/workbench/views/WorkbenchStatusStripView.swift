@@ -22,7 +22,7 @@ public struct WorkbenchStatusStripView: View {
     public let metricsX: CGFloat?
     public let isZoomHighlighted: Bool
     /// Drives the document language-service popover rendered by the hosting
-    /// Workbench shell. `nil` keeps the chip static in isolated strip previews.
+    /// Workbench shell when the user clicks the run status.
     public let languageServicePopoverPresented: Binding<Bool>?
 
     public init(
@@ -52,6 +52,24 @@ public struct WorkbenchStatusStripView: View {
         }
     }
 
+    @ViewBuilder private var runStatus: some View {
+        let available = viewModel.runActionsAvailable
+        let state = viewModel.runState
+        let title = viewModel.runStatusTitle
+        if available {
+            WorkbenchIcon(state.statusIcon, x: 14, y: 5, width: 14, height: 14, tint: state.statusColor)
+        } else {
+            WorkbenchCircleAlertIcon(x: 5, y: 5, width: 14, height: 14, tint: WorkbenchColors.checkpointWarning)
+        }
+        WorkbenchLabel(
+            text: title, x: available ? 35 : 23, y: 5,
+            font: available ? WorkbenchNSFonts.ui12Medium : MinkTypography.nsFont(size: 11, weight: .medium, family: .ui),
+            color: MinkPalette.sub.color
+        )
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("workbench.status.ready")
+    }
+
     // MARK: - Legacy 26pt status strip
 
     private var legacyBody: some View {
@@ -73,24 +91,7 @@ public struct WorkbenchStatusStripView: View {
                     .frame(width: width, height: 1)
                     .offset(x: 0, y: 0)
 
-                // Readiness
-                WorkbenchIcon(
-                    .circleCheck,
-                    x: 14,
-                    y: 5,
-                    width: 14,
-                    height: 14,
-                    tint: MinkPalette.pass.color
-                )
-                WorkbenchLabel(
-                    text: "Ready",
-                    x: 35,
-                    y: 5,
-                    font: WorkbenchNSFonts.ui12Medium,
-                    color: MinkPalette.sub.color
-                )
-                .accessibilityLabel("Ready")
-                .accessibilityIdentifier("workbench.status.ready")
+                runStatus
 
                 // Output toggle
                 WorkbenchIcon(
@@ -281,24 +282,7 @@ public struct WorkbenchStatusStripView: View {
                     .frame(width: width, height: 1)
                     .offset(x: 0, y: 0)
 
-                // Readiness
-                WorkbenchIcon(
-                    .circleCheck,
-                    x: 14,
-                    y: 5,
-                    width: 14,
-                    height: 14,
-                    tint: MinkPalette.pass.color
-                )
-                WorkbenchLabel(
-                    text: "Ready",
-                    x: 35,
-                    y: 5,
-                    font: WorkbenchNSFonts.ui12Medium,
-                    color: MinkPalette.sub.color
-                )
-                .accessibilityLabel("Ready")
-                .accessibilityIdentifier("workbench.status.ready")
+                runStatus
 
                 // Output toggle
                 WorkbenchIcon(
@@ -443,27 +427,15 @@ public struct WorkbenchStatusStripView: View {
                     .accessibilityIdentifier("workbench.status.details")
                 }
 
-                // Document language service (#61, #63, #65): hidden while the
-                // demo/idle status is in effect.
-                if languagePresentation.isVisible,
-                   let chipX = WorkbenchLanguageServiceLayout.statusOriginX(
-                       width: width,
-                       metricsX: metricsAnchorX
-                   ) {
-                    WorkbenchLanguageServiceStatusView(
-                        presentation: languagePresentation,
-                        isPresented: languageServicePopoverPresented?.wrappedValue ?? false,
-                        onToggle: {
-                            if let languageServicePopoverPresented {
-                                languageServicePopoverPresented.wrappedValue.toggle()
-                            }
-                        }
-                    )
-                    .frame(
-                        width: WorkbenchLanguageServiceLayout.statusSize.width,
-                        height: WorkbenchLanguageServiceLayout.statusSize.height
-                    )
-                    .offset(x: chipX, y: 0)
+                if languagePresentation.isVisible, let languageServicePopoverPresented {
+                    checkpointButton(
+                        x: 0, y: 0, width: 92, height: height,
+                        label: "Language service details", identifier: "workbench.status.languageDetails"
+                    ) {
+                        languageServicePopoverPresented.wrappedValue.toggle()
+                    }
+                    .accessibilityValue(languagePresentation.statusText)
+                    .help(languagePresentation.statusText)
                 }
             }
             .frame(width: width, height: height, alignment: .topLeading)
@@ -471,9 +443,6 @@ public struct WorkbenchStatusStripView: View {
         }
     }
 
-    /// Resolves the trailing document-metrics start X. Shared with the
-    /// Workbench shell so the language-service chip and popover anchor to the
-    /// same position as the metrics label.
     static func resolvedMetricsX(
         width: CGFloat,
         metricsX: CGFloat?,

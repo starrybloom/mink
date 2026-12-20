@@ -291,9 +291,6 @@ struct LanguageServiceViewsTests {
         #expect(loadingSize.height == 175)
         #expect(readySize.height > loadingSize.height)
         #expect(abs((readySize.height - loadingSize.height) - 12) < 0.5)
-        #expect(WorkbenchLanguageServiceLayout.statusOriginX(width: 1440, metricsX: 1127) == 846)
-        #expect(WorkbenchLanguageServiceLayout.statusOriginX(width: 720, metricsX: 522) == nil)
-        #expect(WorkbenchLanguageServiceLayout.popoverOriginX(statusX: 846) == 779)
     }
 
     @Test("Open Extensions posts MinkShowExtensions and retry invokes the view-model command")
@@ -322,47 +319,29 @@ struct LanguageServiceViewsTests {
         #expect(retried.isSet)
     }
 
-    // MARK: - Status strip chip (#61)
-
-    @Test("Status strip shows the language chip only when a language service is active")
-    func statusStripLanguageChip() throws {
+    @Test("The status strip follows debug state without a second provider badge")
+    func statusStripRunState() throws {
         let vm = WorkbenchCheckpointFixtures.makeViewModel()
-        vm.languageStatus = LanguageStatus()
-        let idle = audit(
-            WorkbenchStatusStripView(
-                viewModel: vm,
-                style: .checkpoint,
-                height: MinkMetrics.checkpointStatusStripHeight,
-                metricsX: 1127
-            ),
-            size: CGSize(width: 1440, height: MinkMetrics.checkpointStatusStripHeight),
-            appearance: .darkAqua
-        )
-        #expect(!idle.contains { $0.identifier == "workbench.status.languageService" })
-
         vm.languageStatus = LanguageStatus(state: "ready", project: "Harbor.Api.csproj", language: "C#")
-        clearPendingMainRunLoopStop()
-        defer { clearPendingMainRunLoopStop() }
-        let helper = AccessibilityAuditHelper(
-            rootView: WorkbenchStatusStripView(
-                viewModel: vm,
-                style: .checkpoint,
-                height: MinkMetrics.checkpointStatusStripHeight,
-                metricsX: 1127
-            ),
-            size: CGSize(width: 1440, height: MinkMetrics.checkpointStatusStripHeight),
-            appearance: .darkAqua
-        )
-        let windowMinX = helper.window.frame.minX
-        let active = helper.snapshotElements()
-        helper.window.orderOut(nil)
-        helper.window.close()
-        AccessibilityAuditHelper.drainMainRunLoopStop()
-
-        let chip = try #require(active.first { $0.identifier == "workbench.status.languageService" })
-        #expect(text(of: chip).contains("C#  ·  Roslyn"))
-        #expect(abs((chip.frame.minX - windowMinX) - 846) < 2)
-        #expect(abs(chip.frame.width - 262) < 2)
+        let cases: [(ToolbarRunState, String, Bool, String)] = [
+            (.ready, "Api", true, "Ready"), (.running, "Api", true, "Running"),
+            (.paused, "Api", true, "Paused"), (.ready, "  ", true, "Unavailable"),
+            (.ready, "Api", false, "Unavailable")
+        ]
+        for (state, target, enabled, expected) in cases {
+            vm.runState = state
+            vm.targetName = target
+            vm.isRunAvailable = enabled
+            for style in [WorkbenchStatusStripStyle.checkpoint, .legacy] {
+                let elements = audit(
+                    WorkbenchStatusStripView(viewModel: vm, style: style, height: 24),
+                    size: CGSize(width: 720, height: 24)
+                )
+                let status = try #require(elements.first { $0.identifier == "workbench.status.ready" })
+                #expect(text(of: status).contains(expected))
+                #expect(!elements.contains { $0.identifier == "workbench.status.languageService" })
+            }
+        }
     }
 
     // MARK: - Popover content (#61, #63, #65)
@@ -629,7 +608,7 @@ struct LanguageServiceViewsTests {
 
     // MARK: - Workbench integration
 
-    @Test("WorkbenchView shows the status chip and popover when active and hides both in demo")
+    @Test("Run status provides language details only for an active service")
     func workbenchViewIntegration() throws {
         let vm = WorkbenchCheckpointFixtures.makeViewModel()
         vm.languageStatus = LanguageStatus(state: "ready", project: "Harbor.Api.csproj", language: "C#")
@@ -645,7 +624,7 @@ struct LanguageServiceViewsTests {
             appearance: .darkAqua
         )
         let activeIDs = Set(activeElements.compactMap(\.identifier))
-        #expect(activeIDs.contains("workbench.status.languageService"))
+        #expect(activeIDs.contains("workbench.status.languageDetails"))
         #expect(activeIDs.contains("workbench.languageService.popover"))
         #expect(text(of: activeElements.first { $0.identifier == "workbench.languageService.title" }) == "Roslyn is ready")
 
@@ -662,7 +641,7 @@ struct LanguageServiceViewsTests {
             appearance: .darkAqua
         )
         let demoIDs = Set(demoElements.compactMap(\.identifier))
-        #expect(!demoIDs.contains("workbench.status.languageService"))
+        #expect(!demoIDs.contains("workbench.status.languageDetails"))
         #expect(!demoIDs.contains("workbench.languageService.popover"))
     }
 }
