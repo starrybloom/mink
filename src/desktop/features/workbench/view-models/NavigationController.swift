@@ -147,6 +147,11 @@ public final class NavigationController {
             showFeedback(NavigationKind.unsupportedMessage)
             return
         }
+        if kind == .implementation, !result.isTruncated {
+            model.codeLensController.implementationResolved(
+                documentId: context.documentID, position: context.position, count: result.targets.count
+            )
+        }
         if result.targets.isEmpty {
             showFeedback(kind.emptyMessage(for: result.originSymbol))
             return

@@ -178,7 +178,7 @@ struct SymbolNavigationLiveTests {
         model.codeLensController.refresh(in: model)
         let counted = await waitForWorkspaceToolsCondition(timeout: .seconds(15)) {
             model.codeLensController.annotations.contains {
-                $0.name == "FindAsync" && $0.implementations.confirmedCount == 2
+                $0.name == "FindAsync" && $0.implementations.confirmedCount == nil
                     && $0.references.confirmedCount == (large ? 4001 : 1)
             }
         }

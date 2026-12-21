@@ -115,7 +115,7 @@ public struct CodeLensAnnotation: Identifiable, Sendable, Equatable {
     public var anchorLine: Int { range.start.line }
 
     public var isCalculating: Bool {
-        references.isCalculating || implementations.isCalculating
+        !hasConfirmedCounts && (references.isCalculating || implementations.isCalculating)
     }
 
     public var hasConfirmedCounts: Bool {
@@ -275,7 +275,7 @@ struct CodeLensBackendCount: Sendable, Equatable {
     let currentVersion: Int
     let message: String
     let references: CodeLensCountState
-    let implementations: CodeLensCountState
+    var implementations: CodeLensCountState
 }
 
 protocol CodeLensBackend: Sendable {

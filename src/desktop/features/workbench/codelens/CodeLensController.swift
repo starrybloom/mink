@@ -346,12 +346,12 @@ public final class CodeLensController {
         excluding attempted: Set<String>
     ) -> [CodeLensAnnotation] {
         var result: [CodeLensAnnotation] = []
-        // Each declaration costs two sequential Roslyn requests. Yield between small viewport batches.
-        let limit = window == nil ? Self.maxDeclarationsPerRequest : 4
+        // Publish visible results without waiting on other cold declarations.
+        let limit = window == nil ? Self.maxDeclarationsPerRequest : 1
         result.reserveCapacity(limit)
         for annotation in annotations {
             guard result.count < limit else { break }
-            guard annotation.isCalculating, !attempted.contains(annotation.id) else { continue }
+            guard annotation.references.isCalculating, !attempted.contains(annotation.id) else { continue }
             if let window, !window.contains(annotation.anchorLine) { continue }
             result.append(annotation)
         }
@@ -376,7 +376,7 @@ public final class CodeLensController {
         for index in updated.indices {
             let annotation = updated[index]
             guard let site = siteByID[annotation.id],
-                  let result = byID[annotation.id] else { continue }
+                  var result = byID[annotation.id] else { continue }
             // Reject responses for a different document/revision or a moved
             // declaration before attaching anything to the current anchor.
             guard result.id == annotation.id,
@@ -393,7 +393,10 @@ public final class CodeLensController {
             guard !result.references.isStale, !result.implementations.isStale else {
                 continue
             }
-            if !result.references.isCalculating, !result.implementations.isCalculating {
+            if result.implementations.isCalculating, annotation.implementations.confirmedCount != nil {
+                result.implementations = annotation.implementations
+            }
+            if !result.references.isCalculating {
                 if usageIndex.count >= Self.indexCapacity, let oldest = usageIndex.min(by: { $0.value.expires < $1.value.expires }) {
                     usageIndex.removeValue(forKey: oldest.key)
                 }
@@ -411,6 +414,15 @@ public final class CodeLensController {
         if changed {
             annotations = updated
         }
+    }
+
+    func implementationResolved(documentId: String, position: LspPosition, count: Int) {
+        guard currentDocumentId == documentId, let index = annotations.firstIndex(where: {
+            $0.range.start.line == position.line && $0.range.start.character <= position.character
+                && position.character < $0.range.end.character
+        }) else { return }
+        annotations[index].implementations = .confirmed(count)
+        usageIndex[annotations[index].id]?.count.implementations = .confirmed(count)
     }
 
     // MARK: - Activation

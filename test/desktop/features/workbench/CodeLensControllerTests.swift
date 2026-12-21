@@ -582,6 +582,25 @@ struct CodeLensControllerTests {
         #expect(DocumentEditorText.lineStarts(in: session.textView.string) == lineStartsBefore)
     }
 
+    @Test("Reference counts are actionable while implementations are deferred")
+    func independentReferences() async throws {
+        let (model, _) = try makeRepositoryModel()
+        let backend = ControllableCodeLensBackend(provider: confirmedCodeLensProvider { _ in
+            (.confirmed(7), .calculating)
+        })
+        let controller = model.codeLensController
+        controller.installBackend(backend)
+        controller.refresh(in: model)
+        await waitUntil { controller.annotations.first?.references == .confirmed(7) }
+        #expect(controller.annotations.first?.segments == [.references(7)])
+        controller.refresh(in: model)
+        #expect(controller.annotations.first?.references == .confirmed(7))
+        let declaration = try #require(controller.annotations.first)
+        controller.implementationResolved(documentId: try #require(model.activeDocumentId), position: declaration.range.start, count: 2)
+        controller.refresh(in: model)
+        #expect(controller.annotations.first?.segments == [.references(7), .implementations(2)])
+    }
+
     @Test("Returning to a tab reuses counts until a workspace change refreshes them")
     func cachedTabCounts() async throws {
         let (model, document) = try makeRepositoryModel()
@@ -648,7 +667,7 @@ struct CodeLensControllerTests {
             controller.annotations.filter(\.isCalculating).isEmpty
         }
         let secondRequest = await backend.requestSites(at: 1)
-        #expect(secondRequest.count == 4)
+        #expect(secondRequest.count == 1)
         let requests = await backend.requests
         #expect(requests.dropFirst().flatMap { $0 }.count == methodCount + 1 - 64)
         let allBounded = requests.allSatisfy { $0.count <= CodeLensController.maxDeclarationsPerRequest }

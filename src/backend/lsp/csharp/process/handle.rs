@@ -19,6 +19,7 @@ use crate::csharp::session::{REQUEST_TIMEOUT_ERROR, RequestSpec, await_reply_wit
 
 /// Handle to a running Roslyn worker thread.
 pub struct RoslynHandle {
+    pub(crate) usage: super::usage::UsageIndex,
     commands: SyncSender<Incoming>,
     capabilities: Arc<RwLock<Option<LanguageCapabilities>>>,
     events: Arc<LanguageEvents>,
@@ -41,6 +42,7 @@ impl RoslynHandle {
         // Cloned launch options must never share results between live servers.
         options.usage = Default::default();
         let (commands, receiver) = mpsc::sync_channel::<Incoming>(SERVICE_QUEUE);
+        let usage = options.usage.clone();
         let inbound = commands.clone();
         let capabilities = Arc::new(RwLock::new(None));
         let retained = Arc::clone(&capabilities);
@@ -49,6 +51,7 @@ impl RoslynHandle {
             .name("mink-roslyn".to_string())
             .spawn(move || run_worker(options, receiver, inbound, retained, worker_events))?;
         Ok(Self {
+            usage,
             commands,
             capabilities,
             events,

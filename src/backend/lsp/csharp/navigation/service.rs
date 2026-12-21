@@ -26,7 +26,7 @@ use super::types::{
     NavigationTarget, PeekPreview, PeekResult, ReferenceQuery, ReferenceSearchPage,
     ReferenceSearchStatus, ReferenceSearchValidation, UsageCountState, UsageCountValue,
 };
-use crate::csharp::capabilities::{LSP_METHOD_IMPLEMENTATION, LSP_METHOD_REFERENCES};
+use crate::csharp::capabilities::LSP_METHOD_REFERENCES;
 use crate::csharp::requests::{Position, TypedRequest, file_uri, references_params};
 use crate::csharp::service::{CSharpSession, LspError};
 
@@ -103,16 +103,6 @@ struct CountOutcome {
     message: Option<String>,
 }
 
-struct UsageQuery<'a> {
-    path: &'a Path,
-    text: &'a str,
-    version: i64,
-    method: &'a str,
-    params: Value,
-    cancel_key: String,
-    label: &'a str,
-}
-
 impl CSharpSession {
     async fn resolve_navigation(
         &self,
@@ -139,6 +129,7 @@ impl CSharpSession {
                 Vec::new(),
             ));
         }
+        let epoch = self.roslyn_handle().usage.revision();
         let method = method_for(operation);
         let params = navigation_params(&file_uri(&path_buf), position);
         let request = TypedRequest::new(&path_buf, text.as_ref(), version, method, params)
@@ -150,22 +141,20 @@ impl CSharpSession {
             .request(request)
             .map_err(|message| LspError::RequestFailed { message })?;
         let raw = parse_locations(&value);
-        if raw.is_empty() {
-            return Ok((
-                NavigationResult {
-                    operation,
-                    status: NavigationStatus::NotFound,
-                    message: not_found_message(operation, &origin.name, position),
-                    origin,
-                    targets: Vec::new(),
-                    truncated: false,
-                },
-                Vec::new(),
-            ));
-        }
+        let valid = value.is_array() || value.is_null() || !raw.is_empty();
         let open = |candidate: &Path| self.open_document_text(candidate);
         let mut cache = SourceCache::new(&open);
         let (targets, truncated) = build_targets(&mut cache, raw, self.workspace_root_path());
+        if operation == NavigationOperation::Implementation && valid && !truncated {
+            self.roslyn_handle().usage.remember(
+                epoch,
+                &path_buf,
+                super::hash_text(&text),
+                origin.range.start,
+                None,
+                Some(targets.len() as u32),
+            );
+        }
         if targets.is_empty() {
             return Ok((
                 NavigationResult {
@@ -230,16 +219,28 @@ impl CSharpSession {
             .collect()
     }
 
-    fn query_usage_count(&self, query: UsageQuery<'_>) -> Result<CountOutcome, LspError> {
+    fn query_usage_count(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        position: Position,
+        epoch: u64,
+    ) -> Result<CountOutcome, LspError> {
         let request = TypedRequest::new(
-            query.path,
-            query.text,
-            query.version,
-            query.method,
-            query.params,
+            path,
+            text,
+            version,
+            LSP_METHOD_REFERENCES,
+            references_params(position, false),
         )
         .with_timeout(self.request_timeout())
-        .with_cancel_key(query.cancel_key)
+        .with_cancel_key(format!(
+            "usage_references|{}|{}:{}",
+            path.display(),
+            position.line,
+            position.character
+        ))
         .with_supersede(true);
         match self.roslyn_handle().request(request) {
             Err(error) => match classify_request_error(&error) {
@@ -258,22 +259,38 @@ impl CSharpSession {
                 // land between reply delivery and this check; never let an old
                 // revision's count attach to a moved declaration.
                 let current = self
-                    .open_document_text(query.path)
+                    .open_document_text(path)
                     .map(|(_, current_version)| current_version);
-                if current != Some(query.version) {
+                if current != Some(version) || self.roslyn_handle().usage.revision() != epoch {
                     return Ok(CountOutcome {
                         value: stale_value(),
                         message: Some("Document changed while counting usages".to_string()),
                     });
                 }
                 match count_unique_locations(&value) {
-                    Ok((count, truncated)) => Ok(CountOutcome {
-                        value: confirmed_value(count, truncated),
-                        message: None,
-                    }),
+                    Ok((count, truncated)) => {
+                        if !truncated {
+                            let index = &self.roslyn_handle().usage;
+                            index.remember(
+                                epoch,
+                                path,
+                                super::hash_text(text),
+                                position,
+                                Some(count),
+                                None,
+                            );
+                            if count > 0 {
+                                index.save_locations(epoch, path, position, &value, true);
+                            }
+                        }
+                        Ok(CountOutcome {
+                            value: confirmed_value(count, truncated),
+                            message: None,
+                        })
+                    }
                     Err(_) => Ok(CountOutcome {
                         value: pending_value(),
-                        message: Some(format!("Invalid {} response", query.label)),
+                        message: Some("Invalid references response".into()),
                     }),
                 }
             }
@@ -321,42 +338,20 @@ impl CSharpSession {
             .as_ref()
             .is_none_or(|capabilities| capabilities.supports_implementation());
         let position = declaration.range.start;
-        if let Some((references, implementations)) = self
+        let cached = self
             .roslyn_handle()
-            .indexed_counts(&path, version, position)
-        {
-            return Ok(DeclarationCounts {
-                id: declaration.id,
-                path: declaration.path,
-                range: declaration.range,
-                document_version: version,
-                current_version: version,
-                references,
-                implementations,
-                message: String::new(),
-            });
-        }
+            .indexed_counts(&path, version, position);
+        let epoch = self.roslyn_handle().usage.revision();
         let mut messages: Vec<String> = Vec::new();
         let reference_value;
-        let mut implementation_value;
+        let implementation_value;
 
-        if refs_supported {
-            let params = references_params(position, false);
-            let key = format!(
-                "usage_references|{}|{}:{}",
-                path.display(),
-                position.line,
-                position.character
-            );
-            let outcome = self.query_usage_count(UsageQuery {
-                path: &path,
-                text: text.as_ref(),
-                version,
-                method: LSP_METHOD_REFERENCES,
-                params,
-                cancel_key: key,
-                label: "references",
-            })?;
+        if let Some((references, _)) = &cached
+            && references.state == UsageCountState::Confirmed
+        {
+            reference_value = references.clone();
+        } else if refs_supported {
+            let outcome = self.query_usage_count(&path, &text, version, position, epoch)?;
             reference_value = outcome.value;
             if let Some(message) = outcome.message {
                 messages.push(message);
@@ -369,36 +364,12 @@ impl CSharpSession {
         if reference_value.state == UsageCountState::Stale {
             implementation_value = stale_value();
         } else if impls_supported {
-            let params = navigation_params(&file_uri(&path), position);
-            let key = format!(
-                "usage_implementations|{}|{}:{}",
-                path.display(),
-                position.line,
-                position.character
-            );
-            let outcome = self.query_usage_count(UsageQuery {
-                path: &path,
-                text: text.as_ref(),
-                version,
-                method: LSP_METHOD_IMPLEMENTATION,
-                params,
-                cancel_key: key,
-                label: "implementations",
-            })?;
-            implementation_value = outcome.value;
-            if let Some(message) = outcome.message {
-                messages.push(message);
-            }
+            // Only explicit Go to Implementation requests populate this half of the lens.
+            implementation_value = cached.map_or_else(pending_value, |(_, value)| value);
         } else {
             implementation_value = unsupported_value();
             messages
                 .push("Implementations are not supported by the C# language server".to_string());
-        }
-
-        if reference_value.state == UsageCountState::Stale
-            && implementation_value.state != UsageCountState::Stale
-        {
-            implementation_value = stale_value();
         }
 
         let mut unique_messages: Vec<String> = Vec::new();
@@ -558,6 +529,7 @@ impl CSharpSession {
                 truncated: false,
             });
         }
+        let epoch = self.roslyn_handle().usage.revision();
         let params = references_params(position, include_declaration);
         let request = TypedRequest::new(
             &path_buf,
@@ -585,19 +557,70 @@ impl CSharpSession {
                 fixed = size;
             }
         };
-        let value = self
-            .roslyn_handle()
-            .request_with_progress(
-                request,
-                if listener.is_some() {
-                    Some(&mut progress)
-                } else {
-                    None
-                },
-            )
-            .map_err(|message| LspError::RequestFailed { message })?;
+        let cached = if !include_declaration && !query.symbol.is_empty() {
+            self.roslyn_handle()
+                .indexed_counts(&path_buf, version, range.start)
+                .and_then(|_| {
+                    self.roslyn_handle()
+                        .usage
+                        .locations(epoch, &path_buf, range.start)
+                })
+        } else {
+            None
+        };
+        let hit = cached.is_some();
+        let value = if let Some(rows) = cached {
+            progress(&rows);
+            Value::Null
+        } else {
+            self.roslyn_handle()
+                .request_with_progress(
+                    request,
+                    if listener.is_some() {
+                        Some(&mut progress)
+                    } else {
+                        None
+                    },
+                )
+                .map_err(|message| LspError::RequestFailed { message })?
+        };
         builder.push(&value, &mut cache);
         let stored = builder.finish(query, fixed);
+        if !hit && !include_declaration && !stored.truncated && !stored.query.symbol.is_empty() {
+            if stored.total_rows > 0 {
+                let uris: HashMap<_, _> = stored
+                    .documents
+                    .iter()
+                    .map(|doc| (&doc.document_id, &doc.uri))
+                    .collect();
+                let locations = Value::Array(
+                    stored
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            serde_json::json!({
+                                "uri":uris[&row.document_id], "range":row.range
+                            })
+                        })
+                        .collect(),
+                );
+                self.roslyn_handle().usage.save_locations(
+                    epoch,
+                    &path_buf,
+                    range.start,
+                    &locations,
+                    true,
+                );
+            }
+            self.roslyn_handle().usage.remember(
+                epoch,
+                &path_buf,
+                super::hash_text(&text),
+                range.start,
+                Some(stored.total_rows),
+                None,
+            );
+        }
         let search_id = self.lock_reference_searches().insert(stored);
         self.reference_page(&search_id, 0, page_size)
     }

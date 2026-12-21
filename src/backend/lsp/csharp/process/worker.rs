@@ -179,6 +179,9 @@ impl Worker<'_> {
             Ok(guard) => guard,
             Err(error) => return LoopEnd::Fatal(format!("failed to spawn Roslyn: {error}")),
         };
+        if !self.options.auto_load() {
+            self.options.usage.prepare(self.options, guard.child.id());
+        }
         let stdin = match guard.child.stdin.take() {
             Some(stdin) => stdin,
             None => return LoopEnd::Fatal("Roslyn stdin is unavailable".to_string()),
@@ -327,6 +330,9 @@ impl Worker<'_> {
                 text,
                 version,
             } => {
+                if self.options.usage.differs_from_disk(&path, &text) {
+                    self.options.usage.invalidate(Some(&path));
+                }
                 self.session.record_sync(&path, &text, version);
                 if let Some(document) = self.session.documents().get(&path) {
                     self.reconciler
@@ -510,9 +516,14 @@ impl Worker<'_> {
                 text,
                 version,
             } => {
-                let already_open = self.session.documents().contains_key(&path);
-                if already_open || self.options.usage.differs_from_disk(&path, &text) {
-                    self.options.usage.invalidate();
+                let previous = self.session.documents().get(&path);
+                let already_open = previous.is_some();
+                let changed = previous.map_or_else(
+                    || self.options.usage.differs_from_disk(&path, &text),
+                    |doc| version > doc.version && doc.text != text,
+                );
+                if changed {
+                    self.options.usage.invalidate(Some(&path));
                     send_all(writer, &self.session.cancel_group(super::usage::KEY))?;
                 }
                 if already_open {
@@ -541,7 +552,7 @@ impl Worker<'_> {
                     .get(&path)
                     .is_some_and(|doc| self.options.usage.differs_from_disk(&path, &doc.text))
                 {
-                    self.options.usage.invalidate();
+                    self.options.usage.invalidate(Some(&path));
                 }
                 pulls.clear_path(&path);
                 let messages = self.session.close(&path);
@@ -605,7 +616,7 @@ impl Worker<'_> {
                 Ok(CommandControl::Continue)
             }
             CommandMessage::WorkspaceChanged => {
-                self.options.usage.invalidate();
+                self.options.usage.invalidate(None);
                 pulls.clear_all();
                 let uris: Vec<String> = self
                     .session
@@ -733,13 +744,13 @@ impl Worker<'_> {
                         .load
                         .mark_ready(self.events.as_ref(), &self.options.load_detail())
                 {
-                    if self.session.capabilities().is_some_and(|c| {
-                        c.supports_code_lens()
-                            && c.supports_references()
-                            && c.supports_implementation()
-                    }) && !self.options.auto_load()
+                    if self
+                        .session
+                        .capabilities()
+                        .is_some_and(|c| c.supports_code_lens() && c.supports_references())
+                        && !self.options.auto_load()
                     {
-                        self.options.usage.start(self.options, self.inbound.clone());
+                        self.options.usage.start(self.inbound.clone());
                     }
                     self.session.awaiting_semantics = true;
                     if !self.session.has_interactive_pending() {

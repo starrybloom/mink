@@ -20,6 +20,7 @@ mod pull;
 mod recovery;
 mod references;
 mod usage;
+mod usage_store;
 mod worker;
 
 pub const LANGUAGE: &str = "csharp";

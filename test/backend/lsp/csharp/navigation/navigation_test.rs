@@ -677,6 +677,10 @@ fn counts_dedupe_locations_bound_the_scan_and_distinguish_pending_from_zero() {
         }
     ]);
     assert_eq!(count_unique_locations(&value), Ok((3, false)));
+    let generated =
+        json!({"uri":"roslyn-source-generated:///gen.cs","range":anchor_range(0,0,0,1)});
+    assert_eq!(count_unique_locations(&generated), Ok((0, false)));
+    assert_eq!(count_unique_locations(&json!([generated])), Ok((0, false)));
     assert_eq!(
         count_unique_locations(&json!({
             "uri": "file:///w/A.cs",
@@ -1299,13 +1303,13 @@ fn session_indexes_unopened_declarations_and_invalidates_on_caller_edit() {
     };
     let log = workspace.root.join("counted");
     for _ in 0..100 {
-        if std::fs::read_to_string(&log).as_deref().ok() == Some("RI") {
+        if std::fs::read_to_string(&log).as_deref().ok() == Some("R") {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(!workspace.root.join("opened").exists());
-    assert_eq!(std::fs::read_to_string(&log).unwrap_or_default(), "RI");
+    assert_eq!(std::fs::read_to_string(&log).unwrap_or_default(), "R");
     let path = workspace.root.join("Project/Cold.cs");
     let text = std::fs::read_to_string(&path).unwrap();
     let path = path.to_string_lossy().into_owned();
@@ -1321,12 +1325,15 @@ fn session_indexes_unopened_declarations_and_invalidates_on_caller_edit() {
     };
     let counts = block_on(session.usage_counts(vec![site.clone()])).unwrap();
     assert_eq!(counts[0].references.count, Some(2));
-    assert_eq!(counts[0].implementations.count, Some(1));
+    assert_eq!(counts[0].implementations.state, UsageCountState::Pending);
     session.close_document(site.path.clone()).unwrap();
     session.sync_document(site.path.clone(), text, 1).unwrap();
     let reopened = block_on(session.usage_counts(vec![site.clone()])).unwrap();
     assert_eq!(reopened, counts);
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), "RI");
+    let indexed =
+        block_on(session.start_reference_search(site.path.clone(), 1, 26, false, 50)).unwrap();
+    assert_eq!(indexed.total_rows, 2);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "R");
     session
         .sync_document(
             workspace
@@ -1338,8 +1345,11 @@ fn session_indexes_unopened_declarations_and_invalidates_on_caller_edit() {
             2,
         )
         .unwrap();
-    block_on(session.usage_counts(vec![site])).unwrap();
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), "RIRI");
+    let search =
+        block_on(session.start_reference_search(site.path.clone(), 1, 26, false, 50)).unwrap();
+    let reused = block_on(session.usage_counts(vec![site.clone()])).unwrap();
+    assert_eq!(reused[0].references.count, Some(search.total_rows));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "RR");
 }
 
 #[test]
@@ -1374,18 +1384,16 @@ fn session_usage_counts_separate_zero_pending_stale_and_are_bounded() {
     assert_eq!(two_and_one.id, "two-and-one");
     assert_eq!(two_and_one.references.state, UsageCountState::Confirmed);
     assert_eq!(two_and_one.references.count, Some(2));
-    assert_eq!(
-        two_and_one.implementations.state,
-        UsageCountState::Confirmed
-    );
-    assert_eq!(two_and_one.implementations.count, Some(1));
+    assert_eq!(two_and_one.implementations.state, UsageCountState::Pending);
     assert!(two_and_one.message.is_empty());
 
     let zero = &counts[1];
     assert_eq!(zero.references.state, UsageCountState::Confirmed);
     assert_eq!(zero.references.count, Some(0));
-    assert_eq!(zero.implementations.state, UsageCountState::Confirmed);
-    assert_eq!(zero.implementations.count, Some(0));
+    assert_eq!(zero.implementations.state, UsageCountState::Pending);
+    block_on(session.find_implementations(a_path.clone(), 1, 26)).unwrap();
+    let on_demand = block_on(session.usage_counts(vec![declaration("revisit", 1, 26, 1)])).unwrap();
+    assert_eq!(on_demand[0].implementations.count, Some(1));
 
     let stale = &counts[2];
     assert_eq!(stale.document_version, 0);

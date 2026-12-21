@@ -64,7 +64,11 @@ pub fn count_unique_locations(value: &Value) -> Result<(u32, bool), InvalidCount
                 let Some(location) = parse_one(item) else {
                     continue;
                 };
-                let selection = location.selection_range;
+                // Match the References panel, which can only navigate file-backed rows.
+                if location.path.is_none() {
+                    continue;
+                }
+                let selection = location.range;
                 let key = (
                     location.uri,
                     selection.start.line,
@@ -83,7 +87,7 @@ pub fn count_unique_locations(value: &Value) -> Result<(u32, bool), InvalidCount
             Ok((count, false))
         }
         Value::Object(_) => parse_one(value)
-            .map(|_| (1, false))
+            .map(|item| (u32::from(item.path.is_some()), false))
             .ok_or(InvalidCountResponse),
         _ => Err(InvalidCountResponse),
     }
