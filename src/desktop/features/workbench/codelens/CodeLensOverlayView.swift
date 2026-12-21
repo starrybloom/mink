@@ -1,0 +1,340 @@
+import AppKit
+import MinkDesignSystem
+import SwiftUI
+
+/// Lightweight CodeLens layer rendered above the native editor. It never
+/// mutates text storage, selections, scroll offset, or line numbers — the
+/// annotation rows are read-only views anchored over declaration lines and
+/// culled to the visible viewport.
+@MainActor
+public struct CodeLensOverlayView: View {
+    private let model: WorkbenchViewModel
+    private let document: WorkbenchDocument
+    @State private var spacing = Set<Int>()
+
+    public init(model: WorkbenchViewModel, document: WorkbenchDocument) {
+        self.model = model
+        self.document = document
+    }
+
+    public var body: some View {
+        let controller = model.codeLensController
+        // Read observable inputs so scrolling, zooming, wrapping, service
+        // readiness and document revisions re-evaluate the overlay geometry.
+        let _ = document.scrollOffset
+        let _ = document.recoveryRevision
+        let _ = model.editorZoomPercent
+        let _ = model.editorSoftWrap
+        let _ = model.languageStatus.state
+        let _ = model.activeDocumentId
+
+        let session = model.editorSession(for: document.id)
+        let scale = max(0.5, min(3, session.scale))
+        let starts = controller.currentLineStarts
+        let offsets = Set(controller.annotations.compactMap { annotation -> Int? in
+            guard controller.currentDocumentId == document.id, annotation.isVisible,
+                  starts.indices.contains(annotation.anchorLine) else { return nil }
+            return starts[annotation.anchorLine]
+        })
+        let geometry = CodeLensViewportGeometry.layout(
+            annotations: spacing == offsets ? controller.annotations : [],
+            documentId: document.id,
+            snapshotDocumentId: controller.currentDocumentId,
+            lineStarts: controller.currentLineStarts,
+            textView: session.textView,
+            scale: scale
+        )
+        let visibleSignature = geometry.rangeSignature
+        let documentTaskKey = "\(document.id)|\(document.fileURL?.path ?? "")|\(model.languageStatus.state)"
+
+        ZStack(alignment: .topLeading) {
+            ForEach(geometry.placements) { placement in
+                CodeLensAnnotationRowView(
+                    annotation: placement.annotation,
+                    scale: scale,
+                    onAction: { action in
+                        controller.activate(
+                            annotationId: placement.annotation.id,
+                            action: action,
+                            in: model
+                        )
+                    }
+                )
+                .offset(x: placement.x, y: placement.y)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
+        .allowsHitTesting(!geometry.placements.isEmpty)
+        .onChange(of: offsets, initial: true) { _, value in
+            let manager = session.textView.layoutManager as? DocumentEditorLayoutManager
+            manager?.setLensSpacing(at: value, height: CodeLensViewportGeometry.rowHeight * scale)
+            spacing = value
+        }
+        .onChange(of: scale) { _, newScale in
+            let manager = session.textView.layoutManager as? DocumentEditorLayoutManager
+            manager?.setLensSpacing(at: offsets, height: CodeLensViewportGeometry.rowHeight * newScale)
+        }
+        .onDisappear {
+            (session.textView.layoutManager as? DocumentEditorLayoutManager)?.setLensSpacing(at: [], height: 0)
+        }
+        .task(id: documentTaskKey) {
+            controller.refresh(in: model, waitForViewport: true)
+        }
+        .onChange(of: visibleSignature, initial: true) { _, _ in
+            controller.updateVisibleLines(geometry.visibleLines, in: model)
+        }
+    }
+}
+
+/// A single CodeLens annotation row matching the `HD1YT` component: pending
+/// shows a spinner + `Calculating…`; confirmed counts are separate actionable
+/// segments (`2 references · 1 implementation`) with hover/focus states.
+@MainActor
+public struct CodeLensAnnotationRowView: View {
+    public let annotation: CodeLensAnnotation
+    public let scale: CGFloat
+    public let onAction: (CodeLensAction) -> Void
+
+    @State private var hoveredAction: CodeLensAction?
+    @FocusState private var focusedAction: CodeLensAction?
+
+    public init(
+        annotation: CodeLensAnnotation,
+        scale: CGFloat = 1,
+        onAction: @escaping (CodeLensAction) -> Void = { _ in }
+    ) {
+        self.annotation = annotation
+        self.scale = scale
+        self.onAction = onAction
+    }
+
+    public var body: some View {
+        let s = max(0.5, min(3, scale))
+        Group {
+            if annotation.isCalculating {
+                pendingRow(scale: s)
+            } else {
+                readyRow(scale: s)
+            }
+        }
+        .frame(height: 21 * s, alignment: .leading)
+        .accessibilityElement(children: annotation.isCalculating ? .combine : .contain)
+        .accessibilityIdentifier(annotation.isCalculating
+            ? "workbench.codelens.pending.\(annotation.id)"
+            : "workbench.codelens.row.\(annotation.id)")
+    }
+
+    private func pendingRow(scale: CGFloat) -> some View {
+        HStack(spacing: 6 * scale) {
+            MinkIcon(.loaderCircle, size: 13 * scale, tint: MinkPalette.sub.color)
+                .accessibilityHidden(true)
+            Text("Calculating…")
+                .font(MinkTypography.font(size: 12 * scale, weight: .regular, family: .ui))
+                .foregroundStyle(MinkPalette.sub.color)
+                .lineLimit(1)
+        }
+        .frame(height: 21 * scale, alignment: .leading)
+        .accessibilityLabel("Calculating…")
+    }
+
+    private func readyRow(scale: CGFloat) -> some View {
+        let segments = annotation.segments
+        return HStack(spacing: 10 * scale) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                if index > 0 {
+                    Text("·")
+                        .font(MinkTypography.font(size: 12 * scale, weight: .regular, family: .ui))
+                        .foregroundStyle(MinkPalette.sub.color)
+                        .accessibilityHidden(true)
+                }
+                countButton(segment: segment, scale: scale)
+            }
+        }
+        .frame(height: 21 * scale, alignment: .leading)
+    }
+
+    private func countButton(segment: CodeLensSegment, scale: CGFloat) -> some View {
+        let action = segment.action
+        let isHovered = hoveredAction == action
+        let isFocused = focusedAction == action
+        return Button {
+            onAction(action)
+        } label: {
+            Text(segment.title)
+                .font(MinkTypography.font(size: 12 * scale, weight: .regular, family: .ui))
+                .foregroundStyle(isHovered ? MinkPalette.link.color : MinkPalette.sub.color)
+                .lineLimit(1)
+                .padding(.horizontal, 0)
+                .padding(.vertical, 3 * scale)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(
+                            isFocused ? MinkPalette.link.color : Color.clear,
+                            lineWidth: 1
+                        )
+                        .padding(.horizontal, -6 * scale)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focusedAction, equals: action)
+        .onHover { hovering in
+            hoveredAction = hovering ? action : (hoveredAction == action ? nil : hoveredAction)
+        }
+        .accessibilityLabel(segment.title)
+        .accessibilityIdentifier(
+            action == .references
+                ? "workbench.codelens.references.\(annotation.id)"
+                : "workbench.codelens.implementations.\(annotation.id)"
+        )
+    }
+}
+
+// MARK: - Geometry
+
+struct CodeLensPlacement: Identifiable {
+    let annotation: CodeLensAnnotation
+    let x: CGFloat
+    let y: CGFloat
+    var id: String { annotation.id }
+}
+
+struct CodeLensViewportGeometry {
+    static let rowHeight: CGFloat = 21
+    static let overscanLines = 4
+
+    let placements: [CodeLensPlacement]
+    let visibleLines: ClosedRange<Int>?
+
+    var rangeSignature: String {
+        guard let visibleLines else { return "none" }
+        return "\(visibleLines.lowerBound)...\(visibleLines.upperBound)"
+    }
+
+    @MainActor
+    static func layout(
+        annotations: [CodeLensAnnotation],
+        documentId: String,
+        snapshotDocumentId: String?,
+        lineStarts: [Int],
+        textView: NSTextView,
+        scale: CGFloat
+    ) -> CodeLensViewportGeometry {
+        guard snapshotDocumentId == documentId,
+              !lineStarts.isEmpty,
+              let layoutManager = textView.layoutManager,
+              let container = textView.textContainer,
+              let scrollView = textView.enclosingScrollView else {
+            return CodeLensViewportGeometry(placements: [], visibleLines: nil)
+        }
+        let textLength = (textView.string as NSString).length
+        let visibleRect = textView.visibleRect
+        guard visibleRect.width > 0, visibleRect.height > 0 else {
+            return CodeLensViewportGeometry(placements: [], visibleLines: nil)
+        }
+        let origin = textView.textContainerOrigin
+        let containerRect = visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let visibleGlyphs = layoutManager.glyphRange(forBoundingRect: containerRect, in: container)
+        guard visibleGlyphs.length > 0 else {
+            return CodeLensViewportGeometry(placements: [], visibleLines: nil)
+        }
+        let visibleCharacters = layoutManager.characterRange(
+            forGlyphRange: visibleGlyphs,
+            actualGlyphRange: nil
+        )
+        let firstChar = min(max(0, visibleCharacters.location), max(0, textLength))
+        let lastChar = min(
+            max(firstChar, NSMaxRange(visibleCharacters) - 1),
+            max(0, textLength)
+        )
+        let firstLine = DocumentEditorText.lineIndex(
+            forUTF16Location: firstChar,
+            lineStarts: lineStarts
+        )
+        let lastVisibleLine = DocumentEditorText.lineIndex(
+            forUTF16Location: min(lastChar, max(0, textLength)),
+            lineStarts: lineStarts
+        )
+        let lastLineInDocument = max(0, lineStarts.count - 1)
+        let expandedLower = max(0, firstLine - overscanLines)
+        let expandedUpper = min(lastLineInDocument, lastVisibleLine + overscanLines)
+        guard expandedLower <= expandedUpper else {
+            return CodeLensViewportGeometry(placements: [], visibleLines: nil)
+        }
+        let visibleRange = expandedLower...expandedUpper
+
+        let rowHeight = Self.rowHeight * max(0.5, min(3, scale))
+        let viewportHeight = scrollView.contentView.bounds.height
+        let ns = textView.string as NSString
+        var placements: [CodeLensPlacement] = []
+        var seenLines = Set<Int>()
+        placements.reserveCapacity(min(annotations.count, 64))
+
+        for annotation in annotations {
+            guard annotation.isVisible, !seenLines.contains(annotation.anchorLine) else { continue }
+            let line = annotation.anchorLine
+            guard visibleRange.contains(line), line >= 0, line < lineStarts.count else { continue }
+            let lineStart = lineStarts[line]
+            let lineEnd = line + 1 < lineStarts.count ? lineStarts[line + 1] : textLength
+            guard lineStart <= textLength else { continue }
+            let safeLineEnd = min(max(lineStart, lineEnd), textLength)
+            let lineString = ns.substring(with: NSRange(location: lineStart, length: safeLineEnd - lineStart))
+            let leadingWhitespace = lineString.prefix { $0 == " " || $0 == "\t" }.utf16.count
+            let anchorOffset = min(lineStart + leadingWhitespace, max(0, textLength))
+            guard layoutManager.numberOfGlyphs > 0 else { continue }
+            let safeGlyphOffset = min(anchorOffset, textLength)
+            guard safeGlyphOffset < textLength || layoutManager.extraLineFragmentRect.height > 0 else { continue }
+            let glyphIndex = safeGlyphOffset < textLength
+                ? layoutManager.glyphIndexForCharacter(at: safeGlyphOffset)
+                : max(0, layoutManager.numberOfGlyphs - 1)
+            guard glyphIndex < layoutManager.numberOfGlyphs else { continue }
+            var lineRect = layoutManager.lineFragmentRect(
+                forGlyphAt: glyphIndex,
+                effectiveRange: nil
+            )
+            if lineRect.height <= 0 {
+                lineRect = layoutManager.extraLineFragmentRect
+            }
+            guard lineRect.height > 0 else { continue }
+            let glyphBounds = layoutManager.boundingRect(
+                forGlyphRange: NSRange(location: glyphIndex, length: 1),
+                in: container
+            )
+            let xInTextView = origin.x + (safeGlyphOffset < textLength ? glyphBounds.minX : lineRect.minX)
+            let rectInTextView = CGRect(
+                x: xInTextView,
+                y: origin.y + lineRect.minY,
+                width: 1,
+                height: lineRect.height
+            )
+            let viewportRect = textView.convert(rectInTextView, to: scrollView)
+            let y = viewportRect.minY
+            let overscanHeight = CGFloat(overscanLines) * rowHeight
+            guard y + rowHeight >= 0, y <= viewportHeight + overscanHeight else { continue }
+            seenLines.insert(annotation.anchorLine)
+            placements.append(
+                CodeLensPlacement(
+                    annotation: annotation,
+                    x: max(CGFloat.zero, viewportRect.minX),
+                    y: y
+                )
+            )
+        }
+        placements.sort { lhs, rhs in
+            if lhs.annotation.anchorLine != rhs.annotation.anchorLine {
+                return lhs.annotation.anchorLine < rhs.annotation.anchorLine
+            }
+            if lhs.annotation.range.start.character != rhs.annotation.range.start.character {
+                return lhs.annotation.range.start.character < rhs.annotation.range.start.character
+            }
+            return lhs.annotation.id < rhs.annotation.id
+        }
+        return CodeLensViewportGeometry(
+            placements: placements,
+            visibleLines: firstLine...lastVisibleLine
+        )
+    }
+}

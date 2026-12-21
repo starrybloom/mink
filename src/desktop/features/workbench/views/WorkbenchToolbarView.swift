@@ -64,6 +64,9 @@ public struct WorkbenchToolbarView: View {
         GeometryReader { proxy in
             toolbarContent(width: proxy.size.width)
         }
+        .onDisappear {
+            viewModel.isNavigationForwardTooltipVisible = false
+        }
     }
 
     private struct ToolbarLayout {
@@ -319,24 +322,36 @@ public struct WorkbenchToolbarView: View {
                 )
             }
 
-            // Navigation chevrons
-            hoverHighlight(id: "back", x: layout.baseX + 10, y: 14 + dy, width: 26, height: 24)
+            // Navigation chevrons (#73)
+            let canGoBack = viewModel.canGoBack
+            let canGoForward = viewModel.canGoForward
+            if hoveredButton == "back", canGoBack {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(MinkPalette.controlHoverFill.color)
+                    .frame(width: 26, height: 24)
+                    .offset(x: layout.baseX + 10, y: 14 + dy)
+            }
             WorkbenchIcon(
                 .chevronLeft,
                 x: layout.baseX + 14,
                 y: 17 + dy,
                 width: 18,
                 height: 18,
-                tint: MinkPalette.ink.color
+                tint: canGoBack ? MinkPalette.ink.color : WorkbenchColors.chevronDisabled
             )
-            hoverHighlight(id: "forward", x: layout.baseX + 38, y: 14 + dy, width: 26, height: 24)
+            if hoveredButton == "forward", canGoForward {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(MinkPalette.controlHoverFill.color)
+                    .frame(width: 26, height: 24)
+                    .offset(x: layout.baseX + 38, y: 14 + dy)
+            }
             WorkbenchIcon(
                 .chevronRight,
                 x: layout.baseX + 42,
                 y: 17 + dy,
                 width: 18,
                 height: 18,
-                tint: WorkbenchColors.chevronDisabled
+                tint: canGoForward ? MinkPalette.ink.color : WorkbenchColors.chevronDisabled
             )
 
             // Workspace title and branch
@@ -880,9 +895,12 @@ public struct WorkbenchToolbarView: View {
             y: 14 + dy,
             width: 26,
             height: 24,
-            label: "Back",
-            identifier: "workbench.toolbar.back"
-        ) {}
+            label: viewModel.canGoBack ? (viewModel.navigationBackwardDestinationLabel ?? "Back") : "Back",
+            identifier: "workbench.toolbar.back",
+            isEnabled: viewModel.canGoBack
+        ) {
+            Task { await viewModel.goBack() }
+        }
 
         transparentButton(
             id: "forward",
@@ -890,9 +908,12 @@ public struct WorkbenchToolbarView: View {
             y: 14 + dy,
             width: 26,
             height: 24,
-            label: "Forward",
-            identifier: "workbench.toolbar.forward"
-        ) {}
+            label: viewModel.canGoForward ? (viewModel.navigationForwardDestinationLabel ?? "Forward") : "Forward",
+            identifier: "workbench.toolbar.forward",
+            isEnabled: viewModel.canGoForward
+        ) {
+            Task { await viewModel.goForward() }
+        }
 
         if layout.showsBranch {
             transparentButton(
@@ -993,6 +1014,9 @@ public struct WorkbenchToolbarView: View {
                     hoveredButton = id
                 } else if hoveredButton == id {
                     hoveredButton = nil
+                }
+                if id == "forward" {
+                    viewModel.isNavigationForwardTooltipVisible = hovering && viewModel.canGoForward
                 }
             },
             action: action

@@ -35,9 +35,55 @@ public protocol LspService: Sendable {
         character: Int,
         in document: LspDocument
     ) async throws -> QuickInfo?
+
+    func definition(
+        at line: Int,
+        character: Int,
+        in document: LspDocument
+    ) async throws -> SymbolNavigationResult
+
+    func implementations(
+        at line: Int,
+        character: Int,
+        in document: LspDocument
+    ) async throws -> SymbolNavigationResult
+
+    func typeDefinition(
+        at line: Int,
+        character: Int,
+        in document: LspDocument
+    ) async throws -> SymbolNavigationResult
+
+    func peekDefinition(
+        at line: Int,
+        character: Int,
+        in document: LspDocument,
+        contextLines: Int
+    ) async throws -> SymbolPeekResult
 }
 
 public extension LspService {
     func resolve(_ item: CompletionItem, in document: LspDocument) async throws -> CompletionItem { item }
     func signatureHelp(at line: Int, character: Int, in document: LspDocument) async throws -> SignatureHelp? { nil }
+    func definition(
+        at line: Int,
+        character: Int,
+        in document: LspDocument
+    ) async throws -> SymbolNavigationResult { .unsupported() }
+    func implementations(
+        at line: Int,
+        character: Int,
+        in document: LspDocument
+    ) async throws -> SymbolNavigationResult { .unsupported() }
+    func typeDefinition(
+        at line: Int,
+        character: Int,
+        in document: LspDocument
+    ) async throws -> SymbolNavigationResult { .unsupported() }
+    func peekDefinition(
+        at line: Int,
+        character: Int,
+        in document: LspDocument,
+        contextLines: Int
+    ) async throws -> SymbolPeekResult { .unsupported() }
 }

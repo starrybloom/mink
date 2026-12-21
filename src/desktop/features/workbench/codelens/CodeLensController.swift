@@ -1,0 +1,541 @@
+import Foundation
+import MinkLsp
+import Observation
+
+/// Owns CodeLens usage-count annotations for the active C# document (#78).
+///
+/// Counts are annotations attached to declarations from the document outline;
+/// source text, line numbers, selection, scroll offset and undo history are
+/// never touched. Requests are version-checked and batched (at most 64
+/// declarations per call), cancelled when the document or viewport changes,
+/// and responses for a moved or edited declaration are discarded so a
+/// declaration can never inherit a neighboring member's count.
+@Observable
+@MainActor
+public final class CodeLensController {
+    public static let maxDeclarationsPerRequest = 64
+    public static let editDebounce: Duration = .milliseconds(60)
+
+    public private(set) var annotations: [CodeLensAnnotation] = []
+    public private(set) var currentDocumentId: String?
+    public private(set) var currentPath: String?
+    public private(set) var currentVersion: Int = 0
+    public private(set) var statusMessage: String = ""
+
+    @ObservationIgnored private var currentText: String = ""
+    @ObservationIgnored private var currentLanguage: DocumentLanguage = .csharp
+    @ObservationIgnored private var lineStarts: [Int] = [0]
+    @ObservationIgnored private weak var lastModel: WorkbenchViewModel?
+    @ObservationIgnored private var backendOverride: (any CodeLensBackend)?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var requestTask: Task<Void, Never>?
+    @ObservationIgnored private var debounceTask: Task<Void, Never>?
+    @ObservationIgnored private var visibleLines: ClosedRange<Int>?
+
+    public init() {}
+
+    /// Test seam: supply a deterministic usage-count backend.
+    func installBackend(_ backend: any CodeLensBackend) {
+        backendOverride = backend
+    }
+
+    func removeBackendOverride() {
+        backendOverride = nil
+    }
+
+    // MARK: - Snapshot / edit synchronization
+
+    /// Called by the workbench after an edit. Parses fresh declarations (all
+    /// pending) and discards any previous response mapping so a moved
+    /// declaration cannot inherit a neighbor's count.
+    public func documentDidChange(
+        documentId: String,
+        path: String?,
+        text: String,
+        version: Int
+    ) {
+        guard let model = lastModel, model.activeDocumentId == documentId,
+              hasBackend(in: model) else { return }
+        let sameSnapshot = currentDocumentId == documentId
+            && currentPath == path
+            && currentText == text
+            && currentVersion == version
+        if sameSnapshot {
+            return
+        }
+        let language = resolvedLanguage(documentId: documentId)
+        let documentChanged = currentDocumentId != documentId
+        synchronizeSnapshot(
+            documentId: documentId,
+            path: path,
+            text: text,
+            version: version,
+            language: language
+        )
+        if documentChanged {
+            visibleLines = nil
+        }
+        let expectedGeneration = generation
+        debounceTask?.cancel()
+        debounceTask = Task { @MainActor [weak self, weak model] in
+            do {
+                try await Task.sleep(for: Self.editDebounce)
+            } catch {
+                return
+            }
+            guard let self, let model, !Task.isCancelled,
+                  self.generation == expectedGeneration else { return }
+            self.requestPendingCounts(in: model)
+        }
+    }
+
+    /// Re-reads the active document from the model. Safe to call on view
+    /// appearance, tab changes and refreshes; never mutates editor state.
+    public func refresh(in model: WorkbenchViewModel, waitForViewport: Bool = false) {
+        lastModel = model
+        guard let documentId = model.activeDocumentId,
+              let document = model.documents[documentId] else {
+            requestTask?.cancel()
+            requestTask = nil
+            debounceTask?.cancel()
+            debounceTask = nil
+            annotations = []
+            currentDocumentId = nil
+            currentPath = nil
+            currentText = ""
+            lineStarts = [0]
+            visibleLines = nil
+            return
+        }
+        guard hasBackend(in: model) else {
+            dismiss()
+            return
+        }
+        let text = DocumentEditorText.resolvedText(for: document).text
+        let path = document.fileURL?.path
+        let language = model.effectiveLanguage(for: document)
+        if document.editableText != nil, language == .csharp {
+            model.languageWorkspace?.sync(document)
+        }
+        let documentChanged = currentDocumentId != documentId
+        if currentDocumentId != documentId
+            || currentPath != path
+            || currentText != text
+            || currentLanguage != language {
+            synchronizeSnapshot(
+                documentId: documentId,
+                path: path,
+                text: text,
+                version: document.recoveryRevision,
+                language: language
+            )
+            if documentChanged { visibleLines = nil }
+        } else if annotations.isEmpty, let path, !path.isEmpty, language == .csharp {
+            // Rebuild after a period without a language service.
+            rebuildPendingAnnotations(path: path)
+        } else {
+            // Explicit refresh: counts return to calculating and are recomputed
+            // without touching the editor's text, lines, caret or scroll.
+            markAllCalculating()
+        }
+
+        if !waitForViewport || visibleLines != nil { requestPendingCounts(in: model) }
+    }
+
+    /// Updates the visible declaration-line window (zero-based lines). Only
+    /// pending declarations intersecting this range are requested.
+    public func updateVisibleLines(_ range: ClosedRange<Int>?, in model: WorkbenchViewModel) {
+        lastModel = model
+        let normalized = range.map { min($0.lowerBound, $0.upperBound)...max($0.lowerBound, $0.upperBound) }
+        guard normalized != visibleLines else { return }
+        visibleLines = normalized
+        guard hasBackend(in: model) else { return }
+        requestTask?.cancel()
+        requestTask = nil
+        debounceTask?.cancel()
+        guard normalized != nil else { return }
+        debounceTask = Task { [weak self, weak model] in
+            try? await Task.sleep(for: Self.editDebounce)
+            guard !Task.isCancelled, let model else { return }
+            self?.requestPendingCounts(in: model)
+        }
+    }
+
+    private func synchronizeSnapshot(
+        documentId: String,
+        path: String?,
+        text: String,
+        version: Int,
+        language: DocumentLanguage
+    ) {
+        generation += 1
+        requestTask?.cancel()
+        requestTask = nil
+        debounceTask?.cancel()
+        debounceTask = nil
+        currentDocumentId = documentId
+        currentPath = path
+        currentText = text
+        currentVersion = version
+        currentLanguage = language
+        statusMessage = ""
+        lineStarts = DocumentEditorText.lineStarts(in: text)
+        rebuildPendingAnnotations(path: path)
+    }
+
+    private func markAllCalculating() {
+        guard !annotations.isEmpty else { return }
+        var updated = annotations
+        var changed = false
+        for index in updated.indices {
+            if updated[index].references != .calculating {
+                updated[index].references = .calculating
+                changed = true
+            }
+            if updated[index].implementations != .calculating {
+                updated[index].implementations = .calculating
+                changed = true
+            }
+        }
+        if changed {
+            annotations = updated
+        }
+    }
+
+    private func rebuildPendingAnnotations(path: String?) {
+        guard currentLanguage == .csharp, let path, !path.isEmpty else {
+            annotations = []
+            return
+        }
+        let declarations = CodeLensDeclarationBuilder.declarations(
+            text: currentText,
+            path: path,
+            version: currentVersion,
+            language: currentLanguage,
+            lineStarts: lineStarts
+        )
+        annotations = declarations.map { declaration in
+            CodeLensAnnotation(
+                id: declaration.id,
+                documentId: currentDocumentId,
+                path: declaration.path,
+                name: declaration.name,
+                qualifiedName: declaration.qualifiedName,
+                kind: declaration.kind,
+                range: declaration.range,
+                documentVersion: declaration.documentVersion,
+                references: .calculating,
+                implementations: .calculating
+            )
+        }
+    }
+
+    private func resolvedLanguage(documentId: String) -> DocumentLanguage {
+        if let model = lastModel, let document = model.documents[documentId] {
+            return model.effectiveLanguage(for: document)
+        }
+        return .csharp
+    }
+
+    // MARK: - Requesting counts
+
+    private func hasBackend(in model: WorkbenchViewModel) -> Bool {
+        resolveBackend(in: model) != nil
+    }
+
+    private func resolveBackend(in model: WorkbenchViewModel) -> (any CodeLensBackend)? {
+        if let backendOverride { return backendOverride }
+        guard let session = model.languageWorkspace?.session else { return nil }
+        return SessionCodeLensBackend(session: session)
+    }
+
+    private func requestVersion(for path: String, in model: WorkbenchViewModel) -> Int {
+        if let version = model.languageWorkspace?.version(for: path) {
+            return version
+        }
+        if let document = model.documents.values.first(where: {
+            $0.fileURL?.path == path
+        }), document.recoveryRevision > 0 {
+            return document.recoveryRevision
+        }
+        return currentVersion
+    }
+
+    private func requestPendingCounts(in model: WorkbenchViewModel) {
+        debounceTask?.cancel()
+        debounceTask = nil
+        guard let path = currentPath, !path.isEmpty,
+              let backend = resolveBackend(in: model) else {
+            return
+        }
+        let requestVersion = requestVersion(for: path, in: model)
+        let limitSingleBatch = visibleLines == nil
+        let window = visibleLines
+        let initialPending = pendingBatch(window: window, excluding: [])
+        guard !initialPending.isEmpty else {
+            requestTask?.cancel()
+            requestTask = nil
+            return
+        }
+        requestTask?.cancel()
+        let expectedGeneration = generation
+        requestTask = Task { @MainActor [weak self] in
+            var attempted = Set<String>()
+            var isFirstBatch = true
+            while !Task.isCancelled {
+                guard let self, self.generation == expectedGeneration else { return }
+                let batch = self.pendingBatch(window: window, excluding: attempted)
+                guard !batch.isEmpty else { return }
+                if limitSingleBatch && !isFirstBatch { return }
+                isFirstBatch = false
+                attempted.formUnion(batch.map(\.id))
+                let sites = batch.map {
+                    CodeLensBackendSite(
+                        id: $0.id,
+                        path: path,
+                        range: $0.range,
+                        documentVersion: requestVersion
+                    )
+                }
+                do {
+                    let results = try await backend.usageCounts(declarations: sites)
+                    guard !Task.isCancelled, self.generation == expectedGeneration else { return }
+                    self.apply(
+                        results,
+                        sites: sites,
+                        path: path,
+                        requestVersion: requestVersion
+                    )
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard self.generation == expectedGeneration else { return }
+                    self.statusMessage = Self.errorMessage(error)
+                    return
+                }
+                if limitSingleBatch { return }
+            }
+        }
+    }
+
+    private func pendingBatch(
+        window: ClosedRange<Int>?,
+        excluding attempted: Set<String>
+    ) -> [CodeLensAnnotation] {
+        var result: [CodeLensAnnotation] = []
+        // Each declaration costs two sequential Roslyn requests. Yield between small viewport batches.
+        let limit = window == nil ? Self.maxDeclarationsPerRequest : 4
+        result.reserveCapacity(limit)
+        for annotation in annotations {
+            guard result.count < limit else { break }
+            guard annotation.isCalculating, !attempted.contains(annotation.id) else { continue }
+            if let window, !window.contains(annotation.anchorLine) { continue }
+            result.append(annotation)
+        }
+        return result
+    }
+
+    private func apply(
+        _ results: [CodeLensBackendCount],
+        sites: [CodeLensBackendSite],
+        path: String,
+        requestVersion: Int
+    ) {
+        guard !results.isEmpty else { return }
+        var byID: [String: CodeLensBackendCount] = [:]
+        byID.reserveCapacity(results.count)
+        for result in results {
+            byID[result.id] = result
+        }
+        let siteByID = Dictionary(uniqueKeysWithValues: sites.map { ($0.id, $0) })
+        var updated = annotations
+        var changed = false
+        for index in updated.indices {
+            let annotation = updated[index]
+            guard let site = siteByID[annotation.id],
+                  let result = byID[annotation.id] else { continue }
+            // Reject responses for a different document/revision or a moved
+            // declaration before attaching anything to the current anchor.
+            guard result.id == annotation.id,
+                  result.path == annotation.path,
+                  result.path == path,
+                  site.path == path,
+                  result.range == annotation.range,
+                  result.range == site.range,
+                  result.requestedVersion == requestVersion,
+                  site.documentVersion == requestVersion,
+                  result.currentVersion == requestVersion else {
+                continue
+            }
+            guard !result.references.isStale, !result.implementations.isStale else {
+                continue
+            }
+            if updated[index].references != result.references {
+                updated[index].references = result.references
+                changed = true
+            }
+            if updated[index].implementations != result.implementations {
+                updated[index].implementations = result.implementations
+                changed = true
+            }
+        }
+        if changed {
+            annotations = updated
+        }
+    }
+
+    // MARK: - Activation
+
+    public func annotation(id: String) -> CodeLensAnnotation? {
+        annotations.first { $0.id == id }
+    }
+
+    public func visibleAnnotations(in lines: ClosedRange<Int>) -> [CodeLensAnnotation] {
+        let lower = min(lines.lowerBound, lines.upperBound)
+        let upper = max(lines.lowerBound, lines.upperBound)
+        return annotations.filter {
+            $0.isVisible && $0.anchorLine >= lower && $0.anchorLine <= upper
+        }
+    }
+
+    /// Routes a click on an annotation to its primary actionable count.
+    public func activate(annotationId: String, in model: WorkbenchViewModel) {
+        guard let annotation = annotations.first(where: { $0.id == annotationId }) else {
+            return
+        }
+        let action: CodeLensAction
+        if annotation.references.confirmedCount != nil {
+            action = .references
+        } else {
+            action = .implementations
+        }
+        activate(annotationId: annotationId, action: action, in: model)
+    }
+
+    /// Routes a click on one count label: references open References results,
+    /// implementations open the implementation picker.
+    public func activate(
+        annotationId: String,
+        action: CodeLensAction,
+        in model: WorkbenchViewModel
+    ) {
+        guard let annotation = annotations.first(where: { $0.id == annotationId }) else {
+            return
+        }
+        guard !annotation.isCalculating,
+              annotation.segments.contains(where: { $0.action == action }) else {
+            return
+        }
+        let documentId = currentDocumentId ?? model.activeDocumentId ?? annotation.documentId ?? ""
+        switch action {
+        case .references:
+            model.referencesController.findReferences(
+                in: model,
+                documentId: documentId,
+                position: annotation.range.start,
+                symbol: annotation.name,
+                includeDeclaration: false
+            )
+        case .implementations:
+            model.performSymbolNavigation(
+                .implementation,
+                at: annotation.range.start,
+                documentId: documentId
+            )
+        }
+    }
+
+    public func dismiss() {
+        generation += 1
+        requestTask?.cancel()
+        requestTask = nil
+        debounceTask?.cancel()
+        debounceTask = nil
+        annotations = []
+        currentDocumentId = nil
+        currentPath = nil
+        currentText = ""
+        currentVersion = 0
+        lineStarts = [0]
+        visibleLines = nil
+        statusMessage = ""
+        lastModel = nil
+    }
+
+    // MARK: - Geometry support (overlay view)
+
+    /// UTF-16 start offset of every logical line in the snapshotted document.
+    var currentLineStarts: [Int] {
+        lineStarts
+    }
+
+    private static func errorMessage(_ error: Error) -> String {
+        let text = String(describing: error).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? error.localizedDescription : text
+    }
+}
+
+// MARK: - Roslyn/UniFFI backend adapter
+
+struct SessionCodeLensBackend: CodeLensBackend {
+    let session: MinkLsp.CSharpSession
+
+    func usageCounts(
+        declarations: [CodeLensBackendSite]
+    ) async throws -> [CodeLensBackendCount] {
+        let sites = declarations.map { site in
+            MinkLsp.DeclarationSite(
+                id: site.id,
+                path: site.path,
+                range: MinkLsp.LspRange(
+                    start: MinkLsp.Position(
+                        line: UInt32(clamping: site.range.start.line),
+                        character: UInt32(clamping: site.range.start.character)
+                    ),
+                    end: MinkLsp.Position(
+                        line: UInt32(clamping: site.range.end.line),
+                        character: UInt32(clamping: site.range.end.character)
+                    )
+                ),
+                documentVersion: Int64(site.documentVersion)
+            )
+        }
+        let counts = try await session.usageCounts(declarations: sites)
+        return counts.map(Self.map)
+    }
+
+    static func map(_ counts: MinkLsp.DeclarationCounts) -> CodeLensBackendCount {
+        CodeLensBackendCount(
+            id: counts.id,
+            path: counts.path,
+            range: LspRange(
+                start: LspPosition(
+                    line: Int(counts.range.start.line),
+                    character: Int(counts.range.start.character)
+                ),
+                end: LspPosition(
+                    line: Int(counts.range.end.line),
+                    character: Int(counts.range.end.character)
+                )
+            ),
+            requestedVersion: Int(counts.documentVersion),
+            currentVersion: Int(counts.currentVersion),
+            message: counts.message,
+            references: map(counts.references),
+            implementations: map(counts.implementations)
+        )
+    }
+
+    static func map(_ value: MinkLsp.UsageCountValue) -> CodeLensCountState {
+        switch value.state {
+        case .pending:
+            return .calculating
+        case .confirmed:
+            return .confirmed(Int(value.count ?? 0))
+        case .unsupported:
+            return .unsupported
+        case .stale:
+            return .stale
+        }
+    }
+}

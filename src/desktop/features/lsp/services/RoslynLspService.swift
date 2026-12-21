@@ -113,6 +113,72 @@ public struct RoslynLspService: LspService {
         try session.closeDocument(path: path)
     }
 
+    // MARK: - Symbol navigation (#72, #74, #75, #77)
+
+    public func definition(
+        at line: Int,
+        character: Int,
+        in document: LspDocument
+    ) async throws -> SymbolNavigationResult {
+        guard document.languageId == "csharp", let path = Self.path(for: document.uri) else {
+            return .unsupported()
+        }
+        if !workspaceManaged { try sync(document, path: path) }
+        let result = try await session.findDefinition(
+            path: path, line: UInt32(clamping: line), character: UInt32(clamping: character)
+        )
+        return RoslynNavigationMapper.domainResult(result, kind: .definition)
+    }
+
+    public func implementations(
+        at line: Int,
+        character: Int,
+        in document: LspDocument
+    ) async throws -> SymbolNavigationResult {
+        guard document.languageId == "csharp", let path = Self.path(for: document.uri) else {
+            return .unsupported()
+        }
+        if !workspaceManaged { try sync(document, path: path) }
+        let result = try await session.findImplementations(
+            path: path, line: UInt32(clamping: line), character: UInt32(clamping: character)
+        )
+        return RoslynNavigationMapper.domainResult(result, kind: .implementation)
+    }
+
+    public func typeDefinition(
+        at line: Int,
+        character: Int,
+        in document: LspDocument
+    ) async throws -> SymbolNavigationResult {
+        guard document.languageId == "csharp", let path = Self.path(for: document.uri) else {
+            return .unsupported()
+        }
+        if !workspaceManaged { try sync(document, path: path) }
+        let result = try await session.findTypeDefinition(
+            path: path, line: UInt32(clamping: line), character: UInt32(clamping: character)
+        )
+        return RoslynNavigationMapper.domainResult(result, kind: .typeDefinition)
+    }
+
+    public func peekDefinition(
+        at line: Int,
+        character: Int,
+        in document: LspDocument,
+        contextLines: Int
+    ) async throws -> SymbolPeekResult {
+        guard document.languageId == "csharp", let path = Self.path(for: document.uri) else {
+            return .unsupported()
+        }
+        if !workspaceManaged { try sync(document, path: path) }
+        let result = try await session.peekDefinition(
+            path: path,
+            line: UInt32(clamping: line),
+            character: UInt32(clamping: character),
+            contextLines: UInt32(clamping: max(0, contextLines))
+        )
+        return RoslynNavigationMapper.domainPeek(result)
+    }
+
     // MARK: - Sync
 
     /// Sends the latest document text and version before a request. The backend

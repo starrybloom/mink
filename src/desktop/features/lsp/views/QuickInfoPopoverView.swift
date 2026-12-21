@@ -78,6 +78,20 @@ public struct QuickInfoPopoverView: View {
                 footer(source, y: footerY, width: layout.width)
             }
 
+            if let hintY = layout.goToDefinitionHintY, let onGoToDefinition {
+                Button(action: onGoToDefinition) {
+                    Text("⌘ Click to Go to Definition")
+                        .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                        .foregroundStyle(MinkPalette.link.color)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .offset(x: 10, y: hintY)
+                .accessibilityLabel("Go to Definition")
+                .accessibilityIdentifier("editor.quickinfo.goToDefinition")
+            }
+
             RoundedRectangle(cornerRadius: QuickInfoPopoverLayout.cornerRadius, style: .continuous)
                 .strokeBorder(MinkPalette.line.color, lineWidth: 1)
         }

@@ -44,11 +44,16 @@ public struct QuickInfoPopoverLayout: Sendable, Equatable {
     let fileWidth: CGFloat
     public let dividerY: CGFloat?
     public let footerY: CGFloat?
+    public let goToDefinitionHintY: CGFloat?
     public let showsMethodSections: Bool
     public let sections: [Section]
 
     @MainActor
-    public static func layout(for info: QuickInfo, availableWidth: CGFloat = maximumWidth) -> QuickInfoPopoverLayout {
+    public static func layout(
+        for info: QuickInfo,
+        availableWidth: CGFloat = maximumWidth,
+        showsGoToDefinitionHint: Bool = false
+    ) -> QuickInfoPopoverLayout {
         let signatureFont = MinkTypography.nsFont(size: signatureSize, weight: .medium, family: .monospaced)
         let signatureWidth = MinkTypography.measuredTextWidth(info.signature, font: signatureFont)
         let baseWidth = info.kind == .property ? propertyBaseWidth : methodBaseWidth
@@ -130,14 +135,24 @@ public struct QuickInfoPopoverLayout: Sendable, Equatable {
             }
         }
 
+        let hintY: CGFloat?
+        let finalHeight: CGFloat
+        if showsGoToDefinitionHint {
+            hintY = height + 2
+            finalHeight = height + 2 + 17
+        } else {
+            hintY = nil
+            finalHeight = height
+        }
         return QuickInfoPopoverLayout(
             width: width,
-            height: height,
+            height: finalHeight,
             summaryY: summaryY,
             labelWidth: labelWidth,
             fileWidth: fileWidth,
             dividerY: dividerY,
             footerY: footerY,
+            goToDefinitionHintY: hintY,
             showsMethodSections: showsMethodSections,
             sections: sections
         )

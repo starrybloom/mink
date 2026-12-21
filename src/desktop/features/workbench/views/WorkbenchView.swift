@@ -293,15 +293,16 @@ public struct WorkbenchView: View {
         let inspectorX = centralX + editorColumnWidth
         let editorTop = contentTop + (viewModel.hasOpenDocuments ? tabHeight + breadcrumbHeight : 0)
         let availableEditorAndPanelHeight = max(0, contentBottom - editorTop)
-        let showsCollapsedStrip = showsCollapsedBottomStrip
+        let showsReferences = viewModel.referencesController.isPresented
+        let showsCollapsedStrip = showsCollapsedBottomStrip && !showsReferences
             && viewModel.hasOpenDocuments
             && !viewModel.bottomPanelVisible
         let collapsedStripHeight: CGFloat = showsCollapsedStrip
             ? WorkbenchBottomPanelView.collapsedStripHeight
             : 0
-        let effectivePanelHeight = viewModel.clampedBottomPanelHeight(
-            forAvailableHeight: availableEditorAndPanelHeight
-        )
+        let effectivePanelHeight = showsReferences
+            ? min(329, availableEditorAndPanelHeight * 0.55)
+            : viewModel.clampedBottomPanelHeight(forAvailableHeight: availableEditorAndPanelHeight)
         let editorHeight = max(
             0,
             availableEditorAndPanelHeight - effectivePanelHeight - collapsedStripHeight
@@ -532,7 +533,13 @@ public struct WorkbenchView: View {
                     .offset(x: centralX, y: contentTop)
             }
 
-            if viewModel.bottomPanelVisible && effectivePanelHeight > 0 {
+            if showsReferences {
+                ReferencesView(model: viewModel, controller: viewModel.referencesController)
+                    .frame(width: editorColumnWidth, height: effectivePanelHeight)
+                    .clipped()
+                    .workbenchRegion(.bottomPanel)
+                    .offset(x: centralX, y: editorTop + editorHeight)
+            } else if viewModel.bottomPanelVisible && effectivePanelHeight > 0 {
                 WorkbenchBottomPanelView(
                     viewModel: viewModel,
                     availableHeight: availableEditorAndPanelHeight,
@@ -609,6 +616,13 @@ public struct WorkbenchView: View {
                     )
                 )
                 .offset(x: titleOriginX - 2, y: toolbarHeight - 4)
+            }
+
+            if viewModel.isNavigationForwardTooltipVisible, viewModel.canGoForward,
+               let label = viewModel.navigationForwardDestinationLabel {
+                let toolbarBaseX: CGFloat = isFullScreen ? 40 : 82
+                NavigationForwardTooltipView(text: label)
+                    .offset(x: toolbarBaseX + 29, y: 46)
             }
 
             if usesLiveResponsiveLayout && (viewModel.isZoomPopoverOpen || viewModel.isStatusDetailOpen || viewModel.isOverflowMenuOpen || viewModel.isDocumentChooserOpen || isLanguageServicePopoverOpen) {

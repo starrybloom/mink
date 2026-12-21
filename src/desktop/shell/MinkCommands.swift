@@ -130,6 +130,39 @@ public struct MinkCommands: Commands {
 
         CommandMenu("Code") {
             let enabled = canEditActiveDocument && shellState?.workbenchViewModel.canUseSourceCommands == true
+            let model = shellState?.workbenchViewModel
+            let csharpActive = canEditActiveDocument
+                && model?.activeDocument?.documentLanguage == .csharp
+                && model?.isLanguagePluginEnabled(.csharp) == true
+            Button("Go to Definition") { model?.requestSymbolNavigation(.definition) }
+                .disabled(!csharpActive)
+                .keyboardShortcut(KeyEquivalent("\u{F70F}"), modifiers: [])
+            Button("Peek Definition") { model?.peekDefinition() }
+                .disabled(!csharpActive)
+                .keyboardShortcut(KeyEquivalent("\u{F70F}"), modifiers: [.option])
+            Button("Go to Implementation") { model?.requestSymbolNavigation(.implementation) }
+                .disabled(!csharpActive)
+                .keyboardShortcut(KeyEquivalent("\u{F70F}"), modifiers: [.command])
+            Button("Go to Type Definition") { model?.requestSymbolNavigation(.typeDefinition) }
+                .disabled(!csharpActive)
+                .keyboardShortcut(KeyEquivalent("\u{F70F}"), modifiers: [.control])
+            Button("Find All References") {
+                model?.findReferencesFromEditor()
+            }
+                .disabled(!csharpActive)
+                .keyboardShortcut(KeyEquivalent("\u{F70F}"), modifiers: [.shift])
+            Divider()
+            Button("Back") {
+                if let model { Task { await model.goBack() } }
+            }
+                .disabled(model?.canGoBack != true)
+                .keyboardShortcut("[", modifiers: .command)
+            Button("Forward") {
+                if let model { Task { await model.goForward() } }
+            }
+                .disabled(model?.canGoForward != true)
+                .keyboardShortcut("]", modifiers: .command)
+            Divider()
             Button("Quick Actions…") { shellState?.workbenchViewModel.performSourceCommand(.quickActions) }
                 .disabled(!enabled)
                 .keyboardShortcut(.return, modifiers: .option)

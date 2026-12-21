@@ -39,7 +39,24 @@ struct DocumentWhitespaceMarker: Equatable {
 /// Layout manager that paints visible whitespace in `drawBackground` so the
 /// underlying characters, layout metrics, undo stack, and save state are never
 /// modified (`#53`).
-final class DocumentEditorLayoutManager: NSLayoutManager {
+final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
+    private var lensStarts = Set<Int>()
+    private var lensHeight: CGFloat = 0
+
+    func setLensSpacing(at starts: Set<Int>, height: CGFloat) {
+        guard starts != lensStarts || height != lensHeight else { return }
+        lensStarts = starts
+        lensHeight = height
+        delegate = starts.isEmpty ? nil : self
+        invalidateLayout(forCharacterRange: NSRange(location: 0, length: textStorage?.length ?? 0),
+                         actualCharacterRange: nil)
+    }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, paragraphSpacingBeforeGlyphAt glyphIndex: Int,
+                       withProposedLineFragmentRect rect: NSRect) -> CGFloat {
+        lensStarts.contains(characterIndexForGlyph(at: glyphIndex)) ? lensHeight : 0
+    }
+
     override func drawUnderline(forGlyphRange range: NSRange, underlineType style: NSUnderlineStyle,
                                 baselineOffset: CGFloat, lineFragmentRect line: NSRect,
                                 lineFragmentGlyphRange glyphs: NSRange, containerOrigin origin: NSPoint) {

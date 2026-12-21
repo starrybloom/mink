@@ -30,7 +30,11 @@ public struct EditorAssistanceOverlay: View {
                 if hasQuickInfo,
                    let quickInfoController,
                    let info = quickInfoController.info {
-                    let layout = QuickInfoPopoverLayout.layout(for: info, availableWidth: proxy.size.width)
+                    let layout = QuickInfoPopoverLayout.layout(
+                        for: info,
+                        availableWidth: proxy.size.width,
+                        showsGoToDefinitionHint: onGoToDefinition != nil
+                    )
                     let size = CGSize(width: layout.width, height: min(layout.height, proxy.size.height))
                     let origin = EditorPopoverPlacement.place(
                         anchor: quickInfoController.anchorRect,

@@ -256,6 +256,17 @@ public final class WorkbenchViewModel {
     public let completionController: CompletionController
     public let quickInfoController: QuickInfoController
 
+    // MARK: - Symbol navigation (#72–#75, #77)
+
+    public let navigation = NavigationController()
+    public private(set) var navigationScrollRestoreToken: Int = 0
+    public var isNavigationForwardTooltipVisible: Bool = false
+
+    // MARK: - References and CodeLens (#76, #78)
+
+    public let referencesController = ReferencesController()
+    public let codeLensController = CodeLensController()
+
     // MARK: - Language plugins (#60)
 
     @ObservationIgnored public let pluginPreferences: LanguagePluginPreferencesStore
@@ -726,6 +737,19 @@ public final class WorkbenchViewModel {
             languageWorkspace?.sync(updated)
             draftAutosaver?.documentEdited(updated)
             projectXML.documentChanged(updated)
+            let path = updated.fileURL?.path
+            if let path {
+                referencesController.documentEdited(path: path, revision: updated.recoveryRevision)
+            }
+            guard activeDocumentId == id, effectiveLanguage(for: updated) == .csharp,
+                  isLanguagePluginEnabled(.csharp) else { return }
+            let version = path.flatMap { languageWorkspace?.version(for: $0) } ?? updated.recoveryRevision
+            codeLensController.documentDidChange(
+                documentId: id,
+                path: path,
+                text: text,
+                version: version
+            )
         }
     }
 
@@ -1172,6 +1196,7 @@ public final class WorkbenchViewModel {
         lspService = service
         completionController.setService(service)
         quickInfoController.setService(service)
+        navigation.serviceDidChange()
     }
 
     var languageWorkspace: LanguageWorkspace?
@@ -1179,6 +1204,9 @@ public final class WorkbenchViewModel {
 
     public func configureWorkspaceLsp(workspaceRoot: String, selectedPath: String? = nil) {
         guard !workspaceRoot.isEmpty else { return }
+        navigation.reset()
+        referencesController.dismiss()
+        codeLensController.dismiss()
         languageWorkspace?.stop()
         setLspService(LocalLanguageService())
         languageWorkspace = LanguageWorkspace(model: self, root: workspaceRoot, selectedPath: selectedPath)
@@ -1337,6 +1365,7 @@ public final class WorkbenchViewModel {
             openDocumentIds.append(documentId)
         }
         activeDocumentId = documentId
+        navigation.activeDocumentDidChange(to: documentId, in: self)
         syncDocumentDerivedState()
         notifySessionStateChange()
     }
@@ -1354,6 +1383,7 @@ public final class WorkbenchViewModel {
         pendingDocumentLoad?.cancel()
         pendingDocumentLoad = nil
         activeDocumentId = documentId
+        navigation.activeDocumentDidChange(to: documentId, in: self)
         syncDocumentDerivedState()
         notifySessionStateChange()
     }
@@ -1379,7 +1409,9 @@ public final class WorkbenchViewModel {
             activeDocumentId = nil
             bottomPanelVisible = false
             restoreFocusIfHidden()
+            codeLensController.dismiss()
         }
+        navigation.activeDocumentDidChange(to: activeDocumentId, in: self)
         syncDocumentDerivedState()
         notifySessionStateChange()
     }
@@ -1789,6 +1821,41 @@ public final class WorkbenchViewModel {
         document.scrollOffset = offset
         documents[targetId] = document
         notifySessionStateChange()
+    }
+
+    /// Applies a navigation destination or restored history location without
+    /// changing document text, dirty state, or undo history. `reveal` scrolls
+    /// the shared editor to the selection; history restores keep the recorded
+    /// scroll offset instead.
+    @discardableResult
+    func applyNavigationLocation(
+        documentID: String,
+        selection: NSRange,
+        scrollOffset: CGFloat?,
+        reveal: Bool
+    ) -> NavigationLocation? {
+        guard var document = documents[documentID] else { return nil }
+        let text = DocumentEditorText.resolvedText(for: document).text
+        let clamped = DocumentEditorText.clampedSelection(selection, in: text)
+        document.selection = WorkbenchSelection(clamped)
+        let position = DocumentEditorText.lineColumn(
+            forUTF16Location: clamped.location + clamped.length,
+            in: text
+        )
+        document.cursorLine = position.line
+        document.cursorColumn = position.column
+        if let scrollOffset {
+            document.scrollOffset = max(0, scrollOffset.isFinite ? scrollOffset : 0)
+        }
+        documents[documentID] = document
+        if reveal {
+            issueNavigationRevealToken &+= 1
+        } else {
+            navigationScrollRestoreToken &+= 1
+        }
+        focusedRegion = .editor
+        notifySessionStateChange()
+        return NavigationLocation.snapshot(of: document)
     }
 
     public func updateDocument(_ document: WorkbenchDocument) {
@@ -2618,6 +2685,9 @@ public final class WorkbenchViewModel {
 
     package func clearDocumentState() {
         projectXML.reset()
+        navigation.reset()
+        referencesController.dismiss()
+        codeLensController.dismiss()
         closeWorkspaceTools()
         widePanels = nil
         selectedRightRailTab = .properties

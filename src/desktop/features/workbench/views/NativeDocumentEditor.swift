@@ -699,6 +699,7 @@ final class NativeDocumentTextView: NSTextView {
     private var formatPrefix: (timestamp: TimeInterval, selection: NSRange)?
     var onAssistanceKey: ((EditorAssistanceKey) -> Bool)?
     var onAssistanceHoverPoint: ((CGPoint?) -> Void)?
+    var onCommandClickAtViewPoint: ((CGPoint) -> Bool)?
     private var assistanceTrackingArea: NSTrackingArea?
     // #49: transient bracket highlight state (never stored in text storage).
     private(set) var bracketMatch: DocumentBracketMatch?
@@ -770,6 +771,11 @@ final class NativeDocumentTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         onAssistanceHoverPoint?(nil)
+        if event.modifierFlags.contains(.command), !hasMarkedText(),
+           let onCommandClickAtViewPoint,
+           onCommandClickAtViewPoint(convert(event.locationInWindow, from: nil)) {
+            return
+        }
         super.mouseDown(with: event)
     }
 
@@ -1344,7 +1350,11 @@ final class LineNumberRulerView: NSRulerView {
                     forVisualFragmentAtUTF16Location: characterRange.location,
                     lineStarts: lineStarts
                 ) {
-                    drawNumber(number, lineRect: lineRect)
+                    let glyphRect = layoutManager.boundingRect(
+                        forGlyphRange: NSRange(location: effectiveRange.location, length: 1),
+                        in: textContainer
+                    )
+                    drawNumber(number, lineRect: glyphRect.isEmpty ? lineRect : glyphRect)
                 }
                 let nextIndex = NSMaxRange(effectiveRange)
                 guard nextIndex > glyphIndex else { break }
@@ -1399,6 +1409,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private var lastReportedSelection: NSRange?
     private var lastReportedScrollY: CGFloat?
     private var lastIssueNavigationRevealToken: Int = 0
+    private var lastScrollRestoreToken: Int = 0
 
     override init() {
         super.init()
@@ -1484,7 +1495,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         diagnostics: [WorkbenchDiagnostic]? = nil,
         documentPath: String? = nil,
         documentFileName: String? = nil,
-        issueNavigationRevealToken: Int = 0
+        issueNavigationRevealToken: Int = 0,
+        scrollRestoreToken: Int = 0
     ) {
         guard let scrollView else { return }
         let textView = newSession.textView
@@ -1510,6 +1522,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         currentDocumentId = documentId
         isEditorFocused = isFocused
         let previousScale = newSession.scale
+        let restoresScroll = scrollRestoreToken != lastScrollRestoreToken
+        lastScrollRestoreToken = scrollRestoreToken
 
         // #47: resolve the language from the document name via the shared
         // resolver; explicit callers and the view model both feed this path.
@@ -1588,16 +1602,24 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             updateRulerCurrentLine()
         }
 
-        adoptExternalCursorIfNeeded(
-            previousDocumentId: previousDocumentId,
-            documentId: documentId,
-            cursorLine: cursorLine,
-            cursorColumn: cursorColumn,
-            session: newSession,
-            scrollView: scrollView
-        )
+        if !restoresScroll {
+            adoptExternalCursorIfNeeded(
+                previousDocumentId: previousDocumentId,
+                documentId: documentId,
+                cursorLine: cursorLine,
+                cursorColumn: cursorColumn,
+                session: newSession,
+                scrollView: scrollView
+            )
+        }
 
         var needsScrollRestore = self.needsScrollRestore
+        if restoresScroll {
+            newSession.savedScrollOffset = NSPoint(x: 0, y: max(0, scrollOffset))
+            newSession.hasSavedScrollOffset = true
+            self.needsScrollRestore = true
+            needsScrollRestore = true
+        }
         if previousDocumentId == documentId,
            let lastSeenScroll = lastSeenDocumentScrollOffset,
            abs(scrollOffset - lastSeenScroll) > 0.5 {
@@ -1624,7 +1646,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         if revealsNavigationRange {
             lastIssueNavigationRevealToken = issueNavigationRevealToken
         }
-        if adoptedExternalSelection || revealsNavigationRange {
+        if !restoresScroll, adoptedExternalSelection || revealsNavigationRange {
             textView.scrollRangeToVisible(textView.selectedRange())
             let revealedOrigin = scrollView.contentView.bounds.origin
             newSession.savedScrollOffset = NSPoint(
@@ -1699,6 +1721,16 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         textView.onAssistanceHoverPoint = { [weak self] point in
             self?.handleAssistanceHover(point)
         }
+        textView.onCommandClickAtViewPoint = { [weak self] point in
+            guard let self, let model = self.configuredViewModel, let session = self.session else {
+                return false
+            }
+            guard let offset = self.characterOffset(atViewPoint: point, in: session.textView) else {
+                return false
+            }
+            model.goToDefinition(atUTF16Offset: offset)
+            return true
+        }
         scrollView.documentView = textView
 
         let ruler: LineNumberRulerView
@@ -1737,6 +1769,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         oldTextView.onFocusGained = nil
         oldTextView.onAssistanceKey = nil
         oldTextView.onAssistanceHoverPoint = nil
+        oldTextView.onCommandClickAtViewPoint = nil
         if scrollView.documentView === oldTextView {
             scrollView.documentView = nil
         }
@@ -1761,6 +1794,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             textView.onFocusGained = nil
             textView.onAssistanceKey = nil
             textView.onAssistanceHoverPoint = nil
+            textView.onCommandClickAtViewPoint = nil
             if scrollView.documentView === textView {
                 scrollView.documentView = nil
             }
@@ -2092,21 +2126,43 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             model.performSourceCommand(.formatSelection)
             return true
         case .moveDown:
+            if let model = configuredViewModel, model.navigation.picker != nil {
+                model.navigation.movePickerSelection(1, in: model)
+                return true
+            }
             guard completionController?.isPresented == true else {
                 return completionController?.signatureHelp.cycle(1) == true
             }
             completionController?.moveSelectionDown()
             return true
         case .moveUp:
+            if let model = configuredViewModel, model.navigation.picker != nil {
+                model.navigation.movePickerSelection(-1, in: model)
+                return true
+            }
             guard completionController?.isPresented == true else {
                 return completionController?.signatureHelp.cycle(-1) == true
             }
             completionController?.moveSelectionUp()
             return true
         case .accept:
+            if let model = configuredViewModel, model.navigation.picker != nil {
+                model.navigation.openPickerSelection(in: model)
+                return true
+            }
             guard completionController?.isPresented == true else { return false }
             return acceptCompletionFromActiveSession()
         case .dismiss:
+            if let model = configuredViewModel {
+                if model.navigation.picker != nil {
+                    model.navigation.cancelPicker(in: model)
+                    return true
+                }
+                if model.navigation.peek != nil {
+                    model.navigation.dismissPeek(in: model)
+                    return true
+                }
+            }
             let completionActive = completionController?.hasActiveSession == true
                 || completionController?.signatureHelp.isActive == true
             let quickInfoActive = quickInfoController?.anchor != nil
@@ -2460,6 +2516,10 @@ public struct NativeDocumentEditor: View {
         // whenever current diagnostics change.
         let diagnostics = viewModel.issues
         let issueNavigationRevealToken = viewModel.issueNavigationRevealToken
+        let scrollRestoreToken = viewModel.navigationScrollRestoreToken
+        // Reading the transient overlay flag re-evaluates the representable so
+        // opening/closing pickers and Peek releases and restores editor focus.
+        let _ = viewModel.navigation.isTransientOverlayPresented
         ZStack(alignment: .topLeading) {
             NativeDocumentEditorRepresentable(
                 viewModel: viewModel,
@@ -2471,16 +2531,22 @@ public struct NativeDocumentEditor: View {
                 softWrap: viewModel.editorSoftWrap, // #53
                 showsWhitespace: viewModel.editorShowWhitespace, // #53
                 diagnostics: diagnostics, // #58
-                issueNavigationRevealToken: issueNavigationRevealToken // #57
+                issueNavigationRevealToken: issueNavigationRevealToken, // #57
+                scrollRestoreToken: scrollRestoreToken
             )
+            if language == .csharp, viewModel.isLanguagePluginEnabled(.csharp) {
+                CodeLensOverlayView(model: viewModel, document: document)
+            }
             EditorAssistanceOverlay(
                 completionController: viewModel.completionController,
                 quickInfoController: viewModel.quickInfoController,
                 onAcceptCompletion: { index in
                     viewModel.completionController.select(index: index)
                     _ = viewModel.acceptCompletionInActiveEditor()
-                }
+                },
+                onGoToDefinition: { viewModel.goToDefinitionFromQuickInfo() }
             )
+            NavigationOverlayView(model: viewModel, document: document)
         }
     }
 }
@@ -2502,6 +2568,8 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
     let diagnostics: [WorkbenchDiagnostic]
     // #57: Incremented when a problem activation should reveal its selection.
     let issueNavigationRevealToken: Int
+    // #73: Incremented when Back/Forward should restore an exact scroll offset.
+    let scrollRestoreToken: Int
 
     func makeCoordinator() -> Coordinator {
         DocumentEditorCoordinator()
@@ -2538,7 +2606,9 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
             cursorColumn: document.cursorColumn,
             scrollOffset: document.scrollOffset,
             zoomPercent: zoomPercent,
-            isFocused: focusedRegion == .editor && viewModel.languageWorkspace?.sourceActions.showsPanel != true,
+            isFocused: focusedRegion == .editor
+                && viewModel.languageWorkspace?.sourceActions.showsPanel != true
+                && !viewModel.navigation.isTransientOverlayPresented,
             selection: document.selection,
             language: language,
             softWrap: softWrap, // #53
@@ -2546,7 +2616,8 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
             diagnostics: diagnostics, // #58
             documentPath: document.fileURL?.path,
             documentFileName: document.fileName,
-            issueNavigationRevealToken: issueNavigationRevealToken // #57
+            issueNavigationRevealToken: issueNavigationRevealToken, // #57
+            scrollRestoreToken: scrollRestoreToken
         )
     }
 }
