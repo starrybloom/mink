@@ -19,6 +19,12 @@ impl ChildGuard {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        // Workstation GC keeps each editor session's Roslyn heap smaller on multicore Macs.
+        if std::env::var_os("DOTNET_gcServer").is_none()
+            && std::env::var_os("COMPlus_gcServer").is_none()
+        {
+            child.env("DOTNET_gcServer", "0");
+        }
         for (name, value) in runtime_env(&command.program) {
             child.env(name, value);
         }

@@ -757,6 +757,7 @@ import json, os, sys
 from pathlib import Path
 
 ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+(ROOT / "gc-mode").write_text(os.getenv("DOTNET_gcServer", os.getenv("COMPlus_gcServer", "unset")))
 A = (ROOT / "Project" / "A.cs").as_uri()
 B = (ROOT / "Other" / "B.cs").as_uri()
 SUPPORT_REFERENCES = {refs_cap}
@@ -966,6 +967,13 @@ fn open_fake_workspace(
     )
     .expect("fake session starts");
     recorder.wait_for("ready");
+    let gc_mode = std::env::var("DOTNET_gcServer")
+        .or_else(|_| std::env::var("COMPlus_gcServer"))
+        .unwrap_or_else(|_| "0".into());
+    assert_eq!(
+        std::fs::read_to_string(root.join("gc-mode")).unwrap(),
+        gc_mode
+    );
     let a_path = project.join("A.cs").to_string_lossy().into_owned();
     let b_path = other.join("B.cs").to_string_lossy().into_owned();
     session
