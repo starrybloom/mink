@@ -9,12 +9,15 @@ struct SymbolNavigationLiveTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let project = root.appendingPathComponent("Example.csproj")
+        let large = ProcessInfo.processInfo.environment["MINK_TEST_LARGE_SOLUTION"] == "1"
+        let project = root.appendingPathComponent(large ? "Example.slnx" : "Example.csproj")
+        let library = root.appendingPathComponent("Example.csproj")
         try """
         <Project Sdk="Microsoft.NET.Sdk">
           <PropertyGroup><TargetFramework>netstandard2.1</TargetFramework></PropertyGroup>
+          <ItemGroup><Compile Remove="Clients/**/*.cs" /></ItemGroup>
         </Project>
-        """.write(to: project, atomically: true, encoding: .utf8)
+        """.write(to: library, atomically: true, encoding: .utf8)
 
         let models = root.appendingPathComponent("Models", isDirectory: true)
         let repositories = root.appendingPathComponent("Repositories", isDirectory: true)
@@ -101,6 +104,12 @@ struct SymbolNavigationLiveTests {
         try cachedRepositorySource.write(to: cachedRepositoryFile, atomically: true, encoding: .utf8)
         try serviceSource.write(to: serviceFile, atomically: true, encoding: .utf8)
 
+        if large { try writeClientProjects(in: root, solutionFile: project) }
+        var start = ContinuousClock.now
+        func measure(_ action: String) {
+            if large { print("Large solution \(action): \(start.duration(to: .now))") }
+            start = .now
+        }
         let model = WorkbenchViewModel()
         let provider = FakeWorkspaceToolsProvider(trustStore: FakeWorkspaceTrustStore(trustedPaths: [project.path]))
         model.configureWorkspaceTools(path: root.path, selectedPath: project.path, storageDir: root.path,
@@ -114,11 +123,12 @@ struct SymbolNavigationLiveTests {
         document.baseline = try DocumentFile(data: Data(contentsOf: serviceFile))
         document.editableText = serviceSource
         model.presentDocument(document)
-        let ready = await waitForWorkspaceToolsCondition(timeout: .seconds(30)) {
+        let ready = await waitForWorkspaceToolsCondition(timeout: .seconds(large ? 120 : 30)) {
             model.languageStatus.state == "ready"
         }
         try #require(ready, "Status \(model.languageStatus), reports \(model.issues)")
 
+        measure("ready")
         let ns = serviceSource as NSString
         let findAsyncRange = ns.range(of: "FindAsync")
         let orderRange = ns.range(of: "var order")
@@ -140,20 +150,34 @@ struct SymbolNavigationLiveTests {
         #expect(model.canGoBack)
         #expect(model.canGoForward == false)
 
+        measure("definition")
         model.findReferencesFromEditor()
         let found = await waitForWorkspaceToolsCondition(timeout: .seconds(10)) {
-            model.referencesController.rows.contains { $0.path.hasSuffix("OrderService.cs") }
+            if large { return model.referencesController.rows.count == 50 }
+            return model.referencesController.rows.contains { $0.path.hasSuffix("OrderService.cs") }
         }
         #expect(found, "References: \(model.referencesController.statusMessage)")
+        measure("first page")
+        if large {
+            let references = model.referencesController
+            print("Large solution references: \(references.totalRows)")
+            try #require(references.totalRows == 4001)
+            references.loadNextPage()
+            let nextPage = await waitForWorkspaceToolsCondition { references.rows.count == 100 }
+            try #require(nextPage)
+            measure("next page")
+        }
         model.referencesController.dismiss()
         model.codeLensController.refresh(in: model)
         let counted = await waitForWorkspaceToolsCondition(timeout: .seconds(15)) {
             model.codeLensController.annotations.contains {
                 $0.name == "FindAsync" && $0.implementations.confirmedCount == 2
-                    && ($0.references.confirmedCount ?? 0) > 0
+                    && $0.references.confirmedCount == (large ? 4001 : 1)
             }
         }
         #expect(counted, "Counts: \(model.codeLensController.annotations)")
+
+        measure("CodeLens")
 
         // #73: Back restores caller tab, selection and scroll; Forward retraces.
         await model.goBack()
@@ -234,5 +258,33 @@ struct SymbolNavigationLiveTests {
         #expect(model.navigationPeek == nil)
         #expect(model.activeDocument?.selection?.range == expectedDeclaration)
         #expect(model.canGoBack)
+    }
+
+    private func writeClientProjects(in root: URL, solutionFile: URL) throws {
+        var solution = "<Solution><Project Path=\"Example.csproj\" />"
+        for index in 0..<40 {
+            let folder = root.appendingPathComponent("Clients/C\(index)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let name = "C\(index).csproj"
+            solution += "<Project Path=\"Clients/C\(index)/\(name)\" />"
+            try """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>netstandard2.1</TargetFramework></PropertyGroup>
+              <ItemGroup><ProjectReference Include="../../Example.csproj" /></ItemGroup>
+            </Project>
+            """.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            for file in 0..<100 {
+                try """
+                namespace Client\(index) {
+                    class Caller\(file) {
+                        public void Use(Harbor.Core.Repositories.IOrderRepository repo) {
+                            _ = repo.FindAsync(System.Guid.Empty);
+                        }
+                    }
+                }
+                """.write(to: folder.appendingPathComponent("Caller\(file).cs"), atomically: true, encoding: .utf8)
+            }
+        }
+        try (solution + "</Solution>").write(to: solutionFile, atomically: true, encoding: .utf8)
     }
 }
