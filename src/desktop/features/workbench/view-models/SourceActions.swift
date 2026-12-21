@@ -129,21 +129,21 @@ final class SourceActions {
             run(in: model, progress: .loading("Finding symbol…")) { source in
                 try source.session.renamePlaceholder(path: source.path, line: line, character: character)
             } finish: { self.panel = .rename($0) }
-        case .formatSelection:
-            guard current.selection.length > 0 else {
+        case .format, .formatSelection:
+            let selection = current.selection
+            guard command == .format || selection.length > 0 else {
                 panel = .message("Select C# code to format.")
                 return
             }
+            let wholeFile = command == .format || (selection.location == 0 &&
+                selection.length == model.editorSession(for: current.id).textView.textStorage?.length)
             format(in: model) { source in
+                if wholeFile { return try source.session.reviewFormat(path: source.path) }
                 let start = source.selectionStart
                 return try source.session.reviewFormatSelection(path: source.path, range: .init(
                     start: .init(line: UInt32(start.line), character: UInt32(start.character)),
                     end: .init(line: line, character: character)
                 ))
-            }
-        case .format:
-            format(in: model) { source in
-                try source.session.reviewFormat(path: source.path)
             }
         }
     }

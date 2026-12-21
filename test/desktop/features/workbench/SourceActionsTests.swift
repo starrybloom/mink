@@ -148,7 +148,14 @@ extension SourceActionsTests {
             model.performSourceCommand(.format)
             try await settled()
             #expect(actions.panel == nil)
-            #expect(model.activeDocument?.editableText?.contains("class Sample\n{") == true)
+            let formatted = try #require(model.activeDocument?.editableText)
+            #expect(formatted.contains("class Sample\n{"))
+            session.textView.undo(nil)
+            let editor = session.textView
+            editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
+            model.performSourceCommand(.formatSelection)
+            try await settled()
+            #expect(model.activeDocument?.editableText == formatted)
         }
         let unsaved = "class Sample { /* 😀 */ int x=1; int y=2; }"
         model.editDocument("a", text: unsaved)

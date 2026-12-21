@@ -412,8 +412,10 @@ impl CSharpSession {
         }
         let mut edits: Vec<crate::csharp::edits::TextEdit> = serde_json::from_value(response)
             .map_err(|_| Self::request_failed("Invalid selection formatting response".into()))?;
+        // An insertion at the exclusive end can indent the next, unselected line.
         edits.retain(|edit| {
             point(range.start) <= point(edit.range.start)
+                && point(edit.range.start) < point(range.end)
                 && point(edit.range.end) <= point(range.end)
         });
         let raw = RawDocumentEdit::new(uri, Some(version), edits);

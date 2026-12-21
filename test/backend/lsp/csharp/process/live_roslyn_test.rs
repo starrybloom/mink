@@ -611,13 +611,22 @@ fn live_nested_quick_actions_resolve_into_review_changes() {
         position(source, start),
         position(source, start + "int x=1;".len()),
     );
-    let formatted = session.review_format_selection(path, range).unwrap();
+    let formatted = session.review_format_selection(path.clone(), range).unwrap();
     assert_eq!(formatted.len(), 1);
     assert_eq!(
         formatted[0].after,
         "class Program { /* 😀 */ int x = 1; int y=2; }"
     );
     session.validate_review(formatted).unwrap();
+
+    let source = "class Program\n{\nint x=1;\nint y=2;\n}\n";
+    session.sync_document(path.clone(), source.into(), 4).unwrap();
+    let range = mink_lsp::csharp::requests::Range::new(
+        position(source, source.find("int x").unwrap()),
+        position(source, source.find("int y").unwrap()),
+    );
+    let formatted = session.review_format_selection(path, range).unwrap();
+    assert_eq!(formatted[0].after, "class Program\n{\n    int x = 1;\nint y=2;\n}\n");
 
     drop(session);
     std::fs::remove_dir_all(root).unwrap();
