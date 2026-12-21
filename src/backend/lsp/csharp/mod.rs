@@ -17,6 +17,7 @@ pub mod edits;
 pub mod formatting;
 pub mod hover;
 pub mod listener;
+pub mod navigation;
 pub mod process;
 pub mod protocol;
 pub mod rename;
@@ -30,6 +31,12 @@ pub mod spec;
 pub use completion::{CompletionItem, CompletionResult, TextEdit};
 pub use diagnostics::{DiagnosticsReconciler, DiagnosticsSummary, ReportRejection};
 pub use listener::{LanguageDiagnostic, LanguageListener};
+pub use navigation::{
+    DeclarationCounts, DeclarationSite, NavigationOperation, NavigationResult, NavigationStatus,
+    NavigationTarget, OriginSymbol, PeekPreview, PeekResult, ReferenceDocumentState,
+    ReferenceGroup, ReferenceQuery, ReferenceRow, ReferenceSearchPage, ReferenceSearchStatus,
+    ReferenceSearchValidation, UsageCountState, UsageCountValue,
+};
 pub use process::{RoslynHandle, RoslynOptions};
 pub use resolver::{ResolveEnv, RoslynCommand};
 pub use service::{CSharpSession, HoverResult, LspError, QuickAction, ReviewChange};

@@ -96,6 +96,7 @@ pub struct CSharpSession {
     /// Latest caret code action result per document, keyed by
     /// (path, version, position, diagnostics fingerprint).
     code_action_cache: Mutex<CodeActionCache>,
+    reference_searches: Mutex<crate::csharp::navigation::ReferenceSearchCache>,
     timeout: Duration,
 }
 
@@ -110,6 +111,38 @@ impl CSharpSession {
         self.code_action_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn lock_reference_searches(
+        &self,
+    ) -> MutexGuard<'_, crate::csharp::navigation::ReferenceSearchCache> {
+        self.reference_searches
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn roslyn_handle(&self) -> &Arc<RoslynHandle> {
+        &self.handle
+    }
+
+    pub(crate) fn request_timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    pub(crate) fn workspace_root_path(&self) -> &std::path::Path {
+        &self.workspace_root
+    }
+
+    /// Current synced buffer text and version for previews without holding the
+    /// document lock across any I/O.
+    pub(crate) fn open_document_text(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<(Arc<String>, i64)> {
+        let documents = self.lock_documents();
+        documents
+            .get(path)
+            .map(|document| (Arc::clone(&document.text), document.version))
     }
 
     // exposed to sibling modules for the milestone 14 request entry points
@@ -152,6 +185,9 @@ impl CSharpSession {
             workspace_root: workspace_root.into(),
             documents: Mutex::new(HashMap::new()),
             code_action_cache: Mutex::new(CodeActionCache::new()),
+            reference_searches: Mutex::new(
+                crate::csharp::navigation::ReferenceSearchCache::new(),
+            ),
             timeout: DEFAULT_REQUEST_TIMEOUT,
         }))
     }
@@ -190,6 +226,9 @@ impl CSharpSession {
             workspace_root: workspace_root.into(),
             documents: Mutex::new(HashMap::new()),
             code_action_cache: Mutex::new(CodeActionCache::new()),
+            reference_searches: Mutex::new(
+                crate::csharp::navigation::ReferenceSearchCache::new(),
+            ),
             timeout: DEFAULT_REQUEST_TIMEOUT,
         }))
     }

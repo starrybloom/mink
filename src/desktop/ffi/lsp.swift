@@ -605,6 +605,58 @@ fileprivate struct FfiConverterString: FfiConverter {
 public protocol CSharpSessionProtocol: AnyObject, Sendable {
     
     /**
+     * #76 Stop further additions; retained rows are released immediately.
+     */
+    func cancelReferenceSearch(searchId: String)  -> Bool
+    
+    /**
+     * #72 Go to a symbol definition. A unique result is the exact
+     * `selection_range`; multiple targets are returned for a location picker.
+     */
+    func findDefinition(path: String, line: UInt32, character: UInt32) async throws  -> NavigationResult
+    
+    /**
+     * #74 Find concrete implementations of a contract member.
+     */
+    func findImplementations(path: String, line: UInt32, character: UInt32) async throws  -> NavigationResult
+    
+    /**
+     * #75 Navigate to the declared type of the selected expression.
+     */
+    func findTypeDefinition(path: String, line: UInt32, character: UInt32) async throws  -> NavigationResult
+    
+    /**
+     * #77 Peek a definition in place: the same target resolution as
+     * [`Self::find_definition`] plus bounded source excerpts anchored to the
+     * target's selection range. Caller buffers and selection are untouched.
+     */
+    func peekDefinition(path: String, line: UInt32, character: UInt32, contextLines: UInt32) async throws  -> PeekResult
+    
+    /**
+     * #76 Load a page from an active reference search; deduplication happens
+     * before paging so retries/reloads never add duplicate rows.
+     */
+    func referenceSearchPage(searchId: String, offset: UInt32, pageSize: UInt32) throws  -> ReferenceSearchPage
+    
+    /**
+     * #76 Start a paged, grouped, exact-range-deduplicated reference search.
+     */
+    func startReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32) async throws  -> ReferenceSearchPage
+    
+    /**
+     * #78 Count usages for only the requested declarations. Bounded to
+     * [`MAX_COUNT_DECLARATIONS`] calculated entries per call; excess entries
+     * come back `Pending`.
+     */
+    func usageCounts(declarations: [DeclarationSite]) async throws  -> [DeclarationCounts]
+    
+    /**
+     * #76 Reconcile stale flags after edits by comparing each result
+     * document's recorded revision/content with current state.
+     */
+    func validateReferenceSearch(searchId: String) throws  -> ReferenceSearchValidation
+    
+    /**
      * Close a C# buffer and drop its snapshot so later requests cannot use it.
      */
     func closeDocument(path: String) throws 
@@ -767,6 +819,168 @@ public static func openProject(workspaceRoot: String, roslynDir: String?, projec
 }
     
 
+    
+    /**
+     * #76 Stop further additions; retained rows are released immediately.
+     */
+open func cancelReferenceSearch(searchId: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_cancel_reference_search(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(searchId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * #72 Go to a symbol definition. A unique result is the exact
+     * `selection_range`; multiple targets are returned for a location picker.
+     */
+open func findDefinition(path: String, line: UInt32, character: UInt32)async throws  -> NavigationResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_csharpsession_find_definition(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNavigationResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+    /**
+     * #74 Find concrete implementations of a contract member.
+     */
+open func findImplementations(path: String, line: UInt32, character: UInt32)async throws  -> NavigationResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_csharpsession_find_implementations(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNavigationResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+    /**
+     * #75 Navigate to the declared type of the selected expression.
+     */
+open func findTypeDefinition(path: String, line: UInt32, character: UInt32)async throws  -> NavigationResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_csharpsession_find_type_definition(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNavigationResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+    /**
+     * #77 Peek a definition in place: the same target resolution as
+     * [`Self::find_definition`] plus bounded source excerpts anchored to the
+     * target's selection range. Caller buffers and selection are untouched.
+     */
+open func peekDefinition(path: String, line: UInt32, character: UInt32, contextLines: UInt32)async throws  -> PeekResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_csharpsession_peek_definition(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterUInt32.lower(contextLines)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypePeekResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+    /**
+     * #76 Load a page from an active reference search; deduplication happens
+     * before paging so retries/reloads never add duplicate rows.
+     */
+open func referenceSearchPage(searchId: String, offset: UInt32, pageSize: UInt32)throws  -> ReferenceSearchPage  {
+    return try  FfiConverterTypeReferenceSearchPage_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_reference_search_page(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(searchId),
+        FfiConverterUInt32.lower(offset),
+        FfiConverterUInt32.lower(pageSize),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * #76 Start a paged, grouped, exact-range-deduplicated reference search.
+     */
+open func startReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32)async throws  -> ReferenceSearchPage  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_csharpsession_start_reference_search(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterBool.lower(includeDeclaration),FfiConverterUInt32.lower(pageSize)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReferenceSearchPage_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+    /**
+     * #78 Count usages for only the requested declarations. Bounded to
+     * [`MAX_COUNT_DECLARATIONS`] calculated entries per call; excess entries
+     * come back `Pending`.
+     */
+open func usageCounts(declarations: [DeclarationSite])async throws  -> [DeclarationCounts]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_csharpsession_usage_counts(
+                        self.uniffiCloneHandle(),FfiConverterSequenceTypeDeclarationSite.lower(declarations)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeDeclarationCounts.lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+    /**
+     * #76 Reconcile stale flags after edits by comparing each result
+     * document's recorded revision/content with current state.
+     */
+open func validateReferenceSearch(searchId: String)throws  -> ReferenceSearchValidation  {
+    return try  FfiConverterTypeReferenceSearchValidation_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_csharpsession_validate_reference_search(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(searchId),uniffiCallStatus
+    )
+})
+}
     
     /**
      * Close a C# buffer and drop its snapshot so later requests cannot use it.
@@ -1516,6 +1730,152 @@ public func FfiConverterTypeCompletionResult_lift(_ buf: RustBuffer) throws -> C
 
 
 /**
+ * Reconciled counts for one requested declaration.
+ */
+public struct DeclarationCounts: Equatable, Hashable {
+    public var id: String
+    public var path: String
+    public var range: LspRange
+    public var documentVersion: Int64
+    public var currentVersion: Int64
+    public var references: UsageCountValue
+    public var implementations: UsageCountValue
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, path: String, range: LspRange, documentVersion: Int64, currentVersion: Int64, references: UsageCountValue, implementations: UsageCountValue, message: String) {
+        self.id = id
+        self.path = path
+        self.range = range
+        self.documentVersion = documentVersion
+        self.currentVersion = currentVersion
+        self.references = references
+        self.implementations = implementations
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DeclarationCounts: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDeclarationCounts: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeclarationCounts {
+        return
+            try DeclarationCounts(
+                id: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                range: FfiConverterTypeLspRange.read(from: &buf), 
+                documentVersion: FfiConverterInt64.read(from: &buf), 
+                currentVersion: FfiConverterInt64.read(from: &buf), 
+                references: FfiConverterTypeUsageCountValue.read(from: &buf), 
+                implementations: FfiConverterTypeUsageCountValue.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DeclarationCounts, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterTypeLspRange.write(value.range, into: &buf)
+        FfiConverterInt64.write(value.documentVersion, into: &buf)
+        FfiConverterInt64.write(value.currentVersion, into: &buf)
+        FfiConverterTypeUsageCountValue.write(value.references, into: &buf)
+        FfiConverterTypeUsageCountValue.write(value.implementations, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeclarationCounts_lift(_ buf: RustBuffer) throws -> DeclarationCounts {
+    return try FfiConverterTypeDeclarationCounts.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDeclarationCounts_lower(_ value: DeclarationCounts) -> RustBuffer {
+    return FfiConverterTypeDeclarationCounts.lower(value)
+}
+
+
+/**
+ * A requested declaration site whose usages should be counted.
+ */
+public struct DeclarationSite: Equatable, Hashable {
+    public var id: String
+    public var path: String
+    public var range: LspRange
+    public var documentVersion: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, path: String, range: LspRange, documentVersion: Int64) {
+        self.id = id
+        self.path = path
+        self.range = range
+        self.documentVersion = documentVersion
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DeclarationSite: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDeclarationSite: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeclarationSite {
+        return
+            try DeclarationSite(
+                id: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                range: FfiConverterTypeLspRange.read(from: &buf), 
+                documentVersion: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DeclarationSite, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterTypeLspRange.write(value.range, into: &buf)
+        FfiConverterInt64.write(value.documentVersion, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeclarationSite_lift(_ buf: RustBuffer) throws -> DeclarationSite {
+    return try FfiConverterTypeDeclarationSite.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDeclarationSite_lower(_ value: DeclarationSite) -> RustBuffer {
+    return FfiConverterTypeDeclarationSite.lower(value)
+}
+
+
+/**
  * Quick Info returned to Swift. An empty `contents` means the server had no
  * information at the requested position and the popup should stay hidden.
  */
@@ -1719,6 +2079,391 @@ public func FfiConverterTypeLspRange_lift(_ buf: RustBuffer) throws -> LspRange 
 }
 
 
+/**
+ * Result of go-to-definition, implementations, or type definition.
+ */
+public struct NavigationResult: Equatable, Hashable {
+    public var operation: NavigationOperation
+    public var status: NavigationStatus
+    public var message: String
+    public var origin: OriginSymbol
+    public var targets: [NavigationTarget]
+    public var truncated: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(operation: NavigationOperation, status: NavigationStatus, message: String, origin: OriginSymbol, targets: [NavigationTarget], truncated: Bool) {
+        self.operation = operation
+        self.status = status
+        self.message = message
+        self.origin = origin
+        self.targets = targets
+        self.truncated = truncated
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NavigationResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNavigationResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NavigationResult {
+        return
+            try NavigationResult(
+                operation: FfiConverterTypeNavigationOperation.read(from: &buf), 
+                status: FfiConverterTypeNavigationStatus.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                origin: FfiConverterTypeOriginSymbol.read(from: &buf), 
+                targets: FfiConverterSequenceTypeNavigationTarget.read(from: &buf), 
+                truncated: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NavigationResult, into buf: inout [UInt8]) {
+        FfiConverterTypeNavigationOperation.write(value.operation, into: &buf)
+        FfiConverterTypeNavigationStatus.write(value.status, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterTypeOriginSymbol.write(value.origin, into: &buf)
+        FfiConverterSequenceTypeNavigationTarget.write(value.targets, into: &buf)
+        FfiConverterBool.write(value.truncated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNavigationResult_lift(_ buf: RustBuffer) throws -> NavigationResult {
+    return try FfiConverterTypeNavigationResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNavigationResult_lower(_ value: NavigationResult) -> RustBuffer {
+    return FfiConverterTypeNavigationResult.lower(value)
+}
+
+
+/**
+ * One decoded destination, with picker/preview context.
+ */
+public struct NavigationTarget: Equatable, Hashable {
+    public var id: String
+    public var uri: String
+    public var path: String
+    public var range: LspRange
+    public var selectionRange: LspRange
+    public var originSelectionRange: LspRange?
+    public var preview: String
+    public var containingType: String
+    public var project: String
+    public var projectPath: String
+    public var documentVersion: Int64
+    public var isOpen: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, uri: String, path: String, range: LspRange, selectionRange: LspRange, originSelectionRange: LspRange?, preview: String, containingType: String, project: String, projectPath: String, documentVersion: Int64, isOpen: Bool) {
+        self.id = id
+        self.uri = uri
+        self.path = path
+        self.range = range
+        self.selectionRange = selectionRange
+        self.originSelectionRange = originSelectionRange
+        self.preview = preview
+        self.containingType = containingType
+        self.project = project
+        self.projectPath = projectPath
+        self.documentVersion = documentVersion
+        self.isOpen = isOpen
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NavigationTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNavigationTarget: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NavigationTarget {
+        return
+            try NavigationTarget(
+                id: FfiConverterString.read(from: &buf), 
+                uri: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                range: FfiConverterTypeLspRange.read(from: &buf), 
+                selectionRange: FfiConverterTypeLspRange.read(from: &buf), 
+                originSelectionRange: FfiConverterOptionTypeLspRange.read(from: &buf), 
+                preview: FfiConverterString.read(from: &buf), 
+                containingType: FfiConverterString.read(from: &buf), 
+                project: FfiConverterString.read(from: &buf), 
+                projectPath: FfiConverterString.read(from: &buf), 
+                documentVersion: FfiConverterInt64.read(from: &buf), 
+                isOpen: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NavigationTarget, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.uri, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterTypeLspRange.write(value.range, into: &buf)
+        FfiConverterTypeLspRange.write(value.selectionRange, into: &buf)
+        FfiConverterOptionTypeLspRange.write(value.originSelectionRange, into: &buf)
+        FfiConverterString.write(value.preview, into: &buf)
+        FfiConverterString.write(value.containingType, into: &buf)
+        FfiConverterString.write(value.project, into: &buf)
+        FfiConverterString.write(value.projectPath, into: &buf)
+        FfiConverterInt64.write(value.documentVersion, into: &buf)
+        FfiConverterBool.write(value.isOpen, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNavigationTarget_lift(_ buf: RustBuffer) throws -> NavigationTarget {
+    return try FfiConverterTypeNavigationTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNavigationTarget_lower(_ value: NavigationTarget) -> RustBuffer {
+    return FfiConverterTypeNavigationTarget.lower(value)
+}
+
+
+/**
+ * The symbol under the caller's caret when the lookup started.
+ */
+public struct OriginSymbol: Equatable, Hashable {
+    public var name: String
+    public var path: String
+    public var uri: String
+    public var position: Position
+    public var range: LspRange
+    public var documentVersion: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, path: String, uri: String, position: Position, range: LspRange, documentVersion: Int64) {
+        self.name = name
+        self.path = path
+        self.uri = uri
+        self.position = position
+        self.range = range
+        self.documentVersion = documentVersion
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension OriginSymbol: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOriginSymbol: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OriginSymbol {
+        return
+            try OriginSymbol(
+                name: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                uri: FfiConverterString.read(from: &buf), 
+                position: FfiConverterTypePosition.read(from: &buf), 
+                range: FfiConverterTypeLspRange.read(from: &buf), 
+                documentVersion: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: OriginSymbol, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.uri, into: &buf)
+        FfiConverterTypePosition.write(value.position, into: &buf)
+        FfiConverterTypeLspRange.write(value.range, into: &buf)
+        FfiConverterInt64.write(value.documentVersion, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOriginSymbol_lift(_ buf: RustBuffer) throws -> OriginSymbol {
+    return try FfiConverterTypeOriginSymbol.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeOriginSymbol_lower(_ value: OriginSymbol) -> RustBuffer {
+    return FfiConverterTypeOriginSymbol.lower(value)
+}
+
+
+/**
+ * One bounded peek excerpt for a navigation target.
+ */
+public struct PeekPreview: Equatable, Hashable {
+    public var target: NavigationTarget
+    public var documentVersion: Int64
+    public var isSynced: Bool
+    public var startLine: UInt32
+    public var endLine: UInt32
+    public var lines: [String]
+    public var focusRange: LspRange
+    public var truncated: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(target: NavigationTarget, documentVersion: Int64, isSynced: Bool, startLine: UInt32, endLine: UInt32, lines: [String], focusRange: LspRange, truncated: Bool) {
+        self.target = target
+        self.documentVersion = documentVersion
+        self.isSynced = isSynced
+        self.startLine = startLine
+        self.endLine = endLine
+        self.lines = lines
+        self.focusRange = focusRange
+        self.truncated = truncated
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PeekPreview: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePeekPreview: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PeekPreview {
+        return
+            try PeekPreview(
+                target: FfiConverterTypeNavigationTarget.read(from: &buf), 
+                documentVersion: FfiConverterInt64.read(from: &buf), 
+                isSynced: FfiConverterBool.read(from: &buf), 
+                startLine: FfiConverterUInt32.read(from: &buf), 
+                endLine: FfiConverterUInt32.read(from: &buf), 
+                lines: FfiConverterSequenceString.read(from: &buf), 
+                focusRange: FfiConverterTypeLspRange.read(from: &buf), 
+                truncated: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PeekPreview, into buf: inout [UInt8]) {
+        FfiConverterTypeNavigationTarget.write(value.target, into: &buf)
+        FfiConverterInt64.write(value.documentVersion, into: &buf)
+        FfiConverterBool.write(value.isSynced, into: &buf)
+        FfiConverterUInt32.write(value.startLine, into: &buf)
+        FfiConverterUInt32.write(value.endLine, into: &buf)
+        FfiConverterSequenceString.write(value.lines, into: &buf)
+        FfiConverterTypeLspRange.write(value.focusRange, into: &buf)
+        FfiConverterBool.write(value.truncated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePeekPreview_lift(_ buf: RustBuffer) throws -> PeekPreview {
+    return try FfiConverterTypePeekPreview.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePeekPreview_lower(_ value: PeekPreview) -> RustBuffer {
+    return FfiConverterTypePeekPreview.lower(value)
+}
+
+
+/**
+ * Peek definition result: the normal definition lookup plus bounded excerpts.
+ */
+public struct PeekResult: Equatable, Hashable {
+    public var navigation: NavigationResult
+    public var previews: [PeekPreview]
+    public var truncated: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(navigation: NavigationResult, previews: [PeekPreview], truncated: Bool) {
+        self.navigation = navigation
+        self.previews = previews
+        self.truncated = truncated
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PeekResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePeekResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PeekResult {
+        return
+            try PeekResult(
+                navigation: FfiConverterTypeNavigationResult.read(from: &buf), 
+                previews: FfiConverterSequenceTypePeekPreview.read(from: &buf), 
+                truncated: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PeekResult, into buf: inout [UInt8]) {
+        FfiConverterTypeNavigationResult.write(value.navigation, into: &buf)
+        FfiConverterSequenceTypePeekPreview.write(value.previews, into: &buf)
+        FfiConverterBool.write(value.truncated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePeekResult_lift(_ buf: RustBuffer) throws -> PeekResult {
+    return try FfiConverterTypePeekResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePeekResult_lower(_ value: PeekResult) -> RustBuffer {
+    return FfiConverterTypePeekResult.lower(value)
+}
+
+
 public struct Position: Equatable, Hashable {
     public var line: UInt32
     public var character: UInt32
@@ -1833,6 +2578,470 @@ public func FfiConverterTypeQuickAction_lift(_ buf: RustBuffer) throws -> QuickA
 #endif
 @Sendable public func FfiConverterTypeQuickAction_lower(_ value: QuickAction) -> RustBuffer {
     return FfiConverterTypeQuickAction.lower(value)
+}
+
+
+/**
+ * Current staleness of one document referenced by a search.
+ */
+public struct ReferenceDocumentState: Equatable, Hashable {
+    public var documentId: String
+    public var uri: String
+    public var path: String
+    public var documentVersion: Int64
+    public var currentVersion: Int64
+    public var stale: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(documentId: String, uri: String, path: String, documentVersion: Int64, currentVersion: Int64, stale: Bool) {
+        self.documentId = documentId
+        self.uri = uri
+        self.path = path
+        self.documentVersion = documentVersion
+        self.currentVersion = currentVersion
+        self.stale = stale
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ReferenceDocumentState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReferenceDocumentState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReferenceDocumentState {
+        return
+            try ReferenceDocumentState(
+                documentId: FfiConverterString.read(from: &buf), 
+                uri: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                documentVersion: FfiConverterInt64.read(from: &buf), 
+                currentVersion: FfiConverterInt64.read(from: &buf), 
+                stale: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ReferenceDocumentState, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.documentId, into: &buf)
+        FfiConverterString.write(value.uri, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterInt64.write(value.documentVersion, into: &buf)
+        FfiConverterInt64.write(value.currentVersion, into: &buf)
+        FfiConverterBool.write(value.stale, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceDocumentState_lift(_ buf: RustBuffer) throws -> ReferenceDocumentState {
+    return try FfiConverterTypeReferenceDocumentState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeReferenceDocumentState_lower(_ value: ReferenceDocumentState) -> RustBuffer {
+    return FfiConverterTypeReferenceDocumentState.lower(value)
+}
+
+
+/**
+ * Page rows grouped under their document identity.
+ */
+public struct ReferenceGroup: Equatable, Hashable {
+    public var documentId: String
+    public var uri: String
+    public var path: String
+    public var documentVersion: Int64
+    public var currentVersion: Int64
+    public var stale: Bool
+    public var rows: [ReferenceRow]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(documentId: String, uri: String, path: String, documentVersion: Int64, currentVersion: Int64, stale: Bool, rows: [ReferenceRow]) {
+        self.documentId = documentId
+        self.uri = uri
+        self.path = path
+        self.documentVersion = documentVersion
+        self.currentVersion = currentVersion
+        self.stale = stale
+        self.rows = rows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ReferenceGroup: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReferenceGroup: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReferenceGroup {
+        return
+            try ReferenceGroup(
+                documentId: FfiConverterString.read(from: &buf), 
+                uri: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                documentVersion: FfiConverterInt64.read(from: &buf), 
+                currentVersion: FfiConverterInt64.read(from: &buf), 
+                stale: FfiConverterBool.read(from: &buf), 
+                rows: FfiConverterSequenceTypeReferenceRow.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ReferenceGroup, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.documentId, into: &buf)
+        FfiConverterString.write(value.uri, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterInt64.write(value.documentVersion, into: &buf)
+        FfiConverterInt64.write(value.currentVersion, into: &buf)
+        FfiConverterBool.write(value.stale, into: &buf)
+        FfiConverterSequenceTypeReferenceRow.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceGroup_lift(_ buf: RustBuffer) throws -> ReferenceGroup {
+    return try FfiConverterTypeReferenceGroup.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeReferenceGroup_lower(_ value: ReferenceGroup) -> RustBuffer {
+    return FfiConverterTypeReferenceGroup.lower(value)
+}
+
+
+/**
+ * Origin and scope of a reference search, repeated on every page so a tab
+ * switch never changes the visible query.
+ */
+public struct ReferenceQuery: Equatable, Hashable {
+    public var path: String
+    public var documentVersion: Int64
+    public var position: Position
+    public var symbol: String
+    public var range: LspRange
+    public var includeDeclaration: Bool
+    public var scope: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String, documentVersion: Int64, position: Position, symbol: String, range: LspRange, includeDeclaration: Bool, scope: String) {
+        self.path = path
+        self.documentVersion = documentVersion
+        self.position = position
+        self.symbol = symbol
+        self.range = range
+        self.includeDeclaration = includeDeclaration
+        self.scope = scope
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ReferenceQuery: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReferenceQuery: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReferenceQuery {
+        return
+            try ReferenceQuery(
+                path: FfiConverterString.read(from: &buf), 
+                documentVersion: FfiConverterInt64.read(from: &buf), 
+                position: FfiConverterTypePosition.read(from: &buf), 
+                symbol: FfiConverterString.read(from: &buf), 
+                range: FfiConverterTypeLspRange.read(from: &buf), 
+                includeDeclaration: FfiConverterBool.read(from: &buf), 
+                scope: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ReferenceQuery, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterInt64.write(value.documentVersion, into: &buf)
+        FfiConverterTypePosition.write(value.position, into: &buf)
+        FfiConverterString.write(value.symbol, into: &buf)
+        FfiConverterTypeLspRange.write(value.range, into: &buf)
+        FfiConverterBool.write(value.includeDeclaration, into: &buf)
+        FfiConverterString.write(value.scope, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceQuery_lift(_ buf: RustBuffer) throws -> ReferenceQuery {
+    return try FfiConverterTypeReferenceQuery.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeReferenceQuery_lower(_ value: ReferenceQuery) -> RustBuffer {
+    return FfiConverterTypeReferenceQuery.lower(value)
+}
+
+
+/**
+ * One selectable reference row; identical line previews remain distinct rows
+ * when their exact ranges differ.
+ */
+public struct ReferenceRow: Equatable, Hashable {
+    public var id: String
+    public var documentId: String
+    public var uri: String
+    public var path: String
+    public var range: LspRange
+    public var preview: String
+    public var documentVersion: Int64
+    public var stale: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, documentId: String, uri: String, path: String, range: LspRange, preview: String, documentVersion: Int64, stale: Bool) {
+        self.id = id
+        self.documentId = documentId
+        self.uri = uri
+        self.path = path
+        self.range = range
+        self.preview = preview
+        self.documentVersion = documentVersion
+        self.stale = stale
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ReferenceRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReferenceRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReferenceRow {
+        return
+            try ReferenceRow(
+                id: FfiConverterString.read(from: &buf), 
+                documentId: FfiConverterString.read(from: &buf), 
+                uri: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                range: FfiConverterTypeLspRange.read(from: &buf), 
+                preview: FfiConverterString.read(from: &buf), 
+                documentVersion: FfiConverterInt64.read(from: &buf), 
+                stale: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ReferenceRow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.documentId, into: &buf)
+        FfiConverterString.write(value.uri, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterTypeLspRange.write(value.range, into: &buf)
+        FfiConverterString.write(value.preview, into: &buf)
+        FfiConverterInt64.write(value.documentVersion, into: &buf)
+        FfiConverterBool.write(value.stale, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceRow_lift(_ buf: RustBuffer) throws -> ReferenceRow {
+    return try FfiConverterTypeReferenceRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeReferenceRow_lower(_ value: ReferenceRow) -> RustBuffer {
+    return FfiConverterTypeReferenceRow.lower(value)
+}
+
+
+/**
+ * One page of a deduplicated grouped reference search.
+ */
+public struct ReferenceSearchPage: Equatable, Hashable {
+    public var searchId: String
+    public var query: ReferenceQuery
+    public var status: ReferenceSearchStatus
+    public var message: String
+    public var groups: [ReferenceGroup]
+    public var rowsOnPage: UInt32
+    public var totalRows: UInt32
+    public var totalGroups: UInt32
+    public var hasMore: Bool
+    public var nextOffset: UInt32?
+    public var truncated: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(searchId: String, query: ReferenceQuery, status: ReferenceSearchStatus, message: String, groups: [ReferenceGroup], rowsOnPage: UInt32, totalRows: UInt32, totalGroups: UInt32, hasMore: Bool, nextOffset: UInt32?, truncated: Bool) {
+        self.searchId = searchId
+        self.query = query
+        self.status = status
+        self.message = message
+        self.groups = groups
+        self.rowsOnPage = rowsOnPage
+        self.totalRows = totalRows
+        self.totalGroups = totalGroups
+        self.hasMore = hasMore
+        self.nextOffset = nextOffset
+        self.truncated = truncated
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ReferenceSearchPage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReferenceSearchPage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReferenceSearchPage {
+        return
+            try ReferenceSearchPage(
+                searchId: FfiConverterString.read(from: &buf), 
+                query: FfiConverterTypeReferenceQuery.read(from: &buf), 
+                status: FfiConverterTypeReferenceSearchStatus.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                groups: FfiConverterSequenceTypeReferenceGroup.read(from: &buf), 
+                rowsOnPage: FfiConverterUInt32.read(from: &buf), 
+                totalRows: FfiConverterUInt32.read(from: &buf), 
+                totalGroups: FfiConverterUInt32.read(from: &buf), 
+                hasMore: FfiConverterBool.read(from: &buf), 
+                nextOffset: FfiConverterOptionUInt32.read(from: &buf), 
+                truncated: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ReferenceSearchPage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.searchId, into: &buf)
+        FfiConverterTypeReferenceQuery.write(value.query, into: &buf)
+        FfiConverterTypeReferenceSearchStatus.write(value.status, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterSequenceTypeReferenceGroup.write(value.groups, into: &buf)
+        FfiConverterUInt32.write(value.rowsOnPage, into: &buf)
+        FfiConverterUInt32.write(value.totalRows, into: &buf)
+        FfiConverterUInt32.write(value.totalGroups, into: &buf)
+        FfiConverterBool.write(value.hasMore, into: &buf)
+        FfiConverterOptionUInt32.write(value.nextOffset, into: &buf)
+        FfiConverterBool.write(value.truncated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceSearchPage_lift(_ buf: RustBuffer) throws -> ReferenceSearchPage {
+    return try FfiConverterTypeReferenceSearchPage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeReferenceSearchPage_lower(_ value: ReferenceSearchPage) -> RustBuffer {
+    return FfiConverterTypeReferenceSearchPage.lower(value)
+}
+
+
+/**
+ * Revalidated staleness summary for an active reference search.
+ */
+public struct ReferenceSearchValidation: Equatable, Hashable {
+    public var searchId: String
+    public var stale: Bool
+    public var documents: [ReferenceDocumentState]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(searchId: String, stale: Bool, documents: [ReferenceDocumentState]) {
+        self.searchId = searchId
+        self.stale = stale
+        self.documents = documents
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ReferenceSearchValidation: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReferenceSearchValidation: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReferenceSearchValidation {
+        return
+            try ReferenceSearchValidation(
+                searchId: FfiConverterString.read(from: &buf), 
+                stale: FfiConverterBool.read(from: &buf), 
+                documents: FfiConverterSequenceTypeReferenceDocumentState.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ReferenceSearchValidation, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.searchId, into: &buf)
+        FfiConverterBool.write(value.stale, into: &buf)
+        FfiConverterSequenceTypeReferenceDocumentState.write(value.documents, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceSearchValidation_lift(_ buf: RustBuffer) throws -> ReferenceSearchValidation {
+    return try FfiConverterTypeReferenceSearchValidation.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeReferenceSearchValidation_lower(_ value: ReferenceSearchValidation) -> RustBuffer {
+    return FfiConverterTypeReferenceSearchValidation.lower(value)
 }
 
 
@@ -2010,6 +3219,67 @@ public func FfiConverterTypeTextEdit_lift(_ buf: RustBuffer) throws -> TextEdit 
 #endif
 @Sendable public func FfiConverterTypeTextEdit_lower(_ value: TextEdit) -> RustBuffer {
     return FfiConverterTypeTextEdit.lower(value)
+}
+
+
+/**
+ * One reference or implementation count value.
+ */
+public struct UsageCountValue: Equatable, Hashable {
+    public var state: UsageCountState
+    public var count: UInt32?
+    public var truncated: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(state: UsageCountState, count: UInt32?, truncated: Bool) {
+        self.state = state
+        self.count = count
+        self.truncated = truncated
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension UsageCountValue: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeUsageCountValue: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UsageCountValue {
+        return
+            try UsageCountValue(
+                state: FfiConverterTypeUsageCountState.read(from: &buf), 
+                count: FfiConverterOptionUInt32.read(from: &buf), 
+                truncated: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: UsageCountValue, into buf: inout [UInt8]) {
+        FfiConverterTypeUsageCountState.write(value.state, into: &buf)
+        FfiConverterOptionUInt32.write(value.count, into: &buf)
+        FfiConverterBool.write(value.truncated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUsageCountValue_lift(_ buf: RustBuffer) throws -> UsageCountValue {
+    return try FfiConverterTypeUsageCountValue.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeUsageCountValue_lower(_ value: UsageCountValue) -> RustBuffer {
+    return FfiConverterTypeUsageCountValue.lower(value)
 }
 
 
@@ -2199,6 +3469,326 @@ public func FfiConverterTypeLspError_lift(_ buf: RustBuffer) throws -> LspError 
     return FfiConverterTypeLspError.lower(value)
 }
 
+
+/**
+ * Which navigation lookup was requested.
+ */
+
+public enum NavigationOperation: Equatable, Hashable {
+    
+    case definition
+    case implementation
+    case typeDefinition
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension NavigationOperation: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNavigationOperation: FfiConverterRustBuffer {
+    typealias SwiftType = NavigationOperation
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NavigationOperation {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .definition
+        
+        case 2: return .implementation
+        
+        case 3: return .typeDefinition
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: NavigationOperation, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .definition:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .implementation:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .typeDefinition:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNavigationOperation_lift(_ buf: RustBuffer) throws -> NavigationOperation {
+    return try FfiConverterTypeNavigationOperation.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNavigationOperation_lower(_ value: NavigationOperation) -> RustBuffer {
+    return FfiConverterTypeNavigationOperation.lower(value)
+}
+
+
+
+/**
+ * Outcome of a navigation lookup. `Unsupported` is distinct from a successful
+ * lookup with no destinations (`NotFound`).
+ */
+
+public enum NavigationStatus: Equatable, Hashable {
+    
+    case found
+    case notFound
+    case unsupported
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension NavigationStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNavigationStatus: FfiConverterRustBuffer {
+    typealias SwiftType = NavigationStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NavigationStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .found
+        
+        case 2: return .notFound
+        
+        case 3: return .unsupported
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: NavigationStatus, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .found:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .notFound:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unsupported:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNavigationStatus_lift(_ buf: RustBuffer) throws -> NavigationStatus {
+    return try FfiConverterTypeNavigationStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNavigationStatus_lower(_ value: NavigationStatus) -> RustBuffer {
+    return FfiConverterTypeNavigationStatus.lower(value)
+}
+
+
+
+/**
+ * Outcome status for reference searches.
+ */
+
+public enum ReferenceSearchStatus: Equatable, Hashable {
+    
+    case found
+    case empty
+    case unsupported
+    case cancelled
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ReferenceSearchStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReferenceSearchStatus: FfiConverterRustBuffer {
+    typealias SwiftType = ReferenceSearchStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReferenceSearchStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .found
+        
+        case 2: return .empty
+        
+        case 3: return .unsupported
+        
+        case 4: return .cancelled
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ReferenceSearchStatus, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .found:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .empty:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unsupported:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .cancelled:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceSearchStatus_lift(_ buf: RustBuffer) throws -> ReferenceSearchStatus {
+    return try FfiConverterTypeReferenceSearchStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeReferenceSearchStatus_lower(_ value: ReferenceSearchStatus) -> RustBuffer {
+    return FfiConverterTypeReferenceSearchStatus.lower(value)
+}
+
+
+
+/**
+ * State of one usage count value. `Pending` carries no count, so it can
+ * never be mistaken for a confirmed zero.
+ */
+
+public enum UsageCountState: Equatable, Hashable {
+    
+    case pending
+    case confirmed
+    case unsupported
+    case stale
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension UsageCountState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeUsageCountState: FfiConverterRustBuffer {
+    typealias SwiftType = UsageCountState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UsageCountState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .pending
+        
+        case 2: return .confirmed
+        
+        case 3: return .unsupported
+        
+        case 4: return .stale
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: UsageCountState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .pending:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .confirmed:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unsupported:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .stale:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUsageCountState_lift(_ buf: RustBuffer) throws -> UsageCountState {
+    return try FfiConverterTypeUsageCountState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeUsageCountState_lower(_ value: UsageCountState) -> RustBuffer {
+    return FfiConverterTypeUsageCountState.lower(value)
+}
+
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -2298,6 +3888,31 @@ fileprivate struct FfiConverterOptionTypeSignatureHelp: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]
+
+    public static func write(_ value: [String], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [String]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeCallSignature: FfiConverterRustBuffer {
     typealias SwiftType = [CallSignature]
 
@@ -2348,6 +3963,56 @@ fileprivate struct FfiConverterSequenceTypeCompletionItem: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeDeclarationCounts: FfiConverterRustBuffer {
+    typealias SwiftType = [DeclarationCounts]
+
+    public static func write(_ value: [DeclarationCounts], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDeclarationCounts.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DeclarationCounts] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DeclarationCounts]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDeclarationCounts.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDeclarationSite: FfiConverterRustBuffer {
+    typealias SwiftType = [DeclarationSite]
+
+    public static func write(_ value: [DeclarationSite], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDeclarationSite.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DeclarationSite] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DeclarationSite]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDeclarationSite.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeLanguageDiagnostic: FfiConverterRustBuffer {
     typealias SwiftType = [LanguageDiagnostic]
 
@@ -2373,6 +4038,56 @@ fileprivate struct FfiConverterSequenceTypeLanguageDiagnostic: FfiConverterRustB
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeNavigationTarget: FfiConverterRustBuffer {
+    typealias SwiftType = [NavigationTarget]
+
+    public static func write(_ value: [NavigationTarget], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeNavigationTarget.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [NavigationTarget] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [NavigationTarget]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeNavigationTarget.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePeekPreview: FfiConverterRustBuffer {
+    typealias SwiftType = [PeekPreview]
+
+    public static func write(_ value: [PeekPreview], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePeekPreview.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PeekPreview] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PeekPreview]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePeekPreview.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeQuickAction: FfiConverterRustBuffer {
     typealias SwiftType = [QuickAction]
 
@@ -2390,6 +4105,81 @@ fileprivate struct FfiConverterSequenceTypeQuickAction: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeQuickAction.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeReferenceDocumentState: FfiConverterRustBuffer {
+    typealias SwiftType = [ReferenceDocumentState]
+
+    public static func write(_ value: [ReferenceDocumentState], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeReferenceDocumentState.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ReferenceDocumentState] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ReferenceDocumentState]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeReferenceDocumentState.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeReferenceGroup: FfiConverterRustBuffer {
+    typealias SwiftType = [ReferenceGroup]
+
+    public static func write(_ value: [ReferenceGroup], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeReferenceGroup.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ReferenceGroup] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ReferenceGroup]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeReferenceGroup.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeReferenceRow: FfiConverterRustBuffer {
+    typealias SwiftType = [ReferenceRow]
+
+    public static func write(_ value: [ReferenceRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeReferenceRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ReferenceRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ReferenceRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeReferenceRow.read(from: &buf))
         }
         return seq
     }

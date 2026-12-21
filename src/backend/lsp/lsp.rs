@@ -8,8 +8,12 @@ pub mod razor;
 pub mod typescript;
 
 pub use csharp::{
-    CSharpSession, CompletionResult, HoverResult, LanguageDiagnostic, LanguageListener, LspError,
-    QuickAction, ReviewChange,
+    CSharpSession, CompletionResult, DeclarationCounts, DeclarationSite, HoverResult,
+    LanguageDiagnostic, LanguageListener, LspError, NavigationOperation, NavigationResult,
+    NavigationStatus, NavigationTarget, OriginSymbol, PeekPreview, PeekResult, QuickAction,
+    ReferenceDocumentState, ReferenceGroup, ReferenceQuery, ReferenceRow, ReferenceSearchPage,
+    ReferenceSearchStatus, ReferenceSearchValidation, ReviewChange, UsageCountState,
+    UsageCountValue,
 };
 
 /// Description of how to launch a language server for a language.

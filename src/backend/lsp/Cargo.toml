@@ -80,3 +80,7 @@ path = "../../../test/backend/lsp/csharp/rename/rename_test.rs"
 [[test]]
 name = "csharp_formatting"
 path = "../../../test/backend/lsp/csharp/formatting/formatting_test.rs"
+
+[[test]]
+name = "csharp_navigation"
+path = "../../../test/backend/lsp/csharp/navigation/navigation_test.rs"
