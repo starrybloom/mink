@@ -454,7 +454,6 @@ fn reference_search_groups_dedupes_pages_cancels_and_validates_staleness() {
         .collect();
     assert_eq!(a_rows.len(), 2);
     assert_eq!(a_rows[0].preview, a_rows[1].preview);
-    assert_ne!(a_rows[0].id, a_rows[1].id);
 
     let full_snapshot = stored.page_snapshot(0, 50);
     let full_states: HashMap<String, (i64, bool)> = full_snapshot
@@ -475,6 +474,7 @@ fn reference_search_groups_dedupes_pages_cancels_and_validates_staleness() {
         .unwrap();
     assert_eq!(a_group.rows.len(), 2);
     assert_eq!(a_group.document_version, 4);
+    assert_ne!(a_group.rows[0].id, a_group.rows[1].id);
     assert_eq!(
         a_group.rows[0].preview,
         "class A : I { public void Run() { Run(); Run(); } }"
@@ -543,6 +543,8 @@ fn reference_search_groups_dedupes_pages_cancels_and_validates_staleness() {
     assert!(!search_cache.cancel(&id));
     let cancelled = search_cache.get(&id).unwrap();
     assert!(cancelled.cancelled);
+    assert_eq!(cancelled.rows.capacity(), 0);
+    assert_eq!(cancelled.documents.capacity(), 0);
     let cancelled_page = build_page(&id, cancelled.page_snapshot(0, 50), &HashMap::new());
     assert_eq!(cancelled_page.status, ReferenceSearchStatus::Cancelled);
     assert!(cancelled_page.groups.is_empty());
@@ -757,7 +759,8 @@ import json, os, sys
 from pathlib import Path
 
 ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-(ROOT / "gc-mode").write_text(os.getenv("DOTNET_gcServer", os.getenv("COMPlus_gcServer", "unset")))
+for key in ["gcServer", "TieredPGO"]:
+    (ROOT / key).write_text(os.getenv("DOTNET_" + key, os.getenv("COMPlus_" + key, "unset")))
 A = (ROOT / "Project" / "A.cs").as_uri()
 B = (ROOT / "Other" / "B.cs").as_uri()
 SUPPORT_REFERENCES = {refs_cap}
@@ -967,13 +970,16 @@ fn open_fake_workspace(
     )
     .expect("fake session starts");
     recorder.wait_for("ready");
-    let gc_mode = std::env::var("DOTNET_gcServer")
-        .or_else(|_| std::env::var("COMPlus_gcServer"))
-        .unwrap_or_else(|_| "0".into());
-    assert_eq!(
-        std::fs::read_to_string(root.join("gc-mode")).unwrap(),
-        gc_mode
-    );
+    for key in ["gcServer", "TieredPGO"] {
+        let expected = std::env::var(format!("DOTNET_{key}"))
+            .or_else(|_| std::env::var(format!("COMPlus_{key}")))
+            .unwrap_or_else(|_| "0".into());
+        assert_eq!(
+            std::fs::read_to_string(root.join(key)).unwrap(),
+            expected,
+            "{key}"
+        );
+    }
     let a_path = project.join("A.cs").to_string_lossy().into_owned();
     let b_path = other.join("B.cs").to_string_lossy().into_owned();
     session

@@ -186,6 +186,26 @@ struct SymbolNavigationLiveTests {
 
         measure("CodeLens")
 
+        if large, let repeats = Int(ProcessInfo.processInfo.environment["MINK_REFERENCE_REPEATS"] ?? ""), repeats > 0 {
+            let references = model.referencesController
+            for index in 0..<repeats {
+                let began = ContinuousClock.now
+                let include = index.isMultiple(of: 2)
+                // Roslyn includes the interface declaration and both implementations.
+                model.findReferencesFromEditor(includeDeclaration: include)
+                let finished = await waitForWorkspaceToolsCondition { references.phase == .complete }
+                try #require(finished)
+                try #require(references.totalRows == (include ? 4004 : 4001))
+                let elapsed = began.duration(to: .now)
+                references.loadNextPage()
+                let paged = await waitForWorkspaceToolsCondition { references.rows.count == 100 }
+                try #require(paged)
+                references.dismiss()
+                print("Search repeat \(index + 1): \(elapsed)")
+            }
+            try await Task.sleep(for: .seconds(15))
+        }
+
         // #73: Back restores caller tab, selection and scroll; Forward retraces.
         await model.goBack()
         #expect(model.activeDocumentId == "orderService")

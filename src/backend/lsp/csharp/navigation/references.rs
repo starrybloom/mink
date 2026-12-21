@@ -34,7 +34,6 @@ pub struct StoredDocument {
 
 #[derive(Debug, Clone)]
 pub struct StoredRow {
-    pub id: String,
     pub document_id: String,
     pub range: Range,
     pub preview: String,
@@ -145,14 +144,6 @@ impl ReferenceBuilder {
                 String::new()
             };
             self.rows.push(StoredRow {
-                id: format!(
-                    "{}#{}-{}:{}-{}",
-                    document_id,
-                    range.start.line,
-                    range.start.character,
-                    range.end.line,
-                    range.end.character
-                ),
                 document_id,
                 range,
                 preview,
@@ -161,7 +152,7 @@ impl ReferenceBuilder {
     }
 
     fn sort_from(&mut self, fixed: usize) {
-        self.rows[fixed..].sort_by(|left, right| {
+        self.rows[fixed..].sort_unstable_by(|left, right| {
             left.document_id
                 .cmp(&right.document_id)
                 .then_with(|| left.range.start.line.cmp(&right.range.start.line))
@@ -199,7 +190,7 @@ impl ReferenceBuilder {
         // Late chunks must never displace a row already shown on page one.
         self.sort_from(fixed);
         let mut documents: Vec<_> = self.documents.into_values().collect();
-        documents.sort_by(|a, b| a.document_id.cmp(&b.document_id));
+        documents.sort_unstable_by(|a, b| a.document_id.cmp(&b.document_id));
         StoredSearch {
             query,
             total_rows: self.rows.len() as u32,
@@ -349,7 +340,8 @@ impl StoredSearch {
             return false;
         }
         self.cancelled = true;
-        self.rows.clear();
+        self.rows = Vec::new();
+        self.documents = Vec::new();
         true
     }
 }
@@ -414,7 +406,14 @@ pub fn build_page(
             document.path.to_string_lossy().into_owned()
         });
         let reference_row = ReferenceRow {
-            id: row.id.clone(),
+            id: format!(
+                "{}#{}-{}:{}-{}",
+                row.document_id,
+                row.range.start.line,
+                row.range.start.character,
+                row.range.end.line,
+                row.range.end.character
+            ),
             document_id: row.document_id.clone(),
             uri: uri.clone(),
             path: path.clone(),
