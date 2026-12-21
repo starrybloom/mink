@@ -552,16 +552,22 @@ struct WorkspaceActivityLabel: View {
     }
 
     var body: some View {
-        HStack(spacing: 5) {
-            MinkIcon(icon, size: 14, tint: tint)
-            Text(activity.rawValue)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(strip ? MinkPalette.sub.color : tint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+        let inset: CGFloat = strip && activity == .ready ? 7 : 0
+        let textX = inset + (strip ? 21 : 20)
+        let font = WorkbenchNSFonts.ui12Medium
+        let labelWidth = (activity.rawValue as NSString).size(withAttributes: [.font: font]).width
+        let scale = min(1, max(0.8, (width - textX) / labelWidth))
+        ZStack(alignment: .topLeading) {
+            WorkbenchIcon(icon, x: inset, y: 6, width: 14, height: 14, tint: tint)
+            WorkbenchLabel(
+                text: activity.rawValue,
+                x: textX, y: strip ? 6 : 5,
+                font: scale == 1 ? font : MinkTypography.nsFont(size: 12 * scale, weight: .medium, family: .ui),
+                color: strip ? MinkPalette.sub.color : tint,
+                width: width - textX
+            )
         }
-        .padding(.leading, strip && activity == .ready ? 7 : 0)
-        .frame(width: width, height: 26, alignment: .leading)
+        .frame(width: width, height: 26, alignment: .topLeading)
         .accessibilityHidden(!strip)
     }
 }

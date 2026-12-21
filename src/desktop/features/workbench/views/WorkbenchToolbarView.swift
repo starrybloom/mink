@@ -634,8 +634,8 @@ public struct WorkbenchToolbarView: View {
                 hoverHighlight(id: "hotReload", x: 268, y: 13, width: 28, height: 26)
             }
 
-            WorkspaceActivityLabel(activity: activity, width: 82)
-                .offset(x: 6, y: 13)
+            WorkspaceActivityLabel(activity: activity, width: 80)
+                .offset(x: 10, y: 13)
 
             Rectangle()
                 .fill(WorkbenchColors.runDivider)
