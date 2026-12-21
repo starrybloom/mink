@@ -280,7 +280,7 @@ impl CSharpSession {
                                 None,
                             );
                             if count > 0 {
-                                index.save_locations(epoch, path, position, &value, true);
+                                index.save_locations(epoch, path, position, &value);
                             }
                         }
                         Ok(CountOutcome {
@@ -609,7 +609,6 @@ impl CSharpSession {
                     &path_buf,
                     range.start,
                     &locations,
-                    true,
                 );
             }
             self.roslyn_handle().usage.remember(

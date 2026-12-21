@@ -832,6 +832,7 @@ while True:
     elif method == "textDocument/didOpen" and params["textDocument"]["uri"].endswith("Cold.cs"):
         (ROOT / "opened").touch()
     elif method == "textDocument/codeLens":
+        (ROOT / "surveyed").touch()
         lenses = [{{"range": rng(1, 26, 1, 29)}}] if params["textDocument"]["uri"].endswith("Cold.cs") else []
         send({{"jsonrpc": "2.0", "id": mid, "result": lenses}})
     elif method == "textDocument/definition":
@@ -1297,19 +1298,16 @@ fn session_references_page_group_cancel_validate_and_stale() {
 }
 
 #[test]
-fn session_indexes_unopened_declarations_and_invalidates_on_caller_edit() {
+fn session_stays_idle_until_demand_and_invalidates_on_caller_edit() {
     let Some(workspace) = open_fake_workspace("index", true, true) else {
         return;
     };
     let log = workspace.root.join("counted");
-    for _ in 0..100 {
-        if std::fs::read_to_string(&log).as_deref().ok() == Some("R") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // Span the old two-second idle trigger without sending any editor requests.
+    std::thread::sleep(Duration::from_millis(2500));
     assert!(!workspace.root.join("opened").exists());
-    assert_eq!(std::fs::read_to_string(&log).unwrap_or_default(), "R");
+    assert!(!workspace.root.join("surveyed").exists());
+    assert!(!log.exists());
     let path = workspace.root.join("Project/Cold.cs");
     let text = std::fs::read_to_string(&path).unwrap();
     let path = path.to_string_lossy().into_owned();

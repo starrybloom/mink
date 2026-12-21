@@ -48,7 +48,7 @@ fn apply_down_command(
             session.record_close(&path);
             DownCommand::Continue
         }
-        CommandMessage::Request(spec) | CommandMessage::Index(spec) => {
+        CommandMessage::Request(spec) => {
             let _ = spec.reply.send(Err(unavailable.to_string()));
             DownCommand::Continue
         }

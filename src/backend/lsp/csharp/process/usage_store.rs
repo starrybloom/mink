@@ -9,7 +9,6 @@ use std::sync::Mutex;
 
 #[derive(Debug, Default)]
 pub(super) struct Inventory {
-    pub files: Vec<PathBuf>,
     // Components are conservative: edits can affect callers and callees.
     pub projects: HashMap<PathBuf, usize>,
     stamp: u64,
@@ -70,10 +69,6 @@ impl Inventory {
         let mut edges = Vec::new();
         let mut uncertain = false;
         for (file, (ext, _, _)) in files {
-            if ext == "cs" {
-                inv.files.push(file);
-                continue;
-            }
             if !matches!(ext.as_str(), "csproj" | "props" | "targets") {
                 continue;
             }
@@ -206,7 +201,6 @@ impl Store {
         path: &Path,
         pos: crate::csharp::requests::Position,
         rows: &serde_json::Value,
-        foreground: bool,
     ) {
         let Ok(payload) = serde_json::to_vec(rows) else {
             return;
@@ -223,14 +217,13 @@ impl Store {
                 pos.character,
                 self.stamp,
                 payload,
-                foreground
+                true
             ],
         );
-        // Speculative lookups must not evict results explicitly requested by the user.
         let _ = conn.execute(
-            "DELETE FROM locations WHERE foreground=?1 AND rowid <=
-             (SELECT rowid FROM locations WHERE foreground=?1 ORDER BY rowid DESC LIMIT 1 OFFSET 16)",
-            [foreground],
+            "DELETE FROM locations WHERE rowid <=
+             (SELECT rowid FROM locations ORDER BY rowid DESC LIMIT 1 OFFSET 16)",
+            [],
         );
     }
 

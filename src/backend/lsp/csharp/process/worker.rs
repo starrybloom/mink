@@ -345,7 +345,7 @@ impl Worker<'_> {
                 self.session.record_close(&path);
                 InitializeControl::Continue
             }
-            CommandMessage::Request(spec) | CommandMessage::Index(spec) => {
+            CommandMessage::Request(spec) => {
                 let _ = spec
                     .reply
                     .send(Err("C# language service is initializing".to_string()));
@@ -524,7 +524,6 @@ impl Worker<'_> {
                 );
                 if changed {
                     self.options.usage.invalidate(Some(&path));
-                    send_all(writer, &self.session.cancel_group(super::usage::KEY))?;
                 }
                 if already_open {
                     let (cancels, cancelled_paths) = self.session.cancel_pending_pulls();
@@ -575,16 +574,7 @@ impl Worker<'_> {
                 let _ = reply.send(counts);
                 Ok(CommandControl::Continue)
             }
-            CommandMessage::Index(spec) => {
-                if self.session.pending_count() == 0 && pulls.is_quiet(now) {
-                    send_all(writer, &self.session.submit_index(spec, now))?;
-                } else {
-                    let _ = spec.reply.send(Err(super::usage::BUSY.into()));
-                }
-                Ok(CommandControl::Continue)
-            }
             CommandMessage::Request(spec) => {
-                send_all(writer, &self.session.cancel_group(super::usage::KEY))?;
                 let path = spec.path.clone();
                 if spec.method != LSP_METHOD_DIAGNOSTIC {
                     let (cancels, cancelled_paths) = self.session.cancel_pending_pulls();
@@ -744,14 +734,6 @@ impl Worker<'_> {
                         .load
                         .mark_ready(self.events.as_ref(), &self.options.load_detail())
                 {
-                    if self
-                        .session
-                        .capabilities()
-                        .is_some_and(|c| c.supports_code_lens() && c.supports_references())
-                        && !self.options.auto_load()
-                    {
-                        self.options.usage.start(self.inbound.clone());
-                    }
                     self.session.awaiting_semantics = true;
                     if !self.session.has_interactive_pending() {
                         pulls.clear_interactive_quiet();

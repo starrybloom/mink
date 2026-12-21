@@ -13,7 +13,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 roxmltree = "0.21"
 rusqlite = { version = "0.32.1", features = ["bundled"] }
-sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
 uniffi = "0.33.0"
 
 [target.'cfg(unix)'.dependencies]

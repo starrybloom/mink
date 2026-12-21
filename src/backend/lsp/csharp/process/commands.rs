@@ -16,7 +16,6 @@ pub enum CommandMessage {
         path: PathBuf,
     },
     Request(RequestSpec),
-    Index(RequestSpec),
     Lookup {
         path: PathBuf,
         version: i64,
