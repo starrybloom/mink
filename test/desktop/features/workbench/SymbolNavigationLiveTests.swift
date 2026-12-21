@@ -185,6 +185,14 @@ struct SymbolNavigationLiveTests {
         #expect(counted, "Counts: \(model.codeLensController.annotations)")
 
         measure("CodeLens")
+        if large {
+            let previous = model.codeLensController.annotations
+            let began = ContinuousClock.now
+            model.codeLensController.refresh(in: model)
+            let elapsed = began.duration(to: .now)
+            #expect(model.codeLensController.annotations == previous)
+            print("Cached CodeLens refresh: \(elapsed)")
+        }
 
         if large, let repeats = Int(ProcessInfo.processInfo.environment["MINK_REFERENCE_REPEATS"] ?? ""), repeats > 0 {
             let references = model.referencesController
@@ -205,6 +213,19 @@ struct SymbolNavigationLiveTests {
             }
             try await Task.sleep(for: .seconds(15))
         }
+
+        // Changing a different open buffer must refresh the visible declaration automatically.
+        let extraCall = serviceSource.replacingOccurrences(
+            of: "return order;", with: "await _repository.FindAsync(id); return order;"
+        )
+        model.editDocument("orderService", text: extraCall)
+        let refreshed = await waitForWorkspaceToolsCondition(timeout: .seconds(15)) {
+            model.codeLensController.annotations.contains {
+                $0.name == "FindAsync" && $0.references.confirmedCount == (large ? 4002 : 2)
+            }
+        }
+        try #require(refreshed)
+        model.editDocument("orderService", text: serviceSource)
 
         // #73: Back restores caller tab, selection and scroll; Forward retraces.
         await model.goBack()

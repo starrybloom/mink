@@ -52,6 +52,7 @@ final class LanguageWorkspace {
                 versionKeyCache.removeValue(forKey: entry.path)
                 replaceDiagnostics(path: entry.path, with: [])
             }
+            if !closedKeys.isEmpty { model.codeLensController.workspaceDidChange() }
             for document in documents { sync(document) }
         }
         guard let active = model.activeDocument else {
@@ -110,6 +111,9 @@ final class LanguageWorkspace {
         guard force || versions[key]?.revision != document.recoveryRevision else { return }
         do {
             try session.syncDocument(path: path, text: text, version: Int64(nextVersion))
+            if versions[key] != nil || document.isDirty {
+                model?.codeLensController.workspaceDidChange()
+            }
             versions[key] = (path: path, revision: document.recoveryRevision, wire: nextVersion)
             nextVersion += 1
             // The new revision supersedes any report for the previous text.
@@ -118,6 +122,7 @@ final class LanguageWorkspace {
     }
 
     func stop() {
+        model?.codeLensController.dismiss()
         sourceActions.dismiss()
         listener = nil
         model?.setLspService(LocalLanguageService())
@@ -138,6 +143,7 @@ final class LanguageWorkspace {
             status.activity = WorkspaceActivity(rawValue: detail)
         } else {
             if state != "ready" { status.activity = nil }
+            if state == "ready", status.state != "ready" { model?.codeLensController.workspaceDidChange() }
             updateStatus(state: state, detail: detail, attempt: attempt, delay: delay)
         }
         if model?.activeDocument?.documentLanguage == .csharp, model?.activeDocument?.fileURL != nil {

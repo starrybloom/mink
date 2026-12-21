@@ -481,14 +481,14 @@ struct CodeLensControllerTests {
             holdsResponses: false,
             provider: { sites in
                 sites.map { site in
-                    if site.id.contains("|FindAsync|") {
+                    if site.id.contains(".FindAsync|") {
                         return makeCodeLensCounts(
                             site: site,
                             references: .stale,
                             implementations: .confirmed(1)
                         )
                     }
-                    if site.id.contains("|SaveAsync|") {
+                    if site.id.contains(".SaveAsync|") {
                         return makeCodeLensCounts(
                             site: site,
                             references: .confirmed(5),
@@ -552,7 +552,7 @@ struct CodeLensControllerTests {
 
         let backend = ControllableCodeLensBackend(
             provider: confirmedCodeLensProvider { site in
-                if site.id.contains("|FindAsync|") {
+                if site.id.contains(".FindAsync|") {
                     return (.confirmed(2), .confirmed(1))
                 }
                 return (.confirmed(0), .confirmed(0))
@@ -572,16 +572,42 @@ struct CodeLensControllerTests {
         #expect(model.outline(for: document.id).entries.map(\.line) == outlineLinesBefore)
         #expect(session.undoManager.canUndo == false)
 
-        // A second refresh of the same document keeps the editor state too.
+        // Unchanged declarations should be available synchronously without a second query.
         controller.refresh(in: model)
-        await backend.waitForRequests(2)
-        await waitUntil {
-            controller.annotations.first { $0.name == "FindAsync" }?.references == .confirmed(2)
-        }
+        #expect(controller.annotations.first { $0.name == "FindAsync" }?.references == .confirmed(2))
+        #expect(await backend.requests.count == 1)
         #expect(session.textView.string == textBefore)
         #expect(session.textView.selectedRange() == selectionBefore)
         #expect(model.activeDocument?.scrollOffset == scrollBefore)
         #expect(DocumentEditorText.lineStarts(in: session.textView.string) == lineStartsBefore)
+    }
+
+    @Test("Returning to a tab reuses counts until a workspace change refreshes them")
+    func cachedTabCounts() async throws {
+        let (model, document) = try makeRepositoryModel()
+        let other = try makeWorkbenchDocument(
+            id: "Caller.cs", fileName: "Caller.cs", source: "class Caller {}",
+            path: "/tmp/Caller.cs", recoveryRevision: 1
+        )
+        let backend = ControllableCodeLensBackend(provider: confirmedCodeLensProvider { _ in
+            (.confirmed(2), .confirmed(0))
+        })
+        let controller = model.codeLensController
+        controller.installBackend(backend)
+        controller.refresh(in: model)
+        await waitUntil { controller.annotations.first?.references == .confirmed(2) }
+        model.presentDocument(other)
+        controller.refresh(in: model, waitForViewport: true)
+        model.activateDocument(document.id)
+        controller.refresh(in: model)
+        #expect(controller.annotations.first?.references == .confirmed(2))
+        #expect(await backend.requests.count == 1)
+
+        await backend.setProvider(confirmedCodeLensProvider { _ in (.confirmed(3), .confirmed(0)) })
+        controller.workspaceDidChange()
+        controller.workspaceDidChange()
+        await waitUntil { controller.annotations.first?.references == .confirmed(3) }
+        #expect(await backend.requests.count == 2)
     }
 
     @Test("Counts are requested in bounded batches for visible declarations only")

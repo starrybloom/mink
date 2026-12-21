@@ -14,7 +14,9 @@ import Observation
 @MainActor
 public final class CodeLensController {
     public static let maxDeclarationsPerRequest = 64
-    public static let editDebounce: Duration = .milliseconds(60)
+    public static let editDebounce: Duration = .milliseconds(350)
+    private static let viewportDebounce: Duration = .milliseconds(60)
+    private static let indexCapacity = 512
 
     public private(set) var annotations: [CodeLensAnnotation] = []
     public private(set) var currentDocumentId: String?
@@ -31,6 +33,9 @@ public final class CodeLensController {
     @ObservationIgnored private var requestTask: Task<Void, Never>?
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var visibleLines: ClosedRange<Int>?
+
+    // Keep only small count records, never source buffers or reference locations.
+    @ObservationIgnored private var usageIndex: [String: (count: CodeLensBackendCount, expires: ContinuousClock.Instant)] = [:]
 
     public init() {}
 
@@ -75,6 +80,23 @@ public final class CodeLensController {
         if documentChanged {
             visibleLines = nil
         }
+        scheduleRefresh(in: model)
+    }
+
+    // A caller can change in another file without moving the declaration.
+    func workspaceDidChange() {
+        usageIndex.removeAll(keepingCapacity: true)
+        generation += 1
+        requestTask?.cancel()
+        requestTask = nil
+        debounceTask?.cancel()
+        guard let model = lastModel, currentDocumentId == model.activeDocumentId,
+              !annotations.isEmpty else { return }
+        restoreCounts(in: model)
+        scheduleRefresh(in: model)
+    }
+
+    private func scheduleRefresh(in model: WorkbenchViewModel) {
         let expectedGeneration = generation
         debounceTask?.cancel()
         debounceTask = Task { @MainActor [weak self, weak model] in
@@ -133,12 +155,11 @@ public final class CodeLensController {
         } else if annotations.isEmpty, let path, !path.isEmpty, language == .csharp {
             // Rebuild after a period without a language service.
             rebuildPendingAnnotations(path: path)
-        } else {
-            // Explicit refresh: counts return to calculating and are recomputed
-            // without touching the editor's text, lines, caret or scroll.
-            markAllCalculating()
+        } else if requestTask != nil {
+            return
         }
 
+        restoreCounts(in: model)
         if !waitForViewport || visibleLines != nil { requestPendingCounts(in: model) }
     }
 
@@ -155,7 +176,7 @@ public final class CodeLensController {
         debounceTask?.cancel()
         guard normalized != nil else { return }
         debounceTask = Task { [weak self, weak model] in
-            try? await Task.sleep(for: Self.editDebounce)
+            try? await Task.sleep(for: Self.viewportDebounce)
             guard !Task.isCancelled, let model else { return }
             self?.requestPendingCounts(in: model)
         }
@@ -183,23 +204,24 @@ public final class CodeLensController {
         rebuildPendingAnnotations(path: path)
     }
 
-    private func markAllCalculating() {
-        guard !annotations.isEmpty else { return }
+    private func restoreCounts(in model: WorkbenchViewModel) {
+        guard let path = currentPath, !annotations.isEmpty else { return }
+        let version = requestVersion(for: path, in: model)
+        let now = ContinuousClock.now
         var updated = annotations
-        var changed = false
-        for index in updated.indices {
-            if updated[index].references != .calculating {
+        for index in annotations.indices {
+            let annotation = annotations[index]
+            if let entry = usageIndex[annotation.id], entry.expires > now,
+               entry.count.currentVersion == version, entry.count.path == path,
+               entry.count.range == annotation.range {
+                updated[index].references = entry.count.references
+                updated[index].implementations = entry.count.implementations
+            } else {
                 updated[index].references = .calculating
-                changed = true
-            }
-            if updated[index].implementations != .calculating {
                 updated[index].implementations = .calculating
-                changed = true
             }
         }
-        if changed {
-            annotations = updated
-        }
+        if updated != annotations { annotations = updated }
     }
 
     private func rebuildPendingAnnotations(path: String?) {
@@ -279,7 +301,8 @@ public final class CodeLensController {
         }
         requestTask?.cancel()
         let expectedGeneration = generation
-        requestTask = Task { @MainActor [weak self] in
+        requestTask = Task(priority: .utility) { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.requestTask = nil } }
             var attempted = Set<String>()
             var isFirstBatch = true
             while !Task.isCancelled {
@@ -370,6 +393,12 @@ public final class CodeLensController {
             guard !result.references.isStale, !result.implementations.isStale else {
                 continue
             }
+            if !result.references.isCalculating, !result.implementations.isCalculating {
+                if usageIndex.count >= Self.indexCapacity, let oldest = usageIndex.min(by: { $0.value.expires < $1.value.expires }) {
+                    usageIndex.removeValue(forKey: oldest.key)
+                }
+                usageIndex[result.id] = (result, .now + .seconds(60))
+            }
             if updated[index].references != result.references {
                 updated[index].references = result.references
                 changed = true
@@ -446,6 +475,7 @@ public final class CodeLensController {
     }
 
     public func dismiss() {
+        usageIndex.removeAll()
         generation += 1
         requestTask?.cancel()
         requestTask = nil
