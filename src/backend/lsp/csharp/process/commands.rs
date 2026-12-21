@@ -16,6 +16,13 @@ pub enum CommandMessage {
         path: PathBuf,
     },
     Request(RequestSpec),
+    Index(RequestSpec),
+    Lookup {
+        path: PathBuf,
+        version: i64,
+        position: crate::csharp::requests::Position,
+        reply: std::sync::mpsc::Sender<Option<super::usage::Counts>>,
+    },
     Cancel {
         id: i64,
     },

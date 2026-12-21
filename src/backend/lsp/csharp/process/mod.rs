@@ -19,6 +19,7 @@ mod options;
 mod pull;
 mod recovery;
 mod references;
+mod usage;
 mod worker;
 
 pub const LANGUAGE: &str = "csharp";

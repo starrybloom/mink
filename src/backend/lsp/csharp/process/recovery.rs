@@ -48,11 +48,13 @@ fn apply_down_command(
             session.record_close(&path);
             DownCommand::Continue
         }
-        CommandMessage::Request(spec) => {
+        CommandMessage::Request(spec) | CommandMessage::Index(spec) => {
             let _ = spec.reply.send(Err(unavailable.to_string()));
             DownCommand::Continue
         }
-        CommandMessage::Cancel { .. } | CommandMessage::CancelGroup { .. } => DownCommand::Continue,
+        CommandMessage::Lookup { .. }
+        | CommandMessage::Cancel { .. }
+        | CommandMessage::CancelGroup { .. } => DownCommand::Continue,
         CommandMessage::WorkspaceChanged => {
             let uris: Vec<String> = session
                 .documents()

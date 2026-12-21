@@ -321,6 +321,21 @@ impl CSharpSession {
             .as_ref()
             .is_none_or(|capabilities| capabilities.supports_implementation());
         let position = declaration.range.start;
+        if let Some((references, implementations)) = self
+            .roslyn_handle()
+            .indexed_counts(&path, version, position)
+        {
+            return Ok(DeclarationCounts {
+                id: declaration.id,
+                path: declaration.path,
+                range: declaration.range,
+                document_version: version,
+                current_version: version,
+                references,
+                implementations,
+                message: String::new(),
+            });
+        }
         let mut messages: Vec<String> = Vec::new();
         let reference_value;
         let mut implementation_value;

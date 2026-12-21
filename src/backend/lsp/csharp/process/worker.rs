@@ -84,6 +84,7 @@ pub(super) fn run_worker(
             };
             worker.run_attempt()
         };
+        options.usage.stop();
         clear_shared_capabilities(&capabilities);
         let reason = match &outcome {
             LoopEnd::Shutdown => {
@@ -338,15 +339,15 @@ impl Worker<'_> {
                 self.session.record_close(&path);
                 InitializeControl::Continue
             }
-            CommandMessage::Request(spec) => {
+            CommandMessage::Request(spec) | CommandMessage::Index(spec) => {
                 let _ = spec
                     .reply
                     .send(Err("C# language service is initializing".to_string()));
                 InitializeControl::Continue
             }
-            CommandMessage::Cancel { .. } | CommandMessage::CancelGroup { .. } => {
-                InitializeControl::Continue
-            }
+            CommandMessage::Lookup { .. }
+            | CommandMessage::Cancel { .. }
+            | CommandMessage::CancelGroup { .. } => InitializeControl::Continue,
             CommandMessage::WorkspaceChanged => {
                 let uris: Vec<String> = self
                     .session
@@ -510,6 +511,10 @@ impl Worker<'_> {
                 version,
             } => {
                 let already_open = self.session.documents().contains_key(&path);
+                if already_open || self.options.usage.differs_from_disk(&path, &text) {
+                    self.options.usage.invalidate();
+                    send_all(writer, &self.session.cancel_group(super::usage::KEY))?;
+                }
                 if already_open {
                     let (cancels, cancelled_paths) = self.session.cancel_pending_pulls();
                     send_all(writer, &cancels)?;
@@ -530,13 +535,45 @@ impl Worker<'_> {
                 Ok(CommandControl::Continue)
             }
             CommandMessage::Close { path } => {
+                if self
+                    .session
+                    .documents()
+                    .get(&path)
+                    .is_some_and(|doc| self.options.usage.differs_from_disk(&path, &doc.text))
+                {
+                    self.options.usage.invalidate();
+                }
                 pulls.clear_path(&path);
                 let messages = self.session.close(&path);
                 self.reconciler.close_document(&file_uri(&path));
                 send_all(writer, &messages)?;
                 Ok(CommandControl::Continue)
             }
+            CommandMessage::Lookup {
+                path,
+                version,
+                position,
+                reply,
+            } => {
+                let counts = self
+                    .session
+                    .documents()
+                    .get(&path)
+                    .filter(|doc| doc.version == version)
+                    .and_then(|doc| self.options.usage.get(&path, &doc.text, position));
+                let _ = reply.send(counts);
+                Ok(CommandControl::Continue)
+            }
+            CommandMessage::Index(spec) => {
+                if self.session.pending_count() == 0 && pulls.is_quiet(now) {
+                    send_all(writer, &self.session.submit_index(spec, now))?;
+                } else {
+                    let _ = spec.reply.send(Err(super::usage::BUSY.into()));
+                }
+                Ok(CommandControl::Continue)
+            }
             CommandMessage::Request(spec) => {
+                send_all(writer, &self.session.cancel_group(super::usage::KEY))?;
                 let path = spec.path.clone();
                 if spec.method != LSP_METHOD_DIAGNOSTIC {
                     let (cancels, cancelled_paths) = self.session.cancel_pending_pulls();
@@ -568,6 +605,7 @@ impl Worker<'_> {
                 Ok(CommandControl::Continue)
             }
             CommandMessage::WorkspaceChanged => {
+                self.options.usage.invalidate();
                 pulls.clear_all();
                 let uris: Vec<String> = self
                     .session
@@ -695,6 +733,14 @@ impl Worker<'_> {
                         .load
                         .mark_ready(self.events.as_ref(), &self.options.load_detail())
                 {
+                    if self.session.capabilities().is_some_and(|c| {
+                        c.supports_code_lens()
+                            && c.supports_references()
+                            && c.supports_implementation()
+                    }) && !self.options.auto_load()
+                    {
+                        self.options.usage.start(self.options, self.inbound.clone());
+                    }
                     self.session.awaiting_semantics = true;
                     if !self.session.has_interactive_pending() {
                         pulls.clear_interactive_quiet();

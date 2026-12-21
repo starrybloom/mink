@@ -26,6 +26,7 @@ pub struct RoslynOptions {
     pub project_error: Option<String>,
     /// Post-initialization bound on waiting for project readiness.
     pub load_timeout: Duration,
+    pub(super) usage: super::usage::UsageIndex,
 }
 
 impl RoslynOptions {
@@ -44,6 +45,7 @@ impl RoslynOptions {
             roslyn_dir: None,
             project_error: None,
             load_timeout: PROJECT_LOAD_TIMEOUT,
+            usage: Default::default(),
         }
     }
 

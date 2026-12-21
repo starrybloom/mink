@@ -35,9 +35,11 @@ impl RoslynHandle {
     /// Start the worker with a live-event sink. Used by
     /// [`crate::csharp::CSharpSession::open_project`].
     pub(crate) fn start_with_events(
-        options: RoslynOptions,
+        mut options: RoslynOptions,
         events: Arc<LanguageEvents>,
     ) -> io::Result<Self> {
+        // Cloned launch options must never share results between live servers.
+        options.usage = Default::default();
         let (commands, receiver) = mpsc::sync_channel::<Incoming>(SERVICE_QUEUE);
         let inbound = commands.clone();
         let capabilities = Arc::new(RwLock::new(None));
@@ -80,6 +82,26 @@ impl RoslynHandle {
 
     pub fn close_document(&self, path: impl Into<PathBuf>) -> Result<(), String> {
         self.send(CommandMessage::Close { path: path.into() })
+    }
+
+    pub(crate) fn indexed_counts(
+        &self,
+        path: &std::path::Path,
+        version: i64,
+        position: crate::csharp::requests::Position,
+    ) -> Option<super::usage::Counts> {
+        // Queue behind edits so even a change in a different file invalidates the lookup first.
+        let (reply, result) = mpsc::channel();
+        self.send(CommandMessage::Lookup {
+            path: path.to_owned(),
+            version,
+            position,
+            reply,
+        })
+        .ok()?;
+        result
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .ok()?
     }
 
     pub fn submit_request(&self, spec: RequestSpec) -> Result<(), String> {

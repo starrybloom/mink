@@ -230,7 +230,7 @@ impl LanguageSession {
     /// each other so an older hover/completion can never overwrite a newer one.
     pub fn submit(&mut self, spec: RequestSpec, now: Instant) -> Vec<Message> {
         let reply = spec.reply.clone();
-        match self.try_submit(spec, now) {
+        match self.try_submit(spec, now, true) {
             Ok(messages) => messages,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -239,8 +239,22 @@ impl LanguageSession {
         }
     }
 
-    fn try_submit(&mut self, spec: RequestSpec, now: Instant) -> Result<Vec<Message>, String> {
-        let mut out = self.sync_messages(&spec.path, &spec.text, spec.version, true)?;
+    /// Read Roslyn's loaded solution without creating an editor buffer.
+    pub(crate) fn submit_index(&mut self, spec: RequestSpec, now: Instant) -> Vec<Message> {
+        self.try_submit(spec, now, false).unwrap_or_default()
+    }
+
+    fn try_submit(
+        &mut self,
+        spec: RequestSpec,
+        now: Instant,
+        sync: bool,
+    ) -> Result<Vec<Message>, String> {
+        let mut out = if sync {
+            self.sync_messages(&spec.path, &spec.text, spec.version, true)?
+        } else {
+            Vec::new()
+        };
         let cancel_key = spec
             .cancel_key
             .clone()
@@ -310,7 +324,7 @@ impl LanguageSession {
                 generation: self.generation,
                 method: spec.method,
                 cancel_key,
-                path: Some(spec.path),
+                path: sync.then_some(spec.path),
                 version: Some(current_version),
                 deadline: now + spec.timeout,
                 reply: spec.reply,

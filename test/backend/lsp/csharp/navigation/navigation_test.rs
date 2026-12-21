@@ -807,6 +807,7 @@ capabilities = {{
     "implementationProvider": True if SUPPORT_IMPLEMENTATIONS else False,
     "referencesProvider": True if SUPPORT_REFERENCES else False,
     "hoverProvider": True,
+    "codeLensProvider": (ROOT / "Project" / "Cold.cs").exists(),
 }}
 
 while True:
@@ -824,6 +825,11 @@ while True:
         send({{"jsonrpc": "2.0", "id": mid, "result": None}})
     elif method == "exit":
         break
+    elif method == "textDocument/didOpen" and params["textDocument"]["uri"].endswith("Cold.cs"):
+        (ROOT / "opened").touch()
+    elif method == "textDocument/codeLens":
+        lenses = [{{"range": rng(1, 26, 1, 29)}}] if params["textDocument"]["uri"].endswith("Cold.cs") else []
+        send({{"jsonrpc": "2.0", "id": mid, "result": lenses}})
     elif method == "textDocument/definition":
         line = params.get("position", {{}}).get("line", 0)
         if line == 3:
@@ -841,6 +847,9 @@ while True:
         result = loc(A, 2, 6, 2, 9) if line == 3 else None
         send({{"jsonrpc": "2.0", "id": mid, "result": result}})
     elif method == "textDocument/implementation":
+        if params["textDocument"]["uri"].endswith("Cold.cs"):
+            with (ROOT / "counted").open("a") as out:
+                out.write("I")
         line = params.get("position", {{}}).get("line", 0)
         if not SUPPORT_IMPLEMENTATIONS:
             result = None
@@ -852,6 +861,9 @@ while True:
             result = []
         send({{"jsonrpc": "2.0", "id": mid, "result": result}})
     elif method == "textDocument/references":
+        if params["textDocument"]["uri"].endswith("Cold.cs"):
+            with (ROOT / "counted").open("a") as out:
+                out.write("R")
         line = params.get("position", {{}}).get("line", 0)
         include_declaration = (params.get("context") or {{}}).get("includeDeclaration", False)
         if not SUPPORT_REFERENCES:
@@ -945,6 +957,9 @@ fn open_fake_workspace(
     .unwrap();
     let a_text = "interface I { void Run(); }\nclass A : I { public void Run() { Run(); Run(); } }\nclass Foo { }\nclass B { void M() { var x = new Foo(); } }\nclass Zero { }\n";
     let b_text = "interface I { void Run(); }\nclass B : I { public void Run() { } }\n";
+    if label == "index" {
+        std::fs::write(project.join("Cold.cs"), a_text).unwrap();
+    }
     std::fs::write(project.join("A.cs"), a_text).unwrap();
     std::fs::write(other.join("B.cs"), b_text).unwrap();
     let script = roslyn_dir.join("roslyn-language-server");
@@ -1275,6 +1290,56 @@ fn session_references_page_group_cancel_validate_and_stale() {
             .status,
         ReferenceSearchStatus::Cancelled
     ));
+}
+
+#[test]
+fn session_indexes_unopened_declarations_and_invalidates_on_caller_edit() {
+    let Some(workspace) = open_fake_workspace("index", true, true) else {
+        return;
+    };
+    let log = workspace.root.join("counted");
+    for _ in 0..100 {
+        if std::fs::read_to_string(&log).as_deref().ok() == Some("RI") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!workspace.root.join("opened").exists());
+    assert_eq!(std::fs::read_to_string(&log).unwrap_or_default(), "RI");
+    let path = workspace.root.join("Project/Cold.cs");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let session = &workspace.session;
+    session
+        .sync_document(path.clone(), text.clone(), 1)
+        .unwrap();
+    let site = DeclarationSite {
+        id: "cold".into(),
+        path,
+        range: range(1, 26, 1, 29),
+        document_version: 1,
+    };
+    let counts = block_on(session.usage_counts(vec![site.clone()])).unwrap();
+    assert_eq!(counts[0].references.count, Some(2));
+    assert_eq!(counts[0].implementations.count, Some(1));
+    session.close_document(site.path.clone()).unwrap();
+    session.sync_document(site.path.clone(), text, 1).unwrap();
+    let reopened = block_on(session.usage_counts(vec![site.clone()])).unwrap();
+    assert_eq!(reopened, counts);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "RI");
+    session
+        .sync_document(
+            workspace
+                .root
+                .join("Other/B.cs")
+                .to_string_lossy()
+                .into_owned(),
+            "class B {}".into(),
+            2,
+        )
+        .unwrap();
+    block_on(session.usage_counts(vec![site])).unwrap();
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "RIRI");
 }
 
 #[test]

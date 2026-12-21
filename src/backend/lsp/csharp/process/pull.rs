@@ -94,10 +94,12 @@ impl PullSchedule {
 
     // exposed for integration tests
     pub fn may_pull(&self, now: Instant) -> bool {
-        self.enabled
-            && self
-                .last_interactive
-                .is_none_or(|at| now.saturating_duration_since(at) >= self.quiet_delay)
+        self.enabled && self.is_quiet(now)
+    }
+
+    pub(super) fn is_quiet(&self, now: Instant) -> bool {
+        self.last_interactive
+            .is_none_or(|at| now.saturating_duration_since(at) >= self.quiet_delay)
     }
 
     // exposed for integration tests
