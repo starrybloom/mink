@@ -686,7 +686,10 @@ impl Worker<'_> {
                 }
                 let _ = self.session.complete(id, Err(message));
             }
-            Message::Notification { method, params } => {
+            Message::Notification { method, mut params } => {
+                if method == "$/progress" {
+                    self.session.reference_progress(&mut params);
+                }
                 if method == "workspace/projectInitializationComplete"
                     && self
                         .load

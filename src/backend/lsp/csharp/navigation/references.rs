@@ -8,13 +8,13 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use super::location::parse_locations;
+use super::location::parse_one;
 use super::source::{SourceCache, disk_stamp, hash_file, hash_text};
 use super::types::{
     ReferenceDocumentState, ReferenceGroup, ReferenceQuery, ReferenceRow, ReferenceSearchPage,
     ReferenceSearchStatus, ReferenceSearchValidation,
 };
-use crate::csharp::requests::{Range, file_uri};
+use crate::csharp::requests::Range;
 
 pub const MAX_REFERENCE_ROWS: usize = 5000;
 pub const MAX_REFERENCE_PAGE_SIZE: usize = 200;
@@ -73,85 +73,142 @@ pub fn prepare_reference_search<F>(
 where
     F: Fn(&Path) -> Option<(Arc<String>, i64)>,
 {
-    let mut rows: Vec<StoredRow> = Vec::new();
-    let mut documents: Vec<StoredDocument> = Vec::new();
-    let mut document_index: HashMap<String, usize> = HashMap::new();
-    let mut seen: HashSet<(String, u32, u32, u32, u32)> = HashSet::new();
-    let mut identity_cache: HashMap<PathBuf, String> = HashMap::new();
-    let mut truncated = false;
+    let mut builder = ReferenceBuilder::default();
+    builder.push(value, cache);
+    builder.finish(query, 0)
+}
 
-    for location in parse_locations(value) {
-        let Some(path) = location.path else {
-            continue;
-        };
-        let document_id = canonical_document_id(&path, &mut identity_cache);
-        let range = location.range;
-        let key = (
-            document_id.clone(),
-            range.start.line,
-            range.start.character,
-            range.end.line,
-            range.end.character,
-        );
-        if !seen.insert(key) {
-            continue;
+#[derive(Default)]
+pub(super) struct ReferenceBuilder {
+    rows: Vec<StoredRow>,
+    documents: HashMap<String, StoredDocument>,
+    seen: HashSet<(String, u32, u32, u32, u32)>,
+    identity_cache: HashMap<PathBuf, String>,
+    truncated: bool,
+}
+
+impl ReferenceBuilder {
+    pub fn push<F>(&mut self, value: &Value, cache: &mut SourceCache<'_, F>)
+    where
+        F: Fn(&Path) -> Option<(Arc<String>, i64)>,
+    {
+        if self.truncated {
+            return;
         }
-        if rows.len() >= MAX_REFERENCE_ROWS {
-            truncated = true;
-            break;
-        }
-        let preview = cache.preview_at(&path, range.start.line);
-        if !document_index.contains_key(&document_id) {
-            let metadata = cache.document(&path);
-            let stored = StoredDocument {
-                document_id: document_id.clone(),
-                uri: file_uri(&path),
-                path: path.clone(),
-                version: metadata.map_or(0, |document| document.version),
-                is_open: metadata.is_some_and(|document| document.is_open),
-                content_hash: metadata.map(|document| document.content_hash),
-                disk_stamp: metadata
-                    .and_then(|document| document.disk_stamp)
-                    .or_else(|| disk_stamp(&path)),
+        let items = value
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(value));
+        for location in items.iter().filter_map(parse_one) {
+            let Some(path) = location.path else {
+                continue;
             };
-            let index = documents.len();
-            document_index.insert(document_id.clone(), index);
-            documents.push(stored);
-        }
-        rows.push(StoredRow {
-            id: format!(
-                "{}#{}-{}:{}-{}",
-                document_id,
+            let document_id = canonical_document_id(&path, &mut self.identity_cache);
+            let range = location.range;
+            let key = (
+                document_id.clone(),
                 range.start.line,
                 range.start.character,
                 range.end.line,
-                range.end.character
-            ),
-            document_id,
-            range,
-            preview,
+                range.end.character,
+            );
+            if !self.seen.insert(key) {
+                continue;
+            }
+            if self.rows.len() >= MAX_REFERENCE_ROWS {
+                self.truncated = true;
+                break;
+            }
+            let document = self
+                .documents
+                .entry(document_id.clone())
+                .or_insert_with(|| {
+                    // Capture the revision now, but defer disk reads until a page needs the preview.
+                    let open = cache.open_document(&path);
+                    StoredDocument {
+                        document_id: document_id.clone(),
+                        uri: location.uri,
+                        path: path.clone(),
+                        version: open.as_ref().map_or(0, |(_, version)| *version),
+                        is_open: open.is_some(),
+                        content_hash: open.as_ref().map(|(text, _)| hash_text(text)),
+                        disk_stamp: if open.is_none() {
+                            disk_stamp(&path)
+                        } else {
+                            None
+                        },
+                    }
+                });
+            let preview = if document.is_open {
+                cache.preview_at(&path, range.start.line)
+            } else {
+                String::new()
+            };
+            self.rows.push(StoredRow {
+                id: format!(
+                    "{}#{}-{}:{}-{}",
+                    document_id,
+                    range.start.line,
+                    range.start.character,
+                    range.end.line,
+                    range.end.character
+                ),
+                document_id,
+                range,
+                preview,
+            });
+        }
+    }
+
+    fn sort_from(&mut self, fixed: usize) {
+        self.rows[fixed..].sort_by(|left, right| {
+            left.document_id
+                .cmp(&right.document_id)
+                .then_with(|| left.range.start.line.cmp(&right.range.start.line))
+                .then_with(|| left.range.start.character.cmp(&right.range.start.character))
+                .then_with(|| left.range.end.line.cmp(&right.range.end.line))
+                .then_with(|| left.range.end.character.cmp(&right.range.end.character))
         });
     }
 
-    rows.sort_by(|left, right| {
-        left.document_id
-            .cmp(&right.document_id)
-            .then_with(|| left.range.start.line.cmp(&right.range.start.line))
-            .then_with(|| left.range.start.character.cmp(&right.range.start.character))
-            .then_with(|| left.range.end.line.cmp(&right.range.end.line))
-            .then_with(|| left.range.end.character.cmp(&right.range.end.character))
-    });
-    documents.sort_by(|left, right| left.document_id.cmp(&right.document_id));
-    let total_rows = rows.len() as u32;
-    let total_groups = documents.len() as u32;
-    StoredSearch {
-        query,
-        rows,
-        documents,
-        total_rows,
-        total_groups,
-        truncated,
-        cancelled: false,
+    pub fn preview(&mut self, query: &ReferenceQuery, size: usize) -> Option<PageSnapshot> {
+        if self.rows.len() < size {
+            return None;
+        }
+        self.sort_from(0);
+        let rows = self.rows[..size].to_vec();
+        let mut documents: Vec<_> = rows
+            .iter()
+            .map(|row| self.documents[&row.document_id].clone())
+            .collect();
+        documents.dedup_by(|a, b| a.document_id == b.document_id);
+        Some(PageSnapshot {
+            query: query.clone(),
+            total_rows: size as u32,
+            total_groups: documents.len() as u32,
+            rows,
+            documents,
+            truncated: false,
+            cancelled: false,
+            has_more: false,
+            next_offset: None,
+        })
+    }
+
+    pub fn finish(mut self, query: ReferenceQuery, fixed: usize) -> StoredSearch {
+        // Late chunks must never displace a row already shown on page one.
+        self.sort_from(fixed);
+        let mut documents: Vec<_> = self.documents.into_values().collect();
+        documents.sort_by(|a, b| a.document_id.cmp(&b.document_id));
+        StoredSearch {
+            query,
+            total_rows: self.rows.len() as u32,
+            total_groups: documents.len() as u32,
+            rows: self.rows,
+            documents,
+            truncated: self.truncated,
+            cancelled: false,
+        }
     }
 }
 
@@ -167,10 +224,9 @@ pub fn evaluate_staleness(
                 version != document.version
             } else {
                 // Disk-only when searched; opening it is fine only if text matches.
-                match document.content_hash {
-                    Some(recorded) => hash_text(&text) != recorded,
-                    None => true,
-                }
+                document.disk_stamp.is_none()
+                    || disk_stamp(&document.path) != document.disk_stamp
+                    || hash_file(&document.path) != Some(hash_text(&text))
             };
             (version, stale)
         }
@@ -264,10 +320,21 @@ impl StoredSearch {
                 has_more.then_some(end as u32),
             )
         };
+        let mut documents: Vec<_> = rows
+            .iter()
+            .filter_map(|row| {
+                let i = self
+                    .documents
+                    .binary_search_by(|doc| doc.document_id.cmp(&row.document_id))
+                    .ok()?;
+                Some(self.documents[i].clone())
+            })
+            .collect();
+        documents.dedup_by(|a, b| a.document_id == b.document_id);
         PageSnapshot {
             query: self.query.clone(),
             rows,
-            documents: self.documents.clone(),
+            documents,
             total_rows: self.total_rows,
             total_groups: self.total_groups,
             truncated: self.truncated,
@@ -328,6 +395,7 @@ pub fn build_page(
         .iter()
         .map(|document| (document.document_id.as_str(), document))
         .collect();
+    let mut disk = SourceCache::new(&|_| None);
     let mut groups: Vec<ReferenceGroup> = Vec::new();
     for row in &snapshot.rows {
         let document = documents.get(row.document_id.as_str());
@@ -351,7 +419,12 @@ pub fn build_page(
             uri: uri.clone(),
             path: path.clone(),
             range: row.range,
-            preview: row.preview.clone(),
+            preview: match document {
+                Some(doc) if !doc.is_open && !stale => {
+                    disk.preview_at(&doc.path, row.range.start.line)
+                }
+                _ => row.preview.clone(),
+            },
             document_version: recorded_version,
             stale,
         };

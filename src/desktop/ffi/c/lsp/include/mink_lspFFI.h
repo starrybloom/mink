@@ -257,6 +257,13 @@ typedef void (*UniffiCallbackInterfaceLanguageListenerMethod1)(uint64_t, RustBuf
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_REFERENCE_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_REFERENCE_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceReferenceListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_LANGUAGE_LISTENER
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_LANGUAGE_LISTENER
 typedef struct UniffiVTableCallbackInterfaceLanguageListener {
@@ -265,6 +272,15 @@ typedef struct UniffiVTableCallbackInterfaceLanguageListener {
     UniffiCallbackInterfaceLanguageListenerMethod0 _Nonnull status;
     UniffiCallbackInterfaceLanguageListenerMethod1 _Nonnull diagnostics;
 } UniffiVTableCallbackInterfaceLanguageListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_REFERENCE_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_REFERENCE_LISTENER
+typedef struct UniffiVTableCallbackInterfaceReferenceListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceReferenceListenerMethod0 _Nonnull firstPage;
+} UniffiVTableCallbackInterfaceReferenceListener;
 
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CLONE_CSHARPSESSION
@@ -320,6 +336,11 @@ RustBuffer uniffi_mink_lsp_fn_method_csharpsession_reference_search_page(uint64_
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_START_REFERENCE_SEARCH
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_START_REFERENCE_SEARCH
 uint64_t uniffi_mink_lsp_fn_method_csharpsession_start_reference_search(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character, int8_t include_declaration, uint32_t page_size
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_STREAM_REFERENCE_SEARCH
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_STREAM_REFERENCE_SEARCH
+uint64_t uniffi_mink_lsp_fn_method_csharpsession_stream_reference_search(uint64_t ptr, RustBuffer path, uint32_t line, uint32_t character, int8_t include_declaration, uint32_t page_size, RustBuffer listener
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_CSHARPSESSION_USAGE_COUNTS
@@ -420,6 +441,26 @@ void uniffi_mink_lsp_fn_method_languagelistener_status(uint64_t ptr, RustBuffer 
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_LANGUAGELISTENER_DIAGNOSTICS
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_LANGUAGELISTENER_DIAGNOSTICS
 void uniffi_mink_lsp_fn_method_languagelistener_diagnostics(uint64_t ptr, RustBuffer path, int64_t version, RustBuffer items, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CLONE_REFERENCELISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_CLONE_REFERENCELISTENER
+uint64_t uniffi_mink_lsp_fn_clone_referencelistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FREE_REFERENCELISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FREE_REFERENCELISTENER
+void uniffi_mink_lsp_fn_free_referencelistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_INIT_CALLBACK_VTABLE_REFERENCELISTENER
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_INIT_CALLBACK_VTABLE_REFERENCELISTENER
+void uniffi_mink_lsp_fn_init_callback_vtable_referencelistener(const UniffiVTableCallbackInterfaceReferenceListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_REFERENCELISTENER_FIRST_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_METHOD_REFERENCELISTENER_FIRST_PAGE
+void uniffi_mink_lsp_fn_method_referencelistener_first_page(uint64_t ptr, RustBuffer page, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_LSP_SERVER_COMMAND
@@ -746,6 +787,12 @@ uint16_t uniffi_mink_lsp_checksum_method_csharpsession_start_reference_search(vo
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_STREAM_REFERENCE_SEARCH
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_STREAM_REFERENCE_SEARCH
+uint16_t uniffi_mink_lsp_checksum_method_csharpsession_stream_reference_search(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_USAGE_COUNTS
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_CSHARPSESSION_USAGE_COUNTS
 uint16_t uniffi_mink_lsp_checksum_method_csharpsession_usage_counts(void
@@ -845,6 +892,12 @@ uint16_t uniffi_mink_lsp_checksum_method_languagelistener_status(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_LANGUAGELISTENER_DIAGNOSTICS
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_LANGUAGELISTENER_DIAGNOSTICS
 uint16_t uniffi_mink_lsp_checksum_method_languagelistener_diagnostics(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_REFERENCELISTENER_FIRST_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_METHOD_REFERENCELISTENER_FIRST_PAGE
+uint16_t uniffi_mink_lsp_checksum_method_referencelistener_first_page(void
     
 );
 #endif

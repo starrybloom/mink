@@ -335,7 +335,12 @@ public final class ReferencesController {
         )
         searchTask = Task { @MainActor [weak self] in
             do {
-                let page = try await backend.start(backendQuery)
+                let page = try await backend.start(backendQuery) { [weak self] partial in
+                    guard let self, self.generation == requestGeneration,
+                          self.phase == .searching, self.rows.isEmpty else { return }
+                    self.applyPage(partial, generation: requestGeneration, isFirstPage: true,
+                                   preservedSelection: preserveSelection, isPartial: true)
+                }
                 guard let self, !Task.isCancelled, requestGeneration == self.generation else {
                     if !page.searchId.isEmpty { _ = await backend.cancel(searchId: page.searchId) }
                     return
@@ -343,7 +348,7 @@ public final class ReferencesController {
                 self.applyPage(
                     page,
                     generation: requestGeneration,
-                    isFirstPage: true,
+                    isFirstPage: self.rows.isEmpty,
                     preservedSelection: preserveSelection
                 )
             } catch is CancellationError {
@@ -429,7 +434,8 @@ public final class ReferencesController {
         _ page: ReferenceBackendPage,
         generation requestGeneration: Int,
         isFirstPage: Bool,
-        preservedSelection: String?
+        preservedSelection: String?,
+        isPartial: Bool = false
     ) {
         guard requestGeneration == generation else { return }
         switch page.status {
@@ -522,7 +528,7 @@ public final class ReferencesController {
         nextOffset = page.nextOffset
         hasMorePages = page.hasMore && page.nextOffset != nil
         statusMessage = page.message
-        phase = .complete
+        phase = isPartial ? .searching : .complete
 
         if isFirstPage {
             if let preservedSelection, rowIndexByID[preservedSelection] != nil {
@@ -801,13 +807,30 @@ public final class ReferencesController {
 struct SessionReferenceSearchBackend: ReferenceSearchBackend {
     let session: MinkLsp.CSharpSession
 
-    func start(_ query: ReferenceBackendQuery) async throws -> ReferenceBackendPage {
-        let page = try await session.startReferenceSearch(
+    private final class Listener: MinkLsp.ReferenceListener {
+        let deliver: @MainActor @Sendable (ReferenceBackendPage) -> Void
+
+        init(_ deliver: @escaping @MainActor @Sendable (ReferenceBackendPage) -> Void) {
+            self.deliver = deliver
+        }
+
+        func firstPage(page: MinkLsp.ReferenceSearchPage) {
+            let mapped = SessionReferenceSearchBackend.map(page)
+            Task { @MainActor in deliver(mapped) }
+        }
+    }
+
+    func start(
+        _ query: ReferenceBackendQuery,
+        onFirstPage: @escaping @MainActor @Sendable (ReferenceBackendPage) -> Void
+    ) async throws -> ReferenceBackendPage {
+        let page = try await session.streamReferenceSearch(
             path: query.path,
             line: UInt32(clamping: query.line),
             character: UInt32(clamping: query.character),
             includeDeclaration: query.includeDeclaration,
-            pageSize: UInt32(clamping: query.pageSize)
+            pageSize: UInt32(clamping: query.pageSize),
+            listener: Listener(onFirstPage)
         )
         return Self.map(page)
     }

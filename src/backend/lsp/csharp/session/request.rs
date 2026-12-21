@@ -28,6 +28,7 @@ pub struct RequestSpec {
 
 #[derive(Debug)]
 pub(super) struct PendingRequest {
+    pub(super) partial_token: Option<String>,
     pub(super) deferred_completion: Option<Box<Value>>,
     pub(super) generation: u64,
     pub(super) method: String,
@@ -72,9 +73,28 @@ pub fn await_reply(
     reply: mpsc::Receiver<Result<Value, String>>,
     timeout: Duration,
 ) -> Result<Value, String> {
-    match reply.recv_timeout(timeout.saturating_add(REPLY_GRACE)) {
-        Ok(result) => result,
-        Err(RecvTimeoutError::Timeout) => Err(REQUEST_TIMEOUT_ERROR.to_string()),
-        Err(RecvTimeoutError::Disconnected) => Err(REQUEST_DISCONNECTED_ERROR.to_string()),
+    await_reply_with_progress(reply, timeout, None)
+}
+
+pub(crate) fn await_reply_with_progress(
+    reply: mpsc::Receiver<Result<Value, String>>,
+    timeout: Duration,
+    mut progress: Option<&mut dyn FnMut(&Value)>,
+) -> Result<Value, String> {
+    let start = Instant::now();
+    let budget = timeout.saturating_add(REPLY_GRACE);
+    loop {
+        let value = match reply.recv_timeout(budget.saturating_sub(start.elapsed())) {
+            Ok(result) => result?,
+            Err(RecvTimeoutError::Timeout) => return Err(REQUEST_TIMEOUT_ERROR.into()),
+            Err(RecvTimeoutError::Disconnected) => return Err(REQUEST_DISCONNECTED_ERROR.into()),
+        };
+        if let Some(callback) = &mut progress
+            && value["partialReferences"].is_array()
+        {
+            callback(&value["partialReferences"]);
+        } else {
+            return Ok(value);
+        }
     }
 }

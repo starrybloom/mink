@@ -481,6 +481,7 @@ fn reference_search_groups_dedupes_pages_cancels_and_validates_staleness() {
     );
 
     let first_snapshot = stored.page_snapshot(0, 2);
+    assert_eq!(first_snapshot.documents.len(), 1);
     let first_states: HashMap<String, (i64, bool)> = first_snapshot
         .documents
         .iter()
@@ -623,6 +624,16 @@ fn disk_backed_references_go_stale_when_the_file_changes() {
     assert_eq!(stored.documents.len(), 1);
     let document = &stored.documents[0];
     assert!(!document.is_open);
+    assert!(
+        stored.rows[0].preview.is_empty(),
+        "disk preview is deferred"
+    );
+    let page = build_page(
+        "disk",
+        stored.page_snapshot(0, 1),
+        &HashMap::from([(document.document_id.clone(), (0, false))]),
+    );
+    assert_eq!(page.groups[0].rows[0].preview, "class A { void Run() {} }");
     assert_eq!(document.version, 0);
     let (version, stale) = evaluate_staleness(document, None);
     assert_eq!((version, stale), (0, false));
@@ -859,6 +870,12 @@ while True:
             ]
         else:
             result = []
+        token = params.get("partialResultToken")
+        if token and result:
+            send({{"jsonrpc":"2.0","method":"$/progress","params":["unknown",result]}})
+            send({{"jsonrpc":"2.0","method":"$/progress","params":[token,[result[-1], result[0]]]}})
+            send({{"jsonrpc":"2.0","method":"$/progress","params":{{"token":token,"value":result}}}})
+            result = None
         send({{"jsonrpc": "2.0", "id": mid, "result": result}})
     elif method == "$/cancelRequest":
         pass
@@ -1101,6 +1118,30 @@ fn session_references_page_group_cancel_validate_and_stale() {
         .join("Other/B.cs")
         .to_string_lossy()
         .into_owned();
+
+    #[derive(Default)]
+    struct Preview(Mutex<Vec<mink_lsp::ReferenceSearchPage>>);
+    impl mink_lsp::csharp::navigation::ReferenceListener for Preview {
+        fn first_page(&self, page: mink_lsp::ReferenceSearchPage) {
+            self.0.lock().unwrap().push(page);
+        }
+    }
+    let preview = Arc::new(Preview::default());
+    let streamed = block_on(session.stream_reference_search(
+        a_path.clone(),
+        0,
+        19,
+        false,
+        2,
+        Some(preview.clone()),
+    ))
+    .unwrap();
+    let pages = preview.0.lock().unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(all_rows(&pages[0]), all_rows(&streamed));
+    assert_eq!(streamed.groups.len(), 2);
+    assert_eq!(streamed.total_rows, 3);
+    drop(pages);
 
     let first = block_on(session.start_reference_search(a_path.clone(), 0, 19, false, 50)).unwrap();
     assert_eq!(first.status, ReferenceSearchStatus::Found);

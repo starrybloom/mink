@@ -370,7 +370,10 @@ struct ReferenceBackendValidation: Sendable, Equatable {
 }
 
 protocol ReferenceSearchBackend: Sendable {
-    func start(_ query: ReferenceBackendQuery) async throws -> ReferenceBackendPage
+    func start(
+        _ query: ReferenceBackendQuery,
+        onFirstPage: @escaping @MainActor @Sendable (ReferenceBackendPage) -> Void
+    ) async throws -> ReferenceBackendPage
     func page(searchId: String, offset: Int, pageSize: Int) async throws -> ReferenceBackendPage
     func cancel(searchId: String) async -> Bool
     func validate(searchId: String) async throws -> ReferenceBackendValidation

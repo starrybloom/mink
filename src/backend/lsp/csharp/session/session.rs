@@ -305,6 +305,7 @@ impl LanguageSession {
         self.pending.insert(
             id,
             PendingRequest {
+                partial_token: params["partialResultToken"].as_str().map(str::to_owned),
                 deferred_completion,
                 generation: self.generation,
                 method: spec.method,
@@ -735,6 +736,35 @@ impl LanguageSession {
                 }
             }
             _ => {}
+        }
+    }
+
+    pub(crate) fn reference_progress(&self, params: &mut Value) {
+        // Roslyn uses positional JSON-RPC arguments. Other servers use named arguments.
+        let (token, rows) = if params.is_array() {
+            (&params[0], &params[1])
+        } else {
+            (&params["token"], &params["value"])
+        };
+        let Some(token) = token.as_str() else { return };
+        if rows.is_array()
+            && let Some(pending) = self.pending.values().find(|p| {
+                p.method == LSP_METHOD_REFERENCES
+                    && p.partial_token.as_deref() == Some(token)
+                    && p.generation == self.generation
+                    && p.path
+                        .as_ref()
+                        .and_then(|path| self.documents.get(path))
+                        .is_some_and(|doc| Some(doc.version) == p.version)
+            })
+        {
+            let mut chunk = Value::Object(Default::default());
+            chunk["partialReferences"] = if params.is_array() {
+                params[1].take()
+            } else {
+                params["value"].take()
+            };
+            let _ = pending.reply.send(Ok(chunk));
         }
     }
 

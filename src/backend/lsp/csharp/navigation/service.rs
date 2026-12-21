@@ -13,8 +13,8 @@ use super::counts::{
 };
 use super::location::{RawLocation, dedupe_locations, parse_locations};
 use super::references::{
-    StoredDocument, build_page, evaluate_staleness, inactive_page, prepare_reference_search,
-    validation_from,
+    ReferenceBuilder, StoredDocument, build_page, clamp_page_size, evaluate_staleness,
+    inactive_page, validation_from,
 };
 use super::request::{
     RequestErrorKind, classify_request_error, identifier_at, method_for, navigation_params,
@@ -405,6 +405,11 @@ impl CSharpSession {
     }
 }
 
+#[uniffi::export(with_foreign)]
+pub trait ReferenceListener: Send + Sync {
+    fn first_page(&self, page: ReferenceSearchPage);
+}
+
 #[uniffi::export]
 impl CSharpSession {
     /// #72 Go to a symbol definition. A unique result is the exact
@@ -494,6 +499,19 @@ impl CSharpSession {
         include_declaration: bool,
         page_size: u32,
     ) -> Result<ReferenceSearchPage, LspError> {
+        self.stream_reference_search(path, line, character, include_declaration, page_size, None)
+            .await
+    }
+
+    pub async fn stream_reference_search(
+        &self,
+        path: String,
+        line: u32,
+        character: u32,
+        include_declaration: bool,
+        page_size: u32,
+        listener: Option<Arc<dyn ReferenceListener>>,
+    ) -> Result<ReferenceSearchPage, LspError> {
         let (path_buf, text, version) = self.snapshot(&path)?;
         let position = Position::new(line, character);
         let (symbol, range) = identifier_at(&text, position);
@@ -536,13 +554,35 @@ impl CSharpSession {
         .with_timeout(self.request_timeout())
         .with_cancel_key(format!("references|{}", path_buf.display()))
         .with_supersede(true);
-        let value = self
-            .roslyn_handle()
-            .request(request)
-            .map_err(|message| LspError::RequestFailed { message })?;
         let open = |candidate: &Path| self.open_document_text(candidate);
         let mut cache = SourceCache::new(&open);
-        let stored = prepare_reference_search(&value, query, &mut cache);
+        let mut builder = ReferenceBuilder::default();
+        let size = clamp_page_size(page_size);
+        let mut fixed = 0;
+        let mut progress = |chunk: &Value| {
+            builder.push(chunk, &mut cache);
+            if fixed == 0
+                && let Some(listener) = &listener
+                && let Some(page) = builder.preview(&query, size)
+            {
+                let states = self.staleness_states(&page.documents);
+                listener.first_page(build_page("", page, &states));
+                fixed = size;
+            }
+        };
+        let value = self
+            .roslyn_handle()
+            .request_with_progress(
+                request,
+                if listener.is_some() {
+                    Some(&mut progress)
+                } else {
+                    None
+                },
+            )
+            .map_err(|message| LspError::RequestFailed { message })?;
+        builder.push(&value, &mut cache);
+        let stored = builder.finish(query, fixed);
         let search_id = self.lock_reference_searches().insert(stored);
         self.reference_page(&search_id, 0, page_size)
     }

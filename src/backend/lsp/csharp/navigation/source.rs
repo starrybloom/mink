@@ -124,6 +124,10 @@ where
         }
     }
 
+    pub(super) fn open_document(&self, path: &Path) -> Option<(Arc<String>, i64)> {
+        (self.open)(path)
+    }
+
     fn ensure_loaded(&mut self, path: &Path) {
         if self.documents.contains_key(path) {
             return;

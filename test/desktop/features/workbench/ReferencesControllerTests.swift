@@ -21,6 +21,7 @@ actor ControllableReferenceBackend: ReferenceSearchBackend {
 
     private var startPages: [ReferenceBackendPage]
     private let pageResponses: [Int: ReferenceBackendPage]
+    private let partial: ReferenceBackendPage?
     private let holdsStart: Bool
     private let holdsPages: Bool
     private let holdPageOffsets: Set<Int>
@@ -39,19 +40,25 @@ actor ControllableReferenceBackend: ReferenceSearchBackend {
     init(
         startPages: [ReferenceBackendPage] = [],
         pageResponses: [Int: ReferenceBackendPage] = [:],
+        partial: ReferenceBackendPage? = nil,
         holdsStart: Bool = false,
         holdsPages: Bool = false,
         holdPageOffsets: Set<Int> = []
     ) {
         self.startPages = startPages
         self.pageResponses = pageResponses
+        self.partial = partial
         self.holdsStart = holdsStart
         self.holdsPages = holdsPages
         self.holdPageOffsets = holdPageOffsets
     }
 
-    func start(_ query: ReferenceBackendQuery) async throws -> ReferenceBackendPage {
+    func start(
+        _ query: ReferenceBackendQuery,
+        onFirstPage: @escaping @MainActor @Sendable (ReferenceBackendPage) -> Void
+    ) async throws -> ReferenceBackendPage {
         startQueries.append(query)
+        if let partial { await onFirstPage(partial) }
         if holdsStart || startPages.isEmpty {
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
@@ -467,6 +474,33 @@ struct ReferencesControllerTests {
         let allPositionsMatch = queries.allSatisfy { $0.line == 6 && $0.character == 30 }
         #expect(allPathsMatch)
         #expect(allPositionsMatch)
+    }
+
+    @Test("A streamed page stays selectable while Roslyn finishes counting")
+    func streamedPagePreservesSelection() async throws {
+        let (model, _) = try makeOrderServiceModel()
+        let rows = [6, 12].map {
+            makeReferenceRow(path: orderServicePath, line: $0, start: 10, symbol: "FindAsync")
+        }
+        let backend = ControllableReferenceBackend(
+            partial: makeReferencePage(searchId: "", rows: rows), holdsStart: true
+        )
+        let controller = model.referencesController
+        controller.installBackend(backend)
+        await startSearch(controller: controller, model: model)
+        await backend.waitForPendingStarts(1)
+        #expect(controller.phase == .searching)
+        #expect(!controller.canLoadMore)
+        let selected = try #require(controller.rows.last?.id)
+        controller.selectLocation(selected)
+        await backend.resumeStart(with: makeReferencePage(
+            rows: rows, totalRows: 100, hasMore: true, nextOffset: 2
+        ))
+        await waitUntil { controller.phase == .complete }
+        #expect(controller.totalRows == 100)
+        #expect(controller.rows.count == 2)
+        #expect(controller.selectedLocationID == selected)
+        #expect(controller.canLoadMore)
     }
 
     @Test("Loading another page preserves selection and removes duplicate locations")

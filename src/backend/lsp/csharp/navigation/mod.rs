@@ -27,6 +27,7 @@ pub use request::{
     RequestErrorKind, classify_request_error, identifier_at, method_for, navigation_params,
     not_found_message, origin_from, supports_operation, unsupported_message,
 };
+pub use service::ReferenceListener;
 pub use source::{
     MAX_PEEK_CONTEXT_LINES, MAX_PEEK_EXCERPT_BYTES, MAX_PEEK_LINE_CHARS, MAX_PEEK_PREVIEWS,
     MAX_PREVIEW_CHARS, MAX_SOURCE_BYTES, SourceCache, containing_type, hash_file, hash_text,

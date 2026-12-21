@@ -151,6 +151,7 @@ struct SymbolNavigationLiveTests {
         #expect(model.canGoForward == false)
 
         measure("definition")
+        let searchStart = ContinuousClock.now
         model.findReferencesFromEditor()
         let found = await waitForWorkspaceToolsCondition(timeout: .seconds(10)) {
             if large { return model.referencesController.rows.count == 50 }
@@ -160,6 +161,12 @@ struct SymbolNavigationLiveTests {
         measure("first page")
         if large {
             let references = model.referencesController
+            let ids = references.rows.map(\.id)
+            let complete = await waitForWorkspaceToolsCondition { references.phase == .complete }
+            try #require(complete)
+            #expect(references.rows.map(\.id) == ids)
+            print("Large solution total search: \(searchStart.duration(to: .now))")
+            start = .now
             print("Large solution references: \(references.totalRows)")
             try #require(references.totalRows == 4001)
             references.loadNextPage()

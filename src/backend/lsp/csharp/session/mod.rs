@@ -11,6 +11,7 @@ mod request;
 mod session;
 
 pub use document::{OpenDocument, TextSync, replay_open_buffers};
+pub(crate) use request::await_reply_with_progress;
 pub use request::{
     REPLY_GRACE, REQUEST_DISCONNECTED_ERROR, REQUEST_TIMEOUT_ERROR, RequestSpec, await_reply,
     cancel_request_message, result_is_stale,

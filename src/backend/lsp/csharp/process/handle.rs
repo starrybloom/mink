@@ -15,7 +15,7 @@ use super::worker::run_worker;
 use crate::csharp::capabilities::LanguageCapabilities;
 use crate::csharp::listener::LanguageEvents;
 use crate::csharp::requests::TypedRequest;
-use crate::csharp::session::{REQUEST_TIMEOUT_ERROR, RequestSpec, await_reply};
+use crate::csharp::session::{REQUEST_TIMEOUT_ERROR, RequestSpec, await_reply_with_progress};
 
 /// Handle to a running Roslyn worker thread.
 pub struct RoslynHandle {
@@ -91,6 +91,20 @@ impl RoslynHandle {
     /// earlier in-flight request; a local timeout also cancels the group on
     /// the worker so a late server reply is dropped.
     pub fn request(&self, request: TypedRequest) -> Result<Value, String> {
+        self.request_with_progress(request, None)
+    }
+
+    pub(crate) fn request_with_progress(
+        &self,
+        mut request: TypedRequest,
+        progress: Option<&mut dyn FnMut(&Value)>,
+    ) -> Result<Value, String> {
+        if progress.is_some() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            request.params["partialResultToken"] =
+                Value::String(format!("refs-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        }
         let key = request.resolved_cancel_key();
         let timeout = request.timeout;
         let (reply, response) = mpsc::channel();
@@ -106,7 +120,7 @@ impl RoslynHandle {
             reply,
         };
         self.submit_request(spec)?;
-        match await_reply(response, timeout) {
+        match await_reply_with_progress(response, timeout, progress) {
             Ok(value) => Ok(value),
             Err(error) => {
                 if error == REQUEST_TIMEOUT_ERROR {

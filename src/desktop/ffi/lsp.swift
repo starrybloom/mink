@@ -643,6 +643,8 @@ public protocol CSharpSessionProtocol: AnyObject, Sendable {
      */
     func startReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32) async throws  -> ReferenceSearchPage
     
+    func streamReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32, listener: ReferenceListener?) async throws  -> ReferenceSearchPage
+    
     /**
      * #78 Count usages for only the requested declarations. Bounded to
      * [`MAX_COUNT_DECLARATIONS`] calculated entries per call; excess entries
@@ -937,6 +939,22 @@ open func startReferenceSearch(path: String, line: UInt32, character: UInt32, in
             rustFutureFunc: {
                 uniffi_mink_lsp_fn_method_csharpsession_start_reference_search(
                         self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterBool.lower(includeDeclaration),FfiConverterUInt32.lower(pageSize)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReferenceSearchPage_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func streamReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32, listener: ReferenceListener?)async throws  -> ReferenceSearchPage  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_csharpsession_stream_reference_search(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterBool.lower(includeDeclaration),FfiConverterUInt32.lower(pageSize),FfiConverterOptionTypeReferenceListener.lower(listener)
                 )
             },
             pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
@@ -1516,6 +1534,206 @@ public func FfiConverterTypeLanguageListener_lift(_ handle: UInt64) throws -> La
 #endif
 @Sendable public func FfiConverterTypeLanguageListener_lower(_ value: LanguageListener) -> UInt64 {
     return FfiConverterTypeLanguageListener.lower(value)
+}
+
+
+
+
+
+
+public protocol ReferenceListener: AnyObject, Sendable {
+    
+    func firstPage(page: ReferenceSearchPage) 
+    
+}
+open class ReferenceListenerImpl: ReferenceListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_lsp_fn_clone_referencelistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_lsp_fn_free_referencelistener(handle, $0) }
+    }
+
+    
+
+    
+open func firstPage(page: ReferenceSearchPage)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_referencelistener_first_page(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeReferenceSearchPage_lower(page),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceReferenceListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceReferenceListener = UniffiVTableCallbackInterfaceReferenceListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeReferenceListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface ReferenceListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeReferenceListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface ReferenceListener: handle missing in uniffiClone")
+            }
+        },
+        firstPage: { (
+            uniffiHandle: UInt64,
+            page: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            nonisolated(unsafe) let page = page
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeReferenceListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.firstPage(
+                     page: try FfiConverterTypeReferenceSearchPage_lift(page)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceReferenceListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceReferenceListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitReferenceListener() {
+    uniffi_mink_lsp_fn_init_callback_vtable_referencelistener(UniffiCallbackInterfaceReferenceListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeReferenceListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<ReferenceListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = ReferenceListener
+
+    public static func lift(_ handle: UInt64) throws -> ReferenceListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return ReferenceListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: ReferenceListener) -> UInt64 {
+         if let rustImpl = value as? ReferenceListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ReferenceListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: ReferenceListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeReferenceListener_lift(_ handle: UInt64) throws -> ReferenceListener {
+    return try FfiConverterTypeReferenceListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeReferenceListener_lower(_ value: ReferenceListener) -> UInt64 {
+    return FfiConverterTypeReferenceListener.lower(value)
 }
 
 
@@ -3840,6 +4058,30 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeReferenceListener: FfiConverterRustBuffer {
+    typealias SwiftType = ReferenceListener?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeReferenceListener.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeReferenceListener.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeLspRange: FfiConverterRustBuffer {
     typealias SwiftType = LspRange?
 
@@ -4322,6 +4564,7 @@ private let initializationResult: InitializationResult = {
     }
 
     uniffiCallbackInitLanguageListener()
+    uniffiCallbackInitReferenceListener()
     return InitializationResult.ok
 }()
 
