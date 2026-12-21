@@ -169,6 +169,17 @@ extension SourceActionsTests {
         #expect((session.textView.string as NSString).substring(with: selected) == "int x = 1;")
         session.textView.undo(nil)
         #expect(model.activeDocument?.editableText == unsaved)
+        model.performSourceCommand(.format)
+        let newer = unsaved + " // newer"
+        model.editDocument("a", text: newer)
+        session.textView.string = newer
+        actions.contextChanged(in: model)
+        guard case .message(let reason) = actions.panel else {
+            Issue.record("Missing explanation for discarded formatting")
+            return
+        }
+        #expect(reason.contains("No edits were applied"))
+        #expect(model.activeDocument?.editableText == newer)
         #expect(try String(contentsOf: file, encoding: .utf8) == original)
     }
 }

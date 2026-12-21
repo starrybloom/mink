@@ -259,8 +259,8 @@ final class SourceActions {
     }
 
     private func stale() {
-        let show = showsPanel
+        let show = panel != nil
         dismiss()
-        if show { panel = .message("The document changed. No edits were applied.") }
+        if show { panel = .message("The document or selection changed. No edits were applied.") }
     }
 }

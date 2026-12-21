@@ -159,6 +159,8 @@ private struct SourceActionsPanel: View {
                                             .padding(5).contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+                                    .help(description(of: matches[index]))
+                                    .accessibilityHint(description(of: matches[index]))
                                     .onHover { if $0 { selected = index } }
                                     .background(selected == index ? MinkPalette.selection.color : Color.clear,
                                                 in: RoundedRectangle(cornerRadius: 5))
