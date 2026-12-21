@@ -1398,6 +1398,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private var lastReportedCursor: (line: Int, column: Int)?
     private var lastReportedSelection: NSRange?
     private var lastReportedScrollY: CGFloat?
+    private var lastIssueNavigationRevealToken: Int = 0
 
     override init() {
         super.init()
@@ -1482,7 +1483,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         showsWhitespace: Bool = false,
         diagnostics: [WorkbenchDiagnostic]? = nil,
         documentPath: String? = nil,
-        documentFileName: String? = nil
+        documentFileName: String? = nil,
+        issueNavigationRevealToken: Int = 0
     ) {
         guard let scrollView else { return }
         let textView = newSession.textView
@@ -1557,6 +1559,22 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 newSession.savedSelection = clamped
             }
         }
+        // #57: Adopt an externally supplied exact UTF-16 selection (for
+        // example activating an Issue) without waiting for a caret-only move.
+        var adoptedExternalSelection = false
+        if let selection {
+            let target = DocumentEditorText.clampedSelection(
+                selection.range,
+                in: textView.string
+            )
+            if textView.selectedRange() != target {
+                textView.setSelectedRange(target)
+                newSession.savedSelection = target
+                lastReportedSelection = target
+                lastReportedCursor = (cursorLine, cursorColumn)
+                adoptedExternalSelection = true
+            }
+        }
         if needsAttach || textChanged {
             rulerNeedsLineStarts = true
         }
@@ -1602,6 +1620,20 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         if self.needsScrollRestore {
             restoreScrollIfNeeded()
         }
+        let revealsNavigationRange = issueNavigationRevealToken != lastIssueNavigationRevealToken
+        if revealsNavigationRange {
+            lastIssueNavigationRevealToken = issueNavigationRevealToken
+        }
+        if adoptedExternalSelection || revealsNavigationRange {
+            textView.scrollRangeToVisible(textView.selectedRange())
+            let revealedOrigin = scrollView.contentView.bounds.origin
+            newSession.savedScrollOffset = NSPoint(
+                x: max(0, revealedOrigin.x),
+                y: max(0, revealedOrigin.y)
+            )
+            newSession.hasSavedScrollOffset = true
+            lastReportedScrollY = newSession.savedScrollOffset.y
+        }
 
         updateRulerCurrentLine()
         let currentCursor = cursorPosition(in: textView)
@@ -1625,7 +1657,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         // #58: Resolve current Roslyn diagnostics against this exact text
         // revision and present them as temporary underlines. Old reports are
         // rejected after an edit until a fresh report arrives.
-        if textChanged, previousDocumentId == documentId {
+        if textChanged {
             textView.invalidateDiagnosticTextRevision()
         }
         let markerFileName = documentFileName
@@ -2427,6 +2459,7 @@ public struct NativeDocumentEditor: View {
         // #58: Reading issues here makes SwiftUI update the representable
         // whenever current diagnostics change.
         let diagnostics = viewModel.issues
+        let issueNavigationRevealToken = viewModel.issueNavigationRevealToken
         ZStack(alignment: .topLeading) {
             NativeDocumentEditorRepresentable(
                 viewModel: viewModel,
@@ -2437,7 +2470,8 @@ public struct NativeDocumentEditor: View {
                 focusedRegion: viewModel.focusedRegion,
                 softWrap: viewModel.editorSoftWrap, // #53
                 showsWhitespace: viewModel.editorShowWhitespace, // #53
-                diagnostics: diagnostics // #58
+                diagnostics: diagnostics, // #58
+                issueNavigationRevealToken: issueNavigationRevealToken // #57
             )
             EditorAssistanceOverlay(
                 completionController: viewModel.completionController,
@@ -2466,6 +2500,8 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
     let showsWhitespace: Bool
     // #58: Current inline diagnostic candidates (filtered per document).
     let diagnostics: [WorkbenchDiagnostic]
+    // #57: Incremented when a problem activation should reveal its selection.
+    let issueNavigationRevealToken: Int
 
     func makeCoordinator() -> Coordinator {
         DocumentEditorCoordinator()
@@ -2509,7 +2545,8 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
             showsWhitespace: showsWhitespace, // #53
             diagnostics: diagnostics, // #58
             documentPath: document.fileURL?.path,
-            documentFileName: document.fileName
+            documentFileName: document.fileName,
+            issueNavigationRevealToken: issueNavigationRevealToken // #57
         )
     }
 }

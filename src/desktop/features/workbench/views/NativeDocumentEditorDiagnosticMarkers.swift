@@ -54,7 +54,8 @@ extension NativeDocumentTextView {
     /// bracket highlight is then recomputed.
     func invalidateDiagnosticTextRevision() {
         diagnosticMarkerState.invalidateText()
-        guard !diagnosticMarkers.isEmpty || !appliedDiagnosticRanges.isEmpty else {
+        guard !diagnosticMarkers.isEmpty || !appliedDiagnosticRanges.isEmpty
+            || diagnosticToolTipTag != nil else {
             return
         }
         diagnosticMarkers = []
@@ -205,12 +206,12 @@ extension NativeDocumentTextView {
         installDiagnosticToolTipIfNeeded()
     }
 
-    /// Returns the marker under a point in view coordinates, if any.
-    func diagnosticMarker(atViewPoint point: NSPoint) -> WorkbenchDiagnosticMarker? {
+    /// Returns all markers under a point in view coordinates.
+    func diagnosticMarkers(atViewPoint point: NSPoint) -> [WorkbenchDiagnosticMarker] {
         guard !diagnosticMarkers.isEmpty,
               let layoutManager, let container = textContainer,
               layoutManager.numberOfGlyphs > 0 else {
-            return nil
+            return []
         }
         layoutManager.ensureLayout(for: container)
         let origin = textContainerOrigin
@@ -223,7 +224,7 @@ extension NativeDocumentTextView {
             in: container,
             fractionOfDistanceThroughGlyph: nil
         )
-        guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
+        guard glyphIndex < layoutManager.numberOfGlyphs else { return [] }
         let glyphRect = layoutManager.boundingRect(
             forGlyphRange: NSRange(location: glyphIndex, length: 1),
             in: container
@@ -236,39 +237,82 @@ extension NativeDocumentTextView {
               containerPoint.x <= glyphRect.maxX,
               containerPoint.y >= lineRect.minY,
               containerPoint.y <= lineRect.maxY else {
-            return nil
+            return []
         }
         let characterIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
-        return diagnosticMarker(containingCharacterIndex: characterIndex)
+        return diagnosticMarkers(containingCharacterIndex: characterIndex)
     }
 
-    func diagnosticMarker(
+    /// Returns the first marker under a point in view coordinates, if any.
+    func diagnosticMarker(atViewPoint point: NSPoint) -> WorkbenchDiagnosticMarker? {
+        diagnosticMarkers(atViewPoint: point).first
+    }
+
+    func diagnosticMarkers(
         containingCharacterIndex index: Int
-    ) -> WorkbenchDiagnosticMarker? {
-        diagnosticMarkers.first { marker in
+    ) -> [WorkbenchDiagnosticMarker] {
+        diagnosticMarkers.filter { marker in
             marker.characterRange.location <= index
                 && index < NSMaxRange(marker.characterRange)
         }
     }
 
+    func diagnosticMarker(
+        containingCharacterIndex index: Int
+    ) -> WorkbenchDiagnosticMarker? {
+        diagnosticMarkers(containingCharacterIndex: index).first
+    }
+
     // MARK: - Accessibility
 
-    /// The marker covering the caret or selection, used to surface its message
-    /// when keyboard/VoiceOver focus is in the marked range.
-    func diagnosticMarkerForAccessibilityFocus() -> WorkbenchDiagnosticMarker? {
-        guard !diagnosticMarkers.isEmpty else { return nil }
+    static func combinedDiagnosticLabel(
+        for markers: [WorkbenchDiagnosticMarker]
+    ) -> String? {
+        var labels: [String] = []
+        labels.reserveCapacity(markers.count)
+        var seen = Set<String>()
+        for marker in markers {
+            let label = marker.accessibilityLabel
+            if seen.insert(label).inserted { labels.append(label) }
+        }
+        return labels.isEmpty ? nil : labels.joined(separator: "\n")
+    }
+
+    static func diagnosticAnnotations(
+        for markers: [WorkbenchDiagnosticMarker]
+    ) -> [[NSAccessibility.AnnotationAttributeKey: Any]] {
+        var seen = Set<String>()
+        var annotations: [[NSAccessibility.AnnotationAttributeKey: Any]] = []
+        for marker in markers {
+            let label = marker.accessibilityLabel
+            guard seen.insert(label).inserted else { continue }
+            annotations.append([.label: label])
+        }
+        return annotations
+    }
+
+    /// Markers covering the caret or selection, used to surface their messages
+    /// when keyboard/VoiceOver focus is in a marked range.
+    func diagnosticMarkersForAccessibilityFocus() -> [WorkbenchDiagnosticMarker] {
+        guard !diagnosticMarkers.isEmpty else { return [] }
         let selection = selectedRange()
         if selection.length == 0 {
-            return diagnosticMarker(containingCharacterIndex: selection.location)
+            return diagnosticMarkers(containingCharacterIndex: selection.location)
         }
-        return diagnosticMarkers.first { marker in
+        return diagnosticMarkers.filter { marker in
             NSIntersectionRange(marker.characterRange, selection).length > 0
         }
     }
 
+    func diagnosticMarkerForAccessibilityFocus() -> WorkbenchDiagnosticMarker? {
+        diagnosticMarkersForAccessibilityFocus().first
+    }
+
     override func accessibilityHelp() -> String? {
-        if let marker = diagnosticMarkerForAccessibilityFocus() {
-            return marker.accessibilityLabel
+        if let label = Self.combinedDiagnosticLabel(
+            for: diagnosticMarkersForAccessibilityFocus()
+        ) {
+            return label
         }
         return super.accessibilityHelp()
     }
@@ -294,26 +338,30 @@ extension NativeDocumentTextView {
             result = NSMutableAttributedString(string: substring)
         }
         guard requested.length > 0 else { return result }
-        for marker in diagnosticMarkers {
-            let intersection = NSIntersectionRange(marker.characterRange, requested)
-            guard intersection.length > 0 else { continue }
-            let local = NSRange(
-                location: intersection.location - requested.location,
-                length: intersection.length
-            )
-            guard local.location >= 0, NSMaxRange(local) <= result.length else {
-                continue
+        // Split at marker boundaries so only the overlapping text gets both labels.
+        var events: [Int: [Int]] = [:]
+        for (index, marker) in diagnosticMarkers.enumerated() {
+            let span = NSIntersectionRange(marker.characterRange, requested)
+            guard span.length > 0 else { continue }
+            events[span.location, default: []].append(index)
+            events[NSMaxRange(span), default: []].append(index)
+        }
+        var active = IndexSet()
+        var start = requested.location
+        for end in events.keys.sorted() {
+            if !active.isEmpty {
+                let local = NSRange(location: start - requested.location, length: end - start)
+                let markers = active.map { diagnosticMarkers[$0] }
+                if let label = Self.combinedDiagnosticLabel(for: markers) {
+                    result.addAttribute(.toolTip, value: label, range: local)
+                }
+                result.addAttribute(.accessibilityAnnotationTextAttribute,
+                                    value: Self.diagnosticAnnotations(for: markers), range: local)
             }
-            result.addAttribute(
-                .toolTip,
-                value: marker.tooltipText,
-                range: local
-            )
-            result.addAttribute(
-                .accessibilityAnnotationTextAttribute,
-                value: [[NSAccessibility.AnnotationAttributeKey.label: marker.accessibilityLabel]],
-                range: local
-            )
+            for index in events[end] ?? [] {
+                if active.contains(index) { active.remove(index) } else { active.insert(index) }
+            }
+            start = end
         }
         return result
     }
@@ -326,6 +374,6 @@ extension NativeDocumentTextView: NSViewToolTipOwner {
         point: NSPoint,
         userData data: UnsafeMutableRawPointer?
     ) -> String {
-        diagnosticMarker(atViewPoint: point)?.tooltipText ?? ""
+        Self.combinedDiagnosticLabel(for: diagnosticMarkers(atViewPoint: point)) ?? ""
     }
 }

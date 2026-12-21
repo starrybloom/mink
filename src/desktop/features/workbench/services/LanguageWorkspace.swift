@@ -11,7 +11,10 @@ final class LanguageWorkspace {
     private let project: String?
     private(set) var session: CSharpSession?
     let sourceActions = SourceActions()
-    private var versions: [String: (revision: Int, wire: Int)] = [:]
+    /// Synced documents keyed by canonical path identity so reports that spell
+    /// a path through a symlink still match the open document's revision.
+    private var versions: [String: (path: String, revision: Int, wire: Int)] = [:]
+    private var versionKeyCache: [String: String] = [:]
     private var nextVersion = 1
     private var status = LanguageStatus()
     private var listener: LanguageEvents?
@@ -37,12 +40,17 @@ final class LanguageWorkspace {
             if listener != nil { stop() }
         } else {
             if listener == nil { start() }
-            let paths = Set(documents.compactMap { $0.fileURL?.path })
-            for path in versions.keys where !paths.contains(path) {
-                do { try session?.closeDocument(path: path) }
+            let paths = Set(documents.compactMap { document in
+                document.fileURL.map { versionKey(for: $0.path) }
+            })
+            let closedKeys = versions.keys.filter { !paths.contains($0) }
+            for key in closedKeys {
+                guard let entry = versions[key] else { continue }
+                do { try session?.closeDocument(path: entry.path) }
                 catch { fail(error); break }
-                versions[path] = nil
-                replaceDiagnostics(path: path, with: [])
+                versions[key] = nil
+                versionKeyCache.removeValue(forKey: entry.path)
+                replaceDiagnostics(path: entry.path, with: [])
             }
             for document in documents { sync(document) }
         }
@@ -86,19 +94,26 @@ final class LanguageWorkspace {
         model?.languageStatus = status
     }
 
-    func version(for path: String) -> Int? { versions[path]?.wire }
+    func version(for path: String) -> Int? { versions[versionKey(for: path)]?.wire }
+
+    private func versionKey(for path: String) -> String {
+        if let cached = versionKeyCache[path] { return cached }
+        let key = DiagnosticTargetIdentity.canonicalPath(path)
+        versionKeyCache[path] = key
+        return key
+    }
 
     func sync(_ document: WorkbenchDocument, force: Bool = false) {
         guard let session, document.documentLanguage == .csharp,
-              let path = document.fileURL?.path, let text = document.editableText,
-              force || versions[path]?.revision != document.recoveryRevision else { return }
+              let path = document.fileURL?.path, let text = document.editableText else { return }
+        let key = versionKey(for: path)
+        guard force || versions[key]?.revision != document.recoveryRevision else { return }
         do {
             try session.syncDocument(path: path, text: text, version: Int64(nextVersion))
-            versions[path] = (document.recoveryRevision, nextVersion)
+            versions[key] = (path: path, revision: document.recoveryRevision, wire: nextVersion)
             nextVersion += 1
-            if model?.issues.contains(where: { $0.path == path && $0.source == "Roslyn" }) == true {
-                replaceDiagnostics(path: path, with: [])
-            }
+            // The new revision supersedes any report for the previous text.
+            replaceDiagnostics(path: path, with: [])
         } catch { fail(error) }
     }
 
@@ -112,6 +127,7 @@ final class LanguageWorkspace {
             Task.detached { withExtendedLifetime(closing) {} }
         }
         versions.removeAll()
+        versionKeyCache.removeAll()
         replaceDiagnostics(path: nil, with: [])
         model?.languageStatus = LanguageStatus()
     }
@@ -137,7 +153,9 @@ final class LanguageWorkspace {
     }
 
     func receive(_ sender: LanguageEvents, path: String, version: Int64, items: [LanguageDiagnostic]) {
-        guard listener === sender, versions[path]?.wire == Int(version) else { return }
+        guard listener === sender,
+              let entry = versions[versionKeyCache[path] ?? DiagnosticTargetIdentity.canonicalPath(path)],
+              entry.wire == Int(version) else { return }
         replaceDiagnostics(path: path, with: items.enumerated().map { index, item in
             WorkbenchDiagnostic(
                 id: "roslyn-\(path)-\(version)-\(index)", code: item.code,
@@ -145,17 +163,13 @@ final class LanguageWorkspace {
                 line: Int(item.startLine) + 1,
                 severity: WorkbenchDiagnosticSeverity(rawValue: item.severity.lowercased()) ?? .info,
                 source: "Roslyn", column: Int(item.startColumn) + 1,
-                endLine: Int(item.endLine) + 1, endColumn: Int(item.endColumn) + 1, path: path
+                endLine: Int(item.endLine) + 1, endColumn: Int(item.endColumn) + 1, path: path,
+                target: project
             )
         })
     }
 
     func replaceDiagnostics(path: String?, with reports: [WorkbenchDiagnostic]) {
-        guard let model else { return }
-        model.issues.removeAll { $0.source == "Roslyn" && (path == nil || $0.path == path) }
-        model.issues.append(contentsOf: reports)
-        if let id = model.selectedIssueId, !model.issues.contains(where: { $0.id == id }) {
-            model.selectedIssueId = nil
-        }
+        model?.replaceDiagnosticReport(source: "Roslyn", path: path, with: reports)
     }
 }

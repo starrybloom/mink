@@ -21,6 +21,25 @@ public enum WorkbenchIssuesBySourceSummary {
             .map { "\(counts[$0] ?? 0) from \($0)" }
             .joined(separator: "   ·   ")
     }
+
+    /// Summary of the visible rows while filters are active. Sources with no
+    /// visible rows are omitted so a filtered view reads `2 from Roslyn`.
+    public static func visibleText(for issues: [WorkbenchDiagnostic]) -> String {
+        var sources: [String] = []
+        var counts: [String: Int] = [:]
+        for issue in issues {
+            if counts[issue.source] == nil {
+                sources.append(issue.source)
+            }
+            counts[issue.source, default: 0] += 1
+        }
+        let known = ["Roslyn", "Build", "XML"]
+        let ordered = known.filter { (counts[$0] ?? 0) > 0 }
+            + sources.filter { !known.contains($0) }
+        return ordered
+            .map { "\(counts[$0] ?? 0) from \($0)" }
+            .joined(separator: "   ·   ")
+    }
 }
 
 private extension WorkbenchDiagnosticSeverity {
@@ -49,9 +68,9 @@ private extension WorkbenchDiagnosticSeverity {
 }
 
 /// Body of the Pencil `Workbench / Issues by source` panel (`FvtJX`,
-/// `mOlId` / `y95tJD`, `blUQS` / `KV4MB`). Used by the checkpoint issues body
-/// and its live adaptive counterpart so both share one column layout and one
-/// selection/detail/summary model (#64).
+/// `mOlId` / `y95tJD`, `blUQS` / `KV4MB`, Section 38 filter states).
+/// Shared by the reference checkpoint issues body and its live adaptive
+/// counterpart so both use one layout and one filter/selection model.
 @MainActor
 public struct WorkbenchIssuesBySourceBodyView: View {
     @Bindable private var viewModel: WorkbenchViewModel
@@ -78,14 +97,17 @@ public struct WorkbenchIssuesBySourceBodyView: View {
         let w = max(0, width)
         let h = max(0, height)
         let s = max(0.5, scale)
-        let issues = viewModel.issues
+        let allIssues = viewModel.issues
+        let issues = viewModel.filteredIssues
         let selectedId = viewModel.selectedIssueId
         let isPanelFocused = viewModel.focusedRegion == .bottomPanel
+        let showsFilterBar = viewModel.isIssuesFilterBarVisible
+        let filterBarHeight = 40 * s
+        let contentTop = topInset + (showsFilterBar ? filterBarHeight : 0)
+        let showsEmptyState = !allIssues.isEmpty && issues.isEmpty
 
         let rowX = 8 * s
         let rowWidth = max(0, w - 2 * rowX)
-        let rowHeight = 36 * s
-        let rowPitch = 38 * s
         let columnSum = (136 + 92 + 124 + 192 + 182) * s
         let messageColumn = max(0, rowWidth - columnSum)
         let severityTextX = 34 * s
@@ -95,12 +117,23 @@ public struct WorkbenchIssuesBySourceBodyView: View {
         let fileX = sourceX + 124 * s
         let rangeX = fileX + 192 * s
 
-        let headingY = topInset + 10 * s
-        let rowsTop = topInset + 35 * s
+        let headingY = contentTop + (showsFilterBar ? 8 : 10) * s
+        let rowsTop = headingY + 25 * s
         let rowFont = MinkTypography.nsFont(size: 13 * s, weight: .medium, family: .ui)
         let rowLineHeight = MinkTypography.lineHeight(for: rowFont)
-        let separatorY = max(rowsTop + rowHeight, h - 51 * s)
+        let rowMetrics = Self.rowMetrics(
+            height: h,
+            scale: s,
+            rowsTop: rowsTop,
+            issueCount: issues.count,
+            showsEmptyState: showsEmptyState,
+            rowLineHeight: rowLineHeight
+        )
+        let rowHeight = rowMetrics.rowHeight
+        let rowPitch = rowMetrics.rowPitch
+        let separatorY = rowMetrics.separatorY
         let detailY = separatorY + 16 * s
+        let rowsHeight = rowMetrics.rowsHeight
 
         let headingFont = MinkTypography.nsFont(size: 12 * s, weight: .medium, family: .ui)
         let rowTextY = round((rowHeight - rowLineHeight) / 2)
@@ -110,11 +143,16 @@ public struct WorkbenchIssuesBySourceBodyView: View {
 
         let detailText = viewModel.selectedIssueDetail
             ?? "Select a diagnostic to inspect its details."
-        let summaryText = WorkbenchIssuesBySourceSummary.text(for: issues)
+        let summaryText = viewModel.issuesFilter.isActive
+            ? WorkbenchIssuesBySourceSummary.visibleText(for: issues)
+            : WorkbenchIssuesBySourceSummary.text(for: allIssues)
         let summaryX = max(20 * s, w - 219 * s)
         let summaryWidth = max(0, w - summaryX - 16 * s)
         let detailX = 20 * s
-        let detailWidth = max(0, summaryX - detailX - 16 * s)
+        let notice = viewModel.issueNavigationNotice.flatMap { notice in
+            notice.issueId == selectedId ? notice : nil
+        }
+        let emptyTop = contentTop + 31 * s
 
         ZStack(alignment: .topLeading) {
             Rectangle()
@@ -122,208 +160,905 @@ public struct WorkbenchIssuesBySourceBodyView: View {
                 .frame(width: w, height: max(0, h - topInset))
                 .offset(x: 0, y: topInset)
 
-            // Column headings
-            WorkbenchLabel(
-                text: "Severity",
-                x: rowX + 12 * s,
-                y: headingY,
-                font: headingFont,
-                color: MinkPalette.sub.color,
-                accessibilityHidden: true
-            )
-            WorkbenchLabel(
-                text: "Code",
-                x: rowX + codeX,
-                y: headingY,
-                font: headingFont,
-                color: MinkPalette.sub.color,
-                accessibilityHidden: true
-            )
-            WorkbenchLabel(
-                text: "Message",
-                x: rowX + messageX,
-                y: headingY,
-                font: headingFont,
-                color: MinkPalette.sub.color,
-                accessibilityHidden: true
-            )
-            WorkbenchLabel(
-                text: "Source",
-                x: rowX + sourceX,
-                y: headingY,
-                font: headingFont,
-                color: MinkPalette.sub.color,
-                accessibilityHidden: true
-            )
-            WorkbenchLabel(
-                text: "File",
-                x: rowX + fileX,
-                y: headingY,
-                font: headingFont,
-                color: MinkPalette.sub.color,
-                accessibilityHidden: true
-            )
-            WorkbenchLabel(
-                text: "Range (UTF-16)",
-                x: rowX + rangeX,
-                y: headingY,
-                font: headingFont,
-                color: MinkPalette.sub.color,
-                accessibilityHidden: true
-            )
+            if showsFilterBar {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    IssueFilterBarView(viewModel: viewModel, width: max(w, 860 * s), scale: s)
+                }
+                .frame(width: w, height: filterBarHeight, alignment: .topLeading)
+                .offset(x: 0, y: topInset)
+            }
 
-            // Diagnostic rows
-            ScrollView(.vertical) {
-                LazyVStack(spacing: rowPitch - rowHeight) {
-                    ForEach(issues) { issue in
-                        let isSelected = selectedId == issue.id
-                        let tint = issue.severity.tintColor
-                        let rangeWidth = max(0, rowWidth - rangeX - 12 * s)
-                        let severityWidth = max(0, codeX - severityTextX - 4 * s)
-                        let codeWidth = max(0, messageX - codeX - textGap)
-                        let messageWidth = max(0, messageColumn - textGap)
-                        let sourceWidth = max(0, 124 * s - textGap)
-                        let fileWidth = max(0, 192 * s - textGap)
+            if showsEmptyState {
+                issueFilteredEmptyState(
+                    width: w,
+                    emptyTop: emptyTop,
+                    scale: s
+                )
+            } else {
+                // Column headings
+                WorkbenchLabel(
+                    text: "Severity",
+                    x: rowX + 12 * s,
+                    y: headingY,
+                    font: headingFont,
+                    color: MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
+                WorkbenchLabel(
+                    text: "Code",
+                    x: rowX + codeX,
+                    y: headingY,
+                    font: headingFont,
+                    color: MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
+                WorkbenchLabel(
+                    text: "Message",
+                    x: rowX + messageX,
+                    y: headingY,
+                    font: headingFont,
+                    color: MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
+                WorkbenchLabel(
+                    text: "Source",
+                    x: rowX + sourceX,
+                    y: headingY,
+                    font: headingFont,
+                    color: MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
+                WorkbenchLabel(
+                    text: "File",
+                    x: rowX + fileX,
+                    y: headingY,
+                    font: headingFont,
+                    color: MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
+                WorkbenchLabel(
+                    text: "Range (UTF-16)",
+                    x: rowX + rangeX,
+                    y: headingY,
+                    font: headingFont,
+                    color: MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
 
-                        ZStack(alignment: .topLeading) {
-                            if isSelected {
-                                let shape = RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
-                                shape
-                                    .fill(MinkPalette.selection.color)
-                                    .frame(width: rowWidth, height: rowHeight)
-                                if isPanelFocused {
-                                    shape
-                                        .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 1)
-                                        .frame(width: rowWidth, height: rowHeight)
+                // Diagnostic rows (already filtered once in the view model).
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: max(0, rowPitch - rowHeight)) {
+                            ForEach(issues) { issue in
+                                let isSelected = selectedId == issue.id
+                                let tint = issue.severity.tintColor
+                                let rangeWidth = max(0, rowWidth - rangeX - 12 * s)
+                                let severityWidth = max(0, codeX - severityTextX - 4 * s)
+                                let codeWidth = max(0, messageX - codeX - textGap)
+                                let messageWidth = max(0, messageColumn - textGap)
+                                let sourceWidth = max(0, 124 * s - textGap)
+                                let fileWidth = max(0, 192 * s - textGap)
+
+                                ZStack(alignment: .topLeading) {
+                                    if isSelected {
+                                        let shape = RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                                        shape
+                                            .fill(MinkPalette.selection.color)
+                                            .frame(width: rowWidth, height: rowHeight)
+                                        if isPanelFocused {
+                                            shape
+                                                .stroke(MinkPalette.primaryFocusRing.color, lineWidth: 1)
+                                                .frame(width: rowWidth, height: rowHeight)
+                                        }
+                                    }
+
+                                    WorkbenchIcon(
+                                        issue.severity.iconName,
+                                        x: 12 * s,
+                                        y: iconY,
+                                        width: iconSize,
+                                        height: iconSize,
+                                        tint: tint
+                                    )
+
+                                    WorkbenchLabel(
+                                        text: issue.severity.displayName,
+                                        x: severityTextX,
+                                        y: rowTextY,
+                                        font: rowFont,
+                                        color: tint,
+                                        width: severityWidth,
+                                        truncationMode: .tail,
+                                        accessibilityHidden: true
+                                    )
+                                    WorkbenchLabel(
+                                        text: issue.code,
+                                        x: codeX,
+                                        y: rowTextY,
+                                        font: rowFont,
+                                        color: MinkPalette.sub.color,
+                                        width: codeWidth,
+                                        truncationMode: .tail,
+                                        accessibilityHidden: true
+                                    )
+                                    WorkbenchLabel(
+                                        text: issue.message,
+                                        x: messageX,
+                                        y: rowTextY,
+                                        font: rowFont,
+                                        color: MinkPalette.ink.color,
+                                        width: messageWidth,
+                                        truncationMode: .tail,
+                                        accessibilityHidden: true
+                                    )
+                                    WorkbenchLabel(
+                                        text: issue.source,
+                                        x: sourceX,
+                                        y: rowTextY,
+                                        font: rowFont,
+                                        color: MinkPalette.sub.color,
+                                        width: sourceWidth,
+                                        truncationMode: .tail,
+                                        accessibilityHidden: true
+                                    )
+                                    WorkbenchLabel(
+                                        text: issue.fileName,
+                                        x: fileX,
+                                        y: rowTextY,
+                                        font: rowFont,
+                                        color: MinkPalette.sub.color,
+                                        width: fileWidth,
+                                        truncationMode: .tail,
+                                        accessibilityHidden: true
+                                    )
+                                    WorkbenchLabel(
+                                        text: issue.rangeLabel,
+                                        x: rangeX,
+                                        y: rowTextY,
+                                        font: rowFont,
+                                        color: MinkPalette.sub.color,
+                                        width: rangeWidth,
+                                        truncationMode: .tail,
+                                        accessibilityHidden: true
+                                    )
+
+                                    Button {
+                                        viewModel.selectIssue(issue.id)
+                                    } label: {
+                                        Color.clear
+                                            .frame(width: rowWidth, height: rowHeight)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(
+                                        "\(issue.severity.displayName), \(issue.code), \(issue.message), \(issue.source), \(issue.fileName), \(issue.rangeLabel)"
+                                    )
+                                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                                    .accessibilityIdentifier("workbench.issues.row.\(issue.id)")
                                 }
+                                .frame(width: rowWidth, height: rowHeight, alignment: .topLeading)
+                                .padding(.horizontal, rowX)
                             }
-
-                            WorkbenchIcon(
-                                issue.severity.iconName,
-                                x: 12 * s,
-                                y: iconY,
-                                width: iconSize,
-                                height: iconSize,
-                                tint: tint
-                            )
-
-                            WorkbenchLabel(
-                                text: issue.severity.displayName,
-                                x: severityTextX,
-                                y: rowTextY,
-                                font: rowFont,
-                                color: tint,
-                                width: severityWidth,
-                                truncationMode: .tail,
-                                accessibilityHidden: true
-                            )
-                            WorkbenchLabel(
-                                text: issue.code,
-                                x: codeX,
-                                y: rowTextY,
-                                font: rowFont,
-                                color: MinkPalette.sub.color,
-                                width: codeWidth,
-                                truncationMode: .tail,
-                                accessibilityHidden: true
-                            )
-                            WorkbenchLabel(
-                                text: issue.message,
-                                x: messageX,
-                                y: rowTextY,
-                                font: rowFont,
-                                color: MinkPalette.ink.color,
-                                width: messageWidth,
-                                truncationMode: .tail,
-                                accessibilityHidden: true
-                            )
-                            WorkbenchLabel(
-                                text: issue.source,
-                                x: sourceX,
-                                y: rowTextY,
-                                font: rowFont,
-                                color: MinkPalette.sub.color,
-                                width: sourceWidth,
-                                truncationMode: .tail,
-                                accessibilityHidden: true
-                            )
-                            WorkbenchLabel(
-                                text: issue.fileName,
-                                x: fileX,
-                                y: rowTextY,
-                                font: rowFont,
-                                color: MinkPalette.sub.color,
-                                width: fileWidth,
-                                truncationMode: .tail,
-                                accessibilityHidden: true
-                            )
-                            WorkbenchLabel(
-                                text: issue.rangeLabel,
-                                x: rangeX,
-                                y: rowTextY,
-                                font: rowFont,
-                                color: MinkPalette.sub.color,
-                                width: rangeWidth,
-                                truncationMode: .tail,
-                                accessibilityHidden: true
-                            )
-
-                            Button {
-                                viewModel.selectIssue(issue.id)
-                            } label: {
-                                Color.clear
-                                    .frame(width: rowWidth, height: rowHeight)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(
-                                "\(issue.severity.displayName), \(issue.code), \(issue.message), \(issue.source), \(issue.fileName), \(issue.rangeLabel)"
-                            )
-                            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                            .accessibilityIdentifier("workbench.issues.row.\(issue.id)")
                         }
-                        .frame(width: rowWidth, height: rowHeight, alignment: .topLeading)
-                        .padding(.horizontal, rowX)
+                    }
+                    .onChange(of: selectedId) { _, id in
+                        if let id { proxy.scrollTo(id) }
                     }
                 }
+                .frame(width: w, height: rowsHeight)
+                .offset(y: rowsTop)
+
+                Rectangle()
+                    .fill(MinkPalette.line.color)
+                    .frame(width: max(0, w - 32 * s), height: 1)
+                    .offset(x: 16 * s, y: separatorY)
+                    .accessibilityHidden(true)
+
+                let noticeWidth: CGFloat = {
+                    guard let notice else { return 0 }
+                    let noticeFont = MinkTypography.nsFont(size: 13 * s, weight: .medium, family: .ui)
+                    let intrinsic = 12 * s + 14 * s + 9 * s
+                        + MinkTypography.measuredTextWidth(notice.title, font: noticeFont)
+                        + 9 * s
+                        + MinkTypography.measuredTextWidth(notice.message, font: noticeFont)
+                        + 12 * s
+                    return min(max(intrinsic, 501 * s), max(0, w - 36 * s))
+                }()
+                let noticeX = w - 18 * s - noticeWidth
+                let detailWidth = notice != nil
+                    ? max(0, noticeX - detailX - 16 * s)
+                    : max(0, summaryX - detailX - 16 * s)
+
+                WorkbenchLabel(
+                    text: detailText,
+                    x: detailX,
+                    y: detailY,
+                    font: rowFont,
+                    color: MinkPalette.ink.color,
+                    width: detailWidth,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(detailText)
+                .accessibilityIdentifier("workbench.issues.detail")
+
+                if let notice {
+                    issueNavigationNoticeView(
+                        notice,
+                        x: noticeX,
+                        y: separatorY + 8 * s,
+                        width: noticeWidth,
+                        height: 34 * s,
+                        scale: s
+                    )
+                } else {
+                    WorkbenchLabel(
+                        text: summaryText,
+                        x: summaryX,
+                        y: detailY,
+                        font: headingFont,
+                        color: MinkPalette.sub.color,
+                        width: summaryWidth,
+                        truncationMode: .tail,
+                        accessibilityHidden: true
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(summaryText)
+                    .accessibilityIdentifier("workbench.issues.summary")
+                }
             }
-            .frame(width: w, height: separatorY - rowsTop)
-            .offset(y: rowsTop)
+        }
+        .frame(width: w, height: h, alignment: .topLeading)
+    }
+
+    private static func rowMetrics(
+        height h: CGFloat,
+        scale s: CGFloat,
+        rowsTop: CGFloat,
+        issueCount: Int,
+        showsEmptyState: Bool,
+        rowLineHeight: CGFloat
+    ) -> (rowHeight: CGFloat, rowPitch: CGFloat, separatorY: CGFloat, rowsHeight: CGFloat) {
+        let separatorCandidate = h - 51 * s
+        let preferredRowHeight = 36 * s
+        let preferredRowPitch = 38 * s
+        let minimumRowHeight = max(ceil(24 * s), rowLineHeight + ceil(8 * s))
+        var rowHeight = preferredRowHeight
+        var rowPitch = preferredRowPitch
+        if !showsEmptyState, issueCount > 0 {
+            let availableRowsHeight = max(0, separatorCandidate - rowsTop)
+            let requiredHeight = CGFloat(issueCount) * preferredRowPitch
+                - (preferredRowPitch - preferredRowHeight)
+            if requiredHeight > availableRowsHeight, separatorCandidate > rowsTop {
+                let fitted = floor(availableRowsHeight / CGFloat(issueCount))
+                rowHeight = max(minimumRowHeight, min(preferredRowHeight, fitted))
+                rowPitch = rowHeight
+            }
+        }
+        let separatorY = max(rowsTop + rowHeight, separatorCandidate)
+        return (
+            rowHeight: rowHeight,
+            rowPitch: rowPitch,
+            separatorY: separatorY,
+            rowsHeight: max(0, separatorY - rowsTop)
+        )
+    }
+
+    @ViewBuilder
+    private func issueFilteredEmptyState(
+        width: CGFloat,
+        emptyTop: CGFloat,
+        scale s: CGFloat
+    ) -> some View {
+        let iconSize = 14 * s
+        let title = "No matching issues"
+        let message = "Try changing or clearing your filters."
+        let titleFont = MinkTypography.nsFont(size: 14 * s, weight: .semibold, family: .ui)
+        let messageFont = MinkTypography.nsFont(size: 13 * s, weight: .regular, family: .ui)
+        let titleWidth = ceil(MinkTypography.measuredTextWidth(title, font: titleFont))
+        let messageWidth = ceil(MinkTypography.measuredTextWidth(message, font: messageFont))
+
+        WorkbenchIcon(
+            .search,
+            x: round((width - iconSize) / 2),
+            y: emptyTop + 21 * s,
+            width: iconSize,
+            height: iconSize,
+            tint: MinkPalette.sub.color
+        )
+
+        WorkbenchLabel(
+            text: title,
+            x: round((width - titleWidth) / 2),
+            y: emptyTop + 43 * s,
+            font: titleFont,
+            color: MinkPalette.ink.color,
+            width: titleWidth,
+            alignment: .leading,
+            accessibilityHidden: true
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("workbench.issues.empty.title")
+
+        WorkbenchLabel(
+            text: message,
+            x: round((width - messageWidth) / 2),
+            y: emptyTop + 68 * s,
+            font: messageFont,
+            color: MinkPalette.sub.color,
+            width: messageWidth,
+            alignment: .leading,
+            accessibilityHidden: true
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(message)
+        .accessibilityIdentifier("workbench.issues.empty.message")
+
+        IssueClearFiltersButton(
+            label: "Clear Filters",
+            filled: true,
+            enabled: viewModel.issuesFilter.isActive,
+            scale: s,
+            identifier: "workbench.issues.empty.clear"
+        ) {
+            viewModel.clearIssueFilters()
+        }
+        .frame(
+            width: ceil(MinkTypography.measuredTextWidth(
+                "Clear Filters",
+                font: MinkTypography.nsFont(size: 12 * s, weight: .medium, family: .ui)
+            ) + 18 * s),
+            height: 26 * s
+        )
+        .offset(
+            x: round((width - ceil(MinkTypography.measuredTextWidth(
+                "Clear Filters",
+                font: MinkTypography.nsFont(size: 12 * s, weight: .medium, family: .ui)
+            ) + 18 * s)) / 2),
+            y: emptyTop + 92 * s
+        )
+    }
+
+    @ViewBuilder
+    private func issueNavigationNoticeView(
+        _ notice: IssueNavigationNotice,
+        x: CGFloat,
+        y: CGFloat,
+        width: CGFloat,
+        height: CGFloat,
+        scale s: CGFloat
+    ) -> some View {
+        let font = MinkTypography.nsFont(size: 13 * s, weight: .medium, family: .ui)
+        let lineHeight = MinkTypography.lineHeight(for: font)
+        let iconSize = 14 * s
+        let textY = round((height - lineHeight) / 2)
+        let iconY = round((height - iconSize) / 2)
+        let titleX = 35 * s
+        let titleWidth = ceil(MinkTypography.measuredTextWidth(notice.title, font: font))
+        let messageX = titleX + titleWidth + 9 * s
+        let messageWidth = max(0, width - messageX - 12 * s)
+
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                .fill(MinkPalette.bar.color)
+                .frame(width: width, height: height)
+
+            WorkbenchIcon(
+                .triangleAlert,
+                x: 12 * s,
+                y: iconY,
+                width: iconSize,
+                height: iconSize,
+                tint: MinkPalette.warn.color
+            )
+            WorkbenchLabel(
+                text: notice.title,
+                x: titleX,
+                y: textY,
+                font: font,
+                color: MinkPalette.warn.color,
+                width: titleWidth,
+                truncationMode: .tail,
+                accessibilityHidden: true
+            )
+            WorkbenchLabel(
+                text: notice.message,
+                x: messageX,
+                y: textY,
+                font: font,
+                color: MinkPalette.ink.color,
+                width: messageWidth,
+                truncationMode: .tail,
+                accessibilityHidden: true
+            )
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+        .offset(x: x, y: y)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(notice.title), \(notice.message)")
+        .accessibilityIdentifier("workbench.issues.notice")
+    }
+}
+
+// MARK: - Filter bar (`gyp1Y` / `uEjtU` / `BlxnZ`)
+
+@MainActor
+private struct IssueFilterBarView: View {
+    @Bindable var viewModel: WorkbenchViewModel
+    let width: CGFloat
+    let scale: CGFloat
+    @FocusState private var isSearchFocused: Bool
+
+    var body: some View {
+        let s = max(0.5, scale)
+        let w = max(0, width)
+        let font = MinkTypography.nsFont(size: 12 * s, weight: .medium, family: .ui)
+        let lineHeight = MinkTypography.lineHeight(for: font)
+        let barHeight = 40 * s
+        let chipHeight = 26 * s
+        let chipY = 7 * s
+        let horizontalPadding = 20 * s
+        let gap = 8 * s
+        let filter = viewModel.issuesFilter
+
+        let errorsWidth = IssueSeverityChip.width(for: .error, count: viewModel.issueCount(for: .error), isSelected: filter.severities.contains(.error), scale: s, font: font)
+        let warningsWidth = IssueSeverityChip.width(for: .warning, count: viewModel.issueCount(for: .warning), isSelected: filter.severities.contains(.warning), scale: s, font: font)
+        let infoWidth = IssueSeverityChip.width(for: .info, count: viewModel.issueCount(for: .info), isSelected: filter.severities.contains(.info), scale: s, font: font)
+        let sourceWidth = 128 * s
+        let errorsX = horizontalPadding
+        let warningsX = errorsX + errorsWidth + gap
+        let infoX = warningsX + warningsWidth + gap
+        let sourceX = infoX + infoWidth + gap
+        let searchX = sourceX + sourceWidth + gap
+
+        let statusText = viewModel.issueCountText
+        let statusWidth = max(ceil(MinkTypography.measuredTextWidth(statusText, font: font)), 1)
+        let statusX = max(searchX, w - horizontalPadding - statusWidth)
+
+        let clearLabel = "Clear Filters"
+        let clearTextWidth = MinkTypography.measuredTextWidth(clearLabel, font: font)
+        let clearWidth = ceil(clearTextWidth + 18 * s)
+        let clearX = statusX - gap - clearWidth
+        let searchWidth = max(0, clearX - gap - searchX)
+        let searchTextWidth = max(0, searchWidth - 29 * s - (filter.text.isEmpty ? 9 * s : 25 * s))
+        let textY = round((chipHeight - lineHeight) / 2)
+        let iconY = round((chipHeight - 14 * s) / 2)
+        let searchActive = isSearchFocused || !filter.text.isEmpty
+        let sourceLabel = filter.source ?? "All Sources"
+        let sourceActive = filter.source != nil
+
+        ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(MinkPalette.console.color)
+                .frame(width: w, height: barHeight)
 
             Rectangle()
                 .fill(MinkPalette.line.color)
-                .frame(width: max(0, w - 32 * s), height: 1)
-                .offset(x: 16 * s, y: separatorY)
+                .frame(width: w, height: 1)
+                .offset(y: barHeight - 1)
                 .accessibilityHidden(true)
 
-            WorkbenchLabel(
-                text: detailText,
-                x: detailX,
-                y: detailY,
-                font: rowFont,
-                color: MinkPalette.ink.color,
-                width: detailWidth,
-                truncationMode: .tail,
-                accessibilityHidden: true
-            )
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(detailText)
-            .accessibilityIdentifier("workbench.issues.detail")
+            IssueSeverityChip(
+                severity: .error,
+                count: viewModel.issueCount(for: .error),
+                isSelected: filter.severities.contains(.error),
+                scale: s
+            ) {
+                viewModel.toggleIssueSeverityFilter(.error)
+            }
+            .frame(width: errorsWidth, height: chipHeight)
+            .offset(x: errorsX, y: chipY)
+
+            IssueSeverityChip(
+                severity: .warning,
+                count: viewModel.issueCount(for: .warning),
+                isSelected: filter.severities.contains(.warning),
+                scale: s
+            ) {
+                viewModel.toggleIssueSeverityFilter(.warning)
+            }
+            .frame(width: warningsWidth, height: chipHeight)
+            .offset(x: warningsX, y: chipY)
+
+            IssueSeverityChip(
+                severity: .info,
+                count: viewModel.issueCount(for: .info),
+                isSelected: filter.severities.contains(.info),
+                scale: s
+            ) {
+                viewModel.toggleIssueSeverityFilter(.info)
+            }
+            .frame(width: infoWidth, height: chipHeight)
+            .offset(x: infoX, y: chipY)
+
+            Menu {
+                Button("All Sources") {
+                    viewModel.setIssueSourceFilter(nil)
+                }
+                ForEach(viewModel.availableIssueSources, id: \.self) { source in
+                    Button {
+                        viewModel.setIssueSourceFilter(source)
+                    } label: {
+                        if source == filter.source {
+                            Label(source, systemImage: "checkmark")
+                        } else {
+                            Text(source)
+                        }
+                    }
+                }
+            } label: {
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                        .fill(MinkPalette.bar.color)
+                        .frame(width: sourceWidth, height: chipHeight)
+                    RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                        .strokeBorder(
+                            sourceActive ? MinkPalette.link.color : MinkPalette.line.color,
+                            lineWidth: 1
+                        )
+                        .frame(width: sourceWidth, height: chipHeight)
+                    WorkbenchLabel(
+                        text: sourceLabel,
+                        x: 9 * s,
+                        y: textY,
+                        font: font,
+                        color: MinkPalette.ink.color,
+                        width: max(0, sourceWidth - 18 * s - 20 * s),
+                        truncationMode: .tail,
+                        accessibilityHidden: true
+                    )
+                    WorkbenchIcon(
+                        .chevronDown,
+                        x: sourceWidth - 9 * s - 14 * s,
+                        y: iconY,
+                        width: 14 * s,
+                        height: 14 * s,
+                        tint: MinkPalette.sub.color
+                    )
+                }
+                .frame(width: sourceWidth, height: chipHeight, alignment: .topLeading)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .frame(width: sourceWidth, height: chipHeight, alignment: .topLeading)
+            .offset(x: sourceX, y: chipY)
+            .accessibilityLabel(sourceLabel)
+            .accessibilityIdentifier("workbench.issues.filter.source")
+
+            // Search field
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                    .fill(MinkPalette.canvas.color)
+                    .frame(width: searchWidth, height: chipHeight)
+                RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                    .strokeBorder(
+                        searchActive ? MinkPalette.link.color : MinkPalette.line.color,
+                        lineWidth: 1
+                    )
+                    .frame(width: searchWidth, height: chipHeight)
+                WorkbenchIcon(
+                    .search,
+                    x: 9 * s,
+                    y: iconY,
+                    width: 14 * s,
+                    height: 14 * s,
+                    tint: MinkPalette.sub.color
+                )
+                if filter.text.isEmpty {
+                    WorkbenchLabel(
+                        text: "Filter issues",
+                        x: 29 * s,
+                        y: textY,
+                        font: font,
+                        color: MinkPalette.sub.color,
+                        width: max(0, searchTextWidth),
+                        truncationMode: .tail,
+                        accessibilityHidden: true
+                    )
+                    .allowsHitTesting(false)
+                }
+                TextField(
+                    "",
+                    text: Binding(
+                        get: { viewModel.issuesFilter.text },
+                        set: { viewModel.setIssueFilterText($0) }
+                    )
+                )
+                .textFieldStyle(.plain)
+                .font(MinkTypography.font(size: 12 * s, weight: .medium, family: .ui))
+                .foregroundStyle(MinkPalette.ink.color)
+                .focused($isSearchFocused)
+                .frame(width: searchTextWidth, height: chipHeight)
+                .offset(x: 29 * s, y: 0)
+                .accessibilityLabel("Filter issues")
+                .accessibilityIdentifier("workbench.issues.filter.search")
+
+                if !filter.text.isEmpty {
+                    Button {
+                        viewModel.setIssueFilterText("")
+                    } label: {
+                        ZStack(alignment: .topLeading) {
+                            Color.clear.frame(width: 22 * s, height: 22 * s)
+                            WorkbenchIcon(
+                                .circleX,
+                                x: 4 * s,
+                                y: 4 * s,
+                                width: 14 * s,
+                                height: 14 * s,
+                                tint: MinkPalette.sub.color
+                            )
+                        }
+                        .frame(width: 22 * s, height: 22 * s)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .offset(
+                        x: max(0, searchWidth - 27 * s),
+                        y: round((chipHeight - 22 * s) / 2)
+                    )
+                    .accessibilityLabel("Clear search")
+                    .accessibilityIdentifier("workbench.issues.filter.search.clear")
+                }
+            }
+            .frame(width: searchWidth, height: chipHeight, alignment: .topLeading)
+            .offset(x: searchX, y: chipY)
+
+            IssueClearFiltersButton(
+                label: clearLabel,
+                filled: false,
+                enabled: filter.isActive,
+                scale: s,
+                identifier: "workbench.issues.filter.clear"
+            ) {
+                viewModel.clearIssueFilters()
+            }
+            .frame(width: clearWidth, height: chipHeight)
+            .offset(x: clearX, y: chipY)
 
             WorkbenchLabel(
-                text: summaryText,
-                x: summaryX,
-                y: detailY,
-                font: headingFont,
+                text: statusText,
+                x: statusX,
+                y: 13 * s,
+                font: font,
                 color: MinkPalette.sub.color,
-                width: summaryWidth,
+                width: statusWidth,
                 truncationMode: .tail,
                 accessibilityHidden: true
             )
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(summaryText)
-            .accessibilityIdentifier("workbench.issues.summary")
+            .accessibilityLabel(statusText)
+            .accessibilityIdentifier("workbench.issues.filter.status")
         }
-        .frame(width: w, height: h, alignment: .topLeading)
+        .frame(width: w, height: barHeight, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("workbench.issues.filter.bar")
+    }
+}
+
+@MainActor
+private struct IssueSeverityChip: View {
+    let severity: WorkbenchDiagnosticSeverity
+    let count: Int
+    let isSelected: Bool
+    let scale: CGFloat
+    let action: () -> Void
+
+    static func label(for severity: WorkbenchDiagnosticSeverity, count: Int) -> String {
+        "\(severity.filterTitle)  \(count)"
+    }
+
+    static func width(
+        for severity: WorkbenchDiagnosticSeverity,
+        count: Int,
+        isSelected: Bool,
+        scale s: CGFloat,
+        font: NSFont
+    ) -> CGFloat {
+        let textWidth = ceil(MinkTypography.measuredTextWidth(
+            label(for: severity, count: count),
+            font: font
+        ))
+        return 9 * s + 14 * s + 6 * s + textWidth
+            + (isSelected ? 6 * s + 14 * s : 0) + 9 * s
+    }
+
+    var body: some View {
+        let s = max(0.5, scale)
+        let font = MinkTypography.nsFont(size: 12 * s, weight: .medium, family: .ui)
+        let lineHeight = MinkTypography.lineHeight(for: font)
+        let text = Self.label(for: severity, count: count)
+        let width = Self.width(for: severity, count: count, isSelected: isSelected, scale: s, font: font)
+        let height = 26 * s
+        let textY = round((height - lineHeight) / 2)
+        let iconY = round((height - 14 * s) / 2)
+        let textWidth = max(0, width - 29 * s - (isSelected ? 29 * s : 9 * s))
+        let tint = severity.tintColor
+
+        Button(action: action) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                    .fill(isSelected ? MinkPalette.selection.color : MinkPalette.bar.color)
+                RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? MinkPalette.link.color : MinkPalette.line.color,
+                        lineWidth: 1
+                    )
+                WorkbenchIcon(
+                    severity.iconName,
+                    x: 9 * s,
+                    y: iconY,
+                    width: 14 * s,
+                    height: 14 * s,
+                    tint: tint
+                )
+                WorkbenchLabel(
+                    text: text,
+                    x: 29 * s,
+                    y: textY,
+                    font: font,
+                    color: isSelected ? MinkPalette.ink.color : MinkPalette.sub.color,
+                    width: textWidth,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
+                )
+                if isSelected {
+                    WorkbenchIcon(
+                        .check,
+                        x: width - 9 * s - 14 * s,
+                        y: iconY,
+                        width: 14 * s,
+                        height: 14 * s,
+                        tint: MinkPalette.link.color
+                    )
+                }
+            }
+            .frame(width: width, height: height, alignment: .topLeading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(text)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityIdentifier("workbench.issues.filter.severity.\(severity.rawValue)")
+    }
+}
+
+@MainActor
+private struct IssueClearFiltersButton: View {
+    let label: String
+    let filled: Bool
+    let enabled: Bool
+    let scale: CGFloat
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        let s = max(0.5, scale)
+        let font = MinkTypography.nsFont(size: 12 * s, weight: .medium, family: .ui)
+        let lineHeight = MinkTypography.lineHeight(for: font)
+        let height = 26 * s
+        let textWidth = ceil(MinkTypography.measuredTextWidth(label, font: font))
+        let width = textWidth + 18 * s
+
+        Button(action: action) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                    .fill(filled ? MinkPalette.bar.color : Color.clear)
+                RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                    .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+                WorkbenchLabel(
+                    text: label,
+                    x: 9 * s,
+                    y: round((height - lineHeight) / 2),
+                    font: font,
+                    color: MinkPalette.link.color,
+                    width: textWidth,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
+                )
+            }
+            .frame(width: width, height: height, alignment: .topLeading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+// MARK: - Header navigation controls (`kYPiD` / `a1sOK`)
+
+/// `Previous Issue  ·  2 of 5  ·  Next Issue` controls shown in the Issues
+/// header (`jlCZh` / `VsDFR`).
+@MainActor
+struct WorkbenchIssueNavigationControls: View {
+    @Bindable var viewModel: WorkbenchViewModel
+    let scale: CGFloat
+
+    var body: some View {
+        let s = max(0.5, scale)
+        let positionText = viewModel.issueNavigationPositionText
+
+        HStack(spacing: 12 * s) {
+            IssueNavigationButton(
+                title: "Previous Issue",
+                icon: .chevronUp,
+                scale: s,
+                identifier: "workbench.issues.navigation.previous"
+            ) {
+                viewModel.selectPreviousIssue()
+            }
+            Text(positionText)
+                .font(MinkTypography.font(size: 12 * s, weight: .medium, family: .ui))
+                .foregroundStyle(MinkPalette.sub.color)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityIdentifier("workbench.issues.navigation.position")
+            IssueNavigationButton(
+                title: "Next Issue",
+                icon: .chevronDown,
+                scale: s,
+                identifier: "workbench.issues.navigation.next"
+            ) {
+                viewModel.selectNextIssue()
+            }
+        }
+        .frame(height: 25 * s, alignment: .leading)
+    }
+}
+
+@MainActor
+private struct IssueNavigationButton: View {
+    let title: String
+    let icon: MinkIconName
+    let scale: CGFloat
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        let s = max(0.5, scale)
+        let font = MinkTypography.nsFont(size: 12 * s, weight: .medium, family: .ui)
+        let lineHeight = MinkTypography.lineHeight(for: font)
+        let height = 25 * s
+        let textWidth = ceil(MinkTypography.measuredTextWidth(title, font: font))
+        let width = 8 * s + 14 * s + 5 * s + textWidth + 8 * s
+        let iconY = round((height - 14 * s) / 2)
+        let textY = round((height - lineHeight) / 2)
+
+        Button(action: action) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                    .fill(MinkPalette.rail.color)
+                RoundedRectangle(cornerRadius: 5 * s, style: .continuous)
+                    .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+                WorkbenchIcon(
+                    icon,
+                    x: 8 * s,
+                    y: iconY,
+                    width: 14 * s,
+                    height: 14 * s,
+                    tint: MinkPalette.sub.color
+                )
+                WorkbenchLabel(
+                    text: title,
+                    x: 27 * s,
+                    y: textY,
+                    font: font,
+                    color: MinkPalette.ink.color,
+                    width: textWidth,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
+                )
+            }
+            .frame(width: width, height: height, alignment: .topLeading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(identifier)
     }
 }

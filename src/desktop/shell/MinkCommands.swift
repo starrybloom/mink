@@ -170,6 +170,22 @@ public struct MinkCommands: Commands {
             }
             .disabled(!(shellState?.commandAvailability.canShowTerminal ?? false))
 
+            Button(toggleIssuesTitle) {
+                shellState?.toggleIssuesPanel()
+            }
+            .keyboardShortcut("j", modifiers: [.command, .shift])
+            .disabled(!(shellState?.commandAvailability.canShowOutput ?? false))
+
+            Divider()
+
+            Group {
+                Button("Next Issue") { shellState?.selectNextIssue() }
+                    .keyboardShortcut(KeyEquivalent("\u{F70B}"), modifiers: [])
+                Button("Previous Issue") { shellState?.selectPreviousIssue() }
+                    .keyboardShortcut(KeyEquivalent("\u{F70B}"), modifiers: [.shift])
+            }
+            .disabled(!canNavigateIssues)
+
             Divider()
 
             Button("Solution View") {
@@ -310,6 +326,22 @@ public struct MinkCommands: Commands {
 
     private var toggleTerminalTitle: String {
         shellState?.commandAvailability.toggleTerminalTitle ?? "Show Terminal"
+    }
+
+    private var toggleIssuesTitle: String {
+        let model = shellState?.workbenchViewModel
+        let visible = model?.bottomPanelVisible == true
+            && model?.activeBottomPanelTab == .issues
+        return visible ? "Hide Issues" : "Show Issues"
+    }
+
+    private var canNavigateIssues: Bool {
+        guard let shellState,
+              shellState.surface == .workbench,
+              shellState.activeTransition == nil else {
+            return false
+        }
+        return !shellState.workbenchViewModel.filteredIssues.isEmpty
     }
 
     private var toggleFullScreenTitle: String {

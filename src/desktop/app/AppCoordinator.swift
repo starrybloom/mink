@@ -35,9 +35,15 @@ final class AppCoordinator: ObservableObject {
             defaults: defaults,
             key: request == .demoHarbor ? "mink.demo.pinnedWorkspacePaths" : UserDefaultsHomePinStore.defaultKey
         ))
+        // #56: Issues filters are personal choices stored outside project
+        // settings and workspace sessions so they survive reopening.
+        let workbench = WorkbenchViewModel(
+            issuesFilterStore: IssuesFilterStore(defaults: defaults)
+        )
         let shellState = DesktopShellState(
             pickerService: dependencies.workspacePickerService,
             homeViewModel: home,
+            workbenchViewModel: workbench,
             openingMode: .asynchronous,
             history: request == .demoHarbor ? nil : WorkspaceHistory(defaults: defaults),
             preferences: request == .demoHarbor ? nil : Self.preferences,

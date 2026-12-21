@@ -31,6 +31,11 @@ private struct EditorReviewSessionPlan {
     let edit: EditorReviewTextViewEdit
 }
 
+private struct PendingIssueNavigation {
+    let issueId: String
+    let documentID: String?
+}
+
 /// Owns all Workbench shell state: explorer trees, documents/tabs, editor
 /// cursor and scroll positions, bottom panel, run state, and focus.
 @Observable
@@ -144,8 +149,35 @@ public final class WorkbenchViewModel {
     public var consoleDraft = ""
     public var consoleLogs: [ConsoleLogEntry] = []
     public var outputLines: [String] = []
-    public var issues: [WorkbenchDiagnostic] = []
+    public var issues: [WorkbenchDiagnostic] = [] {
+        didSet { refreshIssueDerivedState() }
+    }
     public var selectedIssueId: String?
+    /// Personal Issues filter choices (`#56`). Changes refresh cached rows and
+    /// persist when an `IssuesFilterStore` is configured.
+    public var issuesFilter: IssuesFilterState = IssuesFilterState() {
+        didSet {
+            guard oldValue != issuesFilter else { return }
+            issuesFilterStore?.save(issuesFilter)
+            refreshIssueDerivedState()
+        }
+    }
+    /// Whether the 40pt Issues filter bar is expanded (`gyp1Y` / `uEjtU`).
+    public var isIssuesFilterBarVisible: Bool = false
+    /// Rows visible under `issuesFilter`; views iterate this cache rather than
+    /// re-filtering once per row.
+    public private(set) var filteredIssues: [WorkbenchDiagnostic] = []
+    /// Pre-filter totals per severity so hidden findings stay discoverable.
+    public private(set) var issueSeverityCounts: [WorkbenchDiagnosticSeverity: Int] = [:]
+    /// Sources offered by the Issues source selector.
+    public private(set) var availableIssueSources: [String] = ["Roslyn", "Build", "XML"]
+    /// Notice for an activated diagnostic whose destination is unavailable.
+    public private(set) var issueNavigationNotice: IssueNavigationNotice?
+    /// Monotonic token incremented when a problem activation asks the mounted
+    /// editor to reveal its selected range even if the range is unchanged.
+    public private(set) var issueNavigationRevealToken: Int = 0
+    @ObservationIgnored private var issuesFilterStore: IssuesFilterStore?
+    @ObservationIgnored private var pendingIssueNavigation: PendingIssueNavigation?
 
     // MARK: - Zoom & status detail (Application shell checkpoint)
 
@@ -213,6 +245,11 @@ public final class WorkbenchViewModel {
     /// default shared autosaver with an isolated store during tests.
     @ObservationIgnored public var draftAutosaver: DraftAutosaver?
 
+    // MARK: - Project XML checks (#59)
+
+    /// Local debounced well-formedness checks for edited project XML.
+    @ObservationIgnored let projectXML = ProjectXMLDiagnostics()
+
     // MARK: - Editor assistance (#67–#69, #71)
 
     @ObservationIgnored public var lspService: any LspService
@@ -229,7 +266,8 @@ public final class WorkbenchViewModel {
     public init(
         propertiesModel: WorkbenchPropertiesModel = .makeEmptyModel(),
         lspService: any LspService = MockLspService(),
-        pluginPreferences: LanguagePluginPreferencesStore = .shared
+        pluginPreferences: LanguagePluginPreferencesStore = .shared,
+        issuesFilterStore: IssuesFilterStore? = nil
     ) {
         self.lspService = lspService
         self.pluginPreferences = pluginPreferences
@@ -238,6 +276,12 @@ public final class WorkbenchViewModel {
         self.propertiesModel = propertiesModel
         self.draftAutosaver = DraftAutosaver()
         self.documentChooserState = WorkbenchDocumentChooserState(items: [])
+        self.issuesFilterStore = issuesFilterStore
+        if let issuesFilterStore {
+            let restoredFilter = issuesFilterStore.load()
+            self.issuesFilter = restoredFilter
+            self.isIssuesFilterBarVisible = restoredFilter.isActive
+        }
         self.propertiesModel.onCloseInspector = { [weak self] in
             guard let self else { return }
             self.isInspectorVisible = false
@@ -250,6 +294,8 @@ public final class WorkbenchViewModel {
                   let plugin = LanguagePluginID(rawValue: raw) else { return }
             self?.pluginPreferencesDidChange(plugin)
         }
+        projectXML.model = self
+        refreshIssueDerivedState()
     }
 
     private func pluginPreferencesDidChange(_ plugin: LanguagePluginID) {
@@ -652,6 +698,7 @@ public final class WorkbenchViewModel {
 
     // MARK: - Documents and tabs
 
+    @ObservationIgnored package var issueFileLoader: (@Sendable (URL, String) throws -> WorkbenchDocument)?
     @ObservationIgnored package var onDocumentReadFailure: ((String, Error) -> Void)?
     @ObservationIgnored private var sessions: [String: DocumentEditorSession] = [:]
 
@@ -678,6 +725,7 @@ public final class WorkbenchViewModel {
         if let updated = documents[id] {
             languageWorkspace?.sync(updated)
             draftAutosaver?.documentEdited(updated)
+            projectXML.documentChanged(updated)
         }
     }
 
@@ -886,6 +934,7 @@ public final class WorkbenchViewModel {
             invalidateOutline(for: open.documentID)
             languageWorkspace?.sync(document)
             draftAutosaver?.documentEdited(document)
+            projectXML.documentChanged(document)
             changed = true
         }
         for document in newDocuments {
@@ -895,6 +944,7 @@ public final class WorkbenchViewModel {
             }
             invalidateOutline(for: document.id)
             draftAutosaver?.documentEdited(document)
+            projectXML.documentChanged(document)
             changed = true
         }
         if activeDocumentId == nil, let first = newDocuments.first {
@@ -1198,6 +1248,7 @@ public final class WorkbenchViewModel {
     }
 
     package func updateFile(_ document: WorkbenchDocument, reloaded: Bool = false) {
+        let previous = documents[document.id]
         // #47: recoveries and Save As can change the document's name; always
         // recompute the active language from the shared resolver.
         var updated = document
@@ -1210,6 +1261,7 @@ public final class WorkbenchViewModel {
         }
         documents[document.id] = updated
         invalidateOutline(for: document.id)
+        projectXML.documentChanged(updated, replacing: previous)
         syncDocumentDerivedState()
         if fileLocationChanged { notifySessionStateChange() }
     }
@@ -1217,6 +1269,7 @@ public final class WorkbenchViewModel {
     package func presentDocument(_ input: WorkbenchDocument) {
         if let url = input.fileURL, let existing = openDocuments.first(where: { $0.fileURL == url }) {
             activateDocument(existing.id)
+            completePendingIssueNavigation(for: documents[existing.id] ?? existing)
         } else {
             var document = input
             // #47: derive the language on open regardless of what a loader
@@ -1231,16 +1284,25 @@ public final class WorkbenchViewModel {
             documents[document.id] = document
             invalidateOutline(for: document.id)
             showDocument(document.id)
+            projectXML.documentChanged(document)
+            completePendingIssueNavigation(for: document)
         }
         returnFocusToEditor()
     }
 
     public func openDocument(_ documentId: String) {
+        pendingIssueNavigation = nil
+        openDocument(documentId, loader: documentLoaders[documentId])
+    }
+
+    private func openDocument(_ documentId: String, loader: (@Sendable () throws -> WorkbenchDocument)?) {
         pendingDocumentLoad?.cancel()
         pendingDocumentLoad = nil
-        if let load = documentLoaders[documentId] {
+        if let load = loader {
+            let navigationID = pendingIssueNavigation?.issueId
             if let existing = openDocuments.first(where: { $0.fileURL?.path == documentId }) {
                 activateDocument(existing.id)
+                completePendingIssueNavigation(for: existing)
                 return
             }
             if loadsDocumentsInBackground {
@@ -1248,14 +1310,18 @@ public final class WorkbenchViewModel {
                     let result = await Task.detached(priority: .userInitiated, operation: load).result
                     guard let self, !Task.isCancelled else { return }
                     self.pendingDocumentLoad = nil
+                    if let navigationID, self.pendingIssueNavigation?.issueId != navigationID { return }
                     switch result {
                     case let .success(document): self.presentDocument(document)
-                    case let .failure(error): self.onDocumentReadFailure?(documentId, error)
+                    case let .failure(error):
+                        self.documentLoadFailed(documentId, error: error)
                     }
                 }
             } else {
                 do { presentDocument(try load()) }
-                catch { onDocumentReadFailure?(documentId, error) }
+                catch {
+                    documentLoadFailed(documentId, error: error)
+                }
             }
             return
         }
@@ -1294,6 +1360,7 @@ public final class WorkbenchViewModel {
 
     public func closeTab(_ documentId: String) {
         guard let index = openDocumentIds.firstIndex(of: documentId) else { return }
+        projectXML.documentClosed(documentId, document: documents[documentId])
         openDocumentIds.remove(at: index)
         sessions.removeValue(forKey: documentId)
         if documents[documentId]?.editableText != nil { documents.removeValue(forKey: documentId) }
@@ -1725,13 +1792,15 @@ public final class WorkbenchViewModel {
     }
 
     public func updateDocument(_ document: WorkbenchDocument) {
-        guard documents[document.id] != nil else { return }
+        let previous = documents[document.id]
+        guard previous != nil else { return }
         // #47: renaming a document recomputes its language.
         var updated = document
         updated.language = Self.resolvedLanguage(for: updated)
         updated = normalizedForLanguagePlugins(updated)
         documents[updated.id] = updated
         invalidateOutline(for: updated.id)
+        projectXML.documentChanged(updated, replacing: previous)
         syncDocumentDerivedState()
     }
 
@@ -1876,6 +1945,7 @@ public final class WorkbenchViewModel {
             if !openDocumentIds.contains(document.id) {
                 openDocumentIds.append(document.id)
             }
+            projectXML.documentChanged(document)
             if item.isActive { activeID = document.id }
         }
         if let activeID, openDocumentIds.contains(activeID) {
@@ -1940,8 +2010,11 @@ public final class WorkbenchViewModel {
 
     var selectedIssueDetail: String? {
         guard let issue = selectedIssue else { return nil }
-        guard issue.source == "Roslyn", let path = issue.path, issue.line > 0,
-              let text = openDocuments.first(where: { $0.fileURL?.path == path })?.editableText
+        guard issue.source.caseInsensitiveCompare("Roslyn") == .orderedSame,
+              let path = issue.path, issue.line > 0,
+              let text = openDocuments.first(where: {
+                  DiagnosticTargetIdentity.pathsMatch($0.fileURL?.path, path)
+              })?.editableText
         else { return issue.detail }
         var number = 0
         var context: String?
@@ -1961,31 +2034,145 @@ public final class WorkbenchViewModel {
         return issues.first(where: { $0.id == selectedIssueId })
     }
 
+    /// Number of issues matching the current filters versus all findings.
+    public var issueCountText: String {
+        "\(filteredIssueCount) of \(totalIssueCount) issues"
+    }
+
+    public var totalIssueCount: Int { issues.count }
+    public var filteredIssueCount: Int { filteredIssues.count }
+
+    /// Pre-filter count for one severity chip.
+    public func issueCount(for severity: WorkbenchDiagnosticSeverity) -> Int {
+        issueSeverityCounts[severity] ?? 0
+    }
+
+    /// One-based position of the selected issue in the visible sequence, or
+    /// `nil` when no visible issue is selected.
+    public var selectedIssuePosition: Int? {
+        guard let selectedIssueId,
+              let index = filteredIssues.firstIndex(where: { $0.id == selectedIssueId }) else {
+            return nil
+        }
+        return index + 1
+    }
+
+    /// `2 of 5` position label in the Issues header.
+    public var issueNavigationPositionText: String {
+        "\(selectedIssuePosition ?? 0) of \(filteredIssues.count)"
+    }
+
+    /// Activates the selected issue row: selects its range in the destination
+    /// document or records a readable missing-destination notice (`#57`).
     public func selectIssue(_ issueId: String) {
-        guard issues.contains(where: { $0.id == issueId }) else { return }
+        guard filteredIssues.contains(where: { $0.id == issueId }) else { return }
         selectedIssueId = issueId
+        navigateToSelectedIssue()
+    }
+
+    public func activateIssue(_ issueId: String) {
+        selectIssue(issueId)
+    }
+
+    /// Next/Previous navigation follows the current filtered list (never
+    /// hidden rows) and wraps at both ends.
+    public func selectNextIssue() {
+        let sequence = filteredIssues
+        guard !sequence.isEmpty else { return }
+        let nextIndex: Int
+        if let selectedIssueId,
+           let index = sequence.firstIndex(where: { $0.id == selectedIssueId }) {
+            nextIndex = (index + 1) % sequence.count
+        } else {
+            nextIndex = 0
+        }
+        selectedIssueId = sequence[nextIndex].id
+        navigateToSelectedIssue()
+    }
+
+    public func selectPreviousIssue() {
+        let sequence = filteredIssues
+        guard !sequence.isEmpty else { return }
+        let previousIndex: Int
+        if let selectedIssueId,
+           let index = sequence.firstIndex(where: { $0.id == selectedIssueId }) {
+            previousIndex = (index - 1 + sequence.count) % sequence.count
+        } else {
+            previousIndex = sequence.count - 1
+        }
+        selectedIssueId = sequence[previousIndex].id
+        navigateToSelectedIssue()
+    }
+
+    public func nextIssue() {
+        selectNextIssue()
+    }
+
+    public func previousIssue() {
+        selectPreviousIssue()
     }
 
     public func moveIssueSelectionDown() {
-        guard !issues.isEmpty else { return }
+        let sequence = filteredIssues
+        guard !sequence.isEmpty else { return }
         guard let selectedIssueId,
-              let index = issues.firstIndex(where: { $0.id == selectedIssueId }) else {
-            self.selectedIssueId = issues.first?.id
+              let index = sequence.firstIndex(where: { $0.id == selectedIssueId }) else {
+            self.selectedIssueId = sequence.first?.id
             return
         }
-        let next = min(index + 1, issues.count - 1)
-        self.selectedIssueId = issues[next].id
+        let next = min(index + 1, sequence.count - 1)
+        self.selectedIssueId = sequence[next].id
     }
 
     public func moveIssueSelectionUp() {
-        guard !issues.isEmpty else { return }
+        let sequence = filteredIssues
+        guard !sequence.isEmpty else { return }
         guard let selectedIssueId,
-              let index = issues.firstIndex(where: { $0.id == selectedIssueId }) else {
-            self.selectedIssueId = issues.first?.id
+              let index = sequence.firstIndex(where: { $0.id == selectedIssueId }) else {
+            self.selectedIssueId = sequence.first?.id
             return
         }
         let previous = max(index - 1, 0)
-        self.selectedIssueId = issues[previous].id
+        self.selectedIssueId = sequence[previous].id
+    }
+
+    // MARK: - Issues filters (#56)
+
+    public func toggleIssueFilterBar() {
+        isIssuesFilterBarVisible.toggle()
+    }
+
+    public func toggleIssueSeverityFilter(_ severity: WorkbenchDiagnosticSeverity) {
+        var next = issuesFilter
+        if next.severities.contains(severity) {
+            next.severities.remove(severity)
+        } else {
+            next.severities.insert(severity)
+        }
+        issuesFilter = next
+    }
+
+    public func setIssueSourceFilter(_ source: String?) {
+        var next = issuesFilter
+        let trimmed = source?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = trimmed?.isEmpty == false ? trimmed : nil
+        guard next.source != resolved else { return }
+        next.source = resolved
+        issuesFilter = next
+    }
+
+    public func setIssueFilterText(_ text: String) {
+        var next = issuesFilter
+        guard next.text != text else { return }
+        next.text = text
+        issuesFilter = next
+    }
+
+    public func clearIssueFilters() {
+        var next = issuesFilter
+        guard next.isActive else { return }
+        next.clear()
+        issuesFilter = next
     }
 
     /// Opens the bottom panel on the Issues tab, preserving diagnostic
@@ -2233,9 +2420,8 @@ public final class WorkbenchViewModel {
             let pieces = line.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             for piece in pieces {
                 self.outputLines.append(piece)
-                if let issue = WorkbenchDiagnostic.buildOutput(piece),
-                   !self.issues.contains(where: { $0.id == issue.id }) {
-                    self.issues.append(issue)
+                if let issue = WorkbenchDiagnostic.buildOutput(piece) {
+                    self.appendDiagnosticFinding(issue)
                 }
             }
             if self.outputLines.count > self.workspaceToolsLineLimit {
@@ -2244,7 +2430,7 @@ public final class WorkbenchViewModel {
         }
         controller.onOperationStarted = { [weak self] in
             guard let self else { return }
-            self.issues.removeAll { $0.source == "Build" }
+            self.replaceDiagnosticReport(source: "Build", with: [])
             self.bottomPanelVisible = true
             self.activeBottomPanelTab = .build
         }
@@ -2431,6 +2617,7 @@ public final class WorkbenchViewModel {
     }
 
     package func clearDocumentState() {
+        projectXML.reset()
         closeWorkspaceTools()
         widePanels = nil
         selectedRightRailTab = .properties
@@ -2468,6 +2655,7 @@ public final class WorkbenchViewModel {
         keyboardFocusedTabId = nil
         showsEditorCaret = false
         selectedIssueId = nil
+        resetIssueNavigationState()
         savedDocumentIds.removeAll()
         discardedRecoveryDocumentIds.removeAll()
         syncDocumentDerivedState()
@@ -2523,5 +2711,348 @@ public final class WorkbenchViewModel {
             fileName: id,
             iconKind: .fileText
         )
+    }
+}
+
+// MARK: - Issues filtering and navigation (#56, #57)
+
+private enum IssueDestination {
+    case existing(WorkbenchDocument)
+    case loadable(String)
+}
+
+@MainActor
+extension WorkbenchViewModel {
+    private static let knownIssueSources = ["Roslyn", "Build", "XML"]
+
+    /// Rebuilds the cached visible rows, pre-filter counts and source list in
+    /// one pass whenever issues or filter choices change.
+    func refreshIssueDerivedState() {
+        let all = issues
+        var counts: [WorkbenchDiagnosticSeverity: Int] = [:]
+        counts.reserveCapacity(3)
+        var sources = Self.knownIssueSources
+        var seenSources = Set(sources.map { $0.lowercased() })
+        for issue in all {
+            counts[issue.severity, default: 0] += 1
+            let key = issue.source.lowercased()
+            if seenSources.insert(key).inserted {
+                sources.append(issue.source)
+            }
+        }
+        if let selectedSource = issuesFilter.source {
+            let key = selectedSource.lowercased()
+            if seenSources.insert(key).inserted {
+                sources.append(selectedSource)
+            }
+        }
+        let filtered: [WorkbenchDiagnostic]
+        if issuesFilter.isActive {
+            let filter = issuesFilter
+            let query = filter.trimmedText
+            filtered = all.filter { filter.matches($0, query: query) }
+        } else {
+            filtered = all
+        }
+        if issueSeverityCounts != counts {
+            issueSeverityCounts = counts
+        }
+        if availableIssueSources != sources {
+            availableIssueSources = sources
+        }
+        if filteredIssues != filtered {
+            filteredIssues = filtered
+        }
+        if let id = selectedIssueId, !filtered.contains(where: { $0.id == id }) {
+            selectedIssueId = nil
+            issueNavigationNotice = nil
+            pendingIssueNavigation = nil
+        }
+    }
+
+    func resetIssueNavigationState() {
+        pendingIssueNavigation = nil
+        issueNavigationNotice = nil
+    }
+
+    // MARK: Navigation
+
+    func navigateToSelectedIssue() {
+        guard let issue = selectedIssue else { return }
+        if pendingIssueNavigation != nil { pendingDocumentLoad?.cancel() }
+        pendingIssueNavigation = nil
+        guard let destination = resolveIssueDestination(for: issue) else {
+            showIssueNavigationNotice(for: issue)
+            return
+        }
+        let id: String
+        switch destination {
+        case .existing(let document):
+            id = document.id
+            if openDocumentIds.contains(id) || documentLoaders[id] == nil {
+                applyIssueSelection(issue, to: document)
+                return
+            }
+        case .loadable(let documentID):
+            id = documentID
+        }
+        pendingIssueNavigation = PendingIssueNavigation(issueId: issue.id, documentID: id)
+        if let load = documentLoaders[id] {
+            openDocument(id, loader: load)
+        } else if let load = issueFileLoader {
+            let title = workspaceTitle
+            openDocument(id, loader: { try load(URL(fileURLWithPath: id), title) })
+        } else {
+            showIssueNavigationNotice(for: issue)
+        }
+    }
+
+    func completePendingIssueNavigation(for document: WorkbenchDocument) {
+        guard let pending = pendingIssueNavigation,
+              let issue = issues.first(where: { $0.id == pending.issueId }) else {
+            return
+        }
+        if let expected = pending.documentID, expected != document.id {
+            guard Self.document(document, matchesIssue: issue) else { return }
+        }
+        pendingIssueNavigation = nil
+        guard pending.issueId == selectedIssueId,
+              filteredIssues.contains(where: { $0.id == issue.id }) else {
+            return
+        }
+        if documents[document.id] == nil {
+            documents[document.id] = document
+        }
+        if openDocumentIds.contains(document.id) {
+            if activeDocumentId != document.id {
+                activateDocument(document.id)
+            }
+        } else {
+            showDocument(document.id)
+        }
+        if let current = documents[document.id] {
+            applyIssueSelection(issue, to: current)
+        }
+    }
+
+    private func documentLoadFailed(_ documentId: String, error: Error) {
+        guard let pending = pendingIssueNavigation, pending.documentID == documentId else {
+            onDocumentReadFailure?(documentId, error)
+            return
+        }
+        pendingIssueNavigation = nil
+        if pending.issueId == selectedIssueId,
+           let issue = issues.first(where: { $0.id == pending.issueId }) {
+            showIssueNavigationNotice(for: issue)
+        }
+    }
+
+    func showIssueNavigationNotice(for issue: WorkbenchDiagnostic) {
+        pendingIssueNavigation = nil
+        issueNavigationNotice = IssueNavigationNotice(
+            issueId: issue.id,
+            fileName: issue.fileName
+        )
+    }
+
+    func applyIssueSelection(_ issue: WorkbenchDiagnostic, to document: WorkbenchDocument) {
+        guard var doc = documents[document.id] else { return }
+        let text = DocumentEditorText.resolvedText(for: doc).text
+        let ns = text as NSString
+        let range = DocumentDiagnosticMarkers.markers(for: [issue], in: ns).first?.characterRange
+            ?? DocumentDiagnosticMarkers.resolvedRange(for: issue, in: ns)
+        guard let range else {
+            showIssueNavigationNotice(for: issue)
+            return
+        }
+        let clamped = DocumentEditorText.clampedSelection(range, in: text)
+        doc.selection = WorkbenchSelection(clamped)
+        let position = DocumentEditorText.lineColumn(
+            forUTF16Location: clamped.location + clamped.length,
+            in: text
+        )
+        doc.cursorLine = position.line
+        doc.cursorColumn = position.column
+        documents[doc.id] = doc
+        if activeDocumentId != doc.id {
+            if openDocumentIds.contains(doc.id) {
+                activateDocument(doc.id)
+            } else {
+                showDocument(doc.id)
+            }
+        }
+        issueNavigationNotice = nil
+        issueNavigationRevealToken &+= 1
+        focusedRegion = .editor
+        notifySessionStateChange()
+    }
+
+    // MARK: Destination resolution
+
+    private static func document(
+        _ document: WorkbenchDocument,
+        matchesIssue issue: WorkbenchDiagnostic
+    ) -> Bool {
+        if let issuePath = issue.path, let documentPath = document.fileURL?.path {
+            return DiagnosticTargetIdentity.pathsMatch(issuePath, documentPath)
+        }
+        return document.fileName == issue.fileName
+    }
+
+    private func issueDocumentLocationPath(for document: WorkbenchDocument) -> String? {
+        if let url = document.fileURL {
+            return DiagnosticTargetIdentity.canonicalPath(url.path)
+        }
+        return issueDocumentLocationPath(forDocumentID: document.id)
+    }
+
+    private func issueDocumentLocationPath(forDocumentID raw: String) -> String? {
+        if raw.hasPrefix("/") {
+            return DiagnosticTargetIdentity.canonicalPath(raw)
+        }
+        if raw.hasPrefix("standalone.") {
+            let path = String(raw.dropFirst("standalone.".count))
+            if path.hasPrefix("/") {
+                return DiagnosticTargetIdentity.canonicalPath(path)
+            }
+        }
+        if let root = explorerRevealWorkspaceDirectory {
+            if raw.hasPrefix("file.") {
+                let relative = String(raw.dropFirst("file.".count))
+                if !relative.isEmpty {
+                    return DiagnosticTargetIdentity.canonicalPath(root + "/" + relative)
+                }
+            } else if !raw.hasPrefix("untitled."), raw.contains("/") {
+                return DiagnosticTargetIdentity.canonicalPath(root + "/" + raw)
+            }
+        }
+        return nil
+    }
+
+    private func resolveIssueDestination(for issue: WorkbenchDiagnostic) -> IssueDestination? {
+        let rawPath = issue.path?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let issuePath: String? = {
+            guard let rawPath, !rawPath.isEmpty else { return nil }
+            let expanded = (rawPath as NSString).expandingTildeInPath
+            if expanded.hasPrefix("/") {
+                return DiagnosticTargetIdentity.canonicalPath(expanded)
+            }
+            if let root = explorerRevealWorkspaceDirectory {
+                return DiagnosticTargetIdentity.canonicalPath(root + "/" + expanded)
+            }
+            return DiagnosticTargetIdentity.canonicalPath(expanded)
+        }()
+
+        if let issuePath {
+            if let open = openDocuments.first(where: {
+                issueDocumentLocationPath(for: $0) == issuePath
+            }) {
+                return .existing(open)
+            }
+            if let inMemory = documents.values.first(where: {
+                issueDocumentLocationPath(for: $0) == issuePath
+            }) {
+                return .existing(inMemory)
+            }
+            if let documentID = loadableIssueDocumentID(matching: issuePath) {
+                if let document = documents[documentID] {
+                    return .existing(document)
+                }
+                return .loadable(documentID)
+            }
+        }
+
+        let fileName = issue.fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if issuePath == nil, !fileName.isEmpty,
+           let destination = basenameIssueDestination(fileName: fileName) {
+            return destination
+        }
+
+        if let issuePath, issueFileLoader != nil { return .loadable(issuePath) }
+        return nil
+    }
+
+    private func loadableIssueDocumentID(matching canonicalPath: String) -> String? {
+        if documentLoaders[canonicalPath] != nil {
+            return canonicalPath
+        }
+        if let root = explorerRevealWorkspaceDirectory {
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            if canonicalPath.hasPrefix(prefix) {
+                let relative = String(canonicalPath.dropFirst(prefix.count))
+                for candidate in ["file." + relative, relative] where documentLoaders[candidate] != nil {
+                    return candidate
+                }
+            }
+        }
+        let name = (canonicalPath as NSString).lastPathComponent
+        for id in documentLoaders.keys where id.hasSuffix(name)
+            && issueDocumentLocationPath(forDocumentID: id) == canonicalPath {
+            return id
+        }
+        return nil
+    }
+
+    private func basenameIssueDestination(
+        fileName: String
+    ) -> IssueDestination? {
+        var candidateIDs: [String] = []
+        var seenIDs = Set<String>()
+        func consider(_ id: String) {
+            guard seenIDs.insert(id).inserted else { return }
+            candidateIDs.append(id)
+        }
+
+        for document in documents.values where document.fileName == fileName {
+            consider(document.id)
+        }
+        for mode in [WorkspaceExplorerMode.solutionView, .fileView] {
+            collectBasenameCandidates(
+                in: tree(for: mode),
+                fileName: fileName,
+                consider: consider
+            )
+        }
+        for id in documentLoaders.keys {
+            let candidateName = documents[id]?.fileName ?? (id as NSString).lastPathComponent
+            if candidateName == fileName {
+                consider(id)
+            }
+        }
+
+        guard candidateIDs.count == 1, let id = candidateIDs.first else {
+            return nil
+        }
+        if let document = documents[id] {
+            return .existing(document)
+        }
+        if documentLoaders[id] != nil {
+            return .loadable(id)
+        }
+        return nil
+    }
+
+    private func collectBasenameCandidates(
+        in nodes: [WorkspaceTreeNode],
+        fileName: String,
+        consider: (String) -> Void
+    ) {
+        for node in nodes {
+            if let id = node.documentId {
+                let candidateName = documents[id]?.fileName
+                    ?? (id as NSString).lastPathComponent
+                if candidateName == fileName || node.name == fileName,
+                   documents[id] != nil || documentLoaders[id] != nil {
+                    consider(id)
+                }
+            }
+            if !node.children.isEmpty {
+                collectBasenameCandidates(
+                    in: node.children,
+                    fileName: fileName,
+                    consider: consider
+                )
+            }
+        }
     }
 }

@@ -364,6 +364,12 @@ public final class DesktopShellState {
             for: .home,
             visibleFrame: visibleFrameProvider()
         )
+        workbenchViewModel.issueFileLoader = { url, title in
+            try FileSystemWorkspaceLoader.loadDocumentSync(
+                at: url, id: url.path, workspaceTitle: title, folderPath: [],
+                iconKind: FileSystemWorkspaceLoader.fileIconKind(for: url)
+            )
+        }
         workbenchViewModel.onDocumentReadFailure = { [weak self] _, error in
             guard let self else { return }
             if let ambiguous = error as? AmbiguousDocument {
@@ -2826,6 +2832,33 @@ public final class DesktopShellState {
     public func toggleTerminalPanel() {
         guard commandAvailability.canShowTerminal else { return }
         workbenchViewModel.togglePanel(.terminal)
+    }
+
+    // MARK: - Issues commands (#56, #57)
+
+    public func toggleIssuesPanel() {
+        guard commandAvailability.canShowOutput else { return }
+        workbenchViewModel.toggleIssuesPanel()
+    }
+
+    public func selectNextIssue() {
+        guard commandAvailability.canShowOutput else { return }
+        workbenchViewModel.selectNextIssue()
+    }
+
+    public func selectPreviousIssue() {
+        guard commandAvailability.canShowOutput else { return }
+        workbenchViewModel.selectPreviousIssue()
+    }
+
+    public func toggleIssueFilterBar() {
+        guard commandAvailability.canShowOutput else { return }
+        workbenchViewModel.toggleIssueFilterBar()
+    }
+
+    public func clearIssueFilters() {
+        guard commandAvailability.canShowOutput else { return }
+        workbenchViewModel.clearIssueFilters()
     }
 
     // MARK: - Editor display options (#53)

@@ -625,4 +625,194 @@ struct DiagnosticMarkerTests {
             effectiveRange: nil
         ) == nil)
     }
+
+    private func makeSymlinkedOrder() throws -> (root: URL, realFile: URL, linkFile: URL) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mink-markers-\(UUID().uuidString)", isDirectory: true)
+        let realDirectory = root.appendingPathComponent("real", isDirectory: true)
+        try FileManager.default.createDirectory(at: realDirectory, withIntermediateDirectories: true)
+        let realFile = realDirectory.appendingPathComponent("Order.cs")
+        try "class Order {}".write(to: realFile, atomically: true, encoding: .utf8)
+        let linkDirectory = root.appendingPathComponent("link", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: linkDirectory, withDestinationURL: realDirectory)
+        return (root, realFile, linkDirectory.appendingPathComponent("Order.cs"))
+    }
+
+    @Test("Document and diagnostic paths match through symlinked target identities")
+    func matchesSymlinkedTargetIdentity() throws {
+        let files = try makeSymlinkedOrder()
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let diagnostic = roslynDiagnostic(
+            id: "roslyn-symlink",
+            path: files.realFile.path,
+            line: 1,
+            column: 1,
+            endColumn: 6
+        )
+        let selected = DocumentDiagnosticMarkers.relevantDiagnostics(
+            in: [diagnostic],
+            documentPath: files.linkFile.path,
+            fileName: "Order.cs"
+        )
+        #expect(selected.map(\.id) == [diagnostic.id])
+    }
+
+    @Test("Reports from earlier revisions stay stale after a newer report resolves")
+    func staleReportCannotReturnAfterNewerReport() {
+        let v1 = roslynDiagnostic(id: "roslyn-/tmp/Order.cs-1-0", line: 1, column: 9, endColumn: 10)
+        let v2 = roslynDiagnostic(id: "roslyn-/tmp/Order.cs-2-0", line: 1, column: 9, endColumn: 10)
+        var state = DocumentDiagnosticMarkerState()
+
+        let first = state.update(
+            documentId: "Order.cs",
+            diagnostics: [v1],
+            documentPath: "/tmp/Order.cs",
+            fileName: "Order.cs"
+        ) { "int a = ;" as NSString }
+        #expect(first.count == 1)
+
+        state.invalidateText()
+        let fresh = state.update(
+            documentId: "Order.cs",
+            diagnostics: [v2],
+            documentPath: "/tmp/Order.cs",
+            fileName: "Order.cs"
+        ) { "int b = ;" as NSString }
+        #expect(fresh.count == 1)
+
+        // After another edit the original revision's report still lands inside
+        // valid-looking bounds but must never mark newly edited text.
+        state.invalidateText()
+        let replayed = state.update(
+            documentId: "Order.cs",
+            diagnostics: [v1],
+            documentPath: "/tmp/Order.cs",
+            fileName: "Order.cs"
+        ) { "int c = ;" as NSString }
+        #expect(replayed.isEmpty)
+        #expect(state.markers.isEmpty)
+    }
+
+    @Test("Overlapping diagnostics expose every message through focus, hover, and accessibility")
+    func exposesOverlappingDiagnostics() throws {
+        let text = "class Example { int x = ; }"
+        let semicolon = try #require(text.range(of: ";"))
+        let start = text[..<semicolon.lowerBound].utf16.count
+        let first = roslynDiagnostic(
+            id: "roslyn-overlap-1",
+            code: "CS1525",
+            message: "Invalid expression term ';'",
+            line: 1,
+            column: start,
+            endColumn: start + 2
+        )
+        let second = roslynDiagnostic(
+            id: "roslyn-overlap-2",
+            code: "CS1002",
+            message: "';' expected",
+            line: 1,
+            column: start + 1,
+            endColumn: start + 2
+        )
+
+        let coordinator = DocumentEditorCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        defer { coordinator.dismantle(scrollView: scrollView) }
+        scrollView.frame = NSRect(x: 0, y: 0, width: 640, height: 360)
+        let session = DocumentEditorSession()
+        apply(coordinator, session: session, text: text, diagnostics: [first, second])
+        settle(scrollView, coordinator)
+
+        let textView = session.textView
+        #expect(textView.diagnosticMarkers.count == 2)
+        textView.setSelectedRange(NSRange(location: start, length: 0))
+        let help = try #require(textView.accessibilityHelp())
+        #expect(help.contains(first.message))
+        #expect(help.contains(second.message))
+
+        let accessible = try #require(
+            textView.accessibilityAttributedString(for: NSRange(location: start, length: 1))
+        )
+        let annotations = try #require(
+            accessible.attribute(
+                .accessibilityAnnotationTextAttribute,
+                at: 0,
+                effectiveRange: nil
+            ) as? [[NSAccessibility.AnnotationAttributeKey: Any]]
+        )
+        let labels = annotations.compactMap { $0[.label] as? String }
+        #expect(labels.contains { $0.contains(first.message) })
+        #expect(labels.contains { $0.contains(second.message) })
+
+        let tooltip = try #require(
+            accessible.attribute(.toolTip, at: 0, effectiveRange: nil) as? String
+        )
+        #expect(tooltip.contains(first.message))
+        #expect(tooltip.contains(second.message))
+
+        let partial = try #require(
+            textView.accessibilityAttributedString(for: NSRange(location: start - 1, length: 2))
+        )
+        let leading = try #require(partial.attribute(.toolTip, at: 0, effectiveRange: nil) as? String)
+        #expect(leading.contains(first.message))
+        #expect(!leading.contains(second.message))
+        let inside = try point(forCharacterAt: start, in: textView)
+        let hovered = textView.view(
+            textView,
+            stringForToolTip: 0,
+            point: inside,
+            userData: nil
+        )
+        #expect(hovered.contains(first.message))
+        #expect(hovered.contains(second.message))
+    }
+
+    @Test("Resolving a finding clears its inline mark and list entry together across path spellings")
+    func resolvingClearsMarkAndListEntryTogether() throws {
+        let files = try makeSymlinkedOrder()
+        defer { try? FileManager.default.removeItem(at: files.root) }
+        let text = "class Order { int x = ; }"
+        let semicolon = try #require(text.range(of: ";"))
+        let start = text[..<semicolon.lowerBound].utf16.count
+        let diagnostic = roslynDiagnostic(
+            id: "roslyn-/tmp/Order.cs-1-0",
+            message: "Invalid expression term ';'",
+            path: files.linkFile.path,
+            line: 1,
+            column: start + 1,
+            endColumn: start + 2
+        )
+
+        let model = WorkbenchViewModel()
+        model.issues = [diagnostic]
+        let coordinator = DocumentEditorCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        defer { coordinator.dismantle(scrollView: scrollView) }
+        scrollView.frame = NSRect(x: 0, y: 0, width: 640, height: 360)
+        let session = DocumentEditorSession()
+        apply(
+            coordinator,
+            session: session,
+            text: text,
+            diagnostics: [diagnostic],
+            documentPath: files.linkFile.path
+        )
+        settle(scrollView, coordinator)
+        #expect(session.textView.diagnosticMarkers.count == 1)
+
+        let workspace = LanguageWorkspace(model: model, root: files.root.path, selectedPath: nil)
+        workspace.replaceDiagnostics(path: files.realFile.path, with: [])
+        apply(
+            coordinator,
+            session: session,
+            text: text,
+            diagnostics: model.issues,
+            documentPath: files.linkFile.path
+        )
+        settle(scrollView, coordinator)
+        #expect(model.issues.isEmpty)
+        #expect(session.textView.diagnosticMarkers.isEmpty)
+        let layoutManager = try #require(session.textView.layoutManager)
+        #expect(underlineStyle(layoutManager, at: start) == nil)
+    }
 }

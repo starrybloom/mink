@@ -81,7 +81,8 @@ final class SourceActions {
     static func diagnostics(_ issues: [WorkbenchDiagnostic], path: String, at caret: LspPosition) -> [LanguageDiagnostic] {
         let point = (caret.line + 1, caret.character + 1)
         return issues.compactMap { issue in
-            guard issue.source == "Roslyn", issue.path == path,
+            guard issue.source == "Roslyn",
+                  DiagnosticTargetIdentity.pathsMatch(issue.path, path),
                   (issue.line, issue.column) <= point, point <= (issue.endLine, issue.endColumn) else { return nil }
             return LanguageDiagnostic(code: issue.code, message: issue.message, severity: issue.severity.rawValue,
                                       startLine: UInt32(clamping: issue.line - 1), startColumn: UInt32(clamping: issue.column - 1),

@@ -306,10 +306,23 @@ public struct WorkbenchBottomPanelView: View {
         .clipped()
     }
 
+    private var showsSourceIssues: Bool {
+        viewModel.languageStatus.state != "idle" || viewModel.issuesFilter.isActive
+            || viewModel.issues.contains { $0.path != nil || $0.source == "XML" }
+    }
+
     private func checkpointIssuesBody(width: CGFloat, height: CGFloat) -> some View {
         let isPanelFocused = viewModel.focusedRegion == .bottomPanel
         let detailText = viewModel.selectedIssue?.detail
             ?? "Select a diagnostic to inspect its details."
+        let showsIssuesFilterControls = showsSourceIssues
+        let filterHighlighted = viewModel.isIssuesFilterBarVisible || viewModel.issuesFilter.isActive
+        let navWidth: CGFloat = 272
+        let navStartX = width - 402
+        let showsNavigation = showsSourceIssues
+            && !viewModel.isIssuesFilterBarVisible
+            && !viewModel.filteredIssues.isEmpty
+            && navStartX >= 370
 
         return ZStack(alignment: .topLeading) {
             Rectangle()
@@ -361,8 +374,26 @@ public struct WorkbenchBottomPanelView: View {
                 y: 11,
                 width: 16,
                 height: 16,
-                tint: MinkPalette.sub.color
+                tint: filterHighlighted ? MinkPalette.link.color : MinkPalette.sub.color
             )
+            if showsIssuesFilterControls {
+                overridePanelButton(
+                    id: "issuesFilter",
+                    x: width - 84,
+                    y: 5,
+                    width: 30,
+                    height: 30,
+                    label: viewModel.isIssuesFilterBarVisible ? "Hide filter bar" : "Filter issues",
+                    identifier: "workbench.issues.filter.toggle"
+                ) {
+                    viewModel.toggleIssueFilterBar()
+                }
+            }
+            if showsNavigation {
+                WorkbenchIssueNavigationControls(viewModel: viewModel, scale: 1)
+                    .frame(width: navWidth, height: 25, alignment: .leading)
+                    .offset(x: navStartX, y: 6)
+            }
             WorkbenchIcon(
                 .x,
                 x: width - 34,
@@ -383,7 +414,7 @@ public struct WorkbenchBottomPanelView: View {
                 viewModel.toggleBottomPanel()
             }
 
-            if viewModel.languageStatus.state != "idle" {
+            if showsSourceIssues {
                 // #64: Issues by source (`FvtJX` / `mOlId` / `blUQS`).
                 WorkbenchIssuesBySourceBodyView(
                     viewModel: viewModel,
@@ -832,15 +863,25 @@ public struct WorkbenchBottomPanelView: View {
                         scale: scale
                     )
                 case .issues:
-                    adaptiveEmptyTabBody(
-                        icon: .circleCheck,
-                        title: "No issues detected",
-                        subtitle: "0 errors, 0 warnings across the workspace.",
-                        width: width,
-                        height: height,
-                        metrics: metrics,
-                        scale: scale
-                    )
+                    if showsSourceIssues {
+                        WorkbenchIssuesBySourceBodyView(
+                            viewModel: viewModel,
+                            width: width,
+                            height: height,
+                            topInset: metrics.headerHeight,
+                            scale: scale
+                        )
+                    } else {
+                        adaptiveEmptyTabBody(
+                            icon: .circleCheck,
+                            title: "No issues detected",
+                            subtitle: "0 errors, 0 warnings across the workspace.",
+                            width: width,
+                            height: height,
+                            metrics: metrics,
+                            scale: scale
+                        )
+                    }
                 case .terminal:
                     adaptiveEmptyTabBody(
                         icon: .chevronRight,
@@ -871,9 +912,13 @@ public struct WorkbenchBottomPanelView: View {
                     y: trailing.buttonY,
                     width: trailing.buttonSize,
                     height: trailing.buttonSize,
-                    label: "Filter console",
+                    label: viewModel.activeBottomPanelTab == .issues ? "Filter issues" : "Filter console",
                     identifier: "workbench.bottomPanel.filter"
-                ) {}
+                ) {
+                    if viewModel.activeBottomPanelTab == .issues {
+                        viewModel.toggleIssueFilterBar()
+                    }
+                }
 
                 panelButton(
                     id: "clear",
@@ -956,13 +1001,15 @@ public struct WorkbenchBottomPanelView: View {
             let height = max(0, proxy.size.height)
             let activeTab = viewModel.activeBottomPanelTab
             let isIssues = activeTab == .issues
+            let showsIssuesFilterControls = isIssues && showsSourceIssues
             let headerFont = MinkTypography.nsFont(size: 13 * scale, weight: .medium, family: .ui)
             let closeSize = max(
                 ceil(28 * scale),
                 MinkTypography.lineHeight(for: headerFont) + ceil(8 * scale)
             )
             let rightInset = ceil(6 * scale)
-            let trailingReserve = rightInset + closeSize + ceil(8 * scale)
+            let filterReserve = showsIssuesFilterControls ? ceil(42 * scale) : 0
+            let trailingReserve = rightInset + closeSize + ceil(8 * scale) + filterReserve
             let tabLayout = Self.adaptiveTabLayout(
                 style: .checkpointOutput,
                 activeTab: activeTab,
@@ -977,6 +1024,15 @@ public struct WorkbenchBottomPanelView: View {
             let iconSize = ceil(16 * scale)
             let closeX = width - rightInset - closeSize
             let closeY = round((headerHeight - closeSize) / 2)
+            let filterButtonX = closeX - ceil(42 * scale)
+            let filterHighlighted = viewModel.isIssuesFilterBarVisible || viewModel.issuesFilter.isActive
+            let navWidth = 272 * scale
+            let navX = closeX - ceil(96 * scale) - navWidth
+            let lastTabRight = tabLayout.items.last?.rect.maxX ?? 0
+            let showsNavigation = showsIssuesFilterControls
+                && !viewModel.isIssuesFilterBarVisible
+                && !viewModel.filteredIssues.isEmpty
+                && navX >= lastTabRight + ceil(12 * scale)
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -1056,6 +1112,35 @@ public struct WorkbenchBottomPanelView: View {
                     }
                 }
 
+                if showsIssuesFilterControls {
+                    WorkbenchIcon(
+                        .listFilter,
+                        x: filterButtonX + round((closeSize - iconSize) / 2),
+                        y: closeY + round((closeSize - iconSize) / 2),
+                        width: iconSize,
+                        height: iconSize,
+                        tint: filterHighlighted ? MinkPalette.link.color : MinkPalette.sub.color
+                    )
+                    overridePanelButton(
+                        id: "issuesFilter",
+                        x: filterButtonX,
+                        y: closeY,
+                        width: closeSize,
+                        height: closeSize,
+                        label: viewModel.isIssuesFilterBarVisible ? "Hide filter bar" : "Filter issues",
+                        identifier: "workbench.issues.filter.toggle"
+                    ) {
+                        viewModel.toggleIssueFilterBar()
+                    }
+                }
+                if showsNavigation {
+                    WorkbenchIssueNavigationControls(viewModel: viewModel, scale: scale)
+                        .frame(width: navWidth, height: 25 * scale, alignment: .leading)
+                        .offset(
+                            x: navX,
+                            y: round((headerHeight - 25 * scale) / 2)
+                        )
+                }
                 WorkbenchIcon(
                     .x,
                     x: closeX + round((closeSize - iconSize) / 2),
@@ -1222,7 +1307,7 @@ public struct WorkbenchBottomPanelView: View {
         metrics: LayoutMetrics,
         scale: CGFloat
     ) -> some View {
-        if viewModel.languageStatus.state != "idle" {
+        if showsSourceIssues {
             // #64: Issues by source with live text scaling.
             WorkbenchIssuesBySourceBodyView(
                 viewModel: viewModel,

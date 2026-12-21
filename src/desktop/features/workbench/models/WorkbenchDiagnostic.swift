@@ -52,6 +52,9 @@ public struct WorkbenchDiagnostic: Identifiable, Sendable, Equatable, Hashable {
     public let endColumn: Int
     /// Filesystem location used to reconcile a provider report with its file.
     public let path: String?
+    /// Project or build target that produced the finding (for example
+    /// `/work/App.csproj`). `nil` when the producing report did not name one.
+    public let target: String?
 
     public init(
         id: String? = nil,
@@ -65,9 +68,15 @@ public struct WorkbenchDiagnostic: Identifiable, Sendable, Equatable, Hashable {
         column: Int = 1,
         endLine: Int? = nil,
         endColumn: Int? = nil,
-        path: String? = nil
+        path: String? = nil,
+        target: String? = nil
     ) {
-        self.id = id ?? "\(code)-\(fileName)-\(line)"
+        let resolvedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedSource = resolvedSource.isEmpty ? "Build" : resolvedSource
+        let resolvedEndLine = endLine ?? line
+        let resolvedEndColumn = endColumn ?? column
+        let trimmedTarget = target?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = id ?? "\(normalizedSource)|\(trimmedTarget ?? "")|\(path ?? fileName)|\(line):\(column)-\(resolvedEndLine):\(resolvedEndColumn)|\(severity.rawValue)|\(code)|\(message)"
         self.code = code
         self.message = message
         self.fileName = fileName
@@ -75,12 +84,12 @@ public struct WorkbenchDiagnostic: Identifiable, Sendable, Equatable, Hashable {
         self.detail = detail
             ?? "\(fileName)   ›   Line \(line)      \(message)."
         self.severity = severity
-        let resolvedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.source = resolvedSource.isEmpty ? "Build" : resolvedSource
+        self.source = normalizedSource
         self.column = column
-        self.endLine = endLine ?? line
-        self.endColumn = endColumn ?? column
+        self.endLine = resolvedEndLine
+        self.endColumn = resolvedEndColumn
         self.path = path
+        self.target = trimmedTarget?.isEmpty == false ? trimmedTarget : nil
     }
 
     /// Location label shown at the trailing edge of a diagnostic row.

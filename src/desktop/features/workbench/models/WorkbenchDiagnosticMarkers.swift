@@ -30,21 +30,26 @@ struct WorkbenchDiagnosticMarker: Equatable, Sendable {
 /// condemning unrelated text, and it snaps outward to composed character
 /// boundaries so a range never splits a surrogate pair or combining sequence.
 enum DocumentDiagnosticMarkers {
-    /// Keeps only current Roslyn reports that belong to the displayed document.
+    /// Keeps only live editor reports that belong to the displayed document.
     static func relevantDiagnostics(
         in diagnostics: [WorkbenchDiagnostic],
         documentPath: String?,
         fileName: String
     ) -> [WorkbenchDiagnostic] {
-        diagnostics.filter { diagnostic in
-            guard diagnostic.source.caseInsensitiveCompare("Roslyn") == .orderedSame else {
+        var matches: [String: Bool] = [:]
+        return diagnostics.filter { diagnostic in
+            guard diagnostic.source == "XML" || diagnostic.source.caseInsensitiveCompare("Roslyn") == .orderedSame else {
                 return false
             }
             if let diagnosticPath = diagnostic.path,
                let documentPath,
                !documentPath.isEmpty,
                !diagnosticPath.isEmpty {
-                return diagnosticPath == documentPath || standardizedPath(diagnosticPath) == standardizedPath(documentPath)
+                if diagnosticPath == documentPath { return true }
+                if let cached = matches[diagnosticPath] { return cached }
+                let match = DiagnosticTargetIdentity.pathsMatch(diagnosticPath, documentPath)
+                matches[diagnosticPath] = match
+                return match
             }
             return diagnostic.fileName == fileName
         }
@@ -117,6 +122,7 @@ enum DocumentDiagnosticMarkers {
         in text: NSString,
         lineStarts: [Int]? = nil
     ) -> [WorkbenchDiagnosticMarker] {
+        guard !diagnostics.isEmpty else { return [] }
         let starts = lineStarts ?? DocumentEditorText.lineStarts(in: text)
         guard !starts.isEmpty else { return [] }
         var result: [WorkbenchDiagnosticMarker] = []
@@ -171,10 +177,6 @@ enum DocumentDiagnosticMarkers {
         }
         return nil
     }
-
-    private static func standardizedPath(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path
-    }
 }
 
 /// Per-editor revision gate and cached resolution for inline diagnostic
@@ -186,6 +188,8 @@ enum DocumentDiagnosticMarkers {
 /// against the edited text. A changed report (a new Roslyn version id or an
 /// empty replacement report) resolves fresh against the current text.
 struct DocumentDiagnosticMarkerState {
+    private static let maximumRetiredReports = 16
+
     private(set) var documentId: String?
     private(set) var textRevision = 0
     private(set) var markers: [WorkbenchDiagnosticMarker] = []
@@ -194,8 +198,27 @@ struct DocumentDiagnosticMarkerState {
 
     private var resolvedDiagnostics: [WorkbenchDiagnostic] = []
     private var hasResolvedReport = false
+    /// Bounded record of reports retired by edits so an earlier revision's
+    /// report cannot mark new text after a newer report has resolved.
+    private var retiredReportSignatures: [Int] = []
     private var cachedLineStarts: [Int] = [0]
     private var cachedLineStartsRevision = -1
+
+    private static func reportSignature(_ diagnostics: [WorkbenchDiagnostic]) -> Int {
+        var hasher = Hasher()
+        for diagnostic in diagnostics { hasher.combine(diagnostic.id) }
+        return hasher.finalize()
+    }
+
+    private mutating func rememberRetired(_ signature: Int) {
+        retiredReportSignatures.removeAll { $0 == signature }
+        retiredReportSignatures.append(signature)
+        if retiredReportSignatures.count > Self.maximumRetiredReports {
+            retiredReportSignatures.removeFirst(
+                retiredReportSignatures.count - Self.maximumRetiredReports
+            )
+        }
+    }
 
     /// Rebinds the gate to another document and drops its cached resolution.
     mutating func reset(documentId: String?) {
@@ -204,6 +227,7 @@ struct DocumentDiagnosticMarkerState {
         markers = []
         resolvedDiagnostics = []
         hasResolvedReport = false
+        retiredReportSignatures = []
         cachedLineStarts = [0]
         cachedLineStartsRevision = -1
     }
@@ -211,6 +235,9 @@ struct DocumentDiagnosticMarkerState {
     /// Records a text edit or external replacement. Existing markers are
     /// retired immediately; the previous report becomes stale for this text.
     mutating func invalidateText() {
+        if hasResolvedReport, !resolvedDiagnostics.isEmpty {
+            rememberRetired(Self.reportSignature(resolvedDiagnostics))
+        }
         textRevision &+= 1
         markers = []
         cachedLineStarts = [0]
@@ -243,6 +270,11 @@ struct DocumentDiagnosticMarkerState {
             resolvedDiagnostics = []
             hasResolvedReport = true
             return []
+        }
+        if retiredReportSignatures.contains(Self.reportSignature(relevant)) {
+            // A report from an earlier text revision is replayed. Reject it
+            // without scanning text or disturbing the current report state.
+            return markers
         }
 
         let text = textProvider()
