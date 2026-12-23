@@ -25,7 +25,7 @@ Each Pencil link points to the local file with the frame ID as its fragment. If 
 | 02 Workbench · 35 | [Stopped](./mink-desktop.pen#Y4pcuq) / [Light](./mink-desktop.pen#wAW4L) · [Connection error](./mink-desktop.pen#v2unj) / [Light](./mink-desktop.pen#y1fAwK) | Continue from partial output or retry a model request without rerunning the test. |
 | 02 Workbench · 36 | [Document Outline](./mink-desktop.pen#BfHFu) · Expanded [Dark](./mink-desktop.pen#RBwue) / [Light](./mink-desktop.pen#L4eT2G) · Collapsed [Dark](./mink-desktop.pen#RCXiu) / [Light](./mink-desktop.pen#EnYNt) | Expand `Harbor.Api.Models` → `Order` to see members in source order. Select `Total(decimal discount) : decimal` to jump to line 14 and update the breadcrumb. Collapse `Order` on line 8 while [OrderPricing and OrderValidator](./mink-desktop.pen#aMfAk) stay expanded. Locks mark private properties (`TaxRate`, `HasCustomer`) and methods (`Tax`, `HasSubtotal`). |
 | 02 Workbench · 37 | [Language services](./mink-desktop.pen#K582uP) · [State index](#language-services) | Active provider, local fallback, restart limits, project loading and diagnostics by source. |
-| 11 Components | [Status / Language service](./mink-desktop.pen#JPcjx) · [Editor / Language service details](./mink-desktop.pen#f18oFB) | The separate provider badge is retired in the app. Click the workspace status to open provider details. The updated trigger awaits a Pencil revision. |
+| 11 Components | [Editor / Language service details](./mink-desktop.pen#f18oFB) | Click the workspace status to open provider details. |
 | 11 Components | [Workbench / Issues by source](./mink-desktop.pen#FvtJX) | Shared before and after a service clears its diagnostics. |
 | 11 Components | [Settings / Language plugins](./mink-desktop.pen#M33e1Z) | Shared by all eight Settings → Extensions screens. Plugin switches apply across Mink, not per solution or project. Server availability is independent of the saved preference. |
 | 11 Components | [Document / Outline](./mink-desktop.pen#YE5RE) | The 336 pt inspector pairs kind icons and typed signatures with source lines. Use the toolbar to follow the caret, collapse all or filter by kind. Search by name in the footer. |
@@ -109,6 +109,40 @@ Page **02 Workbench** · [Board 11 dark](../pencil/mink-desktop.pen#GhcSX) / [li
 | #65 · Load failed | [Dark](./mink-desktop.pen#pbT6X) / [Light](./mink-desktop.pen#kAx53) | Explain the missing SDK. Retry without discarding local edits. |
 | #64 · Issues by source | [Dark](./mink-desktop.pen#mOlId) / [Light](./mink-desktop.pen#y95tJD) | Show severity, code, message, source, file and one-based line:column ranges with UTF-16 columns and exclusive ends. |
 | #64 · Empty Roslyn report | [Dark](./mink-desktop.pen#blUQS) / [Light](./mink-desktop.pen#KV4MB) | Remove both Roslyn entries for Program.cs. Keep the Build warning in OrderService.cs and update the count from three to one. |
+
+## 39 · Symbol navigation and references
+
+[Milestone 13](https://github.com/starrybloom/mink/milestone/13) · [02 Workbench](./mink-desktop.pen#D9rBM) · [11 Components](./mink-desktop.pen#IfEtO)
+
+| Screen | Issues | Dark | Light |
+| --- | --- | --- | --- |
+| Go to Definition | #72 | [Dark](./mink-desktop.pen#yoJCC) | [Light](./mink-desktop.pen#u2JzuI) |
+| Definition destination | #72, #73 | [Dark](./mink-desktop.pen#j0Kfq0) | [Light](./mink-desktop.pen#zqmRM) |
+| Choose definition | #72 | [Dark](./mink-desktop.pen#qc9V6) | [Light](./mink-desktop.pen#lpNmp) |
+| Navigation history | #73 | [Dark](./mink-desktop.pen#NDjSV) | [Light](./mink-desktop.pen#SjyEv) |
+| Choose implementation | #74 | [Dark](./mink-desktop.pen#yc4Ch) | [Light](./mink-desktop.pen#USojH) |
+| Type definition | #75 | [Dark](./mink-desktop.pen#b419Q) | [Light](./mink-desktop.pen#F4OrP) |
+| Navigation unavailable | #72, #74, #75 | [Dark](./mink-desktop.pen#B9yZE) | [Light](./mink-desktop.pen#J0bUe) |
+| References results | #76 | [Dark](./mink-desktop.pen#QIWSb) | [Light](./mink-desktop.pen#v2JFW) |
+| References searching | #76 | [Dark](./mink-desktop.pen#AkdNF) | [Light](./mink-desktop.pen#iFPtv) |
+| References stale results | #76 | [Dark](./mink-desktop.pen#S9ojbb) | [Light](./mink-desktop.pen#QfoLR) |
+| Peek definition | #77 | [Dark](./mink-desktop.pen#WLW1E) | [Light](./mink-desktop.pen#LDCi4) |
+| CodeLens counts | #78 | [Dark](./mink-desktop.pen#dYVYu) | [Light](./mink-desktop.pen#YH39T) |
+
+From `var order = await _repository.FindAsync(id);`, Go to Type Definition on `order` opens `Order.cs`. Back restores the caller’s selection and scroll position. Escape closes Peek and restores the caret without adding a history entry.
+
+CodeLens reference counts open References results; implementation counts open Choose implementation. Switching editor tabs keeps the original query. The [feedback variants](./mink-desktop.pen#Ffs4M) include missing destinations and empty reference results.
+
+## 40 · Split editor
+
+[Milestone 24](https://github.com/starrybloom/mink/milestone/24) · [02 Workbench](./mink-desktop.pen#Z44v4) · [11 Components](./mink-desktop.pen#IfEtO)
+
+| Screen | Dark | Light |
+| --- | --- | --- |
+| Split editor · Side by side | [Dark](./mink-desktop.pen#M3Yq0) | [Light](./mink-desktop.pen#frXqu) |
+| Split editor · Stacked | [Dark](./mink-desktop.pen#CouBQ) | [Light](./mink-desktop.pen#Ogc5q) |
+
+Each pane owns its tabs, breadcrumbs, caret and scroll position. `Order.cs` opens as the active tab in the new group while `OrderService.cs` keeps its unsaved dot. [Workbench / Split workspace](./mink-desktop.pen#uo3dR) provides side-by-side and stacked layouts and reuses [Workbench / Split handle](./mink-desktop.pen#oehvY) for vertical and horizontal dividers. Drag states show the live width and ratio; panes resize around the divider without collapsing.
 
 ## Application shell checkpoint
 
@@ -240,14 +274,14 @@ Launch artwork studies (not app states): [First Light](../pencil/mink-desktop.pe
 | Find bar, workspace results and replacement preview | Planned | Locate matches in the editor or across a workspace and review replacements before applying them. | [#40–46](https://github.com/starrybloom/mink/milestone/8) · Find and replace |
 | Editor selection, folding and line commands | [g9E2AC](../pencil/mink-desktop.pen#g9E2AC) | Make common source edits undoable and expose document structure even when language tools are unavailable. | [#47–54](https://github.com/starrybloom/mink/milestone/9) · Source editing and document structure |
 | Document Outline | [36 · Expanded](./mink-desktop.pen#RBwue) / [Collapsed](./mink-desktop.pen#RCXiu) | Expand namespaces and types in the Outline inspector. Select a declaration to jump to its source line. | [#54](https://github.com/starrybloom/mink/issues/54) · Navigate a document outline |
-| Error List and diagnostic details | [Issues](./mink-desktop.pen#mOlId) · [Cleared report](./mink-desktop.pen#blUQS) · Partial | Make diagnostics from independent tools navigable, filterable and safe against outdated results. | [#55–59](https://github.com/starrybloom/mink/milestone/10) · Diagnostics and Error List |
+| Error List and diagnostic details | [Issues](./mink-desktop.pen#mOlId) · [Cleared report](./mink-desktop.pen#blUQS) · [38 · Filters active](./mink-desktop.pen#tmX5W) / [Light](./mink-desktop.pen#A0jjy) · [No matching results](./mink-desktop.pen#q6UlV) / [Light](./mink-desktop.pen#K5JvTm) · [Navigate to problem](./mink-desktop.pen#jlCZh) / [Light](./mink-desktop.pen#mk3uw) · [File unavailable](./mink-desktop.pen#VsDFR) / [Light](./mink-desktop.pen#eZ3CA) · Partial | Make diagnostics from independent tools navigable, filterable and safe against outdated results. | [#55–59](https://github.com/starrybloom/mink/milestone/10) · Diagnostics and Error List |
 | Language service status and plugin settings | [Language service states](#language-services) · Partial | Manage app-wide plugins, inspect the active provider, recover from crashes, retry project loads and review diagnostics. Unsaved-document synchronization and analysis responsiveness remain outside these mockups. | [#60–66](https://github.com/starrybloom/mink/milestone/11) · Language tools and plugins |
 | Completion menu and Quick Info popover | [34 · Completion](./mink-desktop.pen#P5vqJa) / [Light](./mink-desktop.pen#khwFN) · [Method](./mink-desktop.pen#p1Oto) / [Light](./mink-desktop.pen#u0jpzl) · [Property](./mink-desktop.pen#U9rYu) / [Light](./mink-desktop.pen#r0lLOt) | Filter members by prefix, accept without replacing the receiver and inspect method or property documentation. | [#67–71](https://github.com/starrybloom/mink/milestone/12) · C# completion and Quick Info |
 | Context-aware C# suggestions | Reuses [34 · Completion](./mink-desktop.pen#P5vqJa) / [Light](./mink-desktop.pen#khwFN) · Implemented | Use Roslyn’s context and ranking as the prefix changes, including after calls and indexers. | [#813](https://github.com/starrybloom/mink/issues/813) · Milestone 12 |
 | Completion with required import | **Implemented without screen** | Show the namespace in the completion row. Accept the type and its `using` together. Add both appearances to section 34. | [#69](https://github.com/starrybloom/mink/issues/69) · Milestone 12 |
 | Signature help and overloads | **Implemented without screen** | Highlight the active parameter and show the overload count. Cover cycling with ↑/↓, nested calls, returning to the outer call and Escape. Add both appearances to section 34. | [#70](https://github.com/starrybloom/mink/issues/70) · Milestone 12 |
-| Go to symbol, definition and references tree | Planned | Find definitions and usages, peek at destinations and return to the original location. | [#72–78](https://github.com/starrybloom/mink/milestone/13) · Symbol navigation and references |
-| Quick fixes, inline rename and direct formatting | [34 · Error](./mink-desktop.pen#g4PKI) / [Light](./mink-desktop.pen#RnFA4) · [Warning](./mink-desktop.pen#Z1SiOg) / [Light](./mink-desktop.pen#o5BbO) · [Info](./mink-desktop.pen#oGBEq) / [Light](./mink-desktop.pen#zrHvL) · Inline line actions and diagnostic previews follow the supplied Pencil screenshots. **Implemented without screen** for inline multi-file review, rename prompt and preview, and formatter errors. Format Document and Format Selection (⌘K then ⌘F) apply directly with undo. Visual review pending. | Review proposed source changes, reject stale edits and keep formatting undoable. | [#79–83](https://github.com/starrybloom/mink/milestone/14) · Code actions, rename and formatting |
+| Go to symbol, definition and references tree | [39 · Symbol navigation and references](#39--symbol-navigation-and-references) | Find definitions and usages, peek at destinations and return to the original location. | [#72–78](https://github.com/starrybloom/mink/milestone/13) · Symbol navigation and references |
+| Quick fixes, inline rename and direct formatting | [34 · Error](./mink-desktop.pen#g4PKI) / [Light](./mink-desktop.pen#RnFA4) · [Warning](./mink-desktop.pen#Z1SiOg) / [Light](./mink-desktop.pen#o5BbO) · [Info](./mink-desktop.pen#oGBEq) / [Light](./mink-desktop.pen#zrHvL) · [Quick actions](./mink-desktop.pen#MyGgn) / [Light](./mink-desktop.pen#EC1X8) · [Inline rename](./mink-desktop.pen#q2ADX) / [Light](./mink-desktop.pen#GGYXo) · Inline line actions and diagnostic previews follow the supplied Pencil screenshots. Inline rename reuses [Editor / Inline Rename](./mink-desktop.pen#wTaE3). **Implemented without screen** for inline multi-file review and formatter errors. Format Document and Format Selection (⌘K then ⌘F) apply directly with undo. Visual review pending. | Review proposed source changes, reject stale edits and keep formatting undoable. | [#79–83](https://github.com/starrybloom/mink/milestone/14) · Code actions, rename and formatting |
 | Companion file editors and diagnostics | Planned | Provide local syntax support and optional language tools beyond C# without sending files to unrelated providers. | [#84–91](https://github.com/starrybloom/mink/milestone/15) · Companion languages |
 | Build output, run configuration and launch status | [q0xswy](../pencil/mink-desktop.pen#q0xswy) | Select the intended project and framework, build explicitly and inspect each run’s output. | [#92–99](https://github.com/starrybloom/mink/milestone/16) · .NET build and run |
 | NuGet browser, package details and change preview | [khqBD](../pencil/mink-desktop.pen#khqBD) | Inspect dependencies offline and make deliberate, project-scoped package changes. | [#100–106](https://github.com/starrybloom/mink/milestone/17) · NuGet package management |
@@ -257,7 +291,7 @@ Launch artwork studies (not app states): [First Light](../pencil/mink-desktop.pe
 | Agent setup, chat and approval prompt | [35 · Dark](./mink-desktop.pen#XRGuS) / [Light](./mink-desktop.pen#N2oBG4) · Partial | Choose an agent explicitly, control shared context and review proposed work before it affects the project. | [#131–139](https://github.com/starrybloom/mink/milestone/21) · Optional AI agents and chat |
 | Agent task panel and suggested diff | [35 · Dark](./mink-desktop.pen#O5COnE) / [Light](./mink-desktop.pen#LiObv) · Partial | Let people choose precise evidence for a question and keep proposed edits within a reviewed scope. | [#140–146](https://github.com/starrybloom/mink/milestone/22) · AI assistance for development tasks |
 | Toolchain availability and installation errors | Planned | Deliver a standalone native application with predictable offline behavior and clear tool availability. | [#147–150](https://github.com/starrybloom/mink/milestone/23) · macOS distribution and bundled developer tools |
-| Split editor and tab groups | Planned | Arrange working documents across groups and windows without duplicating unsaved work. | [#151–158](https://github.com/starrybloom/mink/milestone/24) · Split editors and workspace organization |
+| Split editor and tab groups | [40 · Split editor](#40--split-editor) | Arrange working documents across groups and windows without duplicating unsaved work. | [#151–158](https://github.com/starrybloom/mink/milestone/24) · Split editors and workspace organization |
 | Terminal tabs, shell selector and session exit | Planned | Run the macOS login shell in trusted workspaces with independent sessions and predictable cleanup. | [#159–166](https://github.com/starrybloom/mink/milestone/25) · Integrated terminal |
 | Multi-cursor selections and focused editor | Planned | Edit repeated text and visual columns in a single reversible action. | [#167–174](https://github.com/starrybloom/mink/milestone/26) · Multiple selections and focused editing |
 | Navigation history, bookmarks and recent locations | Planned | Move between working locations and recover individual changes without replacing newer work. | [#175–186](https://github.com/starrybloom/mink/milestone/27) · Editing history and navigation |
