@@ -36,22 +36,110 @@ struct DocumentWhitespaceMarker: Equatable {
     let rect: NSRect
 }
 
+/// Exact Pencil diagnostic squiggle geometry (`f1HJqL`/`Zdnks` Error `$mink-fail`,
+/// `kdffJ`/`rnVAk` Warning `$mink-warn`, `cP036`/`l6vPj5` Info `$mink-link`):
+/// `M0 1.5 l3 1.5 3-3 ...`, 3 pt height (±1.5 pt), 3 pt half-period, 1.3 pt round-joined stroke.
+enum DiagnosticSquiggleGeometry {
+    static let halfPeriod: CGFloat = 3.0
+    static let amplitude: CGFloat = 1.5
+    static let strokeWidth: CGFloat = 1.3
+    static let baselineDrop: CGFloat = 3.0
+    static let lineSpacing: CGFloat = 3.0
+
+    /// Continuous triangle-wave Y offset around `0` at horizontal position `x`,
+    /// anchored to `phaseOriginX` so multi-token syntax runs join seamlessly.
+    static func waveOffset(
+        at x: CGFloat,
+        phaseOriginX: CGFloat,
+        halfPeriod: CGFloat,
+        amplitude: CGFloat
+    ) -> CGFloat {
+        guard halfPeriod > 0 else { return 0 }
+        let u = (x - phaseOriginX) / halfPeriod
+        let k = Int(floor(u))
+        let frac = u - CGFloat(k)
+        let startSign: CGFloat = (k & 1) == 0 ? -1 : 1
+        let endSign: CGFloat = -startSign
+        return (startSign + frac * (endSign - startSign)) * amplitude
+    }
+
+    /// Builds the round-joined zig-zag underline path spanning `minX...maxX`.
+    static func path(
+        minX: CGFloat,
+        maxX: CGFloat,
+        centerY: CGFloat,
+        phaseOriginX: CGFloat,
+        scale: CGFloat
+    ) -> NSBezierPath {
+        let clampedScale = max(0.5, min(3.0, scale))
+        let step = halfPeriod * clampedScale
+        let amp = amplitude * clampedScale
+        let path = NSBezierPath()
+        path.lineWidth = strokeWidth * clampedScale
+        path.lineJoinStyle = .round
+        path.lineCapStyle = .round
+        guard maxX > minX else { return path }
+
+        let startY = centerY + waveOffset(at: minX, phaseOriginX: phaseOriginX, halfPeriod: step, amplitude: amp)
+        path.move(to: NSPoint(x: minX, y: startY))
+
+        let firstVertexIndex = Int(floor((minX - phaseOriginX) / step)) + 1
+        let lastVertexIndex = Int(ceil((maxX - phaseOriginX) / step)) - 1
+        if firstVertexIndex <= lastVertexIndex {
+            for idx in firstVertexIndex...lastVertexIndex {
+                let vx = phaseOriginX + CGFloat(idx) * step
+                if vx > minX && vx < maxX {
+                    let sign: CGFloat = (idx & 1) == 0 ? -1 : 1
+                    path.line(to: NSPoint(x: vx, y: centerY + sign * amp))
+                }
+            }
+        }
+
+        let endY = centerY + waveOffset(at: maxX, phaseOriginX: phaseOriginX, halfPeriod: step, amplitude: amp)
+        path.line(to: NSPoint(x: maxX, y: endY))
+        return path
+    }
+}
+
 /// Layout manager that paints visible whitespace in `drawBackground` so the
 /// underlying characters, layout metrics, undo stack, and save state are never
 /// modified (`#53`).
 final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     private var lensStarts = Set<Int>()
     private var lensHeight: CGFloat = 0
+    private(set) var editorScale: CGFloat = 1
     /// Character range rendered with a crisp straight link underline during ⌘+Hover (`yoJCC`/`u2JzuI`).
     var straightUnderlineRange: NSRange?
     /// Character range rendered with the Pencil inline-rename selection pill (`GXwdU`/`AWNMv`) behind text.
     var renameHighlightRange: NSRange?
 
+    override init() {
+        super.init()
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        delegate = self
+    }
+
+    func setEditorScale(_ scale: CGFloat) {
+        let clamped = max(0.5, min(3.0, scale))
+        guard abs(clamped - editorScale) > 0.0001 else { return }
+        editorScale = clamped
+        if let length = textStorage?.length, length > 0 {
+            invalidateLayout(
+                forCharacterRange: NSRange(location: 0, length: length),
+                actualCharacterRange: nil
+            )
+        }
+    }
+
     func setLensSpacing(at starts: Set<Int>, height: CGFloat) {
         guard starts != lensStarts || height != lensHeight else { return }
         lensStarts = starts
         lensHeight = height
-        delegate = starts.isEmpty ? nil : self
+        delegate = self
         invalidateLayout(forCharacterRange: NSRange(location: 0, length: textStorage?.length ?? 0),
                          actualCharacterRange: nil)
     }
@@ -59,6 +147,14 @@ final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegat
     func layoutManager(_ layoutManager: NSLayoutManager, paragraphSpacingBeforeGlyphAt glyphIndex: Int,
                        withProposedLineFragmentRect rect: NSRect) -> CGFloat {
         lensStarts.contains(characterIndexForGlyph(at: glyphIndex)) ? lensHeight : 0
+    }
+
+    func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        lineSpacingAfterGlyphAt glyphIndex: Int,
+        withProposedLineFragmentRect rect: NSRect
+    ) -> CGFloat {
+        DiagnosticSquiggleGeometry.lineSpacing * editorScale
     }
 
     override func drawUnderline(forGlyphRange range: NSRange, underlineType style: NSUnderlineStyle,
@@ -72,27 +168,30 @@ final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegat
             return
         }
         let rect = boundingRect(forGlyphRange: range, in: container).offsetBy(dx: origin.x, dy: origin.y)
-        let y = line.maxY + origin.y - 2
+        let glyphBaselineY = origin.y + line.minY + location(forGlyphAt: range.location).y
         if let straight = straightUnderlineRange, straight.length > 0 {
             let charRange = characterRange(forGlyphRange: range, actualGlyphRange: nil)
             if NSIntersectionRange(charRange, straight).length > 0 {
+                let linkY = min(origin.y + line.maxY - 1, glyphBaselineY + 2 * editorScale)
                 let linkLine = NSBezierPath()
-                linkLine.lineWidth = 1
-                linkLine.move(to: NSPoint(x: rect.minX, y: y + 0.5))
-                linkLine.line(to: NSPoint(x: rect.maxX, y: y + 0.5))
+                linkLine.lineWidth = max(1, editorScale)
+                linkLine.move(to: NSPoint(x: rect.minX, y: linkY))
+                linkLine.line(to: NSPoint(x: rect.maxX, y: linkY))
                 color.setStroke()
                 linkLine.stroke()
                 return
             }
         }
-        let wave = NSBezierPath()
-        wave.move(to: NSPoint(x: rect.minX, y: y))
-        var dy: CGFloat = 1.25
-        for x in stride(from: rect.minX + 2, to: rect.maxX, by: 2) {
-            wave.line(to: NSPoint(x: x, y: y + dy))
-            dy = -dy
-        }
-        wave.line(to: NSPoint(x: rect.maxX, y: y))
+        let halfHeight = (DiagnosticSquiggleGeometry.amplitude + DiagnosticSquiggleGeometry.strokeWidth * 0.5) * editorScale
+        let preferredCenterY = glyphBaselineY + DiagnosticSquiggleGeometry.baselineDrop * editorScale
+        let centerY = min(origin.y + line.maxY - halfHeight, preferredCenterY)
+        let wave = DiagnosticSquiggleGeometry.path(
+            minX: rect.minX,
+            maxX: rect.maxX,
+            centerY: centerY,
+            phaseOriginX: origin.x,
+            scale: editorScale
+        )
         color.setStroke()
         wave.stroke()
     }

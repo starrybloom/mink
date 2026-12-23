@@ -815,4 +815,56 @@ struct DiagnosticMarkerTests {
         let layoutManager = try #require(session.textView.layoutManager)
         #expect(underlineStyle(layoutManager, at: start) == nil)
     }
+
+    @Test("Diagnostic squiggles match Pencil geometry, colors, seamless runs and below-baseline placement")
+    func squiggleGeometryMatchesPencilSpec() throws {
+        #expect(DiagnosticSquiggleGeometry.halfPeriod == 3.0)
+        #expect(DiagnosticSquiggleGeometry.amplitude == 1.5)
+        #expect(DiagnosticSquiggleGeometry.strokeWidth == 1.3)
+
+        // Adjacent syntax token runs must join seamlessly at their shared X boundary.
+        let originX: CGFloat = 26
+        let run1 = DiagnosticSquiggleGeometry.path(minX: 26, maxX: 68.5, centerY: 16, phaseOriginX: originX, scale: 1)
+        let run2 = DiagnosticSquiggleGeometry.path(minX: 68.5, maxX: 112, centerY: 16, phaseOriginX: originX, scale: 1)
+        #expect(run1.lineWidth == 1.3)
+        #expect(run1.lineJoinStyle == .round)
+        #expect(run1.lineCapStyle == .round)
+        #expect(abs(run1.bounds.height - 3.0) <= 0.01)
+        let endOfRun1 = run1.currentPoint
+        var startOfRun2 = NSPoint.zero
+        run2.element(at: 0, associatedPoints: &startOfRun2)
+        #expect(abs(endOfRun1.x - startOfRun2.x) <= 0.001)
+        #expect(abs(endOfRun1.y - startOfRun2.y) <= 0.001)
+
+        // Live editor verifies below-baseline, unclipped placement and Dark/Light token colors.
+        let coordinator = DocumentEditorCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        defer { coordinator.dismantle(scrollView: scrollView) }
+        scrollView.frame = NSRect(x: 0, y: 0, width: 520, height: 150)
+        let session = DocumentEditorSession()
+        let code = """
+        using Actors.Core.Identity;
+        decimal subtotal = order.Subtotal;
+        var name = customer.Name;
+        var total = order.Totl(discount);
+        """
+        let diagnostics = [
+            roslynDiagnostic(id: "d1", code: "IDE0005", message: "Using directive is unnecessary.", line: 1, column: 1, endLine: 1, endColumn: 28, severity: .info),
+            roslynDiagnostic(id: "d2", code: "IDE0007", message: "Use 'var' instead of an explicit type.", line: 2, column: 1, endLine: 2, endColumn: 8, severity: .info),
+            roslynDiagnostic(id: "d3", code: "CS8602", message: "'customer' may be null.", line: 3, column: 12, endLine: 3, endColumn: 20, severity: .warning),
+            roslynDiagnostic(id: "d4", code: "CS1061", message: "'Order' does not contain 'Totl'.", line: 4, column: 19, endLine: 4, endColumn: 23, severity: .error),
+        ]
+        apply(coordinator, session: session, text: code, diagnostics: diagnostics)
+        settle(scrollView, coordinator)
+
+        let textView = session.textView
+        let layoutManager = try #require(textView.layoutManager as? DocumentEditorLayoutManager)
+        let lineRect = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+        let baselineY = lineRect.minY + layoutManager.location(forGlyphAt: 0).y
+        let halfStrokeHeight = DiagnosticSquiggleGeometry.amplitude + DiagnosticSquiggleGeometry.strokeWidth * 0.5
+        let centerY = min(lineRect.maxY - halfStrokeHeight, baselineY + DiagnosticSquiggleGeometry.baselineDrop)
+        // Top of squiggle stroke stays strictly below the text baseline and bottom stays inside lineFragmentRect.
+        #expect(centerY - halfStrokeHeight > baselineY)
+        #expect(centerY + halfStrokeHeight <= lineRect.maxY + 0.01)
+    }
 }

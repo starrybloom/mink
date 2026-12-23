@@ -580,6 +580,7 @@ public final class DocumentEditorSession {
             textView.textColor = MinkPalette.code.dynamicNSColor
         }
         textView.insertionPointColor = MinkPalette.link.dynamicNSColor
+        (textView.layoutManager as? DocumentEditorLayoutManager)?.setEditorScale(clamped)
         textView.textContainerInset = NSSize(
             width: ceil(Self.horizontalTextInset * clamped),
             height: ceil(8 * clamped)
