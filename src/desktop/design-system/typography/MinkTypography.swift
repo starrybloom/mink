@@ -105,9 +105,10 @@ public enum MinkTypography {
 
     public static let interFontFamilyNames = ["Inter", "InterVariable", "Inter Variable"]
     public static let jetBrainsMonoFontFamilyNames = [
-        "JetBrains Mono",
-        "JetBrainsMono",
-        "JetBrains Mono Variable",
+        // "JetBrains Mono",
+        // "JetBrainsMono",
+        // "JetBrains Mono Variable",
+        "Menlo"
     ]
 
     private static let normalizedInterFamilyNames: Set<String> = [
@@ -116,9 +117,10 @@ public enum MinkTypography {
         "intervariable",
     ]
     private static let normalizedJetBrainsMonoFamilyNames: Set<String> = [
-        "jetbrains mono",
-        "jetbrainsmono",
-        "jetbrains mono variable",
+        // "jetbrains mono",
+        // "jetbrainsmono",
+        // "jetbrains mono variable",
+        "menlo",
     ]
 
     public static var isInterAvailable: Bool {
