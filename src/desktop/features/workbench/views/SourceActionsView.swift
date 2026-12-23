@@ -71,7 +71,6 @@ private struct SourceActionsPanel: View {
     @State private var query = ""
     @State private var selected = 0
     @State private var name = ""
-    @State private var file = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -89,26 +88,20 @@ private struct SourceActionsPanel: View {
                     .accessibilityLabel("Rename Symbol")
                     .focused($focused)
                     .onAppear { name = placeholder; focused = true }
-            case .review(let title, let changes):
-                Text(title).font(.headline).lineLimit(2)
-                review(changes)
-            case .formatting, nil: EmptyView()
+                    .onSubmit {
+                        if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            actions.rename(to: name, in: model)
+                        }
+                    }
+            case .applying, nil: EmptyView()
             }
             HStack {
-                if case .review = actions.panel {
-                    Text("Changes stay unsaved. Undo in each file.")
-                        .font(.callout).foregroundStyle(MinkPalette.sub.color)
-                }
                 Spacer()
                 Button(closeTitle) { actions.dismiss() }.keyboardShortcut(.cancelAction)
-                switch actions.panel {
-                case .rename:
-                    Button("Preview") { actions.rename(to: name, in: model) }
+                if case .rename = actions.panel {
+                    Button("Rename") { actions.rename(to: name, in: model) }
                         .keyboardShortcut(.defaultAction)
                         .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                case .review:
-                    Button("Apply Changes") { actions.apply(in: model) }.keyboardShortcut(.defaultAction)
-                default: EmptyView()
                 }
             }
         }
@@ -124,7 +117,6 @@ private struct SourceActionsPanel: View {
     private var panelWidth: CGFloat {
         switch actions.panel {
         case .menu: 600
-        case .review: 660
         case .rename: 270
         default: 350
         }
@@ -207,10 +199,9 @@ private struct SourceActionsPanel: View {
                         .padding(5).frame(maxWidth: .infinity, alignment: .leading)
                         .background(MinkPalette.canvas.color, in: RoundedRectangle(cornerRadius: 4))
                     }
-                    HStack {
-                        Button("Preview changes…") { actions.choose(action, in: model) }.buttonStyle(.link)
-                        Spacer()
-                        if let file = model.activeDocument {
+                    if let file = model.activeDocument {
+                        HStack {
+                            Spacer()
                             Text("\(file.fileName):\(file.cursorLine)").lineLimit(1).foregroundStyle(MinkPalette.sub.color)
                         }
                     }
@@ -224,72 +215,10 @@ private struct SourceActionsPanel: View {
 
     private func description(of action: QuickAction) -> String {
         switch action.description {
-        case "quickfix": "Quick fix · Review the proposed changes before applying."
-        case "refactor": "Refactoring · Review the affected symbols and files."
+        case "quickfix": "Quick fix"
+        case "refactor": "Refactoring"
         case "": action.title
         default: action.description
         }
     }
-
-    private func review(_ changes: [ReviewChange]) -> some View {
-        let change = changes[file]
-        return VStack(alignment: .leading, spacing: 10) {
-            Picker("File (\(changes.count))", selection: $file) {
-                ForEach(changes.indices, id: \.self) { index in
-                    Text(URL(string: changes[index].uri)?.path ?? changes[index].uri).tag(index)
-                }
-            }
-            HStack(spacing: 1) {
-                ReviewSource(title: "Before", text: change.before, other: change.after, tint: MinkPalette.fail.dynamicNSColor)
-                ReviewSource(title: "After", text: change.after, other: change.before, tint: MinkPalette.pass.dynamicNSColor)
-            }
-            .id(change.uri)
-            .frame(height: max(60, min(260, available.height - 150)))
-            .background(MinkPalette.line.color)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-        }
-    }
-}
-
-private struct ReviewSource: View {
-    let title: String
-    let text: String
-    let other: String
-    let tint: NSColor
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.subheadline.bold()).padding(8)
-            ReviewText(text: text, other: other, tint: tint)
-                .accessibilityLabel(title)
-        }
-        .background(MinkPalette.canvas.color)
-    }
-}
-
-private struct ReviewText: NSViewRepresentable {
-    let text: String
-    let other: String
-    let tint: NSColor
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        guard let editor = scroll.documentView as? NSTextView else { return scroll }
-        editor.isEditable = false
-        editor.font = MinkTypography.nsFont(for: .source)
-        editor.textColor = MinkPalette.ink.dynamicNSColor
-        editor.backgroundColor = MinkPalette.canvas.dynamicNSColor
-        editor.textContainerInset = NSSize(width: 6, height: 8)
-        editor.string = text
-        if let range = DocumentEditorText.reviewReplacement(from: text, to: other)?.range {
-            if range.length > 0 {
-                editor.layoutManager?.addTemporaryAttribute(.backgroundColor, value: tint.withAlphaComponent(0.18),
-                                                             forCharacterRange: range)
-            }
-            editor.scrollRangeToVisible(NSRange(location: range.location, length: 0))
-        }
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {}
 }

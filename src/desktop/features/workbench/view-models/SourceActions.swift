@@ -23,14 +23,16 @@ extension WorkbenchViewModel {
 @Observable @MainActor
 final class SourceActions {
     enum Panel {
-        case formatting, loading(String), menu, rename(String), review(String, [ReviewChange]), message(String)
+        case applying, loading(String), menu, rename(String), message(String)
+
+        var isVisible: Bool {
+            if case .applying = self { return false }
+            return true
+        }
     }
 
     private(set) var panel: Panel?
-    var showsPanel: Bool {
-        if case .formatting = panel { return false }
-        return panel != nil
-    }
+    var showsPanel: Bool { panel?.isVisible == true }
     private(set) var diagnostic: LanguageDiagnostic?
     private(set) var sample: (action: QuickAction, changes: [ReviewChange], before: String, after: String)?
     private(set) var items: [QuickAction] = []
@@ -138,7 +140,7 @@ final class SourceActions {
             }
             let wholeFile = command == .format || (selection.location == 0 &&
                 selection.length == model.editorSession(for: current.id).textView.textStorage?.length)
-            format(in: model) { source in
+            applyDirect(in: model, emptyMessage: nil) { source in
                 if wholeFile { return try source.session.reviewFormat(path: source.path) }
                 let start = source.selectionStart
                 return try source.session.reviewFormatSelection(path: source.path, range: .init(
@@ -172,44 +174,28 @@ final class SourceActions {
 
     func choose(_ action: QuickAction, in model: WorkbenchViewModel) {
         if let sample, sample.action == action, context == Context(model) {
-            panel = .review(action.title, sample.changes)
+            let cached = sample.changes
             self.sample = nil
+            applyDirect(in: model, emptyMessage: "No changes needed.") { _ in cached }
             return
         }
-        preview(in: model, title: action.title) { source in
+        applyDirect(in: model, emptyMessage: "No changes needed.") { source in
             try source.session.reviewAction(path: source.path, payload: action.payload)
         }
     }
 
     func rename(to name: String, in model: WorkbenchViewModel) {
-        preview(in: model, title: "Rename to \(name)") { source in
+        applyDirect(in: model, emptyMessage: "No changes needed.") { source in
             try source.session.reviewRename(path: source.path, line: UInt32(source.position.line),
                                             character: UInt32(source.position.character), newName: name)
         }
     }
 
-    private func format(in model: WorkbenchViewModel,
-                        operation: @escaping @Sendable (Context) throws -> [ReviewChange]) {
-        run(in: model, progress: .formatting) { source in
+    private func applyDirect(in model: WorkbenchViewModel, emptyMessage: String?,
+                             operation: @escaping @Sendable (Context) throws -> [ReviewChange]) {
+        run(in: model, progress: .applying) { source in
             let changes = try operation(source)
-            if !changes.isEmpty { try source.session.validateReview(changes: changes) }
-            return changes
-        } finish: { changes in
-            if !changes.isEmpty { try model.applyReview(changes, diskFiles: [:]) }
-            self.dismiss()
-        }
-    }
-
-    private func preview(in model: WorkbenchViewModel, title: String,
-                         operation: @escaping @Sendable (Context) throws -> [ReviewChange]) {
-        run(in: model, progress: .loading("Preparing changes…"), operation: operation) { changes in
-            self.panel = changes.isEmpty ? .message("No changes needed.") : .review(title, changes)
-        }
-    }
-
-    func apply(in model: WorkbenchViewModel) {
-        guard case let .review(_, changes) = panel else { return }
-        run(in: model, progress: .loading("Checking documents…")) { source in
+            guard !changes.isEmpty else { return (changes, [URL: DocumentFile]()) }
             try source.session.validateReview(changes: changes)
             var files: [URL: DocumentFile] = [:]
             for change in changes where change.version == 0 {
@@ -218,8 +204,16 @@ final class SourceActions {
                 }
                 files[url] = try DocumentFile.read(url)
             }
-            return files
-        } finish: { files in
+            return (changes, files)
+        } finish: { changes, files in
+            if changes.isEmpty {
+                if let emptyMessage {
+                    self.panel = .message(emptyMessage)
+                } else {
+                    self.dismiss()
+                }
+                return
+            }
             try model.applyReview(changes, diskFiles: files)
             self.dismiss()
         }

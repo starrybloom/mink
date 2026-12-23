@@ -26,6 +26,14 @@ struct SourceActionsTests {
         #expect(SourceActions.diagnostics([issue], path: "/A.cs", at: .init(line: 1, character: 1)).isEmpty)
     }
 
+    @Test func applyingStateHidesConfirmationPanel() {
+        #expect(SourceActions.Panel.applying.isVisible == false)
+        #expect(SourceActions.Panel.menu.isVisible == true)
+        #expect(SourceActions.Panel.rename("Foo").isVisible == true)
+        #expect(SourceActions.Panel.loading("Loading…").isVisible == true)
+        #expect(SourceActions.Panel.message("Error").isVisible == true)
+    }
+
     @Test func untrustedWorkspaceHasNoSourceCommands() {
         let model = WorkbenchViewModel()
         model.configureWorkspaceLsp(workspaceRoot: "/tmp")
@@ -82,7 +90,7 @@ extension SourceActionsTests {
         let actions = try #require(model.languageWorkspace?.sourceActions)
         func settled() async throws {
             let finished = await waitForWorkspaceToolsCondition {
-                if case .formatting = actions.panel { return false }
+                if case .applying = actions.panel { return false }
                 if case .loading = actions.panel { return false }
                 return true
             }
@@ -112,25 +120,25 @@ extension SourceActionsTests {
         #expect(hasSample)
         try #require(shown)
         let fix = try #require(actions.items.first { $0.title.localizedCaseInsensitiveContains("property") })
-        actions.choose(fix, in: model)
-        try await settled()
-        guard case .review(_, let changes) = actions.panel else { Issue.record("Missing preview"); return }
-        #expect(changes.first?.before == original)
+        // Dismissing the menu without choosing leaves the buffer untouched.
         actions.dismiss()
         let closed = await waitForWorkspaceToolsCondition { window.contentView.map(hasField) == false }
         try #require(closed)
         #expect(model.activeDocument?.editableText == original)
+
+        // Choosing a quick fix applies directly without an approval or diff popup.
         model.performSourceCommand(.quickActions)
         try await settled()
         actions.choose(fix, in: model)
         try await settled()
-        actions.apply(in: model)
-        try await settled()
-        #expect(model.activeDocument?.editableText == changes.first?.after)
+        #expect(actions.panel == nil)
+        #expect(model.activeDocument?.editableText != original)
+        #expect(model.activeDocument?.isDirty == true)
         #expect(model.issues.isEmpty)
         session.textView.undo(nil)
         #expect(model.activeDocument?.editableText == original)
 
+        // Renaming applies directly without an approval or diff popup.
         session.textView.setSelectedRange(NSRange(location: 7, length: 0))
         model.performSourceCommand(.rename)
         try await settled()
@@ -140,8 +148,7 @@ extension SourceActionsTests {
         #expect(inlineRename && window.attachedSheet == nil)
         actions.rename(to: "Sample", in: model)
         try await settled()
-        actions.apply(in: model)
-        try await settled()
+        #expect(actions.panel == nil)
         #expect(model.activeDocument?.editableText?.contains("class Sample") == true)
         #expect(model.activeDocument?.isDirty == true)
         if FileManager.default.isExecutableFile(atPath: NSHomeDirectory() + "/.dotnet/tools/csharpier") {
