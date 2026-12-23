@@ -53,10 +53,14 @@ struct SourceActionsView: View {
                         )
                 }
 
-                // Pencil `Show quick actions`: 16x16 Lucide lightbulb in MinkPalette.warn,
-                // stays visible on the active line both before and while the quick-actions menu is open.
-                if !isRename, !actions.items.isEmpty, let lineRect = caretRect,
+                // Pencil `Show quick actions`: Lucide lightbulb in MinkPalette.warn,
+                // centered in the editor's reserved left margin lane so it never
+                // collides with column-1 source code.
+                if !isRename, (!actions.items.isEmpty || isMenu), let lineRect = caretRect,
                    lineRect.midY >= 0, lineRect.midY < proxy.size.height {
+                    let scale = model.editorSession(for: document.id).scale
+                    let iconSize = min(22, max(13, ceil(15 * scale)))
+                    let laneCenter = gutterRightEdge + ceil(12 * scale)
                     Button {
                         if isMenu {
                             actions.dismiss()
@@ -64,15 +68,15 @@ struct SourceActionsView: View {
                             model.performSourceCommand(.quickActions)
                         }
                     } label: {
-                        MinkIcon(.lightbulb, size: 16, tint: MinkPalette.warn.color)
+                        MinkIcon(.lightbulb, size: iconSize, tint: MinkPalette.warn.color)
                             .frame(width: 22, height: 22)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Quick Actions")
                     .accessibilityIdentifier("editor.quickActions.lightbulb")
-                    .help("Quick Actions (⌥↩)")
-                    .position(x: gutterRightEdge + 11, y: max(11, lineRect.midY))
+                    .help("Quick Actions (⌘↩)")
+                    .position(x: laneCenter, y: max(11, lineRect.midY))
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
@@ -153,11 +157,14 @@ struct SourceActionsPanel: View {
 
     @State private var query = ""
     @State private var selected = 0
+    @State private var submenuPath: [String] = []
     @State private var renameText = ""
     @FocusState private var filterFocused: Bool
 
-    private static let actionsCardWidth: CGFloat = 244
-    private static let previewCardWidth: CGFloat = 320
+    private static let minActionsCardWidth: CGFloat = 244
+    private static let maxActionsCardWidth: CGFloat = 380
+    private static let minPreviewCardWidth: CGFloat = 320
+    private static let maxPreviewCardWidth: CGFloat = 480
     private static let cardGap: CGFloat = 4
     private static let renameWidth: CGFloat = 312
     private static let cardCornerRadius: CGFloat = 6
@@ -177,45 +184,127 @@ struct SourceActionsPanel: View {
         }
     }
 
-    // MARK: - Pencil `Editor / Line actions` (`q6Dul`, 244 + 4 + 320 = 568 pt)
+    // MARK: - Pencil `Editor / Line actions` (`q6Dul`, 244 + 4 + 320) & `Quick actions` (`MyGgn`/`EC1X8`)
 
     private var lineActionsMenu: some View {
-        let matches = SourceActions.filtered(actions.items, query: query)
-        let safeIndex = matches.indices.contains(selected) ? selected : 0
-        let activeAction = matches.indices.contains(safeIndex) ? matches[safeIndex] : nil
-        let sideBySide = available.width >= Self.actionsCardWidth + Self.cardGap + Self.previewCardWidth + 16
-        let leftWidth = sideBySide
-            ? Self.actionsCardWidth
-            : max(200, min(Self.actionsCardWidth, available.width - 16))
-        let rightWidth = sideBySide
-            ? Self.previewCardWidth
-            : max(200, min(Self.previewCardWidth, available.width - 16))
+        let entries = SourceActions.menuEntries(from: actions.items, path: submenuPath, query: query)
+        let safeIndex = entries.indices.contains(selected) ? selected : 0
+        let activeEntry = entries.indices.contains(safeIndex) ? entries[safeIndex] : nil
+        let previewAction: QuickAction? = {
+            guard case let .action(action, _) = activeEntry, !SourceActions.isBuiltIn(action) else { return nil }
+            return action
+        }()
+        let maxListHeight = max(26, min(220, available.height - 120))
+        let contentHeight = estimatedRowsHeight(entries)
+        let isScrollable = contentHeight > maxListHeight
+        let desiredLeft = preferredActionsWidth(for: entries, isScrollable: isScrollable)
+        let desiredRight = previewAction.map { preferredPreviewWidth(for: $0) } ?? 0
+        let sideBySide = previewAction != nil
+            && available.width >= desiredLeft + Self.cardGap + Self.minPreviewCardWidth + 16
+        let leftWidth: CGFloat = {
+            if previewAction == nil {
+                return max(200, min(desiredLeft, available.width - 16))
+            }
+            if sideBySide {
+                let maxLeft = max(Self.minActionsCardWidth, available.width - Self.cardGap - Self.minPreviewCardWidth - 16)
+                return min(desiredLeft, maxLeft)
+            }
+            return max(200, min(desiredLeft, available.width - 16))
+        }()
+        let rightWidth: CGFloat = {
+            guard previewAction != nil else { return 0 }
+            if sideBySide {
+                let remaining = max(Self.minPreviewCardWidth, available.width - leftWidth - Self.cardGap - 16)
+                return min(desiredRight, remaining)
+            }
+            return max(200, min(desiredRight, available.width - 16))
+        }()
 
         let layout = sideBySide
             ? AnyLayout(HStackLayout(alignment: .top, spacing: Self.cardGap))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.cardGap))
 
         return layout {
-            actionsListCard(matches: matches, selectedIndex: safeIndex, width: leftWidth)
-            if let activeAction {
-                selectedFixPreviewCard(action: activeAction, width: rightWidth)
+            actionsListCard(
+                entries: entries,
+                selectedIndex: safeIndex,
+                width: leftWidth,
+                maxListHeight: maxListHeight,
+                contentHeight: contentHeight,
+                isScrollable: isScrollable
+            )
+            if let previewAction {
+                selectedFixPreviewCard(action: previewAction, width: rightWidth)
             }
+        }
+        .onChange(of: actions.items) { _, _ in
+            submenuPath = []
+            selected = 0
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("editor.quickActions.popover")
     }
 
+    private func preferredActionsWidth(for entries: [SourceActions.MenuEntry], isScrollable: Bool) -> CGFloat {
+        let font = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
+        let widestTitle = entries.reduce(CGFloat(0)) { current, entry in
+            let title: String
+            switch entry {
+            case .back(let text), .submenu(let text, _, _), .action(_, let text):
+                title = text
+            }
+            return max(current, ceil(MinkTypography.measuredTextWidth(title, font: font)))
+        }
+        // Horizontal budget: 4+5 leading + 14 icon + 7 gap + text + 4 gap + 13 chevron + 5+4 trailing = 56 pt
+        let chrome: CGFloat = 56 + (isScrollable ? 14 : 0)
+        return min(Self.maxActionsCardWidth, max(Self.minActionsCardWidth, widestTitle + chrome))
+    }
+
+    private func preferredPreviewWidth(for action: QuickAction) -> CGFloat {
+        let uiFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
+        let monoFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .monospaced)
+        var widest: CGFloat = 0
+        if let issue = actions.diagnostic {
+            widest = max(widest, ceil(MinkTypography.measuredTextWidth(issue.message, font: uiFont)) + 20)
+        }
+        if let sample = actions.sample, sample.action == action {
+            if let before = sample.before {
+                widest = max(widest, ceil(MinkTypography.measuredTextWidth(before, font: monoFont)) + 44)
+            }
+            if let after = sample.after {
+                widest = max(widest, ceil(MinkTypography.measuredTextWidth(after, font: monoFont)) + 44)
+            }
+        }
+        return min(Self.maxPreviewCardWidth, max(Self.minPreviewCardWidth, widest))
+    }
+
+    private func activateEntry(_ entry: SourceActions.MenuEntry) {
+        switch entry {
+        case .back:
+            if !submenuPath.isEmpty {
+                submenuPath.removeLast()
+                selected = 0
+            }
+        case let .submenu(_, nextPath, _):
+            submenuPath = nextPath
+            selected = 1
+        case let .action(action, _):
+            actions.choose(action, in: model)
+        }
+    }
+
     private func actionsListCard(
-        matches: [QuickAction],
+        entries: [SourceActions.MenuEntry],
         selectedIndex: Int,
-        width: CGFloat
+        width: CGFloat,
+        maxListHeight: CGFloat,
+        contentHeight: CGFloat,
+        isScrollable: Bool
     ) -> some View {
-        let maxListHeight = max(26, min(220, available.height - 120))
-        let contentHeight = estimatedRowsHeight(matches)
         let listHeight = min(maxListHeight, max(26, contentHeight))
 
         return VStack(alignment: .leading, spacing: 0) {
-            if matches.isEmpty {
+            if entries.isEmpty {
                 Text("No matching actions")
                     .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
                     .foregroundStyle(MinkPalette.sub.color)
@@ -223,21 +312,22 @@ struct SourceActionsPanel: View {
                     .padding(.vertical, 8)
             } else {
                 ScrollViewReader { reader in
-                    ScrollView(.vertical, showsIndicators: contentHeight > maxListHeight) {
+                    ScrollView(.vertical, showsIndicators: isScrollable) {
                         VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(matches.enumerated()), id: \.offset) { index, item in
-                                if index > 0 && startsNewGroup(previous: matches[index - 1], current: item) {
+                            ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
+                                if index > 0 && startsNewGroup(previous: entries[index - 1], current: entry) {
                                     Rectangle()
                                         .fill(MinkPalette.line.color)
                                         .frame(height: 1)
                                         .padding(.horizontal, 2)
                                         .padding(.vertical, 2)
                                 }
-                                actionRow(item, index: index, isSelected: index == selectedIndex)
+                                entryRow(entry, index: index, isSelected: index == selectedIndex)
                                     .id(index)
                             }
                         }
-                        .padding(.horizontal, 4)
+                        .padding(.leading, 4)
+                        .padding(.trailing, isScrollable ? 14 : 4)
                         .padding(.top, 4)
                         .padding(.bottom, 1)
                     }
@@ -252,7 +342,7 @@ struct SourceActionsPanel: View {
                 .frame(height: 1)
                 .padding(.horizontal, 6)
 
-            // Pencil filter footer: height 27 pt, 10 pt horizontal padding, `Type to filter actions` + `⌥↩`.
+            // Pencil filter footer: height 27 pt, 10 pt horizontal padding, `Type to filter actions` + `⌘↩`.
             HStack(spacing: 6) {
                 TextField(
                     "",
@@ -268,26 +358,46 @@ struct SourceActionsPanel: View {
                 .onAppear { filterFocused = true }
                 .onChange(of: query) { _, _ in selected = 0 }
                 .onSubmit {
-                    if matches.indices.contains(selectedIndex) {
-                        actions.choose(matches[selectedIndex], in: model)
+                    if entries.indices.contains(selectedIndex) {
+                        activateEntry(entries[selectedIndex])
                     }
                 }
                 .onKeyPress(.downArrow) {
-                    guard !matches.isEmpty else { return .handled }
-                    selected = min(matches.count - 1, selectedIndex + 1)
+                    guard !entries.isEmpty else { return .handled }
+                    selected = min(entries.count - 1, selectedIndex + 1)
                     return .handled
                 }
                 .onKeyPress(.upArrow) {
-                    guard !matches.isEmpty else { return .handled }
+                    guard !entries.isEmpty else { return .handled }
                     selected = max(0, selectedIndex - 1)
                     return .handled
                 }
+                .onKeyPress(.rightArrow) {
+                    guard query.isEmpty,
+                          entries.indices.contains(selectedIndex),
+                          case .submenu = entries[selectedIndex] else {
+                        return .ignored
+                    }
+                    activateEntry(entries[selectedIndex])
+                    return .handled
+                }
+                .onKeyPress(.leftArrow) {
+                    guard query.isEmpty, !submenuPath.isEmpty else { return .ignored }
+                    submenuPath.removeLast()
+                    selected = 0
+                    return .handled
+                }
                 .onKeyPress(.escape) {
-                    actions.dismiss()
+                    if !submenuPath.isEmpty {
+                        submenuPath.removeLast()
+                        selected = 0
+                    } else {
+                        actions.dismiss()
+                    }
                     return .handled
                 }
 
-                Text("⌥↩")
+                Text("⌘↩")
                     .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
                     .foregroundStyle(MinkPalette.sub.color)
                     .accessibilityHidden(true)
@@ -307,30 +417,29 @@ struct SourceActionsPanel: View {
         .shadow(color: .black.opacity(0.16), radius: 5, y: 3)
     }
 
-    private func actionRow(_ action: QuickAction, index: Int, isSelected: Bool) -> some View {
-        let icon = actionIcon(for: action, isPrimary: index == 0)
-        let showsChevron = isSelected || isSecondaryAction(action)
+    private func entryRow(_ entry: SourceActions.MenuEntry, index: Int, isSelected: Bool) -> some View {
+        let presentation = entryPresentation(entry, index: index, isSelected: isSelected)
         return Button {
-            actions.choose(action, in: model)
+            activateEntry(entry)
         } label: {
             HStack(spacing: 0) {
                 MinkIcon(
-                    icon.name,
-                    size: icon.size,
+                    presentation.iconName,
+                    size: presentation.iconSize,
                     appliesBakedRotation: false,
-                    tint: icon.tint
+                    tint: presentation.iconTint
                 )
                 .frame(width: 14, height: 14)
                 .padding(.trailing, 7)
 
-                Text(action.title)
-                    .font(MinkTypography.font(size: 12, weight: isSelected ? .medium : .regular, family: .ui))
-                    .foregroundStyle(MinkPalette.ink.color)
+                Text(presentation.title)
+                    .font(MinkTypography.font(size: 12, weight: presentation.weight, family: .ui))
+                    .foregroundStyle(presentation.textColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                if showsChevron {
+                if presentation.showsChevron {
                     MinkIcon(
                         .chevronRight,
                         size: 13,
@@ -351,11 +460,63 @@ struct SourceActionsPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(action.title)
-        .accessibilityLabel(action.title)
+        .accessibilityLabel(presentation.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onHover { hovering in
             if hovering { selected = index }
+        }
+    }
+
+    private struct EntryPresentation {
+        let title: String
+        let iconName: MinkIconName
+        let iconSize: CGFloat
+        let iconTint: Color
+        let weight: MinkTypography.Weight
+        let textColor: Color
+        let showsChevron: Bool
+    }
+
+    private func entryPresentation(
+        _ entry: SourceActions.MenuEntry,
+        index: Int,
+        isSelected: Bool
+    ) -> EntryPresentation {
+        switch entry {
+        case .back(let title):
+            return EntryPresentation(
+                title: title,
+                iconName: .chevronLeft,
+                iconSize: 13,
+                iconTint: MinkPalette.sub.color,
+                weight: .medium,
+                textColor: MinkPalette.sub.color,
+                showsChevron: false
+            )
+        case let .submenu(title, _, _):
+            let icon = submenuIcon(for: title)
+            return EntryPresentation(
+                title: title,
+                iconName: icon.name,
+                iconSize: icon.size,
+                iconTint: icon.tint,
+                weight: isSelected ? .medium : .regular,
+                textColor: MinkPalette.ink.color,
+                showsChevron: true
+            )
+        case let .action(action, displayTitle):
+            let icon = actionIcon(for: action, isPrimary: index == 0 && submenuPath.isEmpty)
+            let hasPreviewCard = !SourceActions.isBuiltIn(action)
+            let showsChevron = (isSelected && hasPreviewCard) || isSecondarySubmenuAction(action)
+            return EntryPresentation(
+                title: displayTitle,
+                iconName: icon.name,
+                iconSize: icon.size,
+                iconTint: icon.tint,
+                weight: isSelected ? .medium : .regular,
+                textColor: MinkPalette.ink.color,
+                showsChevron: showsChevron
+            )
         }
     }
 
@@ -412,8 +573,17 @@ struct SourceActionsPanel: View {
             // Pencil `Preview surface`: cornerRadius 4, fill canvas (#202329 / #F9FAFB), minHeight 40
             VStack(alignment: .leading, spacing: 3) {
                 if let sample = actions.sample, sample.action == action {
-                    diffLine(symbol: "\u{2212}", text: sample.before, color: MinkPalette.fail.color)
-                    diffLine(symbol: "+", text: sample.after, color: MinkPalette.pass.color)
+                    if let before = sample.before {
+                        diffLine(symbol: "\u{2212}", text: before, color: MinkPalette.fail.color)
+                    }
+                    if let after = sample.after {
+                        diffLine(symbol: "+", text: after, color: MinkPalette.pass.color)
+                    }
+                    if sample.before == nil && sample.after == nil {
+                        Text("Applies workspace update")
+                            .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                            .foregroundStyle(MinkPalette.sub.color)
+                    }
                 } else {
                     Text("Preparing preview…")
                         .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
@@ -645,7 +815,29 @@ struct SourceActionsPanel: View {
 
     // MARK: - Helpers
 
-    private func isSecondaryAction(_ action: QuickAction) -> Bool {
+    private func entryGroup(_ entry: SourceActions.MenuEntry) -> Int {
+        switch entry {
+        case .back:
+            return 0
+        case .submenu(let title, _, _):
+            let lower = title.lowercased()
+            if lower.contains("suppress") || lower.contains("configure") || lower.contains("refactor") {
+                return 2
+            }
+            return 1
+        case .action(let action, _):
+            if action.payload == SourceActions.BuiltInPayload.rename
+                || action.payload == SourceActions.BuiltInPayload.findReferences {
+                return 1
+            }
+            if action.payload == SourceActions.BuiltInPayload.goToDefinition {
+                return 2
+            }
+            return isSecondarySubmenuAction(action) ? 2 : 1
+        }
+    }
+
+    private func isSecondarySubmenuAction(_ action: QuickAction) -> Bool {
         if action.description == "refactor" { return true }
         let lower = action.title.lowercased()
         return lower.hasPrefix("refactor")
@@ -657,17 +849,31 @@ struct SourceActionsPanel: View {
             || lower.contains("configure rule")
     }
 
-    private func startsNewGroup(previous: QuickAction, current: QuickAction) -> Bool {
-        isSecondaryAction(previous) != isSecondaryAction(current)
+    private func startsNewGroup(
+        previous: SourceActions.MenuEntry,
+        current: SourceActions.MenuEntry
+    ) -> Bool {
+        entryGroup(previous) != entryGroup(current)
     }
 
-    private func estimatedRowsHeight(_ matches: [QuickAction]) -> CGFloat {
-        guard !matches.isEmpty else { return 26 }
+    private func estimatedRowsHeight(_ entries: [SourceActions.MenuEntry]) -> CGFloat {
+        guard !entries.isEmpty else { return 26 }
         var dividers = 0
-        for idx in 1..<matches.count where startsNewGroup(previous: matches[idx - 1], current: matches[idx]) {
+        for idx in 1..<entries.count where startsNewGroup(previous: entries[idx - 1], current: entries[idx]) {
             dividers += 1
         }
-        return CGFloat(matches.count) * 22 + CGFloat(dividers) * 5
+        return CGFloat(entries.count) * 22 + CGFloat(dividers) * 5
+    }
+
+    private func submenuIcon(for title: String) -> (name: MinkIconName, size: CGFloat, tint: Color) {
+        let lower = title.lowercased()
+        if lower.contains("refactor") || lower.contains("extract") {
+            return (.wandSparkles, 14, MinkPalette.sub.color)
+        }
+        if lower.contains("suppress") || lower.contains("configure") || lower.contains("rule") {
+            return (.search, 13, MinkPalette.sub.color)
+        }
+        return (.lightbulb, 14, MinkPalette.sub.color)
     }
 
     private func actionKindLabel(_ action: QuickAction) -> String {
@@ -696,6 +902,16 @@ struct SourceActionsPanel: View {
     }
 
     private func actionIcon(for action: QuickAction, isPrimary: Bool) -> (name: MinkIconName, size: CGFloat, tint: Color) {
+        switch action.payload {
+        case SourceActions.BuiltInPayload.rename:
+            return (.pencil, 14, MinkPalette.link.color)
+        case SourceActions.BuiltInPayload.findReferences:
+            return (.search, 14, MinkPalette.sub.color)
+        case SourceActions.BuiltInPayload.goToDefinition:
+            return (.fileCode, 14, MinkPalette.sub.color)
+        default:
+            break
+        }
         if isPrimary && action.description != "refactor" {
             return (.lightbulb, 14, MinkPalette.warn.color)
         }

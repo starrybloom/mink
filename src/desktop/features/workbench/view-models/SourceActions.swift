@@ -31,10 +31,22 @@ final class SourceActions {
         }
     }
 
+    enum BuiltInPayload {
+        static let rename = "mink:rename"
+        static let findReferences = "mink:references"
+        static let goToDefinition = "mink:definition"
+    }
+
+    enum MenuEntry: Equatable {
+        case back(title: String)
+        case submenu(title: String, nextPath: [String], count: Int)
+        case action(QuickAction, displayTitle: String)
+    }
+
     private(set) var panel: Panel?
     var showsPanel: Bool { panel?.isVisible == true }
     private(set) var diagnostic: LanguageDiagnostic?
-    private(set) var sample: (action: QuickAction, changes: [ReviewChange], before: String, after: String)?
+    private(set) var sample: (action: QuickAction, changes: [ReviewChange], before: String?, after: String?)?
     private(set) var items: [QuickAction] = []
     @ObservationIgnored private var request: Task<Void, Never>?
     private var context: Context?
@@ -101,9 +113,96 @@ final class SourceActions {
         }
     }
 
+    static func isBuiltIn(_ action: QuickAction) -> Bool {
+        action.payload.hasPrefix("mink:")
+    }
+
+    static func builtInSymbolActions() -> [QuickAction] {
+        [
+            QuickAction(title: "Rename Symbol…", description: "symbol", payload: BuiltInPayload.rename),
+            QuickAction(title: "Find All References", description: "symbol", payload: BuiltInPayload.findReferences),
+            QuickAction(title: "Go to Definition", description: "navigation", payload: BuiltInPayload.goToDefinition),
+        ]
+    }
+
     static func filtered(_ items: [QuickAction], query: String) -> [QuickAction] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return term.isEmpty ? items : items.filter { $0.title.localizedCaseInsensitiveContains(term) }
+    }
+
+    /// Groups Roslyn's ` → ` nested actions into navigable submenus while
+    /// browsing (`query` empty), and flattens with concise labels when filtering.
+    static func menuEntries(
+        from items: [QuickAction],
+        path: [String],
+        query: String
+    ) -> [MenuEntry] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty {
+            return filtered(items, query: term).map { item in
+                let segments = item.title.components(separatedBy: " → ")
+                let display: String
+                if segments.count > 2,
+                   segments[0].localizedCaseInsensitiveContains("suppress or configure") {
+                    display = segments.dropFirst().joined(separator: " → ")
+                } else {
+                    display = item.title
+                }
+                return .action(item, displayTitle: display)
+            }
+        }
+
+        var entries: [MenuEntry] = []
+        if let currentTitle = path.last {
+            entries.append(.back(title: currentTitle))
+        }
+        var submenuIndexByTitle: [String: Int] = [:]
+        for item in items {
+            let segments = item.title.components(separatedBy: " → ")
+            guard segments.count >= path.count else { continue }
+            var matchesPath = true
+            for idx in 0..<path.count where segments[idx] != path[idx] {
+                matchesPath = false
+                break
+            }
+            guard matchesPath else { continue }
+            let remaining = Array(segments.dropFirst(path.count))
+            guard let head = remaining.first else { continue }
+            if remaining.count == 1 {
+                entries.append(.action(item, displayTitle: head))
+            } else if let existingIndex = submenuIndexByTitle[head],
+                      case let .submenu(title, nextPath, count) = entries[existingIndex] {
+                entries[existingIndex] = .submenu(title: title, nextPath: nextPath, count: count + 1)
+            } else {
+                submenuIndexByTitle[head] = entries.count
+                entries.append(.submenu(title: head, nextPath: path + [head], count: 1))
+            }
+        }
+        return entries
+    }
+
+    /// Line-based diff summary for the quick-fix preview card. Avoids showing
+    /// shifted following lines as spurious `+` additions on pure deletions.
+    nonisolated static func diffLines(before: String, after: String) -> (before: String?, after: String?) {
+        let oldLines = before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        let newLines = after.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        var prefix = 0
+        while prefix < oldLines.count, prefix < newLines.count, oldLines[prefix] == newLines[prefix] {
+            prefix += 1
+        }
+        var oldEnd = oldLines.count
+        var newEnd = newLines.count
+        while oldEnd > prefix, newEnd > prefix, oldLines[oldEnd - 1] == newLines[newEnd - 1] {
+            oldEnd -= 1
+            newEnd -= 1
+        }
+        let removed = oldLines[prefix..<oldEnd]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        let added = newLines[prefix..<newEnd]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        return (removed, added)
     }
 
     static func diagnostics(_ issues: [WorkbenchDiagnostic], path: String, at caret: LspPosition) -> [LanguageDiagnostic] {
@@ -148,11 +247,18 @@ final class SourceActions {
             let diagnostics = Self.diagnostics(model.issues, path: current.path, at: current.position)
             diagnostic = diagnostics.first
             guard !automatic || !diagnostics.isEmpty else { return }
+            let hasSymbol = current.symbolRange.length > 0
             run(in: model, progress: automatic ? nil : .loading("Finding quick actions…")) { source in
                 try source.session.quickActions(path: source.path, line: line, character: character, diagnostics: diagnostics)
             } finish: { actions in
-                self.items = actions
-                if !automatic { self.panel = actions.isEmpty ? .message("No actions available here.") : .menu }
+                if !automatic && diagnostics.isEmpty && hasSymbol {
+                    let combined = Self.builtInSymbolActions() + actions
+                    self.items = combined
+                    self.panel = .menu
+                } else {
+                    self.items = actions
+                    if !automatic { self.panel = actions.isEmpty ? .message("No actions available here.") : .menu }
+                }
             }
         case .rename:
             let scope = current.renameScopeLabel
@@ -180,26 +286,35 @@ final class SourceActions {
 
     func inspect(_ action: QuickAction) async {
         sample = nil
-        guard case .menu = panel, let context else { return }
+        guard case .menu = panel, !Self.isBuiltIn(action), let context else { return }
         do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
         let result = await Task.detached(priority: .utility) {
             guard let changes = try? context.session.reviewAction(path: context.path, payload: action.payload),
-                  let change = changes.first else { return nil as ([ReviewChange], String, String)? }
-            let old = change.before as NSString, new = change.after as NSString
-            var i = 0
-            while i < min(old.length, new.length), old.character(at: i) == new.character(at: i) { i += 1 }
-            func line(_ text: NSString) -> String {
-                let range = text.lineRange(for: NSRange(location: i, length: 0))
-                return text.substring(with: NSRange(location: range.location, length: min(200, range.length)))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            return (changes, line(old), line(new))
+                  let change = changes.first else { return nil as ([ReviewChange], String?, String?)? }
+            let lines = Self.diffLines(before: change.before, after: change.after)
+            return (changes, lines.before, lines.after)
         }.value
         guard !Task.isCancelled, case .menu = panel, self.context == context, let result else { return }
         sample = (action, result.0, result.1, result.2)
     }
 
     func choose(_ action: QuickAction, in model: WorkbenchViewModel) {
+        switch action.payload {
+        case BuiltInPayload.rename:
+            dismiss()
+            model.performSourceCommand(.rename)
+            return
+        case BuiltInPayload.findReferences:
+            dismiss()
+            model.findReferencesFromEditor()
+            return
+        case BuiltInPayload.goToDefinition:
+            dismiss()
+            model.requestSymbolNavigation(.definition)
+            return
+        default:
+            break
+        }
         if let sample, sample.action == action, context == Context(model) {
             let cached = sample.changes
             self.sample = nil
@@ -292,7 +407,7 @@ final class SourceActions {
         panel: Panel?,
         items: [QuickAction] = [],
         diagnostic: LanguageDiagnostic? = nil,
-        sample: (action: QuickAction, before: String, after: String)? = nil
+        sample: (action: QuickAction, before: String?, after: String?)? = nil
     ) {
         self.panel = panel
         self.items = items

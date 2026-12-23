@@ -165,7 +165,7 @@ public struct MinkCommands: Commands {
             Divider()
             Button("Quick Actions…") { shellState?.workbenchViewModel.performSourceCommand(.quickActions) }
                 .disabled(!enabled)
-                .keyboardShortcut(.return, modifiers: .option)
+                .keyboardShortcut(.return, modifiers: .command)
             Button("Rename Symbol…") { shellState?.workbenchViewModel.performSourceCommand(.rename) }
                 .disabled(!enabled)
                 .keyboardShortcut(KeyEquivalent("\u{F705}"), modifiers: [])

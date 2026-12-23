@@ -271,6 +271,10 @@ public final class DocumentEditorSession {
     private(set) var softWrap: Bool = false
     private(set) var showsWhitespace: Bool = false
 
+    /// Horizontal text inset reserving a clean left lane for the quick-action
+    /// lightbulb so it never collides with column-1 source text.
+    static let horizontalTextInset: CGFloat = 26
+
     /// Incremental syntax highlighter owned by this session (`#48`).
     let syntaxHighlighter = NativeEditorSyntaxHighlighter()
 
@@ -517,7 +521,7 @@ public final class DocumentEditorSession {
         // direction: never mirror text or start the horizontal scroll at the
         // right edge.
         textView.baseWritingDirection = .leftToRight
-        textView.textContainerInset = NSSize(width: 12, height: 8)
+        textView.textContainerInset = NSSize(width: Self.horizontalTextInset, height: 8)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = true
         textView.minSize = NSSize(width: 0, height: 0)
@@ -577,7 +581,7 @@ public final class DocumentEditorSession {
         }
         textView.insertionPointColor = MinkPalette.link.dynamicNSColor
         textView.textContainerInset = NSSize(
-            width: ceil(12 * clamped),
+            width: ceil(Self.horizontalTextInset * clamped),
             height: ceil(8 * clamped)
         )
     }
@@ -1202,6 +1206,11 @@ final class NativeDocumentTextView: NSTextView {
         let key = event.charactersIgnoringModifiers?.lowercased()
         let keyCode = event.keyCode
         if flags == [.command] {
+            if keyCode == 36 || keyCode == 76 {
+                if onAssistanceKey?(.quickActions) == true {
+                    return true
+                }
+            }
             if language == .csharp, isEditable, selectedRange().length > 0 {
                 if key == "k" {
                     formatPrefix = (event.timestamp, selectedRange())
@@ -1231,6 +1240,11 @@ final class NativeDocumentTextView: NSTextView {
                 return true
             }
         } else if flags == [.option] {
+            if keyCode == 36 || keyCode == 76 {
+                if onAssistanceKey?(.quickActions) == true {
+                    return true
+                }
+            }
             if keyCode == 126 {
                 moveLineUp(nil)
                 return true
@@ -2248,6 +2262,11 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
     private func handleAssistanceKey(_ key: EditorAssistanceKey) -> Bool {
         switch key {
+        case .quickActions:
+            guard let model = configuredViewModel, model.activeDocumentId == currentDocumentId,
+                  model.canUseSourceCommands else { return false }
+            model.performSourceCommand(.quickActions)
+            return true
         case .formatSelection:
             guard let model = configuredViewModel, model.activeDocumentId == currentDocumentId,
                   model.canUseSourceCommands else { return false }

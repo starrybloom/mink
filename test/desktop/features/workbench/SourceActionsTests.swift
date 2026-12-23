@@ -119,6 +119,112 @@ struct SourceActionsTests {
         let renameSize = NSHostingView(rootView: renameView).fittingSize
         #expect(abs(renameSize.width - 312) <= 2)
         #expect(renameSize.height >= 72 && renameSize.height <= 90)
+
+        // Pencil `Mink — Quick actions` (`MyGgn`/`EC1X8`): single 244×126 card with no right preview card.
+        let symbolItems = SourceActions.builtInSymbolActions() + [refactor]
+        actions.setPreviewState(panel: .menu, items: symbolItems, diagnostic: nil, sample: nil)
+        let symbolMenuSize = NSHostingView(
+            rootView: SourceActionsPanel(model: model, actions: actions, available: CGSize(width: 900, height: 600))
+        ).fittingSize
+        #expect(abs(symbolMenuSize.width - 244) <= 2)
+        #expect(abs(symbolMenuSize.height - 126) <= 2)
+    }
+
+    @Test func nestedRoslynActionsGroupIntoSubmenusAndFilterConcisely() {
+        let remove = QuickAction(title: "Remove unnecessary usings", description: "quickfix", payload: "r0")
+        let nested = [
+            QuickAction(title: "Suppress or configure issues → Configure IDE0005 severity → Warning", description: "quickfix", payload: "c1"),
+            QuickAction(title: "Suppress or configure issues → Configure IDE0005 severity → Silent", description: "quickfix", payload: "c2"),
+            QuickAction(title: "Suppress or configure issues → Suppress IDE0005 → in Source", description: "quickfix", payload: "s1"),
+            QuickAction(title: "Suppress or configure issues → Suppress IDE0005 → in Suppression File", description: "quickfix", payload: "s2"),
+        ]
+        let all = [remove] + nested
+
+        let root = SourceActions.menuEntries(from: all, path: [], query: "")
+        #expect(root == [
+            .action(remove, displayTitle: "Remove unnecessary usings"),
+            .submenu(title: "Suppress or configure issues", nextPath: ["Suppress or configure issues"], count: 4),
+        ])
+
+        let level1 = SourceActions.menuEntries(from: all, path: ["Suppress or configure issues"], query: "")
+        #expect(level1 == [
+            .back(title: "Suppress or configure issues"),
+            .submenu(title: "Configure IDE0005 severity", nextPath: ["Suppress or configure issues", "Configure IDE0005 severity"], count: 2),
+            .submenu(title: "Suppress IDE0005", nextPath: ["Suppress or configure issues", "Suppress IDE0005"], count: 2),
+        ])
+
+        let level2 = SourceActions.menuEntries(from: all, path: ["Suppress or configure issues", "Suppress IDE0005"], query: "")
+        #expect(level2 == [
+            .back(title: "Suppress IDE0005"),
+            .action(nested[2], displayTitle: "in Source"),
+            .action(nested[3], displayTitle: "in Suppression File"),
+        ])
+
+        let filtered = SourceActions.menuEntries(from: all, path: [], query: "source")
+        #expect(filtered == [
+            .action(nested[2], displayTitle: "Suppress IDE0005 → in Source"),
+        ])
+    }
+
+    @Test func diffLinesHandlesPureDeletionWithoutShiftedNextLine() {
+        let deletion = SourceActions.diffLines(
+            before: "using Actors.Core.Identity;\n\nnamespace Actors.Services.Identities.Authorizations;\n",
+            after: "namespace Actors.Services.Identities.Authorizations;\n"
+        )
+        #expect(deletion.before == "using Actors.Core.Identity;")
+        #expect(deletion.after == nil)
+
+        let replacement = SourceActions.diffLines(
+            before: "var total = order.Totl(discount);",
+            after: "var total = order.Total(discount);"
+        )
+        #expect(replacement.before == "var total = order.Totl(discount);")
+        #expect(replacement.after == "var total = order.Total(discount);")
+
+        let insertion = SourceActions.diffLines(
+            before: "class A {}",
+            after: "using System;\nclass A {}"
+        )
+        #expect(insertion.before == nil)
+        #expect(insertion.after == "using System;")
+    }
+
+    @Test func editorInsetClearsLightbulbAndHandlesCommandReturn() throws {
+        let session = DocumentEditorSession()
+        #expect(session.textView.textContainerInset.width >= 26)
+
+        var received: [EditorAssistanceKey] = []
+        session.textView.onAssistanceKey = { key in
+            received.append(key)
+            return true
+        }
+        let cmdReturn = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        ))
+        let optReturn = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.option],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        ))
+        #expect(session.textView.handleEditorShortcut(cmdReturn))
+        #expect(session.textView.handleEditorShortcut(optReturn))
+        #expect(received == [.quickActions, .quickActions])
     }
 
     @Test func untrustedWorkspaceHasNoSourceCommands() {
