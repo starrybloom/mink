@@ -331,10 +331,17 @@ struct TypographyAndMetricsTests {
         #expect(MinkMetrics.hairlineThickness == SpecFixture.bounds(of: sidebarDivider)?.width)
     }
 
-    @Test func bundledAssetsLoadFromResourceBundle() {
+    @Test func bundledAssetsLoadFromResourceBundle() throws {
         #expect(MinkAssets.silhouetteImage != nil)
         #expect(MinkAssets.markImage != nil)
         #expect(MinkAssets.silhouetteImage?.size.width ?? 0 > 0)
         #expect(MinkAssets.markImage?.size.width ?? 0 > 0)
+
+        let appIcon = try #require(MinkAssets.appIconImage)
+        #expect(MinkAssets.appIcon != nil)
+        #expect(appIcon.size == NSSize(width: 512, height: 512))
+        let pixelWidths = Set(appIcon.representations.map(\.pixelsWide))
+        #expect(pixelWidths.contains(16))
+        #expect(pixelWidths.contains(1024))
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import MinkDesignSystem
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
@@ -16,12 +17,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     private(set) var isTerminating = false
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        applyApplicationIcon(to: notification.object as? NSApplication ?? .shared)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let application = notification.object as? NSApplication ?? .shared
         // SwiftPM executables have no app bundle, so promote the process to a
         // regular foreground app and activate it to show the window.
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-        if let window = NSApp.windows.first(where: \.canBecomeMain) {
+        application.setActivationPolicy(.regular)
+        applyApplicationIcon(to: application)
+        application.activate(ignoringOtherApps: true)
+        if let window = application.windows.first(where: \.canBecomeMain) {
             window.makeKeyAndOrderFront(nil)
         } else {
             DispatchQueue.main.async { [weak self] in
@@ -29,6 +36,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 self?.onRequestHomeWindow?()
             }
         }
+    }
+
+    private func applyApplicationIcon(to application: NSApplication) {
+        guard let icon = MinkAssets.appIconImage else { return }
+        application.applicationIconImage = icon
+        application.dockTile.display()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
