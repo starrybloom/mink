@@ -325,16 +325,21 @@ struct EditorAssistanceWiringTests {
             y: origin.y + glyphRect.midY
         )
 
-        textView.onAssistanceHoverPoint?(hoverPoint)
+        textView.onAssistanceHoverPoint?(hoverPoint, false)
         await waitUntil { model.quickInfoController.isPresented }
 
         #expect(model.quickInfoController.info == MockLspService.methodQuickInfo)
+        #expect(!model.quickInfoController.isCommandHover)
         #expect(model.quickInfoController.anchor == SymbolAnchor(symbol: "Total", range: total))
         #expect(model.quickInfoController.anchorRect.width > 0)
         #expect(model.quickInfoController.anchorRect.height > 0)
 
-        textView.onAssistanceHoverPoint?(nil)
+        textView.onAssistanceHoverPoint?(hoverPoint, true)
+        #expect(model.quickInfoController.isCommandHover)
+
+        textView.onAssistanceHoverPoint?(nil, false)
         #expect(!model.quickInfoController.isPresented)
+        #expect(!model.quickInfoController.isCommandHover)
     }
 
     @Test("Workbench code editor triggers completion at the caret and anchors the menu")

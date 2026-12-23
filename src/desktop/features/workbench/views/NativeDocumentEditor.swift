@@ -698,9 +698,12 @@ final class NativeDocumentTextView: NSTextView {
     // #67–#69, #71: editor-assistance key routing and pointer tracking.
     private var formatPrefix: (timestamp: TimeInterval, selection: NSRange)?
     var onAssistanceKey: ((EditorAssistanceKey) -> Bool)?
-    var onAssistanceHoverPoint: ((CGPoint?) -> Void)?
+    var onAssistanceHoverPoint: ((CGPoint?, Bool) -> Void)?
     var onCommandClickAtViewPoint: ((CGPoint) -> Bool)?
     private var assistanceTrackingArea: NSTrackingArea?
+    private var lastHoverWindowPoint: CGPoint?
+    private var commandLinkRange: NSRange?
+    private var lastActiveLineRect: NSRect = .zero
     // #49: transient bracket highlight state (never stored in text storage).
     private(set) var bracketMatch: DocumentBracketMatch?
     private(set) var bracketHighlightRanges: [NSRange] = []
@@ -760,17 +763,37 @@ final class NativeDocumentTextView: NSTextView {
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         guard onAssistanceHoverPoint != nil, !hasMarkedText() else { return }
+        lastHoverWindowPoint = event.locationInWindow
         let point = convert(event.locationInWindow, from: nil)
-        onAssistanceHoverPoint?(point)
+        onAssistanceHoverPoint?(point, event.modifierFlags.contains(.command))
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        guard onAssistanceHoverPoint != nil, !hasMarkedText() else { return }
+        let commandPressed = event.modifierFlags.contains(.command)
+        guard let windowPoint = lastHoverWindowPoint else {
+            if !commandPressed { setCommandLinkRange(nil) }
+            return
+        }
+        let point = convert(windowPoint, from: nil)
+        if bounds.contains(point) {
+            onAssistanceHoverPoint?(point, commandPressed)
+        } else if !commandPressed {
+            setCommandLinkRange(nil)
+        }
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        onAssistanceHoverPoint?(nil)
+        lastHoverWindowPoint = nil
+        setCommandLinkRange(nil)
+        onAssistanceHoverPoint?(nil, false)
     }
 
     override func mouseDown(with event: NSEvent) {
-        onAssistanceHoverPoint?(nil)
+        setCommandLinkRange(nil)
+        onAssistanceHoverPoint?(nil, false)
         if event.modifierFlags.contains(.command), !hasMarkedText(),
            let onCommandClickAtViewPoint,
            onCommandClickAtViewPoint(convert(event.locationInWindow, from: nil)) {
@@ -779,16 +802,110 @@ final class NativeDocumentTextView: NSTextView {
         super.mouseDown(with: event)
     }
 
+    /// Highlights the hovered identifier in `MinkPalette.link` with a crisp
+    /// straight underline and pointing-hand cursor while ⌘ is held (`yoJCC`/`u2JzuI`),
+    /// using temporary layout attributes so text storage is never mutated.
+    func setCommandLinkRange(_ range: NSRange?) {
+        guard commandLinkRange != range else { return }
+        if let previous = commandLinkRange, let layoutManager {
+            let length = textStorage?.length ?? 0
+            let clamped = NSIntersectionRange(previous, NSRange(location: 0, length: length))
+            if clamped.length > 0 {
+                layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: clamped)
+                layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: clamped)
+                layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: clamped)
+            }
+        }
+        commandLinkRange = range
+        let editorLayout = layoutManager as? DocumentEditorLayoutManager
+        if let range, range.length > 0, let layoutManager {
+            let length = textStorage?.length ?? 0
+            let clamped = NSIntersectionRange(range, NSRange(location: 0, length: length))
+            if clamped.length > 0 {
+                editorLayout?.straightUnderlineRange = clamped
+                let linkColor = MinkPalette.link.dynamicNSColor
+                layoutManager.addTemporaryAttributes([
+                    .foregroundColor: linkColor,
+                    .underlineStyle: NSUnderlineStyle.single.rawValue,
+                    .underlineColor: linkColor,
+                ], forCharacterRange: clamped)
+                NSCursor.pointingHand.set()
+                return
+            }
+        }
+        editorLayout?.straightUnderlineRange = nil
+        if !diagnosticMarkers.isEmpty {
+            applyDiagnosticMarkerUnderlines()
+        }
+        NSCursor.iBeam.set()
+    }
+
+    /// Highlights the symbol being renamed behind text (`GXwdU`/`AWNMv`).
+    func setRenameHighlightRange(_ range: NSRange?) {
+        guard let editorLayout = layoutManager as? DocumentEditorLayoutManager else { return }
+        guard editorLayout.renameHighlightRange != range else { return }
+        editorLayout.renameHighlightRange = range
+        needsDisplay = true
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        let selection = selectedRange()
+        guard selection.length == 0,
+              let lineRect = activeCaretLineRect(for: selection.location),
+              lineRect.intersects(rect) else {
+            return
+        }
+        MinkPalette.rail.dynamicNSColor.setFill()
+        lineRect.intersection(rect).fill()
+    }
+
+    private func activeCaretLineRect(for utf16Location: Int) -> NSRect? {
+        guard let layoutManager else { return nil }
+        let length = textStorage?.length ?? 0
+        guard length > 0 else { return nil }
+        let origin = textContainerOrigin
+        let lineRect: NSRect
+        if utf16Location >= length {
+            let extra = layoutManager.extraLineFragmentRect
+            if extra.height > 0 {
+                lineRect = extra
+            } else {
+                let lastGlyph = layoutManager.numberOfGlyphs - 1
+                guard lastGlyph >= 0 else { return nil }
+                lineRect = layoutManager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
+            }
+        } else {
+            let glyphIndex = layoutManager.glyphIndexForCharacter(at: max(0, utf16Location))
+            guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
+            lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+        }
+        guard lineRect.height > 0 else { return nil }
+        return NSRect(
+            x: 0,
+            y: origin.y + lineRect.minY,
+            width: max(bounds.width, visibleRect.maxX),
+            height: lineRect.height
+        )
+    }
+
     override func setSelectedRange(
         _ charRange: NSRange,
         affinity: NSSelectionAffinity,
         stillSelecting stillSelectingFlag: Bool
     ) {
+        let previousLineRect = lastActiveLineRect
         super.setSelectedRange(
             charRange,
             affinity: affinity,
             stillSelecting: stillSelectingFlag
         )
+        let nextLineRect = charRange.length == 0 ? (activeCaretLineRect(for: charRange.location) ?? .zero) : .zero
+        if previousLineRect != nextLineRect {
+            if !previousLineRect.isEmpty { setNeedsDisplay(previousLineRect) }
+            if !nextLineRect.isEmpty { setNeedsDisplay(nextLineRect) }
+            lastActiveLineRect = nextLineRect
+        }
         if !hasMarkedText() {
             refreshBracketHighlight()
         }
@@ -800,6 +917,7 @@ final class NativeDocumentTextView: NSTextView {
             // #58: Retire diagnostic marks before any new text is drawn with
             // the previous revision's underlines.
             invalidateDiagnosticTextRevision()
+            setCommandLinkRange(nil)
             refreshBracketHighlight()
             if delegate == nil { onSessionTextChange?(string) }
         }
@@ -1297,16 +1415,26 @@ final class LineNumberRulerView: NSRulerView {
                   y <= bounds.maxY + 1 else { return }
             attributed.draw(at: NSPoint(x: x, y: y))
             if let severity = (textView as? NativeDocumentTextView)?.lineSeverities[number] {
-                let symbol = switch severity {
-                case .error: "xmark.circle"
-                case .warning: "exclamationmark.triangle"
-                case .info: "info.circle"
+                let iconName: MinkIconName = switch severity {
+                case .error: .circleX
+                case .warning: .triangleAlert
+                case .info: .info
                 }
-                let config = NSImage.SymbolConfiguration(paletteColors: [severity.markerUnderlineColor])
-                let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: severity.displayName)?
-                    .withSymbolConfiguration(config)
-                let side = ceil(13 * scale)
-                icon?.draw(in: NSRect(x: 2, y: y + (size.height - side) / 2, width: side, height: side))
+                let side = ceil(15 * scale)
+                let iconRect = CGRect(
+                    x: ceil(4 * scale),
+                    y: y + (size.height - side) / 2,
+                    width: side,
+                    height: side
+                )
+                if let cgContext = NSGraphicsContext.current?.cgContext,
+                   let path = MinkIcon.definition(for: iconName).path(in: iconRect) {
+                    cgContext.saveGState()
+                    cgContext.setFillColor(severity.markerUnderlineColor.cgColor)
+                    cgContext.addPath(path.cgPath)
+                    cgContext.fillPath()
+                    cgContext.restoreGState()
+                }
             }
         }
 
@@ -1718,8 +1846,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         textView.onAssistanceKey = { [weak self] key in
             self?.handleAssistanceKey(key) ?? false
         }
-        textView.onAssistanceHoverPoint = { [weak self] point in
-            self?.handleAssistanceHover(point)
+        textView.onAssistanceHoverPoint = { [weak self] point, commandPressed in
+            self?.handleAssistanceHover(point, commandPressed: commandPressed)
         }
         textView.onCommandClickAtViewPoint = { [weak self] point in
             guard let self, let model = self.configuredViewModel, let session = self.session else {
@@ -2201,25 +2329,35 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         return completionController.accept(in: session.textView)
     }
 
-    private func handleAssistanceHover(_ point: CGPoint?) {
+    private func handleAssistanceHover(_ point: CGPoint?, commandPressed: Bool) {
         guard let session, let documentId = currentDocumentId else { return }
+        let textView = session.textView
         guard assistanceLanguageEnabled(session.language), let quickInfoController else {
+            textView.setCommandLinkRange(nil)
             quickInfoController?.dismiss()
             return
         }
-        let textView = session.textView
         let document = lspDocument(for: documentId, text: textView.string)
         guard let point,
               let offset = characterOffset(atViewPoint: point, in: textView) else {
+            textView.setCommandLinkRange(nil)
             quickInfoController.pointerDidHover(
                 characterOffset: nil,
-                document: document
+                document: document,
+                commandPressed: false
             )
             return
         }
+        if commandPressed,
+           let anchor = SymbolAnchorResolver.anchor(containingUTF16Offset: offset, in: textView.string) {
+            textView.setCommandLinkRange(NSRange(location: anchor.range.location, length: anchor.range.length))
+        } else {
+            textView.setCommandLinkRange(nil)
+        }
         quickInfoController.pointerDidHover(
             characterOffset: offset,
-            document: document
+            document: document,
+            commandPressed: commandPressed
         )
         updateAssistanceGeometry()
     }

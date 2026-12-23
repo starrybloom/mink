@@ -23,7 +23,7 @@ extension WorkbenchViewModel {
 @Observable @MainActor
 final class SourceActions {
     enum Panel {
-        case applying, loading(String), menu, rename(String), message(String)
+        case applying, loading(String), menu, rename(String, scope: String), message(String)
 
         var isVisible: Bool {
             if case .applying = self { return false }
@@ -39,11 +39,16 @@ final class SourceActions {
     @ObservationIgnored private var request: Task<Void, Never>?
     private var context: Context?
 
+    var activeSymbolRange: NSRange? { context?.symbolRange }
+
     struct Context: Equatable {
         let id: String
         let path: String
+        let fileName: String
+        let projectName: String?
         let version: Int
         let selection: NSRange
+        let symbolRange: NSRange
         let selectionStart: LspPosition
         let position: LspPosition
         let session: CSharpSession
@@ -53,22 +58,43 @@ final class SourceActions {
                 && lhs.selection == rhs.selection && lhs.session === rhs.session
         }
 
+        var renameScopeLabel: String {
+            if let projectName, !projectName.isEmpty {
+                return "\(projectName) · \(fileName)"
+            }
+            return fileName
+        }
+
         @MainActor init?(_ model: WorkbenchViewModel) {
             guard model.canUseSourceCommands, let document = model.activeDocument,
                   let path = document.fileURL?.path, let workspace = model.languageWorkspace,
                   let session = workspace.session, let version = workspace.version(for: path) else { return nil }
             let editor = model.editorSession(for: document.id).textView
             let selection = editor.selectedRange()
+            let text = editor.string
             let starts = (editor.enclosingScrollView?.verticalRulerView as? LineNumberRulerView)?.lineStarts
-                ?? LspTextIndex.lineStarts(in: editor.string)
+                ?? LspTextIndex.lineStarts(in: text)
             func location(_ offset: Int) -> LspPosition {
                 let line = DocumentEditorText.lineIndex(forUTF16Location: offset, lineStarts: starts)
                 return LspPosition(line: line, character: offset - starts[line])
             }
             position = location(NSMaxRange(selection))
             selectionStart = selection.length == 0 ? position : location(selection.location)
+            if selection.length > 0 {
+                symbolRange = selection
+            } else if let anchor = SymbolAnchorResolver.anchor(
+                forCaretUTF16Offset: selection.location,
+                in: text
+            ) {
+                symbolRange = NSRange(location: anchor.range.location, length: anchor.range.length)
+            } else {
+                symbolRange = selection
+            }
             self.id = document.id
             self.path = path
+            self.fileName = document.fileName
+            let project = model.targetName.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.projectName = project.isEmpty ? nil : project
             self.version = version
             self.selection = selection
             self.session = session
@@ -129,9 +155,10 @@ final class SourceActions {
                 if !automatic { self.panel = actions.isEmpty ? .message("No actions available here.") : .menu }
             }
         case .rename:
+            let scope = current.renameScopeLabel
             run(in: model, progress: .loading("Finding symbol…")) { source in
                 try source.session.renamePlaceholder(path: source.path, line: line, character: character)
-            } finish: { self.panel = .rename($0) }
+            } finish: { self.panel = .rename($0, scope: scope) }
         case .format, .formatSelection:
             let selection = current.selection
             guard command == .format || selection.length > 0 else {
@@ -257,5 +284,19 @@ final class SourceActions {
         let show = panel != nil
         dismiss()
         if show { panel = .message("The document or selection changed. No edits were applied.") }
+    }
+
+    /// Test and visual-verification seam: loads a deterministic panel state
+    /// without launching Roslyn.
+    func setPreviewState(
+        panel: Panel?,
+        items: [QuickAction] = [],
+        diagnostic: LanguageDiagnostic? = nil,
+        sample: (action: QuickAction, before: String, after: String)? = nil
+    ) {
+        self.panel = panel
+        self.items = items
+        self.diagnostic = diagnostic
+        self.sample = sample.map { ($0.action, [], $0.before, $0.after) }
     }
 }

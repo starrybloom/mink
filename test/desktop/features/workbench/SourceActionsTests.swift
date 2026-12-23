@@ -29,9 +29,96 @@ struct SourceActionsTests {
     @Test func applyingStateHidesConfirmationPanel() {
         #expect(SourceActions.Panel.applying.isVisible == false)
         #expect(SourceActions.Panel.menu.isVisible == true)
-        #expect(SourceActions.Panel.rename("Foo").isVisible == true)
+        #expect(SourceActions.Panel.rename("Foo", scope: "Harbor.Api · Order.cs").isVisible == true)
         #expect(SourceActions.Panel.loading("Loading…").isVisible == true)
         #expect(SourceActions.Panel.message("Error").isVisible == true)
+    }
+
+    @Test func commandHoverResolvesCompactGoToDefinitionPresentation() async throws {
+        let controller = QuickInfoController(service: MockLspService(), hoverDebounce: .zero)
+        let text = "var order = await _repository.FindAsync(id);"
+        let doc = LspDocument(uri: "file:///Harbor/OrderService.cs", languageId: "csharp", version: 1, text: text)
+        let offset = (text as NSString).range(of: "FindAsync").location + 2
+        controller.pointerDidHover(characterOffset: offset, document: doc, commandPressed: true)
+        let resolved = await waitForWorkspaceToolsCondition { controller.isPresented }
+        try #require(resolved)
+        #expect(controller.isCommandHover)
+        #expect(controller.info?.signature == "Task<Order?> IOrderRepository.FindAsync(Guid id)")
+        #expect(controller.definitionDestinationLabel == "Harbor.Core / Repositories / IOrderRepository.cs · 12")
+        let card = DefinitionHoverPopoverView(
+            signature: controller.info?.signature ?? "",
+            destination: controller.definitionDestinationLabel
+        )
+        let size = NSHostingView(rootView: card).fittingSize
+        #expect(size.width > 120)
+        #expect(size.height >= 44 && size.height <= 80)
+        controller.dismiss()
+        #expect(!controller.isCommandHover)
+        #expect(controller.definitionDestinationLabel == nil)
+    }
+
+    @Test func commandHoverUsesStraightUnderlineAndRenameSetsBackgroundRange() {
+        let session = DocumentEditorSession()
+        let text = "var order = await _repository.FindAsync(id);"
+        session.loadIfNeeded(
+            documentId: "order",
+            text: text,
+            lineEnding: "LF",
+            initialLine: 1,
+            initialColumn: 1,
+            initialScrollOffset: 0,
+            isEditable: true,
+            zoomPercent: 100,
+            language: .csharp
+        )
+        let range = (text as NSString).range(of: "FindAsync")
+        let layoutManager = session.textView.layoutManager as? DocumentEditorLayoutManager
+        #expect(layoutManager != nil)
+
+        session.textView.setCommandLinkRange(range)
+        #expect(layoutManager?.straightUnderlineRange == range)
+        session.textView.setCommandLinkRange(nil)
+        #expect(layoutManager?.straightUnderlineRange == nil)
+
+        session.textView.setRenameHighlightRange(range)
+        #expect(layoutManager?.renameHighlightRange == range)
+        session.textView.setRenameHighlightRange(nil)
+        #expect(layoutManager?.renameHighlightRange == nil)
+    }
+
+    @Test func lineActionsAndInlineRenameRenderAtPencilGeometry() throws {
+        let model = WorkbenchViewModel()
+        var doc = WorkbenchDocument(id: "order", fileName: "Order.cs")
+        doc.cursorLine = 34
+        doc.editableText = "var total = order.Totl(discount);"
+        model.presentDocument(doc)
+
+        let actions = SourceActions()
+        let fix = QuickAction(title: "Change ‘Totl’ to ‘Total’", description: "quickfix", payload: "1")
+        let gen = QuickAction(title: "Generate method ‘Order.Totl’", description: "quickfix", payload: "2")
+        let details = QuickAction(title: "Show error details", description: "quickfix", payload: "3")
+        let refactor = QuickAction(title: "Refactor…", description: "refactor", payload: "4")
+        actions.setPreviewState(
+            panel: .menu,
+            items: [fix, gen, details, refactor],
+            diagnostic: LanguageDiagnostic(
+                code: "CS1061",
+                message: "‘Order’ does not contain a definition for ‘Totl’.",
+                severity: "error",
+                startLine: 33, startColumn: 18, endLine: 33, endColumn: 22
+            ),
+            sample: (fix, "var total = order.Totl(discount);", "var total = order.Total(discount);")
+        )
+        let menuView = SourceActionsPanel(model: model, actions: actions, available: CGSize(width: 900, height: 600))
+        let menuSize = NSHostingView(rootView: menuView).fittingSize
+        #expect(abs(menuSize.width - 568) <= 2)
+        #expect(abs(menuSize.height - 126) <= 2)
+
+        actions.setPreviewState(panel: .rename("GetOrderAsync", scope: "Harbor.Api · 2 files"))
+        let renameView = SourceActionsPanel(model: model, actions: actions, available: CGSize(width: 900, height: 600))
+        let renameSize = NSHostingView(rootView: renameView).fittingSize
+        #expect(abs(renameSize.width - 312) <= 2)
+        #expect(renameSize.height >= 72 && renameSize.height <= 90)
     }
 
     @Test func untrustedWorkspaceHasNoSourceCommands() {
@@ -142,7 +229,7 @@ extension SourceActionsTests {
         session.textView.setSelectedRange(NSRange(location: 7, length: 0))
         model.performSourceCommand(.rename)
         try await settled()
-        guard case .rename(let symbol) = actions.panel else { Issue.record("Missing symbol"); return }
+        guard case .rename(let symbol, _) = actions.panel else { Issue.record("Missing symbol"); return }
         #expect(symbol == "Example")
         let inlineRename = await waitForWorkspaceToolsCondition { window.contentView.map(hasField) == true }
         #expect(inlineRename && window.attachedSheet == nil)

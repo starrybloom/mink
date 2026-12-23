@@ -3,6 +3,9 @@ import MinkDesignSystem
 import MinkLsp
 import SwiftUI
 
+/// Renders the gutter quick-action lightbulb, the Pencil `Editor / Line actions`
+/// two-card quick-fix menu (`g4PKI`/`RnFA4`, `Z1SiOg`/`o5BbO`, `oGBEq`/`zrHvL`),
+/// and the Pencil `Editor / Inline Rename` popup (`wTaE3`, `q2ADX`/`GGYXo`).
 @MainActor
 struct SourceActionsView: View {
     let model: WorkbenchViewModel
@@ -18,30 +21,67 @@ struct SourceActionsView: View {
     }
 
     var body: some View {
-        let key = Discovery(selection: document.selection, revision: document.recoveryRevision,
-                            reports: model.issues.filter { $0.source == "Roslyn" && $0.path == document.fileURL?.path })
+        let key = Discovery(
+            selection: document.selection,
+            revision: document.recoveryRevision,
+            reports: model.issues.filter { $0.source == "Roslyn" && $0.path == document.fileURL?.path }
+        )
+        let activeRenameRange: NSRange? = {
+            if case .rename = actions.panel { return actions.activeSymbolRange }
+            return nil
+        }()
         GeometryReader { proxy in
-            if actions.showsPanel {
-                let anchor = caret ?? CGRect(x: 8, y: 8, width: 0, height: 0)
-                let below = anchor.maxY + 4
-                let y = below + panelSize.height <= proxy.size.height - 8 ? below : anchor.minY - panelSize.height - 4
-                Color.clear.contentShape(Rectangle()).onTapGesture { actions.dismiss() }
-                SourceActionsPanel(model: model, actions: actions, available: proxy.size)
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { panelSize = $0 }
-                    .offset(x: max(8, min(anchor.minX, proxy.size.width - panelSize.width - 8)),
-                            y: max(8, min(y, proxy.size.height - panelSize.height - 8)))
-            } else if !actions.items.isEmpty, let y = caret?.midY, y >= 0, y < proxy.size.height {
-                Button { model.performSourceCommand(.quickActions) } label: {
-                    Image(systemName: "lightbulb.fill")
-                        .foregroundStyle(MinkPalette.warn.color)
-                        .frame(width: 22, height: 22)
-                        .background(MinkPalette.canvas.color, in: Circle())
+            ZStack(alignment: .topLeading) {
+                if actions.showsPanel {
+                    let anchor = anchorRect ?? CGRect(x: 8, y: 8, width: 0, height: 0)
+                    let gap: CGFloat = isRename ? 8 : 6
+                    let below = anchor.maxY + gap
+                    let y = below + panelSize.height <= proxy.size.height - 8
+                        ? below
+                        : anchor.minY - panelSize.height - gap
+                    let preferredX = isMenu
+                        ? max(8, gutterRightEdge + 4)
+                        : (isRename ? anchor.minX - 7 : anchor.minX)
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { actions.dismiss() }
+                    SourceActionsPanel(model: model, actions: actions, available: proxy.size)
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { panelSize = $0 }
+                        .offset(
+                            x: max(8, min(preferredX, proxy.size.width - panelSize.width - 8)),
+                            y: max(8, min(y, proxy.size.height - panelSize.height - 8))
+                        )
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Quick Actions")
-                .help("Quick Actions (⌥Return)")
-                .position(x: (model.editorSession(for: document.id).textView.enclosingScrollView?.verticalRulerView?.ruleThickness ?? 48) + 8, y: max(11, y))
+
+                // Pencil `Show quick actions`: 16x16 Lucide lightbulb in MinkPalette.warn,
+                // stays visible on the active line both before and while the quick-actions menu is open.
+                if !isRename, !actions.items.isEmpty, let lineRect = caretRect,
+                   lineRect.midY >= 0, lineRect.midY < proxy.size.height {
+                    Button {
+                        if isMenu {
+                            actions.dismiss()
+                        } else {
+                            model.performSourceCommand(.quickActions)
+                        }
+                    } label: {
+                        MinkIcon(.lightbulb, size: 16, tint: MinkPalette.warn.color)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Quick Actions")
+                    .accessibilityIdentifier("editor.quickActions.lightbulb")
+                    .help("Quick Actions (⌥↩)")
+                    .position(x: gutterRightEdge + 11, y: max(11, lineRect.midY))
+                }
             }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+        }
+        .onAppear {
+            model.editorSession(for: document.id).textView.setRenameHighlightRange(activeRenameRange)
+        }
+        .onChange(of: activeRenameRange) { _, newRange in
+            model.editorSession(for: document.id).textView.setRenameHighlightRange(newRange)
         }
         .task(id: key) {
             actions.contextChanged(in: model)
@@ -51,174 +91,700 @@ struct SourceActionsView: View {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             actions.discover(in: model)
         }
-        .onDisappear { actions.dismiss() }
+        .onDisappear {
+            model.editorSession(for: document.id).textView.setRenameHighlightRange(nil)
+            actions.dismiss()
+        }
     }
 
-    private var caret: CGRect? {
+    private var isMenu: Bool {
+        if case .menu = actions.panel { return true }
+        return false
+    }
+
+    private var isRename: Bool {
+        if case .rename = actions.panel { return true }
+        return false
+    }
+
+    private var gutterRightEdge: CGFloat {
+        model.editorSession(for: document.id).textView.enclosingScrollView?.verticalRulerView?.ruleThickness ?? 48
+    }
+
+    private var anchorRect: CGRect? {
+        if isRename, let symbolRect = symbolHighlightRect {
+            return symbolRect
+        }
+        return caretRect
+    }
+
+    private var caretRect: CGRect? {
         let editor = model.editorSession(for: document.id).textView
+        return viewportRect(for: editor.selectedRange(), in: editor)
+    }
+
+    private var symbolHighlightRect: CGRect? {
+        guard let range = actions.activeSymbolRange, range.length > 0 else { return nil }
+        let editor = model.editorSession(for: document.id).textView
+        return viewportRect(for: range, in: editor)
+    }
+
+    private func viewportRect(for range: NSRange, in editor: NSTextView) -> CGRect? {
         guard let window = editor.window, let scroll = editor.enclosingScrollView else { return nil }
-        let rect = window.convertFromScreen(editor.firstRect(forCharacterRange: editor.selectedRange(), actualRange: nil))
-        var local = scroll.convert(rect, from: nil)
+        let length = (editor.string as NSString).length
+        let clamped = NSRange(
+            location: min(max(0, range.location), length),
+            length: min(max(0, range.length), max(0, length - min(max(0, range.location), length)))
+        )
+        let screen = editor.firstRect(forCharacterRange: clamped, actualRange: nil)
+        let windowRect = window.convertFromScreen(screen)
+        var local = scroll.convert(windowRect, from: nil)
         if !scroll.isFlipped { local.origin.y = scroll.bounds.height - local.maxY }
         return local
     }
 }
 
-private struct SourceActionsPanel: View {
+// MARK: - Panel container
+
+struct SourceActionsPanel: View {
     let model: WorkbenchViewModel
     let actions: SourceActions
     let available: CGSize
+
     @State private var query = ""
     @State private var selected = 0
-    @State private var name = ""
-    @FocusState private var focused: Bool
+    @State private var renameText = ""
+    @FocusState private var filterFocused: Bool
+
+    private static let actionsCardWidth: CGFloat = 244
+    private static let previewCardWidth: CGFloat = 320
+    private static let cardGap: CGFloat = 4
+    private static let renameWidth: CGFloat = 312
+    private static let cardCornerRadius: CGFloat = 6
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            switch actions.panel {
-            case .loading(let message):
-                HStack { ProgressView().controlSize(.small); Text(message) }
-            case .message(let message):
-                Text(message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            case .menu:
-                menu
-            case .rename(let placeholder):
-                TextField("New name", text: $name)
-                    .font(.system(.body, design: .monospaced))
-                    .accessibilityLabel("Rename Symbol")
-                    .focused($focused)
-                    .onAppear { name = placeholder; focused = true }
-                    .onSubmit {
-                        if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            actions.rename(to: name, in: model)
-                        }
-                    }
-            case .applying, nil: EmptyView()
-            }
-            HStack {
-                Spacer()
-                Button(closeTitle) { actions.dismiss() }.keyboardShortcut(.cancelAction)
-                if case .rename = actions.panel {
-                    Button("Rename") { actions.rename(to: name, in: model) }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-        .controlSize(.small)
-        .padding(10)
-        .frame(width: max(1, min(panelWidth, available.width - 16)))
-        .foregroundStyle(MinkPalette.ink.color)
-        .background(MinkPalette.popoverSurface.color, in: RoundedRectangle(cornerRadius: 7))
-        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(MinkPalette.line.color) }
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-    }
-
-    private var panelWidth: CGFloat {
         switch actions.panel {
-        case .menu: 600
-        case .rename: 270
-        default: 350
+        case .menu:
+            lineActionsMenu
+        case let .rename(placeholder, scope):
+            inlineRenameCard(placeholder: placeholder, scope: scope)
+        case .loading(let message):
+            loadingCard(message)
+        case .message(let message):
+            messageCard(message)
+        case .applying, nil:
+            EmptyView()
         }
     }
 
-    private var closeTitle: String {
-        if case .message = actions.panel { return "Close" }
-        return "Cancel"
+    // MARK: - Pencil `Editor / Line actions` (`q6Dul`, 244 + 4 + 320 = 568 pt)
+
+    private var lineActionsMenu: some View {
+        let matches = SourceActions.filtered(actions.items, query: query)
+        let safeIndex = matches.indices.contains(selected) ? selected : 0
+        let activeAction = matches.indices.contains(safeIndex) ? matches[safeIndex] : nil
+        let sideBySide = available.width >= Self.actionsCardWidth + Self.cardGap + Self.previewCardWidth + 16
+        let leftWidth = sideBySide
+            ? Self.actionsCardWidth
+            : max(200, min(Self.actionsCardWidth, available.width - 16))
+        let rightWidth = sideBySide
+            ? Self.previewCardWidth
+            : max(200, min(Self.previewCardWidth, available.width - 16))
+
+        let layout = sideBySide
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: Self.cardGap))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.cardGap))
+
+        return layout {
+            actionsListCard(matches: matches, selectedIndex: safeIndex, width: leftWidth)
+            if let activeAction {
+                selectedFixPreviewCard(action: activeAction, width: rightWidth)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("editor.quickActions.popover")
     }
 
-    private var menu: some View {
-        let matches = SourceActions.filtered(actions.items, query: query)
-        let action = matches.indices.contains(selected) ? matches[selected] : nil
-        let layout = available.width >= 560 ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 6))
-        return layout {
-            VStack(alignment: .leading, spacing: 4) {
-                if matches.isEmpty {
-                    Text("No matching actions").foregroundStyle(MinkPalette.sub.color)
-                } else {
-                    ScrollViewReader { reader in
-                        ScrollView {
-                            LazyVStack(spacing: 2) {
-                                ForEach(matches.indices, id: \.self) { index in
-                                    Button { actions.choose(matches[index], in: model) } label: {
-                                        HStack(spacing: 6) {
-                                            Image(systemName: matches[index].description == "refactor" ? "wand.and.stars" : "lightbulb")
-                                            Text(matches[index].title).lineLimit(1)
-                                            Spacer(minLength: 0)
-                                            if selected == index { Image(systemName: "chevron.right") }
-                                        }
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(5).contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help(description(of: matches[index]))
-                                    .accessibilityHint(description(of: matches[index]))
-                                    .onHover { if $0 { selected = index } }
-                                    .background(selected == index ? MinkPalette.selection.color : Color.clear,
-                                                in: RoundedRectangle(cornerRadius: 5))
-                                    .accessibilityAddTraits(selected == index ? .isSelected : [])
+    private func actionsListCard(
+        matches: [QuickAction],
+        selectedIndex: Int,
+        width: CGFloat
+    ) -> some View {
+        let maxListHeight = max(26, min(220, available.height - 120))
+        let contentHeight = estimatedRowsHeight(matches)
+        let listHeight = min(maxListHeight, max(26, contentHeight))
+
+        return VStack(alignment: .leading, spacing: 0) {
+            if matches.isEmpty {
+                Text("No matching actions")
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.sub.color)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView(.vertical, showsIndicators: contentHeight > maxListHeight) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(matches.enumerated()), id: \.offset) { index, item in
+                                if index > 0 && startsNewGroup(previous: matches[index - 1], current: item) {
+                                    Rectangle()
+                                        .fill(MinkPalette.line.color)
+                                        .frame(height: 1)
+                                        .padding(.horizontal, 2)
+                                        .padding(.vertical, 2)
                                 }
+                                actionRow(item, index: index, isSelected: index == selectedIndex)
+                                    .id(index)
                             }
                         }
-                        .frame(height: max(36, min(220, available.height - 170, CGFloat(matches.count) * 28)))
-                        .onChange(of: selected) { reader.scrollTo(selected) }
+                        .padding(.horizontal, 4)
+                        .padding(.top, 4)
+                        .padding(.bottom, 1)
+                    }
+                    .frame(height: listHeight + 5)
+                    .onChange(of: selectedIndex) { _, idx in reader.scrollTo(idx) }
+                }
+            }
+
+            // Pencil `Action group divider`: 1 pt line inset 6 pt.
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .frame(height: 1)
+                .padding(.horizontal, 6)
+
+            // Pencil filter footer: height 27 pt, 10 pt horizontal padding, `Type to filter actions` + `⌥↩`.
+            HStack(spacing: 6) {
+                TextField(
+                    "",
+                    text: $query,
+                    prompt: Text("Type to filter actions")
+                        .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                        .foregroundStyle(MinkPalette.sub.color)
+                )
+                .textFieldStyle(.plain)
+                .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                .foregroundStyle(MinkPalette.ink.color)
+                .focused($filterFocused)
+                .onAppear { filterFocused = true }
+                .onChange(of: query) { _, _ in selected = 0 }
+                .onSubmit {
+                    if matches.indices.contains(selectedIndex) {
+                        actions.choose(matches[selectedIndex], in: model)
                     }
                 }
-                Divider()
-                TextField("Type to filter actions", text: $query)
-                    .textFieldStyle(.plain)
-                    .focused($focused)
-                    .onAppear { focused = true }
-                    .onChange(of: query) { selected = 0 }
-                    .onSubmit {
-                        if matches.indices.contains(selected) { actions.choose(matches[selected], in: model) }
-                    }
-                    .onKeyPress(.downArrow) {
-                        selected = max(0, min(matches.count - 1, selected + 1))
-                        return .handled
-                    }
-                    .onKeyPress(.upArrow) { selected = max(0, selected - 1); return .handled }
-            }
-            if let action {
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    if let issue = actions.diagnostic {
-                        let severity = WorkbenchDiagnosticSeverity(rawValue: issue.severity) ?? .info
-                        Text("\(severity.displayName)  \(issue.code)").bold()
-                            .foregroundStyle(Color(nsColor: severity.markerUnderlineColor))
-                        Text(issue.message).lineLimit(3)
-                    } else {
-                        Text(description(of: action)).lineLimit(2)
-                    }
-                    if let sample = actions.sample, sample.action == action {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("−  " + sample.before).foregroundStyle(MinkPalette.fail.color)
-                            Text("+  " + sample.after).foregroundStyle(MinkPalette.pass.color)
-                        }
-                        .lineLimit(1).font(.system(.callout, design: .monospaced))
-                        .padding(5).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(MinkPalette.canvas.color, in: RoundedRectangle(cornerRadius: 4))
-                    }
-                    if let file = model.activeDocument {
-                        HStack {
-                            Spacer()
-                            Text("\(file.fileName):\(file.cursorLine)").lineLimit(1).foregroundStyle(MinkPalette.sub.color)
-                        }
-                    }
+                .onKeyPress(.downArrow) {
+                    guard !matches.isEmpty else { return .handled }
+                    selected = min(matches.count - 1, selectedIndex + 1)
+                    return .handled
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .task(id: action) { await actions.inspect(action) }
+                .onKeyPress(.upArrow) {
+                    guard !matches.isEmpty else { return .handled }
+                    selected = max(0, selectedIndex - 1)
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    actions.dismiss()
+                    return .handled
+                }
+
+                Text("⌥↩")
+                    .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.sub.color)
+                    .accessibilityHidden(true)
             }
+            .padding(.horizontal, 10)
+            .frame(height: 27)
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: width, alignment: .topLeading)
+        .background(
+            MinkPalette.rail.color,
+            in: RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.16), radius: 5, y: 3)
     }
 
-    private func description(of action: QuickAction) -> String {
+    private func actionRow(_ action: QuickAction, index: Int, isSelected: Bool) -> some View {
+        let icon = actionIcon(for: action, isPrimary: index == 0)
+        let showsChevron = isSelected || isSecondaryAction(action)
+        return Button {
+            actions.choose(action, in: model)
+        } label: {
+            HStack(spacing: 0) {
+                MinkIcon(
+                    icon.name,
+                    size: icon.size,
+                    appliesBakedRotation: false,
+                    tint: icon.tint
+                )
+                .frame(width: 14, height: 14)
+                .padding(.trailing, 7)
+
+                Text(action.title)
+                    .font(MinkTypography.font(size: 12, weight: isSelected ? .medium : .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if showsChevron {
+                    MinkIcon(
+                        .chevronRight,
+                        size: 13,
+                        tint: isSelected ? MinkPalette.ink.color : MinkPalette.sub.color
+                    )
+                    .frame(width: 13, height: 13)
+                    .padding(.leading, 4)
+                }
+            }
+            .padding(.leading, 5)
+            .padding(.trailing, 5)
+            .frame(height: 22)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isSelected ? MinkPalette.selection.color : Color.clear,
+                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(action.title)
+        .accessibilityLabel(action.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .onHover { hovering in
+            if hovering { selected = index }
+        }
+    }
+
+    private func selectedFixPreviewCard(action: QuickAction, width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Header: Severity icon + code + diagnostic message (or action kind)
+            VStack(alignment: .leading, spacing: 4) {
+                if let issue = actions.diagnostic {
+                    let severity = WorkbenchDiagnosticSeverity(rawValue: issue.severity) ?? .info
+                    HStack(spacing: 6) {
+                        MinkIcon(
+                            severityIcon(severity),
+                            size: 14,
+                            tint: severityColor(severity)
+                        )
+                        .frame(width: 14, height: 14)
+                        Text("\(severity.displayName)  \(issue.code)")
+                            .font(MinkTypography.font(size: 12, weight: .semibold, family: .ui))
+                            .foregroundStyle(severityColor(severity))
+                            .lineLimit(1)
+                    }
+                    Text(issue.message)
+                        .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                        .foregroundStyle(MinkPalette.ink.color)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(spacing: 6) {
+                        let icon = actionIcon(for: action, isPrimary: true)
+                        MinkIcon(icon.name, size: 14, appliesBakedRotation: false, tint: icon.tint)
+                            .frame(width: 14, height: 14)
+                        Text(actionKindLabel(action))
+                            .font(MinkTypography.font(size: 12, weight: .semibold, family: .ui))
+                            .foregroundStyle(MinkPalette.ink.color)
+                            .lineLimit(1)
+                    }
+                    Text(action.title)
+                        .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                        .foregroundStyle(MinkPalette.ink.color)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 7)
+            .frame(minHeight: 49, alignment: .topLeading)
+
+            // Pencil `Header divider`
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .frame(height: 1)
+
+            // Pencil `Preview surface`: cornerRadius 4, fill canvas (#202329 / #F9FAFB), minHeight 40
+            VStack(alignment: .leading, spacing: 3) {
+                if let sample = actions.sample, sample.action == action {
+                    diffLine(symbol: "\u{2212}", text: sample.before, color: MinkPalette.fail.color)
+                    diffLine(symbol: "+", text: sample.after, color: MinkPalette.pass.color)
+                } else {
+                    Text("Preparing preview…")
+                        .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                        .foregroundStyle(MinkPalette.sub.color)
+                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 3)
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .background(
+                MinkPalette.canvas.color,
+                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+            )
+            .padding(.horizontal, 5)
+            .padding(.top, 2)
+            .padding(.bottom, 3)
+
+            // Pencil `Preview divider`
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .frame(height: 1)
+
+            // Footer: direct apply link + Source location (`Order.cs:34`)
+            HStack(spacing: 8) {
+                Button {
+                    actions.choose(action, in: model)
+                } label: {
+                    Text("Apply action")
+                        .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                        .foregroundStyle(MinkPalette.link.color)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 4)
+
+                if let file = model.activeDocument {
+                    Text("\(file.fileName):\(file.cursorLine)")
+                        .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                        .foregroundStyle(MinkPalette.sub.color)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+        }
+        .frame(width: width, alignment: .topLeading)
+        .background(
+            MinkPalette.rail.color,
+            in: RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.16), radius: 5, y: 3)
+        .task(id: action) { await actions.inspect(action) }
+    }
+
+    private func diffLine(symbol: String, text: String, color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(symbol)
+                .font(MinkTypography.font(size: 12, weight: .semibold, family: .monospaced))
+                .foregroundStyle(color)
+                .frame(width: 12, alignment: .leading)
+            Text(text)
+                .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+    }
+
+    // MARK: - Pencil `Editor / Inline Rename` (`wTaE3`, 312 pt)
+
+    private func inlineRenameCard(placeholder: String, scope: String) -> some View {
+        let width = max(220, min(Self.renameWidth, available.width - 16))
+        let canSubmit = !renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        return VStack(alignment: .leading, spacing: 5) {
+            // Header (`kPZZG`, height 16): pencil icon + "Rename Symbol" | scope
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    MinkIcon(.pencil, size: 13, tint: MinkPalette.link.color)
+                        .frame(width: 13, height: 13)
+                    Text("Rename Symbol")
+                        .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                        .foregroundStyle(MinkPalette.ink.color)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(scope)
+                    .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.sub.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(height: 16)
+
+            // Input (`SyNBj`, height 29, cornerRadius 4, fill canvas, stroke link 1 pt)
+            InlineRenameTextField(
+                text: $renameText,
+                initialText: placeholder,
+                onSubmit: {
+                    if !renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        actions.rename(to: renameText, in: model)
+                    }
+                },
+                onCancel: { actions.dismiss() }
+            )
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 7)
+            .frame(height: 29, alignment: .center)
+            .background(
+                MinkPalette.canvas.color,
+                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(MinkPalette.link.color, lineWidth: 1)
+            }
+
+            // Hints (`L0nidY`): `Enter  Rename` | `Esc  Cancel`
+            HStack {
+                Button {
+                    if canSubmit { actions.rename(to: renameText, in: model) }
+                } label: {
+                    Text("Enter  Rename")
+                        .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                        .foregroundStyle(MinkPalette.sub.color)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSubmit)
+                .accessibilityLabel("Rename")
+
+                Spacer(minLength: 8)
+
+                Button {
+                    actions.dismiss()
+                } label: {
+                    Text("Esc  Cancel")
+                        .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                        .foregroundStyle(MinkPalette.sub.color)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cancel")
+            }
+        }
+        .padding(8)
+        .frame(width: width, alignment: .topLeading)
+        .background(
+            MinkPalette.rail.color,
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.19), radius: 9, y: 5)
+        .onAppear { renameText = placeholder }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("editor.inlineRename.popover")
+    }
+
+    // MARK: - Loading & status feedback cards (matched to NavigationFeedbackView)
+
+    private func loadingCard(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            MinkIcon(.loaderCircle, size: 14, tint: MinkPalette.sub.color)
+                .frame(width: 14, height: 14)
+            Text(message)
+                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                .foregroundStyle(MinkPalette.ink.color)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .background(
+            MinkPalette.rail.color,
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.22), radius: 9, y: 6)
+    }
+
+    private func messageCard(_ message: String) -> some View {
+        let width = max(240, min(420, available.width - 16))
+        return HStack(spacing: 10) {
+            MinkIcon(.info, size: 16, tint: MinkPalette.link.color)
+                .frame(width: 16, height: 16)
+            Text(message)
+                .font(MinkTypography.font(size: 13, weight: .regular, family: .ui))
+                .foregroundStyle(MinkPalette.ink.color)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
+            Button {
+                actions.dismiss()
+            } label: {
+                MinkIcon(.x, size: 15, tint: MinkPalette.sub.color)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityLabel("Close")
+        }
+        .padding(.leading, 13)
+        .padding(.trailing, 8)
+        .padding(.vertical, 12)
+        .frame(width: width, alignment: .leading)
+        .background(
+            MinkPalette.rail.color,
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.22), radius: 9, y: 6)
+    }
+
+    // MARK: - Helpers
+
+    private func isSecondaryAction(_ action: QuickAction) -> Bool {
+        if action.description == "refactor" { return true }
+        let lower = action.title.lowercased()
+        return lower.hasPrefix("refactor")
+            || lower.hasPrefix("configure")
+            || lower.hasPrefix("suppress")
+            || lower.hasPrefix("show error")
+            || lower.hasPrefix("show warning")
+            || lower.contains("error details")
+            || lower.contains("configure rule")
+    }
+
+    private func startsNewGroup(previous: QuickAction, current: QuickAction) -> Bool {
+        isSecondaryAction(previous) != isSecondaryAction(current)
+    }
+
+    private func estimatedRowsHeight(_ matches: [QuickAction]) -> CGFloat {
+        guard !matches.isEmpty else { return 26 }
+        var dividers = 0
+        for idx in 1..<matches.count where startsNewGroup(previous: matches[idx - 1], current: matches[idx]) {
+            dividers += 1
+        }
+        return CGFloat(matches.count) * 22 + CGFloat(dividers) * 5
+    }
+
+    private func actionKindLabel(_ action: QuickAction) -> String {
         switch action.description {
-        case "quickfix": "Quick fix"
-        case "refactor": "Refactoring"
-        case "": action.title
-        default: action.description
+        case "quickfix": return "Quick fix"
+        case "refactor": return "Refactoring"
+        case "": return "Action"
+        default: return action.description
+        }
+    }
+
+    private func severityIcon(_ severity: WorkbenchDiagnosticSeverity) -> MinkIconName {
+        switch severity {
+        case .error: return .circleX
+        case .warning: return .triangleAlert
+        case .info: return .info
+        }
+    }
+
+    private func severityColor(_ severity: WorkbenchDiagnosticSeverity) -> Color {
+        switch severity {
+        case .error: return MinkPalette.fail.color
+        case .warning: return MinkPalette.warn.color
+        case .info: return MinkPalette.link.color
+        }
+    }
+
+    private func actionIcon(for action: QuickAction, isPrimary: Bool) -> (name: MinkIconName, size: CGFloat, tint: Color) {
+        if isPrimary && action.description != "refactor" {
+            return (.lightbulb, 14, MinkPalette.warn.color)
+        }
+        let lower = action.title.lowercased()
+        if action.description == "refactor" || lower.hasPrefix("refactor") || lower.hasPrefix("extract") || lower.hasPrefix("inline") {
+            return (.wandSparkles, 14, MinkPalette.sub.color)
+        }
+        if lower.contains("null") {
+            return (.shieldCheck, 14, MinkPalette.sub.color)
+        }
+        if lower.contains("file") || lower.contains("document") || lower.contains("solution") {
+            return (.files, 14, MinkPalette.sub.color)
+        }
+        if lower.contains("configure") || lower.contains("suppress") || lower.contains("details") || lower.contains("rule") {
+            return (.search, 13, MinkPalette.sub.color)
+        }
+        if lower.contains("generate") || lower.contains("create") || lower.contains("method") || lower.contains("property") {
+            return (.squareFunction, 14, MinkPalette.sub.color)
+        }
+        return (.lightbulb, 14, MinkPalette.sub.color)
+    }
+}
+
+// MARK: - Borderless select-all NSTextField for Inline Rename
+
+private struct InlineRenameTextField: NSViewRepresentable {
+    @Binding var text: String
+    let initialText: String
+    let onSubmit: () -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = MinkTypography.nsFont(size: 13, weight: .regular, family: .monospaced)
+        field.textColor = MinkPalette.ink.dynamicNSColor
+        field.lineBreakMode = .byTruncatingTail
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.stringValue = initialText
+        field.delegate = context.coordinator
+        field.setAccessibilityLabel("Rename Symbol")
+        field.setAccessibilityIdentifier("editor.inlineRename.field")
+        DispatchQueue.main.async {
+            guard let window = field.window else { return }
+            window.makeFirstResponder(field)
+            field.currentEditor()?.selectAll(nil)
+        }
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if field.currentEditor() == nil, !text.isEmpty, field.stringValue != text {
+            field.stringValue = text
+        }
+        field.textColor = MinkPalette.ink.dynamicNSColor
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: InlineRenameTextField
+
+        init(_ parent: InlineRenameTextField) {
+            self.parent = parent
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                parent.onSubmit()
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                parent.onCancel()
+                return true
+            }
+            return false
         }
     }
 }

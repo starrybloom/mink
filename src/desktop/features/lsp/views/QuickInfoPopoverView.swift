@@ -99,6 +99,7 @@ public struct QuickInfoPopoverView: View {
         .clipShape(
             RoundedRectangle(cornerRadius: QuickInfoPopoverLayout.cornerRadius, style: .continuous)
         )
+        .shadow(color: .black.opacity(0.22), radius: 9, y: 6)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilitySummary)
         .accessibilityIdentifier("editor.quickinfo.popover")
@@ -251,5 +252,69 @@ public struct QuickInfoPopoverView: View {
             parts.append(footer)
         }
         return parts.joined(separator: ". ")
+    }
+}
+
+/// Compact ⌘+Hover Go to Definition card matching Pencil `Mink — Go to Definition`
+/// (`yoJCC` Dark / `u2JzuI` Light, `TElb2`/`BAJ7t`: cornerRadius 5, padding 6×9, gap 3).
+@MainActor
+public struct DefinitionHoverPopoverView: View {
+    public let signature: String
+    public let destination: String?
+    public let onGoToDefinition: (() -> Void)?
+
+    public init(
+        signature: String,
+        destination: String?,
+        onGoToDefinition: (() -> Void)? = nil
+    ) {
+        self.signature = signature
+        self.destination = destination
+        self.onGoToDefinition = onGoToDefinition
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(signature)
+                .font(MinkTypography.font(size: 13, weight: .regular, family: .monospaced))
+                .foregroundStyle(MinkPalette.code.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            if let destination, !destination.isEmpty {
+                Text(destination)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.sub.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Button {
+                onGoToDefinition?()
+            } label: {
+                Text("⌘ Click to Go to Definition")
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.link.color)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Go to Definition")
+            .accessibilityIdentifier("editor.quickinfo.goToDefinition")
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 9)
+        .frame(maxWidth: 480, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: true)
+        .background(
+            MinkPalette.rail.color,
+            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.22), radius: 9, y: 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("editor.quickinfo.definitionHover")
     }
 }

@@ -42,6 +42,10 @@ struct DocumentWhitespaceMarker: Equatable {
 final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     private var lensStarts = Set<Int>()
     private var lensHeight: CGFloat = 0
+    /// Character range rendered with a crisp straight link underline during ⌘+Hover (`yoJCC`/`u2JzuI`).
+    var straightUnderlineRange: NSRange?
+    /// Character range rendered with the Pencil inline-rename selection pill (`GXwdU`/`AWNMv`) behind text.
+    var renameHighlightRange: NSRange?
 
     func setLensSpacing(at starts: Set<Int>, height: CGFloat) {
         guard starts != lensStarts || height != lensHeight else { return }
@@ -69,6 +73,18 @@ final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegat
         }
         let rect = boundingRect(forGlyphRange: range, in: container).offsetBy(dx: origin.x, dy: origin.y)
         let y = line.maxY + origin.y - 2
+        if let straight = straightUnderlineRange, straight.length > 0 {
+            let charRange = characterRange(forGlyphRange: range, actualGlyphRange: nil)
+            if NSIntersectionRange(charRange, straight).length > 0 {
+                let linkLine = NSBezierPath()
+                linkLine.lineWidth = 1
+                linkLine.move(to: NSPoint(x: rect.minX, y: y + 0.5))
+                linkLine.line(to: NSPoint(x: rect.maxX, y: y + 0.5))
+                color.setStroke()
+                linkLine.stroke()
+                return
+            }
+        }
         let wave = NSBezierPath()
         wave.move(to: NSPoint(x: rect.minX, y: y))
         var dy: CGFloat = 1.25
@@ -136,6 +152,37 @@ final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegat
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        if let renameRange = renameHighlightRange,
+           renameRange.length > 0,
+           let container = textContainers.first,
+           let storage = textStorage,
+           storage.length > 0 {
+            let clamped = NSIntersectionRange(renameRange, NSRange(location: 0, length: storage.length))
+            if clamped.length > 0 {
+                let glyphRange = glyphRange(forCharacterRange: clamped, actualCharacterRange: nil)
+                if NSIntersectionRange(glyphRange, glyphsToShow).length > 0 {
+                    let glyphBounds = boundingRect(forGlyphRange: glyphRange, in: container)
+                    let lineRect = lineFragmentRect(forGlyphAt: glyphRange.location, effectiveRange: nil)
+                    let highlightRect = NSRect(
+                        x: origin.x + glyphBounds.minX - 1,
+                        y: origin.y + lineRect.minY,
+                        width: max(2, glyphBounds.width + 2),
+                        height: lineRect.height
+                    )
+                    let pill = NSBezierPath(roundedRect: highlightRect, xRadius: 2, yRadius: 2)
+                    MinkPalette.selection.dynamicNSColor.setFill()
+                    pill.fill()
+                    let strokePath = NSBezierPath(
+                        roundedRect: highlightRect.insetBy(dx: 0.5, dy: 0.5),
+                        xRadius: 2,
+                        yRadius: 2
+                    )
+                    strokePath.lineWidth = 1
+                    MinkPalette.link.dynamicNSColor.setStroke()
+                    strokePath.stroke()
+                }
+            }
+        }
         guard showsWhitespaceMarkers,
               let textStorage,
               textStorage.length > 0 else {

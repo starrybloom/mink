@@ -10,6 +10,7 @@ struct NavigationLocationPickerView: View {
     let availableWidth: CGFloat
 
     @FocusState private var focused: Bool
+    @State private var hoveredIndex: Int?
 
     static let headerHeight: CGFloat = 30
     static let rowHeight: CGFloat = 37
@@ -81,7 +82,7 @@ struct NavigationLocationPickerView: View {
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(MinkPalette.rail.color)
-                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                .shadow(color: .black.opacity(0.22), radius: 9, y: 6)
         )
         .focusable()
         .focused($focused)
@@ -160,12 +161,17 @@ struct NavigationLocationPickerView: View {
 
     private func row(_ target: NavigationTarget, at index: Int) -> some View {
         let selected = index == state.selectedIndex
+        let hovered = hoveredIndex == index && !selected
         let showsDetail = state.kind == .implementation && target.detail != nil
         let textWidth = showsDetail ? max(100, 216 - 28 - 8) : rowWidth - 28 - 10
         let locationWidth = showsDetail ? max(100, 216 - 28 - 8) : rowWidth - 28 - 10
         return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(selected ? MinkPalette.selection.color : Color.clear)
+                .fill(
+                    selected
+                        ? MinkPalette.selection.color
+                        : (hovered ? MinkPalette.hoverHighlightFill.color : Color.clear)
+                )
             if selected {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .strokeBorder(MinkPalette.link.color, lineWidth: 1)
@@ -218,7 +224,11 @@ struct NavigationLocationPickerView: View {
         }
         .frame(width: rowWidth, height: Self.rowHeight, alignment: .topLeading)
         .onHover { hovering in
-            if hovering { model.selectNavigationPickerRow(index) }
+            if hovering {
+                hoveredIndex = index
+            } else if hoveredIndex == index {
+                hoveredIndex = nil
+            }
         }
     }
 

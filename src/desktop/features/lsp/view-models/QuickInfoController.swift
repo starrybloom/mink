@@ -9,6 +9,7 @@ import Observation
 @MainActor
 public final class QuickInfoController {
     public static let defaultHoverDebounce: Duration = .milliseconds(250)
+    public static let commandHoverDebounce: Duration = .milliseconds(60)
 
     @ObservationIgnored private var service: any LspService
     @ObservationIgnored private let hoverDebounce: Duration
@@ -17,6 +18,8 @@ public final class QuickInfoController {
 
     private var currentAnchor: SymbolAnchor?
     public private(set) var presentation: QuickInfoPresentation?
+    public private(set) var isCommandHover = false
+    public private(set) var definitionDestinationLabel: String?
     /// Symbol range in editor viewport coordinates, supplied by the host view.
     public private(set) var anchorRect: CGRect = .zero
 
@@ -64,7 +67,8 @@ public final class QuickInfoController {
     /// position) dismisses the popover.
     public func pointerDidHover(
         characterOffset: Int?,
-        document: LspDocument
+        document: LspDocument,
+        commandPressed: Bool = false
     ) {
         guard let characterOffset,
               let anchor = SymbolAnchorResolver.anchor(
@@ -75,8 +79,17 @@ public final class QuickInfoController {
             dismiss()
             return
         }
-        guard anchor != currentAnchor else { return }
-        beginRequest(anchor: anchor, document: document, delay: hoverDebounce)
+        if anchor == currentAnchor {
+            guard isCommandHover != commandPressed else { return }
+            isCommandHover = commandPressed
+            if commandPressed && (presentation == nil || definitionDestinationLabel == nil) {
+                beginRequest(anchor: anchor, document: document, delay: .zero, commandPressed: true)
+            }
+            return
+        }
+        isCommandHover = commandPressed
+        let delay = commandPressed ? min(hoverDebounce, Self.commandHoverDebounce) : hoverDebounce
+        beginRequest(anchor: anchor, document: document, delay: delay, commandPressed: commandPressed)
     }
 
     /// Keyboard Quick Info resolves the identifier at the caret immediately.
@@ -92,7 +105,8 @@ public final class QuickInfoController {
             return
         }
         guard anchor != currentAnchor || presentation == nil else { return }
-        beginRequest(anchor: anchor, document: document, delay: .zero)
+        isCommandHover = false
+        beginRequest(anchor: anchor, document: document, delay: .zero, commandPressed: false)
     }
 
     /// Keeps the popover only while the caret stays within the same symbol.
@@ -122,13 +136,18 @@ public final class QuickInfoController {
     private func beginRequest(
         anchor: SymbolAnchor,
         document: LspDocument,
-        delay: Duration
+        delay: Duration,
+        commandPressed: Bool = false
     ) {
         requestTask?.cancel()
         generation += 1
         let token = generation
+        let keepingInfo = (anchor == currentAnchor) ? presentation : nil
         currentAnchor = anchor
-        presentation = nil
+        presentation = keepingInfo
+        if keepingInfo == nil {
+            definitionDestinationLabel = nil
+        }
 
         let position = LspTextIndex.position(
             forUTF16Offset: anchor.range.location,
@@ -141,14 +160,42 @@ public final class QuickInfoController {
                     try await Task.sleep(for: delay)
                 }
                 try Task.checkCancellation()
-                let info = try await service.hover(
+                async let hoverResult = service.hover(
                     at: position.line,
                     character: position.character,
                     in: document
                 )
+                let destinationTarget: NavigationTarget?
+                if commandPressed {
+                    let defResult = try? await service.definition(
+                        at: position.line,
+                        character: position.character,
+                        in: document
+                    )
+                    destinationTarget = defResult?.targets.first
+                } else {
+                    destinationTarget = nil
+                }
+                let hoverInfo = try await hoverResult
+                let info: QuickInfo?
+                if let hoverInfo {
+                    info = hoverInfo
+                } else if commandPressed, let destinationTarget {
+                    info = QuickInfo(
+                        signature: destinationTarget.detail ?? destinationTarget.symbol,
+                        kind: .other
+                    )
+                } else {
+                    info = nil
+                }
                 try Task.checkCancellation()
                 guard let self else { return }
-                self.completeRequest(token: token, anchor: anchor, info: info)
+                self.completeRequest(
+                    token: token,
+                    anchor: anchor,
+                    info: info,
+                    destinationLabel: destinationTarget?.locationLabel
+                )
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.failRequest(token: token)
@@ -159,14 +206,26 @@ public final class QuickInfoController {
     private func completeRequest(
         token: Int,
         anchor: SymbolAnchor,
-        info: QuickInfo?
+        info: QuickInfo?,
+        destinationLabel: String?
     ) {
         guard token == generation, currentAnchor == anchor else { return }
         requestTask = nil
         if let info {
             presentation = QuickInfoPresentation(info: info, anchor: anchor)
+            if let destinationLabel {
+                definitionDestinationLabel = destinationLabel
+            } else if let source = info.sourceLocation {
+                let prefix = source.namespace.trimmingCharacters(in: .whitespacesAndNewlines)
+                if prefix.isEmpty {
+                    definitionDestinationLabel = "\(source.fileName) · \(source.line)"
+                } else {
+                    definitionDestinationLabel = "\(prefix) / \(source.fileName) · \(source.line)"
+                }
+            }
         } else {
             presentation = nil
+            definitionDestinationLabel = nil
         }
     }
 
@@ -174,11 +233,12 @@ public final class QuickInfoController {
         guard token == generation else { return }
         requestTask = nil
         presentation = nil
+        definitionDestinationLabel = nil
     }
 
     /// Clears the popover and cancels any in-flight hover request.
     public func dismiss() {
-        guard requestTask != nil || currentAnchor != nil || presentation != nil else {
+        guard requestTask != nil || currentAnchor != nil || presentation != nil || isCommandHover else {
             return
         }
         requestTask?.cancel()
@@ -186,5 +246,7 @@ public final class QuickInfoController {
         generation += 1
         currentAnchor = nil
         presentation = nil
+        isCommandHover = false
+        definitionDestinationLabel = nil
     }
 }

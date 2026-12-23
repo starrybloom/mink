@@ -77,7 +77,7 @@ extension NativeDocumentTextView {
 
     // MARK: - Temporary underline
 
-    private func applyDiagnosticMarkerUnderlines() {
+    func applyDiagnosticMarkerUnderlines() {
         guard let layoutManager, !diagnosticMarkers.isEmpty else {
             appliedDiagnosticRanges = []
             return

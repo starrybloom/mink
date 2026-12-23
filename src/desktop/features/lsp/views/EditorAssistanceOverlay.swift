@@ -8,6 +8,7 @@ public struct EditorAssistanceOverlay: View {
     private let quickInfoController: QuickInfoController?
     private let onAcceptCompletion: ((Int) -> Void)?
     private let onGoToDefinition: (() -> Void)?
+    @State private var definitionCardSize = CGSize(width: 393, height: 65)
 
     public init(
         completionController: CompletionController?,
@@ -30,19 +31,40 @@ public struct EditorAssistanceOverlay: View {
                 if hasQuickInfo,
                    let quickInfoController,
                    let info = quickInfoController.info {
-                    let layout = QuickInfoPopoverLayout.layout(
-                        for: info,
-                        availableWidth: proxy.size.width,
-                        showsGoToDefinitionHint: onGoToDefinition != nil
-                    )
-                    let size = CGSize(width: layout.width, height: min(layout.height, proxy.size.height))
-                    let origin = EditorPopoverPlacement.place(
-                        anchor: quickInfoController.anchorRect,
-                        size: size,
-                        in: proxy.size
-                    )
-                    documentation(info, layout: layout, height: size.height)
-                    .offset(x: origin.x, y: origin.y)
+                    if quickInfoController.isCommandHover {
+                        let card = DefinitionHoverPopoverView(
+                            signature: info.signature,
+                            destination: quickInfoController.definitionDestinationLabel,
+                            onGoToDefinition: onGoToDefinition
+                        )
+                        let cardWidth = definitionCardSize.width > 0 ? definitionCardSize.width : 393
+                        let cardHeight = definitionCardSize.height > 0
+                            ? definitionCardSize.height
+                            : (quickInfoController.definitionDestinationLabel != nil ? 65 : 46)
+                        let anchor = quickInfoController.anchorRect
+                        let below = anchor.maxY + 8
+                        let y = below + cardHeight <= proxy.size.height - 8
+                            ? below
+                            : max(8, anchor.minY - cardHeight - 8)
+                        let x = max(8, min(anchor.minX - 16, proxy.size.width - cardWidth - 8))
+                        card
+                            .onGeometryChange(for: CGSize.self) { $0.size } action: { definitionCardSize = $0 }
+                            .offset(x: x, y: y)
+                    } else {
+                        let layout = QuickInfoPopoverLayout.layout(
+                            for: info,
+                            availableWidth: proxy.size.width,
+                            showsGoToDefinitionHint: false
+                        )
+                        let size = CGSize(width: layout.width, height: min(layout.height, proxy.size.height))
+                        let origin = EditorPopoverPlacement.place(
+                            anchor: quickInfoController.anchorRect,
+                            size: size,
+                            in: proxy.size
+                        )
+                        documentation(info, layout: layout, height: size.height)
+                            .offset(x: origin.x, y: origin.y)
+                    }
                 }
 
                 if hasSignature, !hasCompletion, !hasQuickInfo, let completionController {

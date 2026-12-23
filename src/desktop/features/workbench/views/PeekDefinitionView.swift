@@ -18,7 +18,9 @@ struct PeekDefinitionView: View {
     static let footerHeight: CGFloat = 22
     static let lineHeight: CGFloat = 20
     static let visibleLineCount = 4
-    static let characterAdvance: CGFloat = 9
+    static var characterAdvance: CGFloat {
+        max(7, MinkTypography.measuredTextWidth("0", font: WorkbenchNSFonts.mono15Regular))
+    }
 
     private var panelWidth: CGFloat {
         max(280, min(Self.panelWidth, availableWidth - 16))
@@ -51,7 +53,7 @@ struct PeekDefinitionView: View {
                 .strokeBorder(MinkPalette.link.color, lineWidth: 1)
         }
         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        .shadow(color: .black.opacity(0.22), radius: 9, y: 6)
         .focusable()
         .focused($focused)
         .focusEffectDisabled()
