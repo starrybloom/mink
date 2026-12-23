@@ -30,6 +30,7 @@ public final class CodeLensController {
     @ObservationIgnored private weak var lastModel: WorkbenchViewModel?
     @ObservationIgnored private var backendOverride: (any CodeLensBackend)?
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var requestTask: Task<Void, Never>?
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var visibleLines: ClosedRange<Int>?
@@ -87,6 +88,8 @@ public final class CodeLensController {
     func workspaceDidChange() {
         usageIndex.removeAll(keepingCapacity: true)
         generation += 1
+        progressTask?.cancel()
+        progressTask = nil
         requestTask?.cancel()
         requestTask = nil
         debounceTask?.cancel()
@@ -117,6 +120,8 @@ public final class CodeLensController {
         lastModel = model
         guard let documentId = model.activeDocumentId,
               let document = model.documents[documentId] else {
+            progressTask?.cancel()
+            progressTask = nil
             requestTask?.cancel()
             requestTask = nil
             debounceTask?.cancel()
@@ -171,6 +176,8 @@ public final class CodeLensController {
         guard normalized != visibleLines else { return }
         visibleLines = normalized
         guard hasBackend(in: model) else { return }
+        progressTask?.cancel()
+        progressTask = nil
         requestTask?.cancel()
         requestTask = nil
         debounceTask?.cancel()
@@ -190,6 +197,8 @@ public final class CodeLensController {
         language: DocumentLanguage
     ) {
         generation += 1
+        progressTask?.cancel()
+        progressTask = nil
         requestTask?.cancel()
         requestTask = nil
         debounceTask?.cancel()
@@ -219,6 +228,7 @@ public final class CodeLensController {
             } else {
                 updated[index].references = .calculating
                 updated[index].implementations = .calculating
+                updated[index].showsProgress = true
             }
         }
         if updated != annotations { annotations = updated }
@@ -301,8 +311,22 @@ public final class CodeLensController {
         }
         requestTask?.cancel()
         let expectedGeneration = generation
+        // Cold solution checksums can take much longer than a useful spinner.
+        progressTask?.cancel()
+        progressTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, self.generation == expectedGeneration else { return }
+            for index in self.annotations.indices where self.annotations[index].isCalculating {
+                self.annotations[index].showsProgress = false
+            }
+        }
         requestTask = Task(priority: .utility) { @MainActor [weak self] in
-            defer { if !Task.isCancelled { self?.requestTask = nil } }
+            defer {
+                if !Task.isCancelled {
+                    self?.progressTask?.cancel()
+                    self?.requestTask = nil
+                }
+            }
             var attempted = Set<String>()
             var isFirstBatch = true
             while !Task.isCancelled {
@@ -329,12 +353,14 @@ public final class CodeLensController {
                         path: path,
                         requestVersion: requestVersion
                     )
-                } catch is CancellationError {
-                    return
                 } catch {
-                    guard self.generation == expectedGeneration else { return }
+                    guard !Task.isCancelled, self.generation == expectedGeneration else { return }
                     self.statusMessage = Self.errorMessage(error)
-                    return
+                }
+                // A finished request has no more updates coming. Hide misses until refresh.
+                for index in self.annotations.indices where self.annotations[index].isCalculating
+                    && attempted.contains(self.annotations[index].id) {
+                    self.annotations[index].showsProgress = false
                 }
                 if limitSingleBatch { return }
             }
@@ -489,6 +515,8 @@ public final class CodeLensController {
     public func dismiss() {
         usageIndex.removeAll()
         generation += 1
+        progressTask?.cancel()
+        progressTask = nil
         requestTask?.cancel()
         requestTask = nil
         debounceTask?.cancel()
@@ -573,7 +601,8 @@ struct SessionCodeLensBackend: CodeLensBackend {
         case .pending:
             return .calculating
         case .confirmed:
-            return .confirmed(Int(value.count ?? 0))
+            guard let count = value.count else { return .unsupported }
+            return value.truncated ? .capped(Int(count)) : .confirmed(Int(count))
         case .unsupported:
             return .unsupported
         case .stale:

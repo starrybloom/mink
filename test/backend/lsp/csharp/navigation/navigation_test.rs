@@ -763,7 +763,7 @@ import json, os, sys
 from pathlib import Path
 
 ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-for key in ["gcServer", "TieredPGO"]:
+for key in ["gcServer", "TieredPGO", "GCConserveMemory"]:
     (ROOT / key).write_text(os.getenv("DOTNET_" + key, os.getenv("COMPlus_" + key, "unset")))
 A = (ROOT / "Project" / "A.cs").as_uri()
 B = (ROOT / "Other" / "B.cs").as_uri()
@@ -811,7 +811,7 @@ capabilities = {{
     "implementationProvider": True if SUPPORT_IMPLEMENTATIONS else False,
     "referencesProvider": True if SUPPORT_REFERENCES else False,
     "hoverProvider": True,
-    "codeLensProvider": (ROOT / "Project" / "Cold.cs").exists(),
+    "codeLensProvider": {{"resolveProvider": True}} if (ROOT / "native").exists() else (ROOT / "Project" / "Cold.cs").exists(),
 }}
 
 while True:
@@ -834,7 +834,13 @@ while True:
     elif method == "textDocument/codeLens":
         (ROOT / "surveyed").touch()
         lenses = [{{"range": rng(1, 26, 1, 29)}}] if params["textDocument"]["uri"].endswith("Cold.cs") else []
+        if (ROOT / "native").exists():
+            lenses = [{{"range": rng(1, 26, 1, 29), "data": {{"opaque": 73}}}}]
         send({{"jsonrpc": "2.0", "id": mid, "result": lenses}})
+    elif method == "codeLens/resolve":
+        assert "textDocument" not in params and params["data"]["opaque"] == 73
+        params["command"] = {{"command": "roslyn.client.peekReferences", "title": "99+ references"}}
+        send({{"jsonrpc": "2.0", "id": mid, "result": params}})
     elif method == "textDocument/definition":
         line = params.get("position", {{}}).get("line", 0)
         if line == 3:
@@ -962,6 +968,9 @@ fn open_fake_workspace(
     .unwrap();
     let a_text = "interface I { void Run(); }\nclass A : I { public void Run() { Run(); Run(); } }\nclass Foo { }\nclass B { void M() { var x = new Foo(); } }\nclass Zero { }\n";
     let b_text = "interface I { void Run(); }\nclass B : I { public void Run() { } }\n";
+    if label == "native" {
+        std::fs::write(root.join("native"), "").unwrap();
+    }
     if label == "index" {
         std::fs::write(project.join("Cold.cs"), a_text).unwrap();
     }
@@ -990,10 +999,14 @@ fn open_fake_workspace(
     )
     .expect("fake session starts");
     recorder.wait_for("ready");
-    for key in ["gcServer", "TieredPGO"] {
+    for (key, default) in [
+        ("gcServer", "0"),
+        ("TieredPGO", "0"),
+        ("GCConserveMemory", "5"),
+    ] {
         let expected = std::env::var(format!("DOTNET_{key}"))
             .or_else(|_| std::env::var(format!("COMPlus_{key}")))
-            .unwrap_or_else(|_| "0".into());
+            .unwrap_or_else(|_| default.into());
         assert_eq!(
             std::fs::read_to_string(root.join(key)).unwrap(),
             expected,
@@ -1295,6 +1308,27 @@ fn session_references_page_group_cancel_validate_and_stale() {
             .status,
         ReferenceSearchStatus::Cancelled
     ));
+}
+
+#[test]
+fn native_lens_round_trips_data_and_preserves_capped_count() {
+    let Some(workspace) = open_fake_workspace("native", true, true) else {
+        return;
+    };
+    let path = workspace.root.join("Project/A.cs");
+    let site = DeclarationSite {
+        id: "method".into(),
+        path: path.to_string_lossy().into_owned(),
+        range: range(1, 26, 1, 29),
+        document_version: 1,
+    };
+    workspace
+        .session
+        .sync_document(site.path.clone(), std::fs::read_to_string(path).unwrap(), 1)
+        .unwrap();
+    let result = block_on(workspace.session.usage_counts(vec![site])).unwrap();
+    assert_eq!(result[0].references.count, Some(99));
+    assert!(result[0].references.truncated);
 }
 
 #[test]

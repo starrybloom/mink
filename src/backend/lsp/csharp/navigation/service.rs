@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -226,23 +227,49 @@ impl CSharpSession {
         version: i64,
         position: Position,
         epoch: u64,
+        deadline: Instant,
     ) -> Result<CountOutcome, LspError> {
-        let request = TypedRequest::new(
-            path,
-            text,
-            version,
-            LSP_METHOD_REFERENCES,
-            references_params(position, false),
-        )
-        .with_timeout(self.request_timeout())
-        .with_cancel_key(format!(
-            "usage_references|{}|{}:{}",
-            path.display(),
-            position.line,
-            position.character
-        ))
-        .with_supersede(true);
-        match self.roslyn_handle().request(request) {
+        let native = self
+            .roslyn_handle()
+            .capabilities()
+            .is_some_and(|c| c.supports_code_lens_resolve());
+        let request = |method: &str, params| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("CodeLens batch timed out".to_string());
+            }
+            let timeout = if method == "codeLens/resolve" {
+                remaining
+            } else {
+                remaining.min(self.request_timeout())
+            };
+            self.roslyn_handle().request(
+                TypedRequest::new(path, text, version, method, params)
+                    .with_timeout(timeout)
+                    .with_cancel_key(format!(
+                        "usage_references|{}|{}:{}",
+                        path.display(),
+                        position.line,
+                        position.character
+                    )),
+            )
+        };
+        let response = if native {
+            request("textDocument/codeLens", serde_json::json!({})).and_then(|lenses| {
+                let Some(lens) = lenses.as_array().and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| Position::from_json(&item["range"]["start"]) == Some(position))
+                }) else {
+                    return Ok(Value::Null);
+                };
+                // Roslyn validates the opaque data and syntax version on resolve.
+                request("codeLens/resolve", lens.clone())
+            })
+        } else {
+            request(LSP_METHOD_REFERENCES, references_params(position, false))
+        };
+        match response {
             Err(error) => match classify_request_error(&error) {
                 RequestErrorKind::Pending => Ok(CountOutcome {
                     value: pending_value(),
@@ -267,8 +294,13 @@ impl CSharpSession {
                         message: Some("Document changed while counting usages".to_string()),
                     });
                 }
-                match count_unique_locations(&value) {
-                    Ok((count, truncated)) => {
+                let count = if native {
+                    super::counts::native_count(&value)
+                } else {
+                    count_unique_locations(&value).ok()
+                };
+                match count {
+                    Some((count, truncated)) => {
                         if !truncated {
                             let index = &self.roslyn_handle().usage;
                             index.remember(
@@ -279,7 +311,7 @@ impl CSharpSession {
                                 Some(count),
                                 None,
                             );
-                            if count > 0 {
+                            if !native && count > 0 {
                                 index.save_locations(epoch, path, position, &value);
                             }
                         }
@@ -288,7 +320,7 @@ impl CSharpSession {
                             message: None,
                         })
                     }
-                    Err(_) => Ok(CountOutcome {
+                    None => Ok(CountOutcome {
                         value: pending_value(),
                         message: Some("Invalid references response".into()),
                     }),
@@ -322,6 +354,7 @@ impl CSharpSession {
         &self,
         declaration: DeclarationSite,
         current_version: i64,
+        deadline: Instant,
     ) -> Result<DeclarationCounts, LspError> {
         if declaration.document_version != current_version {
             return Ok(self.stale_declaration(&declaration, current_version));
@@ -351,7 +384,8 @@ impl CSharpSession {
         {
             reference_value = references.clone();
         } else if refs_supported {
-            let outcome = self.query_usage_count(&path, &text, version, position, epoch)?;
+            let outcome =
+                self.query_usage_count(&path, &text, version, position, epoch, deadline)?;
             reference_value = outcome.value;
             if let Some(message) = outcome.message {
                 messages.push(message);
@@ -674,6 +708,9 @@ impl CSharpSession {
         &self,
         declarations: Vec<DeclarationSite>,
     ) -> Result<Vec<DeclarationCounts>, LspError> {
+        // Cold project checksums can take over 90 seconds. Share one deadline
+        // across the batch so a slow solution never multiplies it by 64.
+        let deadline = Instant::now() + Duration::from_secs(150);
         let mut current_versions = Vec::with_capacity(declarations.len());
         for declaration in &declarations {
             let (_, _, version) = self.snapshot(&declaration.path)?;
@@ -697,7 +734,7 @@ impl CSharpSession {
                     ),
                 });
             } else {
-                counts.push(self.count_declaration(declaration, current_version)?);
+                counts.push(self.count_declaration(declaration, current_version, deadline)?);
             }
         }
         Ok(counts)

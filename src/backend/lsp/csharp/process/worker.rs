@@ -21,7 +21,7 @@ use super::recovery::{DownOutcome, wait_for_manual_retry, wait_for_restart_count
 use super::{LANGUAGE, PROVIDER};
 use crate::csharp::capabilities::{
     DEFAULT_REQUEST_TIMEOUT, LSP_METHOD_DIAGNOSTIC, LSP_METHOD_DID_CHANGE, LSP_METHOD_DID_OPEN,
-    LSP_METHOD_INITIALIZED, LanguageCapabilities,
+    LSP_METHOD_INITIALIZED, LanguageCapabilities, workspace_configuration_value,
 };
 use crate::csharp::diagnostics::{DiagnosticsReconciler, dispatch_server_state};
 use crate::csharp::listener::{
@@ -382,6 +382,11 @@ impl Worker<'_> {
         let mut last_activity = "";
         loop {
             let now = Instant::now();
+            for message in self.session.flush_due_changes(now) {
+                if let Err(error) = write_message(writer, &message) {
+                    return LoopEnd::Failed(error.to_string());
+                }
+            }
             for message in self.session.expire(now) {
                 if let Err(error) = write_message(writer, &message) {
                     return LoopEnd::Failed(error.to_string());
@@ -533,12 +538,12 @@ impl Worker<'_> {
                     }
                     pulls.note_interactive(now);
                 }
-                let messages = self.session.sync(&path, &text, version);
+                let (messages, updated) = self.session.sync_coalesced(&path, &text, version, now);
                 if let Some(document) = self.session.documents().get(&path) {
                     self.reconciler
                         .open_document(&document.uri, Some(document.version));
                 }
-                if messages.iter().any(is_open_or_change) {
+                if updated {
                     pulls.schedule(path, now);
                 }
                 send_all(writer, &messages)?;
@@ -576,7 +581,11 @@ impl Worker<'_> {
             }
             CommandMessage::Request(spec) => {
                 let path = spec.path.clone();
-                if spec.method != LSP_METHOD_DIAGNOSTIC {
+                // Background lenses should not cancel and restart an analyzer pass.
+                if !matches!(
+                    spec.method.as_str(),
+                    LSP_METHOD_DIAGNOSTIC | "textDocument/codeLens" | "codeLens/resolve"
+                ) {
                     let (cancels, cancelled_paths) = self.session.cancel_pending_pulls();
                     send_all(writer, &cancels)?;
                     for cancelled in cancelled_paths {
@@ -781,14 +790,16 @@ impl Worker<'_> {
     ) -> Message {
         let result = match method {
             "window/workDoneProgress/create" => Value::Null,
-            "workspace/configuration" => {
-                Value::Array(params["items"].as_array().into_iter().flatten().map(|item| {
-                    match item["section"].as_str() {
-                        Some("csharp|completion.dotnet_show_completion_items_from_unimported_namespaces") => json!("true"),
-                        _ => Value::Null,
-                    }
-                }).collect())
-            }
+            "workspace/configuration" => Value::Array(
+                params["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|item| {
+                        workspace_configuration_value(item["section"].as_str().unwrap_or_default())
+                    })
+                    .collect(),
+            ),
             "client/registerCapability" => {
                 let mut changed = false;
                 if let Some(registrations) = params["registrations"].as_array() {

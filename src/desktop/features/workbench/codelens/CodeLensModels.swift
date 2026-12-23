@@ -6,6 +6,7 @@ import Foundation
 public enum CodeLensCountState: Sendable, Equatable {
     case calculating
     case confirmed(Int)
+    case capped(Int)
     case unsupported
     case stale
 
@@ -15,8 +16,10 @@ public enum CodeLensCountState: Sendable, Equatable {
     }
 
     public var confirmedCount: Int? {
-        if case .confirmed(let count) = self { return max(0, count) }
-        return nil
+        switch self {
+        case .confirmed(let count), .capped(let count): return max(0, count)
+        default: return nil
+        }
     }
 
     public var isConfirmedZero: Bool {
@@ -37,16 +40,18 @@ public enum CodeLensCountState: Sendable, Equatable {
 /// One actionable count in a CodeLens row.
 public enum CodeLensSegment: Sendable, Equatable, Hashable {
     case references(Int)
+    case cappedReferences(Int)
     case implementations(Int)
 
     public var count: Int {
         switch self {
-        case .references(let count), .implementations(let count): return count
+        case .references(let count), .cappedReferences(let count), .implementations(let count): return count
         }
     }
 
     public var title: String {
         switch self {
+        case .cappedReferences(let count): return "\(count)+ references"
         case .references(let count):
             return "\(count) \(count == 1 ? "reference" : "references")"
         case .implementations(let count):
@@ -56,7 +61,7 @@ public enum CodeLensSegment: Sendable, Equatable, Hashable {
 
     public var action: CodeLensAction {
         switch self {
-        case .references: return .references
+        case .references, .cappedReferences: return .references
         case .implementations: return .implementations
         }
     }
@@ -81,6 +86,7 @@ public struct CodeLensAnnotation: Identifiable, Sendable, Equatable {
     public let range: LspRange
     public let documentVersion: Int
     public var references: CodeLensCountState
+    var showsProgress = true
     public var implementations: CodeLensCountState
 
     public init(
@@ -115,7 +121,7 @@ public struct CodeLensAnnotation: Identifiable, Sendable, Equatable {
     public var anchorLine: Int { range.start.line }
 
     public var isCalculating: Bool {
-        !hasConfirmedCounts && (references.isCalculating || implementations.isCalculating)
+        showsProgress && !hasConfirmedCounts && (references.isCalculating || implementations.isCalculating)
     }
 
     public var hasConfirmedCounts: Bool {
@@ -130,7 +136,12 @@ public struct CodeLensAnnotation: Identifiable, Sendable, Equatable {
     }
 
     public var referencesText: String? {
-        references.confirmedCount.map { CodeLensSegment.references($0).title }
+        referenceSegment?.title
+    }
+
+    private var referenceSegment: CodeLensSegment? {
+        if case .capped(let count) = references { return .cappedReferences(count) }
+        return references.confirmedCount.map(CodeLensSegment.references)
     }
 
     public var implementationsText: String? {
@@ -140,8 +151,8 @@ public struct CodeLensAnnotation: Identifiable, Sendable, Equatable {
     public var segments: [CodeLensSegment] {
         guard !isCalculating else { return [] }
         var result: [CodeLensSegment] = []
-        if let references = references.confirmedCount {
-            result.append(.references(references))
+        if let referenceSegment {
+            result.append(referenceSegment)
         }
         if let implementations = implementations.confirmedCount {
             result.append(.implementations(implementations))

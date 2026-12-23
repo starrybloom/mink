@@ -19,13 +19,17 @@ impl ChildGuard {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        // Keep workstation GC and avoid profiling overhead during cold solution searches.
-        for key in ["gcServer", "TieredPGO"] {
+        // Compact fragmented large objects without imposing a hard heap ceiling.
+        for (key, default) in [
+            ("gcServer", "0"),
+            ("TieredPGO", "0"),
+            ("GCConserveMemory", "5"),
+        ] {
             let name = format!("DOTNET_{key}");
             if std::env::var_os(&name).is_none()
                 && std::env::var_os(format!("COMPlus_{key}")).is_none()
             {
-                child.env(name, "0");
+                child.env(name, default);
             }
         }
         for (name, value) in runtime_env(&command.program) {

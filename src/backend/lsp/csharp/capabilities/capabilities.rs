@@ -7,8 +7,7 @@
 
 use serde_json::{Map, Value, json};
 
-/// Client capabilities actually implemented by this engine. Snippets and
-/// code lenses are deliberately not advertised until those paths exist.
+/// Client capabilities actually implemented by this engine.
 /// Code actions and rename are advertised since milestone 14 (the review
 /// proposals they return are backend-only until the UI screens exist).
 ///
@@ -63,6 +62,7 @@ pub fn client_capabilities() -> Value {
         "implementation": { "linkSupport": true },
         "typeDefinition": { "linkSupport": true },
         "references": {},
+        "codeLens": { "dynamicRegistration": false },
         "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
         "hover": { "contentFormat": ["markdown", "plaintext"] },
         "signatureHelp": {

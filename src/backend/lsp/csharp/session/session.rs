@@ -3,10 +3,24 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+/// Coalescing window for rapid `textDocument/didChange` edits on an open buffer.
+/// Interactive requests flush pending edits immediately, so completion and
+/// hover never wait on this timer.
+pub const DID_CHANGE_DEBOUNCE: Duration = Duration::from_millis(150);
+/// Upper bound from the first coalesced edit so sustained typing still syncs.
+pub const DID_CHANGE_MAX_DELAY: Duration = Duration::from_millis(300);
+
+struct DeferredChange {
+    /// Text last sent to the server for this document.
+    base_text: String,
+    flush_at: Instant,
+    max_at: Instant,
+}
 
 use super::document::OpenDocument;
 use super::request::{PendingRequest, RequestSpec, cancel_request_message};
@@ -65,6 +79,7 @@ pub struct LanguageSession {
     generation: u64,
     capabilities: Option<LanguageCapabilities>,
     documents: BTreeMap<PathBuf, OpenDocument>,
+    deferred_changes: BTreeMap<PathBuf, DeferredChange>,
     pending: BTreeMap<i64, PendingRequest>,
     /// Last `resultId` per document from a pull-diagnostics full report,
     /// replayed as `previousResultId` so unchanged documents answer cheaply.
@@ -92,10 +107,14 @@ impl LanguageSession {
         self.pending.len()
     }
 
-    /// Earliest deadline among pending requests, used by the worker to block
-    /// until the next timeout instead of polling.
+    /// Earliest deadline among pending requests and coalesced edits, used by
+    /// the worker to block until the next timeout instead of polling.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.pending.values().map(|pending| pending.deadline).min()
+        self.pending
+            .values()
+            .map(|pending| pending.deadline)
+            .chain(self.deferred_changes.values().map(|change| change.flush_at))
+            .min()
     }
 
     pub fn begin_initialize(&mut self, params: Value) -> (i64, Message) {
@@ -127,6 +146,7 @@ impl LanguageSession {
     /// Record a close without emitting a stale-process frame.
     pub fn record_close(&mut self, path: &Path) {
         self.cancel_for_path(path, "Document closed");
+        self.deferred_changes.remove(path);
         self.documents.remove(path);
     }
 
@@ -134,6 +154,128 @@ impl LanguageSession {
     pub fn sync(&mut self, path: &Path, text: &str, version: i64) -> Vec<Message> {
         self.sync_messages(path, text, version, false)
             .unwrap_or_default()
+    }
+
+    /// Open new documents immediately, but coalesce edits to already-open
+    /// documents over [`DID_CHANGE_DEBOUNCE`] (capped at [`DID_CHANGE_MAX_DELAY`])
+    /// so rapid typing does not fork a Roslyn `Solution` snapshot per keystroke.
+    /// Returns `(wire_messages, document_updated)`.
+    pub fn sync_coalesced(
+        &mut self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        now: Instant,
+    ) -> (Vec<Message>, bool) {
+        if !is_csharp_path(path) {
+            return (Vec::new(), false);
+        }
+        let Some(document) = self.documents.get_mut(path) else {
+            let uri = file_uri(path);
+            let version = version.max(1);
+            self.documents.insert(
+                path.to_path_buf(),
+                OpenDocument {
+                    uri: uri.clone(),
+                    version,
+                    text: text.to_string(),
+                },
+            );
+            return (
+                vec![Message::Notification {
+                    method: LSP_METHOD_DID_OPEN.to_string(),
+                    params: did_open_params(&uri, version, text),
+                }],
+                true,
+            );
+        };
+        if version <= document.version {
+            return (Vec::new(), false);
+        }
+        self.diagnostic_results.remove(path);
+        let next_flush = now + DID_CHANGE_DEBOUNCE;
+        if let Some(deferred) = self.deferred_changes.get_mut(path) {
+            document.text = text.to_string();
+            deferred.flush_at = next_flush.min(deferred.max_at);
+        } else {
+            let base_text = std::mem::replace(&mut document.text, text.to_string());
+            self.deferred_changes.insert(
+                path.to_path_buf(),
+                DeferredChange {
+                    base_text,
+                    flush_at: next_flush,
+                    max_at: now + DID_CHANGE_MAX_DELAY,
+                },
+            );
+        }
+        document.version = version;
+        (Vec::new(), true)
+    }
+
+    /// Emit coalesced `didChange` notifications whose debounce window expired.
+    pub fn flush_due_changes(&mut self, now: Instant) -> Vec<Message> {
+        let due: Vec<PathBuf> = self
+            .deferred_changes
+            .iter()
+            .filter(|(_, change)| change.flush_at <= now)
+            .map(|(path, _)| path.clone())
+            .collect();
+        self.flush_paths(due)
+    }
+
+    /// Flush every buffered `didChange` so the server sees a consistent
+    /// cross-file snapshot before serving any LSP request.
+    pub fn flush_all_changes(&mut self) -> Vec<Message> {
+        let paths: Vec<PathBuf> = self.deferred_changes.keys().cloned().collect();
+        self.flush_paths(paths)
+    }
+
+    fn flush_paths(&mut self, paths: Vec<PathBuf>) -> Vec<Message> {
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            let Some(deferred) = self.deferred_changes.remove(&path) else {
+                continue;
+            };
+            let Some(document) = self.documents.get(&path) else {
+                continue;
+            };
+            if let Some(message) = self.did_change_message(
+                &document.uri,
+                document.version,
+                &deferred.base_text,
+                &document.text,
+            ) {
+                out.push(message);
+            }
+        }
+        out
+    }
+
+    fn did_change_message(
+        &self,
+        uri: &str,
+        version: i64,
+        previous_text: &str,
+        next_text: &str,
+    ) -> Option<Message> {
+        // Roslyn negotiates incremental sync: send only the changed range so
+        // large buffers never retransmit the full text on every keystroke.
+        let incremental = self
+            .capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.incremental_sync);
+        let params = if incremental {
+            // `None` means the texts matched despite the newer version.
+            compute_incremental_change(previous_text, next_text).map(|(range, inserted)| {
+                did_change_incremental_params(uri, version, range, inserted)
+            })
+        } else {
+            Some(did_change_params(uri, version, next_text))
+        }?;
+        Some(Message::Notification {
+            method: LSP_METHOD_DID_CHANGE.to_string(),
+            params,
+        })
     }
 
     fn sync_messages(
@@ -150,7 +292,7 @@ impl LanguageSession {
             ));
         }
         let uri = file_uri(path);
-        let Some(document) = self.documents.get_mut(path) else {
+        let Some(document) = self.documents.get(path) else {
             let version = version.max(1);
             self.documents.insert(
                 path.to_path_buf(),
@@ -178,36 +320,30 @@ impl LanguageSession {
             if document.text != text && reject_stale {
                 return Err("Document text changed without advancing its version".into());
             }
+            // Flush a coalesced edit if this version has not hit the wire yet.
+            if let Some(deferred) = self.deferred_changes.remove(path) {
+                return Ok(self
+                    .did_change_message(&uri, version, &deferred.base_text, &document.text)
+                    .into_iter()
+                    .collect());
+            }
             // Same version with different text is not a new revision: ignore
             // it so the record and server stay aligned until the caller
             // advances the version.
             return Ok(vec![]);
         }
-        // Roslyn negotiates incremental sync: send only the changed range so
-        // large buffers never retransmit the full text on every keystroke.
-        let incremental = self
-            .capabilities
-            .as_ref()
-            .is_some_and(|capabilities| capabilities.incremental_sync);
-        let change = if incremental {
-            // `None` means the texts matched despite the newer version.
-            compute_incremental_change(&document.text, text).map(|(range, inserted)| {
-                did_change_incremental_params(&uri, version, range, inserted)
-            })
-        } else {
-            Some(did_change_params(&uri, version, text))
-        };
         // The editor retires markers on sync, so an unchanged response cannot restore them.
         self.diagnostic_results.remove(path);
-        document.version = version;
-        document.text = text.to_string();
-        Ok(change
-            .into_iter()
-            .map(|params| Message::Notification {
-                method: LSP_METHOD_DID_CHANGE.to_string(),
-                params,
-            })
-            .collect())
+        let deferred = self.deferred_changes.remove(path);
+        let previous_text = deferred
+            .map(|change| change.base_text)
+            .unwrap_or_else(|| self.documents[path].text.clone());
+        let message = self.did_change_message(&uri, version, &previous_text, text);
+        if let Some(document) = self.documents.get_mut(path) {
+            document.version = version;
+            document.text = text.to_string();
+        }
+        Ok(message.into_iter().collect())
     }
 
     /// A dynamic `textDocument/diagnostic` registration enables pull
@@ -240,32 +376,54 @@ impl LanguageSession {
     }
 
     fn try_submit(&mut self, spec: RequestSpec, now: Instant) -> Result<Vec<Message>, String> {
-        let mut out = self.sync_messages(&spec.path, &spec.text, spec.version, true)?;
+        if !is_csharp_path(&spec.path) {
+            return Err(format!(
+                "C# language service ignores non-C# document {}",
+                spec.path.display()
+            ));
+        }
+        if let Some(document) = self.documents.get(&spec.path) {
+            if spec.version < document.version {
+                return Err(format!(
+                    "Document changed before language request (request version {}, current {})",
+                    spec.version, document.version
+                ));
+            }
+            if spec.version == document.version && document.text != spec.text {
+                return Err("Document text changed without advancing its version".into());
+            }
+        }
         let cancel_key = spec
             .cancel_key
             .clone()
             .unwrap_or_else(|| format!("{}|{}", spec.method, spec.path.to_string_lossy()));
-        if spec.supersede {
-            let superseded: Vec<i64> = self
-                .pending
+        let superseded: Vec<i64> = if spec.supersede {
+            self.pending
                 .iter()
                 .filter(|(_, pending)| pending.cancel_key == cancel_key)
                 .map(|(id, _)| *id)
-                .collect();
-            for id in superseded {
-                if let Some(pending) = self.pending.remove(&id) {
-                    out.push(cancel_request_message(id));
-                    let _ = pending.reply.send(Err(format!(
-                        "{} superseded by a newer request",
-                        spec.method
-                    )));
-                }
-            }
-        }
-        if self.pending.len() >= MAX_PENDING_REQUESTS {
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if self.pending.len().saturating_sub(superseded.len()) >= MAX_PENDING_REQUESTS {
             return Err(format!(
                 "C# language request queue is full ({MAX_PENDING_REQUESTS} pending)"
             ));
+        }
+
+        // All fallible guards passed: flush buffered cross-file edits before
+        // sending the request so Roslyn sees a consistent solution snapshot.
+        let mut out = self.flush_all_changes();
+        out.extend(self.sync_messages(&spec.path, &spec.text, spec.version, true)?);
+        for id in superseded {
+            if let Some(pending) = self.pending.remove(&id) {
+                out.push(cancel_request_message(id));
+                let _ = pending.reply.send(Err(format!(
+                    "{} superseded by a newer request",
+                    spec.method
+                )));
+            }
         }
 
         self.next_id += 1;
@@ -273,7 +431,8 @@ impl LanguageSession {
         let mut params = spec.params;
         if !matches!(
             spec.method.as_str(),
-            LSP_METHOD_COMPLETION_RESOLVE
+            "codeLens/resolve"
+                | LSP_METHOD_COMPLETION_RESOLVE
                 | LSP_METHOD_CODE_ACTION_RESOLVE
                 | LSP_METHOD_EXECUTE_COMMAND
         ) {
@@ -599,6 +758,7 @@ impl LanguageSession {
     pub fn close(&mut self, path: &Path) -> Vec<Message> {
         let mut out = self.cancel_for_path(path, "Document closed");
         self.diagnostic_results.remove(path);
+        self.deferred_changes.remove(path);
         if let Some(document) = self.documents.remove(path) {
             out.push(Message::Notification {
                 method: LSP_METHOD_DID_CLOSE.to_string(),
@@ -631,6 +791,7 @@ impl LanguageSession {
     pub fn workspace_changed(&mut self) -> Vec<Message> {
         let mut out = self.disconnect_messages("Workspace changed");
         self.diagnostic_results.clear();
+        self.deferred_changes.clear();
         for document in self.documents.values() {
             out.push(Message::Notification {
                 method: LSP_METHOD_DID_CLOSE.to_string(),
@@ -653,6 +814,7 @@ impl LanguageSession {
         self.generation += 1;
         self.capabilities = None;
         self.diagnostic_results.clear();
+        self.deferred_changes.clear();
         self.progress.clear();
         out
     }

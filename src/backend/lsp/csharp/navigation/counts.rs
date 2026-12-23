@@ -92,3 +92,35 @@ pub fn count_unique_locations(value: &Value) -> Result<(u32, bool), InvalidCount
         _ => Err(InvalidCountResponse),
     }
 }
+
+// Roslyn exposes the capped count only in the localized command title.
+pub(super) fn native_count(lens: &Value) -> Option<(u32, bool)> {
+    let command = &lens["command"];
+    if command["command"] != "roslyn.client.peekReferences" {
+        return None;
+    }
+    let title = command["title"].as_str()?;
+    let token = title
+        .split_whitespace()
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))?;
+    let number = token.strip_suffix('+').unwrap_or(token);
+    Some((number.parse().ok()?, token != number))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_titles_never_invent_zero() {
+        let parse = |title: &str| {
+            native_count(
+                &serde_json::json!({"command":{"title":title,"command":"roslyn.client.peekReferences"}}),
+            )
+        };
+        assert_eq!(parse("0 references"), Some((0, false)));
+        assert_eq!(parse("1 reference"), Some((1, false)));
+        assert_eq!(parse("99+ références"), Some((99, true)));
+        assert_eq!(parse("- references"), None);
+        assert_eq!(native_count(&Value::Null), None);
+    }
+}

@@ -203,7 +203,10 @@ fn client_capabilities_do_not_advertise_unimplemented_features() {
         capabilities["workspace"]["workspaceEdit"]["documentChanges"],
         json!(true)
     );
-    assert!(capabilities["textDocument"].get("codeLens").is_none());
+    assert_eq!(
+        capabilities["textDocument"]["codeLens"]["dynamicRegistration"],
+        false
+    );
     assert!(item.get("snippetSupport").is_some());
 }
 

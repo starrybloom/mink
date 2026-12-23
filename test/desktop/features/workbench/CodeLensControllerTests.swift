@@ -346,6 +346,48 @@ struct CodeLensControllerTests {
         #expect(starts == 1)
     }
 
+    @Test("Capped counts remain actionable without claiming an exact count")
+    func cappedReferenceTitle() {
+        #expect(CodeLensSegment.cappedReferences(99).title == "99+ references")
+        #expect(CodeLensSegment.cappedReferences(99).action == .references)
+    }
+
+    @Test("Slow lenses stop spinning and accept a late result")
+    func slowCount() async throws {
+        let (model, _) = try makeRepositoryModel()
+        let backend = ControllableCodeLensBackend(holdsResponses: true, provider: confirmedCodeLensProvider { _ in
+            (.confirmed(6), .calculating)
+        })
+        let controller = model.codeLensController
+        controller.installBackend(backend)
+        controller.refresh(in: model)
+        await backend.waitForPending(1)
+        await waitUntil { !controller.annotations.contains(where: \.isCalculating) }
+        #expect(controller.annotations.allSatisfy { !$0.isVisible })
+        await backend.resumePending()
+        await waitUntil { controller.annotations.first?.references == .confirmed(6) }
+        #expect(controller.annotations.first?.referencesText == "6 references")
+    }
+
+    @Test("An unresolved response cannot leave visible declarations spinning")
+    func completedPendingCounts() async throws {
+        let (model, _) = try makeRepositoryModel()
+        let backend = ControllableCodeLensBackend(provider: confirmedCodeLensProvider { _ in
+            (.calculating, .calculating)
+        })
+        let controller = model.codeLensController
+        controller.installBackend(backend)
+        controller.refresh(in: model)
+        await backend.waitForRequests(1)
+        await waitUntil { !controller.annotations.contains(where: \.isCalculating) }
+        #expect(!controller.annotations.isEmpty)
+        #expect(controller.annotations.allSatisfy { !$0.isVisible && !$0.hasConfirmedCounts })
+        await backend.setProvider(confirmedCodeLensProvider { _ in (.confirmed(2), .calculating) })
+        controller.refresh(in: model)
+        await waitUntil { controller.annotations.first?.references == .confirmed(2) }
+        #expect(controller.annotations.first?.referencesText == "2 references")
+    }
+
     @Test("A pending count is distinguishable from a confirmed zero")
     func pendingIsDistinctFromZero() async throws {
         let (model, _) = try makeRepositoryModel()
@@ -510,9 +552,8 @@ struct CodeLensControllerTests {
         controller.refresh(in: model)
         await backend.waitForRequests(1)
         try? await Task.sleep(for: .milliseconds(30))
-        // Every response failed a guard, so no count attached.
-        let allCalculating = controller.annotations.allSatisfy { $0.isCalculating }
-        #expect(allCalculating)
+        // Every response failed a guard. No count attached and no request remains.
+        #expect(controller.annotations.allSatisfy { !$0.isVisible })
     }
 
     @Test("Refreshing counts preserves source text, line numbers, caret, selection and scroll offset")

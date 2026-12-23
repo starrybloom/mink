@@ -1,6 +1,7 @@
 use mink_lsp::csharp::capabilities::{
-    LSP_METHOD_CANCEL_REQUEST, LSP_METHOD_COMPLETION, LSP_METHOD_DIAGNOSTIC, LSP_METHOD_DID_OPEN,
-    LSP_METHOD_HOVER, MAX_RESTARTS_PER_MINUTE, MAX_RESTARTS_WINDOW,
+    LSP_METHOD_CANCEL_REQUEST, LSP_METHOD_COMPLETION, LSP_METHOD_DIAGNOSTIC, LSP_METHOD_DID_CHANGE,
+    LSP_METHOD_DID_CLOSE, LSP_METHOD_DID_OPEN, LSP_METHOD_HOVER, MAX_RESTARTS_PER_MINUTE,
+    MAX_RESTARTS_WINDOW,
 };
 use mink_lsp::csharp::diagnostics::DiagnosticsReconciler;
 use mink_lsp::csharp::listener::{
@@ -15,7 +16,9 @@ use mink_lsp::csharp::process::{
 };
 use mink_lsp::csharp::protocol::{Message, read_message};
 use mink_lsp::csharp::requests::file_uri;
-use mink_lsp::csharp::session::{LanguageSession, RequestSpec};
+use mink_lsp::csharp::session::{
+    DID_CHANGE_DEBOUNCE, DID_CHANGE_MAX_DELAY, LanguageSession, RequestSpec,
+};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
@@ -456,7 +459,16 @@ fn server_requests_are_answered_and_update_negotiated_capabilities() {
                 Message::Request {
                     id: 7,
                     method: "workspace/configuration".into(),
-                    params: json!({ "items": [{ "section": "a" }, { "section": "b" }] }),
+                    params: json!({ "items": [
+                        { "section": "a" },
+                        { "section": "csharp|background_analysis.dotnet_analyzer_diagnostics_scope" },
+                        { "section": "csharp|background_analysis.dotnet_compiler_diagnostics_scope" },
+                        { "section": "visual_basic|background_analysis.dotnet_analyzer_diagnostics_scope" },
+                        { "section": "csharp|code_lens.dotnet_enable_references_code_lens" },
+                        { "section": "csharp|code_lens.dotnet_enable_tests_code_lens" },
+                        { "section": "visual_basic|code_lens.dotnet_enable_references_code_lens" },
+                        { "section": "csharp|completion.dotnet_show_completion_items_from_unimported_namespaces" }
+                    ] }),
                 },
                 &mut pulls,
             )
@@ -487,7 +499,18 @@ fn server_requests_are_answered_and_update_negotiated_capabilities() {
         read_message(&mut reader).unwrap(),
         Message::Response {
             id: 7,
-            result: json!([null, null]),
+            // Explicit answers keep Roslyn scoped to open files even if its
+            // defaults change; unknown sections keep Roslyn's own default.
+            result: json!([
+                null,
+                "openFiles",
+                "openFiles",
+                "openFiles",
+                "true",
+                "false",
+                "false",
+                "true"
+            ]),
         }
     );
     assert_eq!(
@@ -1243,6 +1266,29 @@ fn interactive_request_cancels_inflight_pull_and_analysis_resumes_after_quiet() 
             events: &events,
             load: &mut load,
         };
+        // A visible count must not keep cancelling diagnostics during cold startup.
+        for method in ["textDocument/codeLens", "codeLens/resolve"] {
+            let (reply, _) = mpsc::channel();
+            worker
+                .handle_command(
+                    &mut Vec::new(),
+                    CommandMessage::Request(RequestSpec {
+                        path: PathBuf::from("/w/a.cs"),
+                        text: text.into(),
+                        version: 1,
+                        method: method.into(),
+                        params: json!({}),
+                        timeout: Duration::from_secs(5),
+                        cancel_key: Some(method.into()),
+                        supersede: true,
+                        reply,
+                    }),
+                    &mut pulls,
+                )
+                .unwrap();
+            assert!(worker.session.pending_diagnostics_pull(pull_id).is_some());
+            worker.session.cancel_group(method);
+        }
         let control = worker
             .handle_command(
                 &mut writer,
@@ -1499,4 +1545,174 @@ fn listener_sink_reports_restart_attempts_and_goes_quiet_after_deactivate() {
     events.diagnostics("/w/a.cs".into(), 1, Vec::new());
     assert_eq!(recorder.statuses().len(), 3);
     assert!(recorder.diagnostics().is_empty());
+}
+
+#[test]
+fn did_change_edits_coalesce_until_debounce_or_dependent_request_and_drop_on_close() {
+    let options = RoslynOptions::new("/w");
+    let (inbound, commands) = mpsc::sync_channel(16);
+    let capabilities = Arc::new(RwLock::new(None));
+    let mut session = test_session();
+    let mut reconciler = DiagnosticsReconciler::new("csharp-test-coalesce", PROVIDER);
+    let mut pulls = PullSchedule::new();
+    let events = Arc::new(LanguageEvents::none());
+    let mut load = LoadState::new(0);
+    let path_a = PathBuf::from("/w/A.cs");
+    let path_b = PathBuf::from("/w/B.cs");
+
+    // 1. Opening a document sends `didOpen` immediately.
+    let mut writer = Vec::new();
+    {
+        let mut worker = Worker {
+            options: &options,
+            commands: &commands,
+            inbound: &inbound,
+            capabilities: &capabilities,
+            session: &mut session,
+            reconciler: &mut reconciler,
+            events: &events,
+            load: &mut load,
+        };
+        worker
+            .handle_command(
+                &mut writer,
+                CommandMessage::Sync {
+                    path: path_a.clone(),
+                    text: "class A { int x = 1; }".into(),
+                    version: 1,
+                },
+                &mut pulls,
+            )
+            .unwrap();
+        worker
+            .handle_command(
+                &mut writer,
+                CommandMessage::Sync {
+                    path: path_b.clone(),
+                    text: "class B { }".into(),
+                    version: 1,
+                },
+                &mut pulls,
+            )
+            .unwrap();
+    }
+    let mut reader = std::io::Cursor::new(writer);
+    match read_message(&mut reader).unwrap() {
+        Message::Notification { method, .. } => assert_eq!(method, LSP_METHOD_DID_OPEN),
+        other => panic!("expected didOpen for A, got {other:?}"),
+    }
+    match read_message(&mut reader).unwrap() {
+        Message::Notification { method, .. } => assert_eq!(method, LSP_METHOD_DID_OPEN),
+        other => panic!("expected didOpen for B, got {other:?}"),
+    }
+
+    // 2. Rapid edits coalesce in memory; nothing goes on the wire until flush.
+    let start = Instant::now();
+    let (m2, u2) = session.sync_coalesced(&path_a, "class A { int x = 12; }", 2, start);
+    let (m3, u3) = session.sync_coalesced(
+        &path_a,
+        "class A { int x = 123; }",
+        3,
+        start + Duration::from_millis(40),
+    );
+    let (m4, u4) = session.sync_coalesced(
+        &path_a,
+        "class A { int x = 1234; }",
+        4,
+        start + Duration::from_millis(80),
+    );
+    assert!(m2.is_empty() && m3.is_empty() && m4.is_empty());
+    assert!(u2 && u3 && u4);
+    assert_eq!(session.documents().get(&path_a).unwrap().version, 4);
+    assert!(session.next_deadline().is_some());
+    assert!(
+        session
+            .flush_due_changes(
+                start + Duration::from_millis(80) + DID_CHANGE_DEBOUNCE - Duration::from_millis(1)
+            )
+            .is_empty()
+    );
+
+    let flushed =
+        session.flush_due_changes(start + Duration::from_millis(80) + DID_CHANGE_DEBOUNCE);
+    assert_eq!(flushed.len(), 1, "{flushed:?}");
+    match &flushed[0] {
+        Message::Notification { method, params } => {
+            assert_eq!(method, LSP_METHOD_DID_CHANGE);
+            assert_eq!(params["textDocument"]["version"], 4);
+            // Incremental diff from v1 ("... = 1; }") to v4 ("... = 1234; }").
+            assert_eq!(params["contentChanges"][0]["text"], "234");
+        }
+        other => panic!("expected coalesced didChange, got {other:?}"),
+    }
+    assert!(session.next_deadline().is_none());
+
+    // Continuous typing cannot starve past DID_CHANGE_MAX_DELAY.
+    let burst = Instant::now();
+    session.sync_coalesced(&path_a, "class A { int x = 12345; }", 5, burst);
+    session.sync_coalesced(
+        &path_a,
+        "class A { int x = 123456; }",
+        6,
+        burst + DID_CHANGE_MAX_DELAY - Duration::from_millis(10),
+    );
+    let capped = session.flush_due_changes(burst + DID_CHANGE_MAX_DELAY);
+    assert_eq!(capped.len(), 1);
+
+    // 3. Any interactive request immediately flushes ALL pending edits (even in other files).
+    let t_req = Instant::now();
+    session.sync_coalesced(&path_a, "class A { int y = 1; }", 7, t_req);
+    session.sync_coalesced(&path_b, "class B { int z; }", 2, t_req);
+    let (reply, _rx) = mpsc::channel();
+    let submitted = session.submit(
+        RequestSpec {
+            path: path_b.clone(),
+            text: "class B { int z; }".into(),
+            version: 2,
+            method: LSP_METHOD_HOVER.into(),
+            params: json!({ "position": { "line": 0, "character": 6 } }),
+            timeout: Duration::from_secs(5),
+            cancel_key: None,
+            supersede: true,
+            reply,
+        },
+        t_req,
+    );
+    let methods: Vec<&str> = submitted
+        .iter()
+        .map(|m| match m {
+            Message::Notification { method, .. } | Message::Request { method, .. } => {
+                method.as_str()
+            }
+            _ => "",
+        })
+        .collect();
+    assert_eq!(
+        methods,
+        vec![
+            LSP_METHOD_DID_CHANGE,
+            LSP_METHOD_DID_CHANGE,
+            LSP_METHOD_HOVER
+        ]
+    );
+    assert!(
+        session
+            .flush_due_changes(t_req + DID_CHANGE_MAX_DELAY)
+            .is_empty()
+    );
+
+    // 4. Closing a document discards its buffered edit and emits only `didClose`.
+    let t_close = Instant::now();
+    session.sync_coalesced(&path_a, "class A { int discarded; }", 8, t_close);
+    let closed = session.close(&path_a);
+    assert_eq!(closed.len(), 1);
+    match &closed[0] {
+        Message::Notification { method, .. } => assert_eq!(method, LSP_METHOD_DID_CLOSE),
+        other => panic!("expected didClose only, got {other:?}"),
+    }
+    assert!(
+        session
+            .flush_due_changes(t_close + DID_CHANGE_MAX_DELAY)
+            .is_empty()
+    );
 }

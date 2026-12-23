@@ -17,4 +17,7 @@ pub use request::{
     cancel_request_message, result_is_stale,
 };
 pub(crate) use session::is_csharp_path;
-pub use session::{LanguageSession, PullAnswer, PullPublish, SessionNotification};
+pub use session::{
+    DID_CHANGE_DEBOUNCE, DID_CHANGE_MAX_DELAY, LanguageSession, PullAnswer, PullPublish,
+    SessionNotification,
+};
