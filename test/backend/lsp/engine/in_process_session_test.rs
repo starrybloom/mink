@@ -231,4 +231,28 @@ fn css_scss_and_less_session_handles_diagnostics_actions_and_custom_properties()
     session.close_document(app_path.clone()).unwrap();
     let (_, cleared) = listener.last_diagnostics_for(&app_path).unwrap();
     assert!(cleared.is_empty());
+
+    // Extensionless buffer on a Less session must inherit the Less dialect.
+    let less_listener = Arc::new(RecordingListener::default());
+    let less_session = LanguageServerSession::open(
+        "less".into(),
+        "/tmp/mink-less-session".into(),
+        None,
+        None,
+        less_listener.clone(),
+    )
+    .expect("in-process Less session opens");
+    let untitled_less = "/tmp/mink-less-session/theme".to_string();
+    less_session
+        .sync_document(
+            untitled_less.clone(),
+            "@brand: #336699;\n.mixin(@x) { color: @x; }\n.card { .mixin(@brand); }\n".into(),
+            1,
+        )
+        .unwrap();
+    let (_, untitled_diagnostics) = less_listener.last_diagnostics_for(&untitled_less).unwrap();
+    assert!(
+        untitled_diagnostics.is_empty(),
+        "extensionless Less buffer must not emit false errors: {untitled_diagnostics:?}"
+    );
 }

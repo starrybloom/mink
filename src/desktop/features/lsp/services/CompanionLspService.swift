@@ -217,24 +217,57 @@ public struct CompanionLspService: LspService {
     /// Display name of the provider that serves `family`.
     public static func providerName(
         for family: CompanionLanguageFamily,
+        workspaceRoot: String? = nil,
+        filePath: String? = nil,
         toolsDirectory: String? = bundledCompanionToolsDirectory
     ) -> String {
         switch family {
         case .html: return "Built-in"
         case .css: return "Biome"
         case .typescript: return "tsgo"
-        case .sql: return sqlProviderName(toolsDirectory: toolsDirectory)
+        case .sql:
+            return sqlProviderName(
+                workspaceRoot: workspaceRoot,
+                filePath: filePath,
+                toolsDirectory: toolsDirectory
+            )
         }
     }
 
-    private static func sqlProviderName(toolsDirectory: String?) -> String {
-        if executableExists("postgres-language-server", toolsDirectory: toolsDirectory) {
-            return "PostgreSQL"
+    private static func sqlProviderName(
+        workspaceRoot: String?,
+        filePath: String?,
+        toolsDirectory: String?
+    ) -> String {
+        let hasPostgres = executableExists("postgres-language-server", toolsDirectory: toolsDirectory)
+        let hasSqls = executableExists("sqls", toolsDirectory: toolsDirectory)
+        let manager = FileManager.default
+
+        let ext = filePath.map { ($0 as NSString).pathExtension.lowercased() }
+        let isPostgresFile = ext == "pgsql" || ext == "psql"
+        let hasPostgresConfig = workspaceRoot.map { root in
+            ["postgres-language-server.jsonc", "postgrestools.jsonc"].contains { file in
+                manager.fileExists(atPath: (root as NSString).appendingPathComponent(file))
+            }
+        } ?? false
+        let isPostgresProject = isPostgresFile || hasPostgresConfig
+
+        let hasWorkspaceSqlsConfig = workspaceRoot.map { root in
+            manager.fileExists(atPath: (root as NSString).appendingPathComponent("sqls.yml"))
+        } ?? false
+        let hasUserSqlsConfig = ProcessInfo.processInfo.environment["HOME"].map { home in
+            let path = ((home as NSString).appendingPathComponent(".config/sqls/config.yml"))
+            return manager.fileExists(atPath: path)
+        } ?? false
+        let hasSqlsConfig = hasWorkspaceSqlsConfig || hasUserSqlsConfig
+
+        if isPostgresProject {
+            return hasPostgres ? "PostgreSQL" : (hasSqls ? "sqls" : "SQL")
+        } else if hasSqlsConfig {
+            return hasSqls ? "sqls" : (hasPostgres ? "PostgreSQL" : "SQL")
+        } else {
+            return hasPostgres ? "PostgreSQL" : (hasSqls ? "sqls" : "SQL")
         }
-        if executableExists("sqls", toolsDirectory: toolsDirectory) {
-            return "sqls"
-        }
-        return "SQL"
     }
 
     private static func executableExists(_ command: String, toolsDirectory: String?) -> Bool {

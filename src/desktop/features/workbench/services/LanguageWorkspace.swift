@@ -46,6 +46,8 @@ final class LanguageWorkspace {
     }
 
     @ObservationIgnored private var companions: [CompanionLanguageFamily: CompanionState] = [:]
+    @ObservationIgnored private var binaryAvailabilityCache: [String: Bool] = [:]
+    @ObservationIgnored private var providerNameCache: [String: String] = [:]
 
     private struct ServiceSignature: Equatable {
         var roslyn: ObjectIdentifier?
@@ -69,7 +71,7 @@ final class LanguageWorkspace {
         let enabled = plugins.isEnabled(.csharp)
         let allowed = builtinProvider(language: "csharp", enabled: enabled, trusted: trusted) == "csharp"
         let documents = model.openDocuments.filter {
-            $0.documentLanguage == .csharp && $0.fileURL != nil && $0.editableText != nil
+            model.effectiveLanguage(for: $0) == .csharp && $0.fileURL != nil && $0.editableText != nil
         }
         if !allowed || (project == nil && documents.isEmpty) {
             if listener != nil { stopRoslyn() }
@@ -96,11 +98,13 @@ final class LanguageWorkspace {
             model.languageStatus = LanguageStatus()
             return
         }
-        if active.documentLanguage == .csharp, active.fileURL != nil, allowed, listener != nil {
+        let activeLanguage = model.effectiveLanguage(for: active)
+        if activeLanguage == .csharp, active.fileURL != nil, allowed, listener != nil {
             model.languageStatus = status
-        } else if active.documentLanguage != .csharp {
+        } else if activeLanguage != .csharp {
             model.languageStatus = companionStatus(
                 for: active,
+                language: activeLanguage,
                 trusted: trusted,
                 plugins: plugins
             )
@@ -109,7 +113,7 @@ final class LanguageWorkspace {
             if !enabled { reason = "The C# plugin is disabled." }
             else if !trusted { reason = "Trust this workspace to use Roslyn." }
             else { reason = "Save this document to enable Roslyn." }
-            model.languageStatus = LanguageStatus(state: "local", detail: reason, language: active.documentLanguage.displayName)
+            model.languageStatus = LanguageStatus(state: "local", detail: reason, language: activeLanguage.displayName)
         }
     }
 
@@ -122,7 +126,8 @@ final class LanguageWorkspace {
     ) {
         var byFamily: [CompanionLanguageFamily: [WorkbenchDocument]] = [:]
         for document in model.openDocuments where document.fileURL != nil && document.editableText != nil {
-            guard let family = CompanionLanguageFamily.family(for: document.documentLanguage) else { continue }
+            let language = model.effectiveLanguage(for: document)
+            guard let family = CompanionLanguageFamily.family(for: language) else { continue }
             byFamily[family, default: []].append(document)
         }
 
@@ -142,7 +147,7 @@ final class LanguageWorkspace {
             if companions[family] == nil {
                 // Lazy start: only a saved, editable document opens a session.
                 guard let first = familyDocuments.first else { continue }
-                let languageID = first.documentLanguage.lspLanguageIdentifier
+                let languageID = model.effectiveLanguage(for: first).lspLanguageIdentifier
                 let provider = resolveProvider(
                     family: family,
                     languageID: languageID,
@@ -169,13 +174,35 @@ final class LanguageWorkspace {
         }
     }
 
+    private func cachedProviderName(
+        for family: CompanionLanguageFamily,
+        filePath: String?
+    ) -> String {
+        switch family {
+        case .html: return "Built-in"
+        case .css: return "Biome"
+        case .typescript: return "tsgo"
+        case .sql:
+            let key = "\(family.rawValue)|\(filePath ?? "")"
+            if let cached = providerNameCache[key] { return cached }
+            let resolved = CompanionLspService.providerName(
+                for: .sql,
+                workspaceRoot: root,
+                filePath: filePath,
+                toolsDirectory: CompanionLspService.bundledCompanionToolsDirectory
+            )
+            providerNameCache[key] = resolved
+            return resolved
+        }
+    }
+
     private func startCompanion(family: CompanionLanguageFamily, document: WorkbenchDocument) {
         let events = CompanionLanguageEvents(workspace: self, family: family)
-        let providerName = CompanionLspService.providerName(for: family)
+        let providerName = cachedProviderName(for: family, filePath: document.fileURL?.path)
         let projectName = ((project ?? root) as NSString).lastPathComponent
         let initialStatus = LanguageStatus(
-            state: "loading",
-            detail: "Starting \(providerName)…",
+            state: family.isInProcess ? "ready" : "loading",
+            detail: family.isInProcess ? "" : "Starting \(providerName)…",
             project: projectName,
             language: family.displayLanguage.displayName,
             providerName: providerName
@@ -240,17 +267,14 @@ final class LanguageWorkspace {
         // Built-in in-process providers need no external binary.
         if family.isInProcess { return true }
         if let companionBinaryProbe { return companionBinaryProbe(languageID) }
-        let toolsDirectory = CompanionLspService.bundledCompanionToolsDirectory
-        let pluginProbe = MinkPlugins.companionBinaryAvailableIn(
-            language: languageID,
-            toolsDir: toolsDirectory
-        )
-        let lspProbe = MinkLsp.companionToolAvailable(
+        if let cached = binaryAvailabilityCache[languageID] { return cached }
+        let available = MinkLsp.companionToolAvailable(
             language: languageID,
             workspaceRoot: root,
-            toolsDir: toolsDirectory
+            toolsDir: CompanionLspService.bundledCompanionToolsDirectory
         )
-        return pluginProbe && lspProbe
+        binaryAvailabilityCache[languageID] = available
+        return available
     }
 
     private func resolveProvider(
@@ -297,11 +321,11 @@ final class LanguageWorkspace {
     /// keep the existing local-highlighting fallback.
     private func companionStatus(
         for document: WorkbenchDocument,
+        language: DocumentLanguage,
         trusted: Bool,
         plugins: LanguagePluginPreferencesStore
     ) -> LanguageStatus {
-        let languageID = document.documentLanguage.lspLanguageIdentifier
-        let language = document.documentLanguage
+        let languageID = language.lspLanguageIdentifier
         let family = CompanionLanguageFamily.family(for: language)
         let resolved = resolveProvider(
             family: family,
@@ -310,7 +334,9 @@ final class LanguageWorkspace {
             plugins: plugins
         )
         let provider = resolved.provider
-        let providerName = family.map { CompanionLspService.providerName(for: $0) } ?? provider.providerName
+        let providerName = family.map {
+            cachedProviderName(for: $0, filePath: document.fileURL?.path)
+        } ?? provider.providerName
         let projectName = ((project ?? root) as NSString).lastPathComponent
         switch provider.state {
         case .unavailable:
@@ -368,7 +394,7 @@ final class LanguageWorkspace {
             )
         case .disabled, .untrusted, .localOnly:
             var reason = "No language service is available for this document."
-            if let plugin = language.languagePlugin ?? family?.languagePlugin,
+            if let plugin = document.documentLanguage.languagePlugin ?? language.languagePlugin ?? family?.languagePlugin,
                !plugins.isEnabled(plugin) {
                 reason = "The \(plugin.displayName) plugin is disabled."
             }
@@ -381,15 +407,16 @@ final class LanguageWorkspace {
     }
 
     private func refreshActiveLanguageStatus(matching family: CompanionLanguageFamily? = nil) {
-        guard let model, let active = model.activeDocument, active.documentLanguage != .csharp else {
-            return
-        }
-        if let family, CompanionLanguageFamily.family(for: active.documentLanguage) != family {
+        guard let model, let active = model.activeDocument else { return }
+        let activeLanguage = model.effectiveLanguage(for: active)
+        guard activeLanguage != .csharp else { return }
+        if let family, CompanionLanguageFamily.family(for: activeLanguage) != family {
             return
         }
         let trusted = model.workspaceTools?.isTrusted == true
         model.languageStatus = companionStatus(
             for: active,
+            language: activeLanguage,
             trusted: trusted,
             plugins: model.pluginPreferences
         )
@@ -484,6 +511,10 @@ final class LanguageWorkspace {
         return companions[family]?.session
     }
 
+    package func companionEventsForTesting(family: CompanionLanguageFamily) -> CompanionLanguageEvents? {
+        companions[family]?.events
+    }
+
     private func versionKey(for path: String) -> String {
         if let cached = versionKeyCache[path] { return cached }
         let key = DiagnosticTargetIdentity.canonicalPath(path)
@@ -493,11 +524,12 @@ final class LanguageWorkspace {
 
     func sync(_ document: WorkbenchDocument, force: Bool = false) {
         guard let path = document.fileURL?.path, let text = document.editableText else { return }
-        if document.documentLanguage == .csharp {
+        let language = model?.effectiveLanguage(for: document) ?? document.documentLanguage
+        if language == .csharp {
             syncCSharp(document, path: path, text: text, force: force)
             return
         }
-        guard let family = CompanionLanguageFamily.family(for: document.documentLanguage),
+        guard let family = CompanionLanguageFamily.family(for: language),
               let state = companions[family], let session = state.session else { return }
         let key = versionKey(for: path)
         guard force || state.versions[key]?.revision != document.recoveryRevision else { return }
@@ -539,6 +571,8 @@ final class LanguageWorkspace {
             stopCompanion(family, clearDiagnostics: true)
         }
         companions.removeAll()
+        binaryAvailabilityCache.removeAll()
+        providerNameCache.removeAll()
         versions.removeAll()
         versionKeyCache.removeAll()
         updateLspService(force: true)
@@ -605,9 +639,14 @@ final class LanguageWorkspace {
             companion.status.state = "loading"
             companion.status.detail = detail
         case "failed", "loadFailed":
-            companion.status.state = "failed"
+            companion.status.state = state
             companion.status.detail = detail
             companion.status.isCompanionUnavailable = true
+            if let closing = companion.session {
+                companion.session = nil
+                Task.detached { withExtendedLifetime(closing) {} }
+            }
+            updateLspService()
         case "closed", "activity":
             return
         default:

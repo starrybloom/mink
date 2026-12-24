@@ -628,6 +628,112 @@ struct CompanionLspIntegrationTests {
         #expect(try await router.hover(at: 0, character: 0, in: unknown) == nil)
         #expect(try await router.definition(at: 0, character: 0, in: unknown).isUnsupported)
     }
+
+    // MARK: - Review regressions
+
+    @Test("In-process HTML and CSS sessions start immediately in ready state without loading flash")
+    func inProcessSessionsStartReadyWithoutLoadingFlash() async throws {
+        let root = try makeCompanionRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = await makeTrustedModel(root: root)
+        defer { model.closeWorkspaceTools() }
+
+        let htmlURL = root.appendingPathComponent("page.html")
+        model.presentDocument(try makeSavedDocument(
+            id: "page.html", fileName: "page.html", path: htmlURL, text: "<div>hi</div>\n"
+        ))
+        #expect(model.languageStatus.state == "ready")
+        #expect(model.languageStatus.providerName == "Built-in")
+
+        let cssURL = root.appendingPathComponent("site.css")
+        model.presentDocument(try makeSavedDocument(
+            id: "site.css", fileName: "site.css", path: cssURL, text: ".a { color: red; }\n"
+        ))
+        #expect(model.languageStatus.state == "ready")
+        #expect(model.languageStatus.providerName == "Biome")
+    }
+
+    @Test("SQL providerName matches Rust routing priority across sqls and postgres configs")
+    func sqlProviderNameFollowsConfigRouting() throws {
+        let root = try makeCompanionRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tools = root.appendingPathComponent("tools", isDirectory: true)
+        try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+
+        func installStub(_ name: String) throws {
+            let dir = tools.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let bin = dir.appendingPathComponent(name)
+            try Data("#!/bin/sh\n".utf8).write(to: bin)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        }
+        try installStub("postgres-language-server")
+        try installStub("sqls")
+
+        let wsDefault = root.appendingPathComponent("ws-default", isDirectory: true)
+        try FileManager.default.createDirectory(at: wsDefault, withIntermediateDirectories: true)
+        #expect(CompanionLspService.providerName(
+            for: .sql,
+            workspaceRoot: wsDefault.path,
+            filePath: wsDefault.appendingPathComponent("query.sql").path,
+            toolsDirectory: tools.path
+        ) == "PostgreSQL")
+
+        let wsSqls = root.appendingPathComponent("ws-sqls", isDirectory: true)
+        try FileManager.default.createDirectory(at: wsSqls, withIntermediateDirectories: true)
+        try Data("connections: []\n".utf8).write(to: wsSqls.appendingPathComponent("sqls.yml"))
+        #expect(CompanionLspService.providerName(
+            for: .sql,
+            workspaceRoot: wsSqls.path,
+            filePath: wsSqls.appendingPathComponent("query.sql").path,
+            toolsDirectory: tools.path
+        ) == "sqls")
+        #expect(CompanionLspService.providerName(
+            for: .sql,
+            workspaceRoot: wsSqls.path,
+            filePath: wsSqls.appendingPathComponent("query.pgsql").path,
+            toolsDirectory: tools.path
+        ) == "PostgreSQL")
+
+        let wsPg = root.appendingPathComponent("ws-pg", isDirectory: true)
+        try FileManager.default.createDirectory(at: wsPg, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: wsPg.appendingPathComponent("postgres-language-server.jsonc"))
+        try Data("connections: []\n".utf8).write(to: wsPg.appendingPathComponent("sqls.yml"))
+        #expect(CompanionLspService.providerName(
+            for: .sql,
+            workspaceRoot: wsPg.path,
+            filePath: wsPg.appendingPathComponent("query.sql").path,
+            toolsDirectory: tools.path
+        ) == "PostgreSQL")
+    }
+
+    @Test("Async failed status detaches dead companion session")
+    func asyncFailureDetachesDeadCompanionSession() async throws {
+        let root = try makeCompanionRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = await makeTrustedModel(root: root)
+        defer { model.closeWorkspaceTools() }
+
+        let htmlURL = root.appendingPathComponent("fail.html")
+        model.presentDocument(try makeSavedDocument(
+            id: "fail.html", fileName: "fail.html", path: htmlURL, text: "<div>hi</div>\n"
+        ))
+        let workspace = try #require(model.languageWorkspace)
+        let events = try #require(workspace.companionEventsForTesting(family: .html))
+        #expect(workspace.managedSession(for: .html) != nil)
+
+        workspace.receiveCompanion(
+            events,
+            family: .html,
+            state: "failed",
+            detail: "boom",
+            attempt: 0,
+            delay: 0
+        )
+        #expect(workspace.managedSession(for: .html) == nil)
+        #expect(model.languageStatus.state == "failed")
+        #expect(model.languageStatus.detail == "boom")
+    }
 }
 
 private struct RecordingLanguageService: LspService {

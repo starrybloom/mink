@@ -673,8 +673,16 @@ impl InProcessCssBackend {
     }
 
     fn dialect_for(&self, path: &Path) -> CssDialect {
-        let path_str = path.to_string_lossy();
-        CssDialect::from_language_or_path("", &path_str)
+        let ext = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase());
+        match ext.as_deref() {
+            Some("scss") | Some("sass") => CssDialect::Scss,
+            Some("less") => CssDialect::Less,
+            Some("css") => CssDialect::Css,
+            _ => CssDialect::from_language_or_path(&self.language, &path.to_string_lossy()),
+        }
     }
 
     fn synced_pairs(&self) -> (HashMap<PathBuf, InProcessSnapshot>, Vec<(String, String)>) {
