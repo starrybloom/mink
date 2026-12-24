@@ -2540,10 +2540,15 @@ struct BuildRunViewsTests {
             ),
             size: CGSize(width: 1096, height: 248)
         )
-        let line1 = try #require(elements.first { $0.identifier == "buildRun.output.line.1" })
-        let line2 = try #require(elements.first { $0.identifier == "buildRun.output.line.2" })
-        #expect((line1.label ?? "").hasPrefix("out, "))
-        #expect((line2.label ?? "").hasPrefix("err, "))
+        let transcriptText = try #require(elements.first { $0.identifier == "buildRun.output.transcript.text" })
+        let transcriptLines = (transcriptText.value ?? "").components(separatedBy: "\n")
+        #expect(transcriptLines.count == 2)
+        #expect(transcriptLines[0].hasPrefix("out\t"))
+        #expect(transcriptLines[0].contains("0 Warning(s)"))
+        #expect(!transcriptLines[0].hasPrefix("stdout"))
+        #expect(transcriptLines[1].hasPrefix("err\t"))
+        #expect(transcriptLines[1].contains("0 Error(s)"))
+        #expect(!transcriptLines[1].hasPrefix("stderr"))
     }
 
     @Test("Window toolbar hides duplicate shell toggles and computes dynamic pill origin")
@@ -2836,6 +2841,264 @@ struct BuildRunViewsTests {
             #expect(profile.frame.height < 420, "expected tight shrink-wrap, got \(profile.frame.height)")
         }
     }
+
+    // MARK: Interactive Output Transcript (#93, #99)
+
+    @Test("Transcript link detection parses web URLs, local source files, and directories while skipping binaries")
+    func transcriptLinkDetectionParsesWebURLsFilePathsAndDirectories() throws {
+        let existingFiles: Set<String> = [
+            "/work/src/Basket.API/Basket.API.csproj",
+            "/work/Services/OrderService.cs",
+            "/work/src/Program.cs",
+            "/work/artifacts/bin/Basket.API/release/Basket.API.dll",
+        ]
+        let existingDirs: Set<String> = [
+            "/work/src/eShop.AppHost",
+        ]
+        let fileStatus: (String) -> BuildRunTranscriptPathStatus = { path in
+            if existingFiles.contains(path) { return .file }
+            if existingDirs.contains(path) { return .directory }
+            return .missing
+        }
+        let detect: (String) -> [BuildRunTranscriptLink] = { text in
+            BuildRunTranscriptFormatting.detectLinks(
+                in: text,
+                workspacePath: "/work",
+                fileStatus: fileStatus
+            )
+        }
+
+        // Plain localhost HTTPS URL
+        let listening = "Now listening on: https://localhost:19888"
+        let listeningLinks = detect(listening)
+        #expect(listeningLinks.count == 1)
+        #expect(listeningLinks[0].target == .webURL(try #require(URL(string: "https://localhost:19888"))))
+        #expect((listening as NSString).substring(with: listeningLinks[0].range) == "https://localhost:19888")
+
+        // URL with query token
+        let login = "Login to the dashboard at https://localhost:19888/login?t=b231d0072bb9ccc509872c445771e3a1"
+        let loginLinks = detect(login)
+        #expect(loginLinks.count == 1)
+        #expect(
+            loginLinks[0].target == .webURL(
+                try #require(URL(string: "https://localhost:19888/login?t=b231d0072bb9ccc509872c445771e3a1"))
+            )
+        )
+
+        // Indented OTLP/gRPC endpoint
+        let otlp = "      - OTLP/gRPC:  https://localhost:18076"
+        let otlpLinks = detect(otlp)
+        #expect(otlpLinks.count == 1)
+        #expect(otlpLinks[0].target == .webURL(try #require(URL(string: "https://localhost:18076"))))
+
+        // Semicolon-separated URLs
+        let multi = "Project · https://localhost:7236;http://localhost:5236"
+        let multiLinks = detect(multi)
+        #expect(multiLinks.count == 2)
+        #expect(multiLinks[0].target == .webURL(try #require(URL(string: "https://localhost:7236"))))
+        #expect(multiLinks[1].target == .webURL(try #require(URL(string: "http://localhost:5236"))))
+
+        // Balanced parentheses kept, outer trailing punctuation trimmed
+        let parens = "See (https://example.com/docs/foo_(bar)). and https://example.com/x,"
+        let parensLinks = detect(parens)
+        #expect(parensLinks.count == 2)
+        #expect(parensLinks[0].target == .webURL(try #require(URL(string: "https://example.com/docs/foo_(bar)"))))
+        #expect(parensLinks[1].target == .webURL(try #require(URL(string: "https://example.com/x"))))
+
+        // Absolute .csproj path
+        let restored = "Restored /work/src/Basket.API/Basket.API.csproj (in 1.85 sec)."
+        let restoredLinks = detect(restored)
+        #expect(restoredLinks.count == 1)
+        #expect(
+            restoredLinks[0].target == .localFile(
+                path: "/work/src/Basket.API/Basket.API.csproj",
+                line: nil,
+                column: nil
+            )
+        )
+
+        // Relative MSBuild diagnostic path(line,col)
+        let diag = "Services/OrderService.cs(18,9): warning CS8602: Dereference"
+        let diagLinks = detect(diag)
+        #expect(diagLinks.count == 1)
+        #expect(
+            diagLinks[0].target == .localFile(
+                path: "/work/Services/OrderService.cs",
+                line: 18,
+                column: 9
+            )
+        )
+
+        // Relative path:line:col
+        let colon = "src/Program.cs:42:5"
+        let colonLinks = detect(colon)
+        #expect(colonLinks.count == 1)
+        #expect(
+            colonLinks[0].target == .localFile(
+                path: "/work/src/Program.cs",
+                line: 42,
+                column: 5
+            )
+        )
+
+        // Existing absolute directory
+        let dirLine = "Application host directory is: /work/src/eShop.AppHost"
+        let dirLinks = detect(dirLine)
+        #expect(dirLinks.count == 1)
+        #expect(dirLinks[0].target == .localDirectory(path: "/work/src/eShop.AppHost"))
+
+        // Compiled binary .dll ignored even when file exists
+        #expect(detect("Basket.API -> /work/artifacts/bin/Basket.API/release/Basket.API.dll").isEmpty)
+
+        // Log prefix without URL or path
+        #expect(detect("info: Aspire.Hosting.DistributedApplication[0]").isEmpty)
+
+        // Non-existent paths ignored
+        #expect(detect("Missing /work/src/DoesNotExist.cs and /work/no/such/dir").isEmpty)
+    }
+
+    @Test("Transcript copy cleaner strips leading out/err gutter prefixes without altering payload text")
+    func transcriptCopyCleanerStripsGutterPrefixesCleanly() {
+        let multi = "out\tline 1\nerr\tline 2\nout\tline 3"
+        let multiAll = NSRange(location: 0, length: (multi as NSString).length)
+        #expect(BuildRunTranscriptFormatting.cleanedSelection(in: multi, ranges: [multiAll]) == "line 1\nline 2\nline 3")
+
+        let urlLine = "out\tLogin at https://localhost:19888/login?t=b231d0072bb9ccc509872c445771e3a1"
+        let tokenRange = (urlLine as NSString).range(of: "b231d0072bb9ccc509872c445771e3a1")
+        #expect(
+            BuildRunTranscriptFormatting.cleanedSelection(in: urlLine, ranges: [tokenRange])
+                == "b231d0072bb9ccc509872c445771e3a1"
+        )
+
+        let gutterLine = "out\thello"
+        let midStart1 = NSRange(location: 1, length: (gutterLine as NSString).length - 1)
+        let midStart2 = NSRange(location: 2, length: (gutterLine as NSString).length - 2)
+        #expect(BuildRunTranscriptFormatting.cleanedSelection(in: gutterLine, ranges: [midStart1]) == "hello")
+        #expect(BuildRunTranscriptFormatting.cleanedSelection(in: gutterLine, ranges: [midStart2]) == "hello")
+
+        let innerOut = "out\tvalue is out\there"
+        let innerAll = NSRange(location: 0, length: (innerOut as NSString).length)
+        #expect(BuildRunTranscriptFormatting.cleanedSelection(in: innerOut, ranges: [innerAll]) == "value is out\there")
+    }
+
+    @Test("Output panel transcript is selectable, copies cleanly without gutter tags, follows links, and preserves selection on stream append")
+    func outputPanelTranscriptIsSelectableCopiesCleanlyAndFollowsLinks() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mink-transcript-test-\(UUID().uuidString)", isDirectory: true)
+        let appHostDir = tempDir.appendingPathComponent("AppHost", isDirectory: true)
+        let programURL = tempDir.appendingPathComponent("Program.cs", isDirectory: false)
+        try FileManager.default.createDirectory(at: appHostDir, withIntermediateDirectories: true)
+        try "Console.WriteLine(\"hi\");\n".write(to: programURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (viewModel, controller, backend) = await viewsMakeViewModel()
+        defer { viewModel.closeWorkspaceTools() }
+
+        var openedURLs: [URL] = []
+        var openedFiles: [String] = []
+        controller.openFileHandler = { openedFiles.append($0) }
+
+        controller.requestBuild()
+        let opID = try #require(controller.activeBuildOperation?.id)
+        let loginURLString = "https://localhost:19888/login?t=b231d0072bb9ccc509872c445771e3a1"
+        backend.emitOutput(operationID: opID, seq: 1, stream: .stdout, text: "Application host directory is: \(appHostDir.path)")
+        backend.emitOutput(operationID: opID, seq: 2, stream: .stdout, text: "Login to the dashboard at \(loginURLString)")
+        backend.emitOutput(operationID: opID, seq: 3, stream: .stderr, text: "\(programURL.path)(12,4): warning CS8602: Dereference")
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            controller.selectedTranscript?.lines.count == 3
+        })
+
+        let panelView = BuildRunOutputPanelView(
+            viewModel: viewModel,
+            buildRun: controller,
+            width: 1096,
+            height: 248,
+            topInset: 38,
+            onOpenURL: { openedURLs.append($0) }
+        )
+
+        let pasteboardName = NSPasteboard.Name("mink.test.\(UUID().uuidString)")
+        let pasteboard = NSPasteboard(name: pasteboardName)
+        defer { pasteboard.releaseGlobally() }
+
+        try await { @MainActor in
+            AccessibilityAuditHelper.drainMainRunLoopStop()
+            let helper = AccessibilityAuditHelper(rootView: panelView, size: CGSize(width: 1096, height: 248))
+            defer {
+                helper.window.orderOut(nil)
+                helper.window.close()
+                AccessibilityAuditHelper.drainMainRunLoopStop()
+            }
+            _ = helper.snapshotElements()
+
+            let textView = try #require(viewsFindSubview(in: helper.hostingView, as: BuildRunTranscriptNSTextView.self))
+            #expect(textView.isSelectable)
+            #expect(!textView.isEditable)
+
+            // Select all and copy to a private pasteboard; gutter prefixes must be stripped.
+            textView.selectAll(nil)
+            pasteboard.clearContents()
+            #expect(textView.writeSelection(to: pasteboard, type: .string))
+            let copiedAll = try #require(pasteboard.string(forType: .string))
+            #expect(copiedAll.contains("Application host directory is: \(appHostDir.path)"))
+            #expect(copiedAll.contains("Login to the dashboard at \(loginURLString)"))
+            #expect(copiedAll.contains("\(programURL.path)(12,4): warning CS8602: Dereference"))
+            #expect(!copiedAll.hasPrefix("out\t"))
+            #expect(!copiedAll.contains("\nout\t"))
+            #expect(!copiedAll.contains("\nerr\t"))
+
+            // Partial selection copies exact token unchanged.
+            let fullNS = textView.string as NSString
+            let tokenRange = fullNS.range(of: "b231d0072bb9ccc509872c445771e3a1")
+            #expect(tokenRange.location != NSNotFound)
+            textView.setSelectedRange(tokenRange)
+            pasteboard.clearContents()
+            #expect(textView.writeSelection(to: pasteboard, type: .string))
+            #expect(pasteboard.string(forType: .string) == "b231d0072bb9ccc509872c445771e3a1")
+
+            // Click each detected link via the delegate.
+            let storage = try #require(textView.textStorage)
+            let urlLoc = fullNS.range(of: loginURLString).location
+            let urlLink = try #require(storage.attribute(.link, at: urlLoc, effectiveRange: nil))
+            #expect(textView.delegate?.textView?(textView, clickedOnLink: urlLink, at: urlLoc) == true)
+
+            let fileLoc = fullNS.range(of: programURL.path).location
+            let fileLink = try #require(storage.attribute(.link, at: fileLoc, effectiveRange: nil))
+            #expect(textView.delegate?.textView?(textView, clickedOnLink: fileLink, at: fileLoc) == true)
+
+            let dirLoc = fullNS.range(of: appHostDir.path).location
+            let dirLink = try #require(storage.attribute(.link, at: dirLoc, effectiveRange: nil))
+            #expect(textView.delegate?.textView?(textView, clickedOnLink: dirLink, at: dirLoc) == true)
+
+            let expectedWebURL = try #require(URL(string: loginURLString))
+            let expectedDirURL = URL(fileURLWithPath: appHostDir.standardizedFileURL.path, isDirectory: true)
+            #expect(openedURLs == [expectedWebURL, expectedDirURL])
+            #expect(openedFiles == [programURL.standardizedFileURL.path])
+
+            // Preserve active selection across incremental stream append.
+            let savedSelection = fullNS.range(of: "Application host directory")
+            #expect(savedSelection.location != NSNotFound)
+            textView.setSelectedRange(savedSelection)
+            backend.emitOutput(operationID: opID, seq: 4, stream: .stdout, text: "Appended streaming line")
+            #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+                controller.selectedTranscript?.lines.count == 4
+            })
+            _ = helper.snapshotElements()
+            #expect(textView.string.contains("Appended streaming line"))
+            #expect(textView.selectedRange() == savedSelection)
+        }()
+    }
+}
+
+@MainActor
+private func viewsFindSubview<T: NSView>(in view: NSView, as type: T.Type) -> T? {
+    if let match = view as? T { return match }
+    for subview in view.subviews {
+        if let match = viewsFindSubview(in: subview, as: type) {
+            return match
+        }
+    }
+    return nil
 }
 
 @MainActor

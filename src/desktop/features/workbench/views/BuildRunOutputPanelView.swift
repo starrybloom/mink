@@ -1,3 +1,4 @@
+import AppKit
 import MinkDesignSystem
 import SwiftUI
 
@@ -6,12 +7,15 @@ import SwiftUI
 /// pill, truncation notice, and contextual footer.
 @MainActor
 public struct BuildRunOutputPanelView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable private var viewModel: WorkbenchViewModel
     @Bindable private var buildRun: BuildRunController
     public let width: CGFloat
     public let height: CGFloat
     public let topInset: CGFloat
     public let scale: CGFloat
+    public let onOpenURL: (URL) -> Void
+    public let onOpenFile: ((String, Int?, Int?) -> Void)?
 
     private static let sidebarWidth: CGFloat = 230
     private static let headerHeight: CGFloat = 34
@@ -25,7 +29,9 @@ public struct BuildRunOutputPanelView: View {
         width: CGFloat,
         height: CGFloat,
         topInset: CGFloat,
-        scale: CGFloat = 1
+        scale: CGFloat = 1,
+        onOpenURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
+        onOpenFile: ((String, Int?, Int?) -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.buildRun = buildRun
@@ -33,6 +39,8 @@ public struct BuildRunOutputPanelView: View {
         self.height = height
         self.topInset = topInset
         self.scale = scale
+        self.onOpenURL = onOpenURL
+        self.onOpenFile = onOpenFile
     }
 
     private var s: CGFloat { max(0.5, scale) }
@@ -334,12 +342,12 @@ public struct BuildRunOutputPanelView: View {
                     truncationMode: .tail
                 )
                 .frame(width: max(0, rightWidth - 40 * s - outcomeWidth - 12 * s), alignment: .leading)
-                .offset(x: sidebarWidth + 20 * s, y: bodyTop + 10 * s)
+                .offset(x: 20 * s, y: 10 * s)
                 .accessibilityIdentifier("buildRun.output.title")
 
                 outcomePill(for: operation)
                     .frame(maxWidth: rightWidth - 40 * s, alignment: .trailing)
-                    .offset(x: sidebarWidth + 20 * s, y: bodyTop + 10 * s)
+                    .offset(x: 20 * s, y: 10 * s)
             } else {
                 MinkCrispText(
                     "Output",
@@ -348,10 +356,11 @@ public struct BuildRunOutputPanelView: View {
                     color: MinkPalette.ink.color,
                     lineLimit: 1
                 )
-                .offset(x: sidebarWidth + 20 * s, y: bodyTop + 10 * s)
+                .offset(x: 20 * s, y: 10 * s)
             }
         }
-        .frame(width: width, height: height, alignment: .topLeading)
+        .frame(width: rightWidth, height: Self.headerHeight * s, alignment: .topLeading)
+        .offset(x: sidebarWidth, y: bodyTop)
     }
 
     private func transcriptTitle(for operation: BuildRunOperation) -> String {
@@ -500,17 +509,20 @@ public struct BuildRunOutputPanelView: View {
         let lines = transcript.lines.count > Self.maximumDisplayedLines
             ? Array(transcript.lines.suffix(Self.maximumDisplayedLines))
             : transcript.lines
-        return ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: 2 * s) {
-                ForEach(lines) { line in
-                    transcriptLine(line, operation: operation)
-                }
+        return BuildRunTranscriptTextView(
+            operationID: operation.id,
+            lines: lines,
+            isRunning: operation.state == .running,
+            scale: s,
+            viewportWidth: rightWidth,
+            colorScheme: colorScheme,
+            workspacePath: buildRun.workspacePath,
+            onOpenURL: onOpenURL,
+            onOpenFile: onOpenFile ?? { [buildRun] path, _, _ in
+                buildRun.openFileHandler?(path)
             }
-            .padding(.horizontal, 18 * s)
-            .padding(.vertical, 8 * s)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .scrollIndicators(.automatic)
+        )
+        .frame(width: rightWidth, height: transcriptHeight, alignment: .topLeading)
     }
 
     enum LineKind: Equatable {
@@ -519,59 +531,6 @@ public struct BuildRunOutputPanelView: View {
         case warn
         case progress
         case normal
-    }
-
-    private func transcriptLine(_ line: BuildRunTranscriptLine, operation: BuildRunOperation) -> some View {
-        let kind = Self.lineKind(
-            for: line.text,
-            stream: line.stream,
-            isRunning: operation.state == .running
-        )
-        let tint: Color
-        switch kind {
-        case .pass: tint = MinkPalette.pass.color
-        case .fail: tint = MinkPalette.fail.color
-        case .warn: tint = MinkPalette.warn.color
-        case .progress: tint = MinkPalette.link.color
-        case .normal: tint = MinkPalette.code.color
-        }
-        let streamTag = line.stream == .stderr ? "err" : "out"
-        let streamTint: Color
-        if line.stream == .stderr {
-            streamTint = kind == .warn ? MinkPalette.warn.color : MinkPalette.fail.color
-        } else {
-            streamTint = MinkPalette.sub.color
-        }
-        return HStack(alignment: .top, spacing: 8 * s) {
-            MinkCrispText(
-                streamTag,
-                size: 11 * s,
-                weight: .regular,
-                family: .monospaced,
-                color: streamTint,
-                lineLimit: 1,
-                accessibilityHidden: true
-            )
-            .frame(width: 28 * s, alignment: .leading)
-
-            MinkCrispText(
-                line.text,
-                size: 12 * s,
-                weight: .regular,
-                family: .monospaced,
-                color: tint,
-                horizontalAlignment: .leading,
-                lineLimit: nil,
-                truncationMode: .tail,
-                accessibilityHidden: true
-            )
-            .textSelection(.enabled)
-            .help(line.text)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(streamTag), \(line.text)")
-        .accessibilityIdentifier("buildRun.output.line.\(line.seq)")
     }
 
     static func lineKind(for text: String, stream: BuildRunOutputStream, isRunning: Bool) -> LineKind {
