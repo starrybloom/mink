@@ -1517,3 +1517,119 @@ fn did_open_uses_per_file_language_id_for_typescript_family() {
 
     drop(session);
 }
+
+#[test]
+fn stdio_quick_actions_preserve_numeric_codes_filter_noop_source_actions_and_prioritize_quickfixes() {
+    let workspace = TempDir::new("pull-tsgo-actions");
+    let log = workspace.path.join("lsp.log");
+    let recorder = Recorder::new();
+    let backend = open_launch(
+        &workspace.path,
+        "pull-tsgo",
+        &log,
+        Duration::from_secs(5),
+        recorder.clone(),
+    );
+    let session = LanguageServerSession::from_backend(
+        backend as Arc<dyn LanguageBackend>,
+        workspace.path.clone(),
+    );
+    recorder.wait_for_state("ready");
+
+    let clean_path = workspace.path.join("clean.ts");
+    let clean_string = clean_path.to_string_lossy().into_owned();
+    session
+        .sync_document(clean_string.clone(), "const ok = 1;\n".to_owned(), 1)
+        .expect("sync clean");
+    recorder.wait_for_diagnostics(|items| {
+        items.iter().any(|(item_path, version, diagnostics)| {
+            item_path == &clean_string && *version == 1 && diagnostics.is_empty()
+        })
+    });
+    let clean_actions = session
+        .quick_actions(clean_string, 0, 0, Vec::new())
+        .expect("clean quick actions");
+    assert!(
+        clean_actions.is_empty(),
+        "no-op Organize Imports should be filtered out: {clean_actions:?}"
+    );
+
+    let path = workspace.path.join("a.ts");
+    let path_string = path.to_string_lossy().into_owned();
+    session
+        .sync_document(path_string.clone(), "unused_import missing_bar\n".to_owned(), 1)
+        .expect("sync broken");
+    let seen = recorder.wait_for_diagnostics(|items| {
+        items.iter().any(|(item_path, version, diagnostics)| {
+            item_path == &path_string && *version == 1 && diagnostics.len() == 2
+        })
+    });
+    let (_, _, diagnostics) = seen
+        .iter()
+        .find(|(item_path, version, _)| item_path == &path_string && *version == 1)
+        .expect("reported diagnostics");
+    let missing_bar = diagnostics
+        .iter()
+        .find(|diag| diag.code == "2304")
+        .cloned()
+        .expect("2304 diagnostic");
+    assert!(diagnostics.iter().any(|diag| diag.code == "6133"));
+
+    let actions = session
+        .quick_actions(path_string.clone(), 0, 5, vec![missing_bar])
+        .expect("quick actions");
+    let titles: Vec<&str> = actions.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Update import from \"./b\"",
+            "Organize Imports",
+            "Remove Unused Imports",
+        ],
+        "expected quickfix first and no-op Sort Imports filtered: {actions:?}"
+    );
+    assert_eq!(actions[0].description, "quickfix");
+    assert_eq!(actions[1].description, "source.organizeImports.ts");
+    assert_eq!(actions[2].description, "source.removeUnusedImports.ts");
+
+    let import_changes = session
+        .review_action(path_string.clone(), actions[0].payload.clone())
+        .expect("review quickfix");
+    assert_eq!(import_changes.len(), 1);
+    assert!(import_changes[0].after.starts_with("import { bar } from './b';\n"));
+    session.validate_review(import_changes).expect("validate quickfix");
+
+    let remove_changes = session
+        .review_action(path_string.clone(), actions[2].payload.clone())
+        .expect("review source action");
+    assert_eq!(remove_changes.len(), 1);
+    assert_eq!(remove_changes[0].after, "\n");
+    session.validate_review(remove_changes).expect("validate source action");
+
+    // Fallback conversion path when cached diagnostics don't match this version.
+    let fallback_path = workspace.path.join("fallback.ts");
+    let fallback_string = fallback_path.to_string_lossy().into_owned();
+    session
+        .sync_document(fallback_string.clone(), "missing_bar\n".to_owned(), 1)
+        .expect("sync fallback");
+    let synthetic = LanguageDiagnostic {
+        code: "2304".to_owned(),
+        message: "Cannot find name 'bar'.".to_owned(),
+        severity: "error".to_owned(),
+        start_line: 0,
+        start_column: 0,
+        end_line: 0,
+        end_column: 11,
+    };
+    let fallback_actions = session
+        .quick_actions(fallback_string, 0, 5, vec![synthetic])
+        .expect("fallback quick actions");
+    assert!(
+        fallback_actions
+            .iter()
+            .any(|action| action.title == "Update import from \"./b\""),
+        "numeric fallback should serialize code 2304 as integer: {fallback_actions:?}"
+    );
+
+    drop(session);
+}

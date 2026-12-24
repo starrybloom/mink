@@ -36,8 +36,7 @@ use crate::csharp::capabilities::{
     LSP_METHOD_SIGNATURE_HELP, LanguageCapabilities,
 };
 use crate::csharp::code_actions::{
-    caret_code_action_params, classify_resolved_action, code_action_resolve_params,
-    parse_code_actions, position_in_range,
+    classify_resolved_action, code_action_resolve_params, parse_code_actions, position_in_range,
 };
 use crate::csharp::completion::{
     CompletionItem, CompletionResult, CompletionReason, completion_params, parse_completion,
@@ -248,6 +247,7 @@ struct StdioInner {
     capabilities: RwLock<Option<LanguageCapabilities>>,
     events: Arc<LanguageEvents>,
     documents: Mutex<HashMap<PathBuf, OpenDocument>>,
+    diagnostics: Mutex<HashMap<PathBuf, (i64, Vec<Value>)>>,
     reference_searches: Mutex<ReferenceSearchCache>,
     pull_queue: Mutex<PullQueue>,
     pull_notify: Condvar,
@@ -348,6 +348,35 @@ impl StdioInner {
         self.documents
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_diagnostics(&self) -> MutexGuard<'_, HashMap<PathBuf, (i64, Vec<Value>)>> {
+        self.diagnostics
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn cached_raw_diagnostics_at(
+        &self,
+        path: &Path,
+        version: i64,
+        caret: Position,
+    ) -> Option<Vec<Value>> {
+        let diagnostics = self.lock_diagnostics();
+        let (stored_version, raw_items) = diagnostics.get(path)?;
+        if *stored_version != version {
+            return None;
+        }
+        let matching: Vec<Value> = raw_items
+            .iter()
+            .filter(|item| {
+                item.get("range")
+                    .and_then(Range::from_json)
+                    .is_some_and(|range| position_in_range(caret, range))
+            })
+            .cloned()
+            .collect();
+        (!matching.is_empty()).then_some(matching)
     }
 
     fn lock_searches(&self) -> MutexGuard<'_, ReferenceSearchCache> {
@@ -703,11 +732,16 @@ impl StdioInner {
                 })
             })
             .unwrap_or(0);
-        let items = params
+        let raw_items = params
             .get("diagnostics")
             .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(parse_language_diagnostic).collect())
+            .cloned()
             .unwrap_or_default();
+        if let Some(path) = path_buf.as_ref() {
+            self.lock_diagnostics()
+                .insert(path.clone(), (version, raw_items.clone()));
+        }
+        let items = raw_items.iter().filter_map(parse_language_diagnostic).collect();
         self.events.diagnostics(path, version, items);
     }
 
@@ -781,10 +815,19 @@ fn to_lsp_diagnostic(diagnostic: &LanguageDiagnostic, caret: Position) -> Option
         "info" => 3,
         _ => 4,
     };
+    let code = if diagnostic.code.is_empty() {
+        None
+    } else if let Ok(number) = diagnostic.code.parse::<u64>()
+        && number.to_string() == diagnostic.code
+    {
+        Some(Value::Number(number.into()))
+    } else {
+        Some(Value::String(diagnostic.code.clone()))
+    };
     Some(Diagnostic {
         range,
         severity: Some(severity),
-        code: (!diagnostic.code.is_empty()).then(|| Value::String(diagnostic.code.clone())),
+        code,
         source: None,
         message: diagnostic.message.clone(),
         related_information: None,
@@ -851,6 +894,9 @@ fn run_pull_diagnostics(inner: Arc<StdioInner>) {
         let Some(raw_items) = result.get("items").and_then(Value::as_array) else {
             continue;
         };
+        inner
+            .lock_diagnostics()
+            .insert(path.clone(), (version, raw_items.clone()));
         let items: Vec<LanguageDiagnostic> = raw_items
             .iter()
             .filter_map(parse_language_diagnostic)
@@ -925,6 +971,7 @@ fn start_inner(
         capabilities: RwLock::new(None),
         events: Arc::clone(&events),
         documents: Mutex::new(HashMap::new()),
+        diagnostics: Mutex::new(HashMap::new()),
         reference_searches: Mutex::new(ReferenceSearchCache::new()),
         pull_queue: Mutex::new(PullQueue::new()),
         pull_notify: Condvar::new(),
@@ -1196,7 +1243,12 @@ impl ProposalStore {
             {
                 return Err(unavailable());
             }
-            if self.documents.contains_key(&path) {
+            if self.documents.contains_key(&path)
+                || self
+                    .documents
+                    .keys()
+                    .any(|key| key.canonicalize().ok().as_ref() == Some(&canonical))
+            {
                 continue;
             }
             if !workspace
@@ -1222,7 +1274,16 @@ impl ProposalStore {
 impl DocumentSnapshots for ProposalStore {
     fn synced_document(&self, uri: &str) -> Option<SyncedDocument<'_>> {
         let path = uri_path(uri)?;
-        let document = self.documents.get(&path)?;
+        if let Some(document) = self.documents.get(&path) {
+            return Some(SyncedDocument {
+                version: document.version,
+                text: document.text.as_str(),
+            });
+        }
+        let canonical = path.canonicalize().ok()?;
+        let document = self.documents.iter().find_map(|(key, doc)| {
+            (key.canonicalize().ok().as_ref() == Some(&canonical)).then_some(doc)
+        })?;
         Some(SyncedDocument {
             version: document.version,
             text: document.text.as_str(),
@@ -1599,6 +1660,7 @@ impl LanguageBackend for StdioLspBackend {
             .map_err(request_failed)?;
         documents.remove(path);
         drop(documents);
+        self.inner.lock_diagnostics().remove(path);
         self.inner.cancel_pull_diagnostics(path);
         Ok(())
     }
@@ -1873,7 +1935,7 @@ impl LanguageBackend for StdioLspBackend {
     fn quick_actions(
         &self,
         path: &Path,
-        _text: &str,
+        text: &str,
         version: i64,
         position: Position,
         diagnostics: &[LanguageDiagnostic],
@@ -1885,11 +1947,39 @@ impl LanguageBackend for StdioLspBackend {
         {
             return Ok(Vec::new());
         }
-        let lsp_diagnostics: Vec<Diagnostic> = diagnostics
-            .iter()
-            .filter_map(|diagnostic| to_lsp_diagnostic(diagnostic, position))
-            .collect();
-        let params = caret_code_action_params(&file_uri(path), position, &lsp_diagnostics);
+        let context_diagnostics = if diagnostics.is_empty() {
+            Value::Array(Vec::new())
+        } else if let Some(raw) = self
+            .inner
+            .cached_raw_diagnostics_at(path, version, position)
+        {
+            Value::Array(raw)
+        } else {
+            let converted: Vec<Diagnostic> = diagnostics
+                .iter()
+                .filter_map(|diagnostic| to_lsp_diagnostic(diagnostic, position))
+                .collect();
+            serde_json::to_value(converted).unwrap_or_else(|_| Value::Array(Vec::new()))
+        };
+        let mut context = serde_json::Map::new();
+        context.insert("diagnostics".to_string(), context_diagnostics);
+        if capabilities
+            .as_ref()
+            .is_some_and(LanguageCapabilities::supports_source_code_actions)
+        {
+            context.insert(
+                "only".to_string(),
+                json!(["quickfix", "refactor", "source"]),
+            );
+        }
+        let params = json!({
+            "textDocument": { "uri": file_uri(path) },
+            "range": {
+                "start": { "line": position.line, "character": position.character },
+                "end": { "line": position.line, "character": position.character }
+            },
+            "context": Value::Object(context),
+        });
         let value = self.request(
             LSP_METHOD_CODE_ACTION,
             params,
@@ -1898,19 +1988,73 @@ impl LanguageBackend for StdioLspBackend {
         )?;
         let list = parse_code_actions(&value, path, version, position);
         self.inner.check_current(path, version)?;
-        Ok(list
-            .actions
-            .into_iter()
-            .filter(|action| !action.is_disabled() && !action.is_command)
-            .filter_map(|action| {
-                let payload = action.resolve_data?;
-                Some(QuickAction {
+        let can_resolve = capabilities
+            .as_ref()
+            .is_some_and(LanguageCapabilities::supports_code_action_resolve);
+        let mut open_snapshot: Option<HashMap<PathBuf, (Arc<String>, i64)>> = None;
+        let mut ranked: Vec<(u8, QuickAction)> = Vec::new();
+        for action in list.actions {
+            if action.is_disabled() || action.is_command {
+                continue;
+            }
+            let Some(payload) = action.resolve_data else {
+                continue;
+            };
+            let kind_str = action.kind.as_deref().unwrap_or("");
+            let is_source = kind_str == "source" || kind_str.starts_with("source.");
+            if is_source {
+                let Ok(action_json) = serde_json::from_str::<Value>(&payload) else {
+                    continue;
+                };
+                if action_json["edit"].is_null() {
+                    if !can_resolve {
+                        continue;
+                    }
+                } else {
+                    let Ok(resolved) = classify_resolved_action(&action_json) else {
+                        continue;
+                    };
+                    let snapshot = open_snapshot.get_or_insert_with(|| {
+                        let mut map = self.inner.open_documents_snapshot();
+                        map.insert(path.to_path_buf(), (Arc::new(text.to_owned()), version));
+                        map
+                    });
+                    let store = ProposalStore::from_open(
+                        snapshot.clone(),
+                        self.inner.workspace_root.clone(),
+                    );
+                    let Ok(changes) = self.build_review(store, &resolved.edits) else {
+                        continue;
+                    };
+                    if changes.is_empty() || changes.iter().all(|c| c.before == c.after) {
+                        continue;
+                    }
+                }
+            }
+            let is_quickfix = kind_str == "quickfix" || kind_str.starts_with("quickfix.");
+            let is_refactor = kind_str == "refactor" || kind_str.starts_with("refactor.");
+            let priority = if action.is_preferred && is_quickfix {
+                0
+            } else if is_quickfix || kind_str.is_empty() {
+                1
+            } else if is_refactor {
+                2
+            } else if is_source {
+                3
+            } else {
+                4
+            };
+            ranked.push((
+                priority,
+                QuickAction {
                     title: action.title,
                     description: action.kind.unwrap_or_default(),
                     payload,
-                })
-            })
-            .collect())
+                },
+            ));
+        }
+        ranked.sort_by_key(|(priority, _)| *priority);
+        Ok(ranked.into_iter().map(|(_, action)| action).collect())
     }
 
     fn review_action(&self, path: &Path, payload: &str) -> Result<Vec<ReviewChange>, LspError> {

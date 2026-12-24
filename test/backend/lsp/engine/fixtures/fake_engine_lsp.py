@@ -256,6 +256,15 @@ def capabilities():
         },
     }
     if mode == "pull-tsgo":
+        caps["codeActionProvider"] = {
+            "codeActionKinds": [
+                "quickfix",
+                "source.organizeImports.ts",
+                "source.removeUnusedImports.ts",
+                "source.sortImports.ts",
+                "source.fixAll.ts",
+            ]
+        }
         caps["diagnosticProvider"] = {
             "identifier": "typescript",
             "interFileDependencies": True,
@@ -435,6 +444,26 @@ def handle_message(message):
                     "message": "Type 'string' is not assignable to type 'number'.",
                 }
             )
+        if "missing_bar" in text:
+            items.append(
+                {
+                    "range": span(0, 0, 0, 11),
+                    "severity": 1,
+                    "code": 2304,
+                    "source": "ts",
+                    "message": "Cannot find name 'bar'.",
+                }
+            )
+        if "unused_import" in text:
+            items.append(
+                {
+                    "range": span(0, 0, 0, 13),
+                    "severity": 2,
+                    "code": 6133,
+                    "source": "ts",
+                    "message": "'foo' is declared but its value is never read.",
+                }
+            )
         write_result(message_id, {"kind": "full", "items": items})
         return True
     if method == "shutdown":
@@ -538,6 +567,100 @@ def handle_message(message):
         return True
     if method == "textDocument/codeAction":
         log({"method": "codeAction-seen", "id": message_id})
+        if mode == "pull-tsgo":
+            uri = params.get("textDocument", {}).get("uri", "")
+            document = current_document(uri)
+            text = document["text"] if document else ""
+            lines, _ = split_lines(text)
+            first_line = lines[0] if lines else ""
+            ctx = params.get("context", {}) or {}
+            diags = ctx.get("diagnostics", []) or []
+            only = ctx.get("only") or []
+            actions = []
+            wants_source = any(
+                kind == "source" or kind.startswith("source.") for kind in only
+            )
+            if wants_source:
+                if "unused_import" in text:
+                    actions.append(
+                        {
+                            "title": "Organize Imports",
+                            "kind": "source.organizeImports.ts",
+                            "edit": {
+                                "changes": {
+                                    uri: [
+                                        {
+                                            "range": line_span(0, 0, len(first_line)),
+                                            "newText": "",
+                                        }
+                                    ]
+                                }
+                            },
+                        }
+                    )
+                    actions.append(
+                        {
+                            "title": "Remove Unused Imports",
+                            "kind": "source.removeUnusedImports.ts",
+                            "edit": {
+                                "changes": {
+                                    uri: [
+                                        {
+                                            "range": line_span(0, 0, len(first_line)),
+                                            "newText": "",
+                                        }
+                                    ]
+                                }
+                            },
+                        }
+                    )
+                    actions.append(
+                        {
+                            "title": "Sort Imports",
+                            "kind": "source.sortImports.ts",
+                            "edit": {
+                                "changes": {
+                                    uri: [
+                                        {
+                                            "range": line_span(0, 0, len(first_line)),
+                                            "newText": first_line,
+                                        }
+                                    ]
+                                }
+                            },
+                        }
+                    )
+                else:
+                    actions.append(
+                        {
+                            "title": "Organize Imports",
+                            "kind": "source.organizeImports.ts",
+                            "edit": {"changes": {}},
+                        }
+                    )
+            if any(
+                isinstance(diag.get("code"), int) and diag.get("code") == 2304
+                for diag in diags
+            ):
+                actions.append(
+                    {
+                        "title": 'Update import from "./b"',
+                        "kind": "quickfix",
+                        "isPreferred": True,
+                        "edit": {
+                            "changes": {
+                                uri: [
+                                    {
+                                        "range": span(0, 0, 0, 0),
+                                        "newText": "import { bar } from './b';\n",
+                                    }
+                                ]
+                            }
+                        },
+                    }
+                )
+            write_result(message_id, actions)
+            return True
         write_result(message_id, code_actions())
         return True
     if method == "codeAction/resolve":

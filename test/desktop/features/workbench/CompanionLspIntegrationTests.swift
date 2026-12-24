@@ -1017,6 +1017,76 @@ struct CompanionLspIntegrationTests {
     }
 
     @Test(
+        "Live bundled tsgo quick actions resolve numeric codes, source actions and filter no-ops",
+        .enabled(if: CompanionLspService.bundledCompanionToolsDirectory != nil)
+    )
+    func liveBundledTypeScriptQuickActions() async throws {
+        let root = try makeCompanionRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tsconfigURL = root.appendingPathComponent("tsconfig.json")
+        let bURL = root.appendingPathComponent("b.ts")
+        let aURL = root.appendingPathComponent("a.ts")
+        let cleanURL = root.appendingPathComponent("clean.ts")
+        let aSource = "import { foo } from './b';\nconst x = bar;\nconsole.log(x);\n"
+        let cleanSource = "export const ok = 1;\n"
+        try Data("{\"compilerOptions\":{\"noUnusedLocals\":true,\"strict\":true}}".utf8).write(to: tsconfigURL)
+        try Data("export const foo = 1;\nexport const bar = 2;\n".utf8).write(to: bURL)
+        try Data(aSource.utf8).write(to: aURL)
+        try Data(cleanSource.utf8).write(to: cleanURL)
+
+        let (plugins, suiteName) = makePluginStore()
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+        plugins.setEnabled(true, for: .typescript)
+
+        // Open as an untrusted folder workspace (real user path).
+        let model = WorkbenchViewModel(pluginPreferences: plugins)
+        defer { model.closeWorkspaceTools() }
+        model.configureWorkspaceLsp(workspaceRoot: root.path, selectedPath: nil)
+
+        model.presentDocument(try makeSavedDocument(
+            id: "a.ts", fileName: "a.ts", path: aURL, text: aSource
+        ))
+        let session = try #require(model.languageWorkspace?.managedSession(for: .typescript))
+
+        let diagnosed = await waitForCondition(timeout: .seconds(15)) {
+            let tsIssues = model.issues.filter { $0.source == "TypeScript" && $0.path == aURL.path }
+            return tsIssues.contains { $0.code == "6133" } && tsIssues.contains { $0.code == "2304" }
+        }
+        try #require(diagnosed, "Expected TS6133 and TS2304 diagnostics; got \(model.issues)")
+
+        let barDiags = SourceActions.diagnostics(model.issues, path: aURL.path, at: LspPosition(line: 1, character: 10))
+        let barActions = try session.quickActions(path: aURL.path, line: 1, character: 10, diagnostics: barDiags)
+        let firstBar = try #require(barActions.first, "Expected quickfix for missing bar")
+        #expect(firstBar.title.localizedCaseInsensitiveContains("Update import"), "Got \(barActions)")
+        #expect(firstBar.description == "quickfix")
+        let barChanges = try session.reviewAction(path: aURL.path, payload: firstBar.payload)
+        try session.validateReview(changes: barChanges)
+        #expect(barChanges.first?.after.contains("bar") == true)
+        #expect(barChanges.first?.after.contains("import {") == true)
+
+        let fooDiags = SourceActions.diagnostics(model.issues, path: aURL.path, at: LspPosition(line: 0, character: 9))
+        let fooActions = try session.quickActions(path: aURL.path, line: 0, character: 9, diagnostics: fooDiags)
+        #expect(
+            fooActions.contains { $0.title == "Remove Unused Imports" || $0.title == "Organize Imports" },
+            "Expected source actions for unused import; got \(fooActions)"
+        )
+        let removeUnused = try #require(fooActions.first { $0.title == "Remove Unused Imports" })
+        let removeChanges = try session.reviewAction(path: aURL.path, payload: removeUnused.payload)
+        try session.validateReview(changes: removeChanges)
+        #expect(removeChanges.first?.after.contains("foo") == false)
+
+        model.presentDocument(try makeSavedDocument(
+            id: "clean.ts", fileName: "clean.ts", path: cleanURL, text: cleanSource
+        ))
+        let syncedClean = await waitForCondition {
+            model.languageWorkspace?.version(for: cleanURL.path, language: .typescript) != nil
+        }
+        try #require(syncedClean)
+        let cleanActions = try session.quickActions(path: cleanURL.path, line: 0, character: 0, diagnostics: [])
+        #expect(cleanActions.isEmpty, "Expected no-op source actions filtered on clean.ts; got \(cleanActions)")
+    }
+
+    @Test(
         "Live bundled SQL server delivers diagnostics and shuts down cleanly",
         .enabled(if: CompanionLspService.bundledCompanionToolsDirectory != nil)
     )

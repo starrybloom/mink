@@ -261,7 +261,7 @@ final class SourceActions {
             run(in: model, progress: automatic ? nil : .loading("Finding quick actions…")) { source in
                 try source.session.quickActions(path: source.path, line: line, character: character, diagnostics: diagnostics)
             } finish: { actions in
-                if !automatic && diagnostics.isEmpty && hasSymbol {
+                if !automatic && hasSymbol && (diagnostics.isEmpty || actions.isEmpty) {
                     let combined = Self.builtInSymbolActions() + actions
                     self.items = combined
                     self.panel = .menu

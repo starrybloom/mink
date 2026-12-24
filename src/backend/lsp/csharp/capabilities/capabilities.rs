@@ -84,7 +84,8 @@ pub fn client_capabilities() -> Value {
                         "refactor.inline",
                         "refactor.rewrite",
                         "source",
-                        "source.organizeImports"
+                        "source.organizeImports",
+                        "source.fixAll"
                     ]
                 }
             },
@@ -295,6 +296,18 @@ impl LanguageCapabilities {
 
     pub fn supports_code_action_resolve(&self) -> bool {
         resolve_provider(self.server_capability("codeActionProvider"))
+    }
+
+    /// Server advertises file-level `source` or `source.*` code actions.
+    pub fn supports_source_code_actions(&self) -> bool {
+        self.server_capability("codeActionProvider")
+            .and_then(|provider| provider.get("codeActionKinds"))
+            .and_then(Value::as_array)
+            .is_some_and(|kinds| {
+                kinds.iter().filter_map(Value::as_str).any(|kind| {
+                    kind == "source" || kind.starts_with("source.")
+                })
+            })
     }
 
     pub fn supports_execute_command(&self) -> bool {

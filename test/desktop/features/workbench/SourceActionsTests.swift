@@ -236,6 +236,104 @@ struct SourceActionsTests {
         model.presentDocument(document)
         #expect(!model.canUseSourceCommands)
     }
+
+    @Test func explicitQuickActionsShowsBuiltInSymbolActionsWhenDiagnosticHasNoFix() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mink-sa-fallback-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("page.html")
+        let source = "<div>hi</div>\n"
+        try Data(source.utf8).write(to: file)
+
+        let model = WorkbenchViewModel()
+        defer { model.closeWorkspaceTools() }
+        model.configureWorkspaceLsp(workspaceRoot: root.path, selectedPath: nil)
+        var document = WorkbenchDocument(id: "page.html", fileName: "page.html")
+        document.fileURL = file
+        document.baseline = try DocumentFile(data: Data(source.utf8))
+        document.editableText = source
+        model.presentDocument(document)
+        let editor = model.editorSession(for: "page.html")
+        editor.loadIfNeeded(
+            documentId: "page.html", text: source, lineEnding: "LF",
+            initialLine: 1, initialColumn: 2, initialScrollOffset: 0,
+            isEditable: true, zoomPercent: 100, language: .html
+        )
+        editor.textView.setSelectedRange(NSRange(location: 2, length: 0))
+
+        model.issues = [
+            WorkbenchDiagnostic(
+                id: "html-warn",
+                code: "W1",
+                message: "Example warning",
+                fileName: "page.html",
+                line: 1,
+                severity: .warning,
+                source: "HTML",
+                column: 1,
+                endLine: 1,
+                endColumn: 6,
+                path: file.path
+            )
+        ]
+
+        let actions = try #require(model.languageWorkspace?.sourceActions)
+        actions.start(.quickActions, in: model, automatic: true)
+        let autoDone = await waitForWorkspaceToolsCondition { actions.panel == nil }
+        try #require(autoDone)
+        #expect(actions.items.isEmpty)
+        #expect(actions.panel == nil)
+
+        actions.start(.quickActions, in: model, automatic: false)
+        let menuShown = await waitForWorkspaceToolsCondition {
+            if case .menu = actions.panel { return true }
+            if case .message = actions.panel { return true }
+            return false
+        }
+        try #require(menuShown)
+        guard case .menu = actions.panel else {
+            Issue.record("Expected built-in symbol actions menu, got \(String(describing: actions.panel))")
+            return
+        }
+        #expect(actions.items == SourceActions.builtInSymbolActions())
+    }
+
+    @Test func sourceActionsRenderWithFriendlyKindLabelAndDivider() {
+        let model = WorkbenchViewModel()
+        var doc = WorkbenchDocument(id: "a.ts", fileName: "a.ts")
+        doc.cursorLine = 2
+        doc.editableText = "import { foo } from './b';\nconst x = bar;\n"
+        model.presentDocument(doc)
+
+        let quickfix = QuickAction(title: "Update import from \"./b\"", description: "quickfix", payload: "1")
+        let organize = QuickAction(title: "Organize Imports", description: "source.organizeImports.ts", payload: "2")
+        let remove = QuickAction(title: "Remove Unused Imports", description: "source.removeUnusedImports.ts", payload: "3")
+
+        let actions = SourceActions()
+        actions.setPreviewState(
+            panel: .menu,
+            items: [quickfix, organize, remove],
+            diagnostic: LanguageDiagnostic(
+                code: "2304",
+                message: "Cannot find name 'bar'.",
+                severity: "error",
+                startLine: 1, startColumn: 10, endLine: 1, endColumn: 13
+            ),
+            sample: (organize, "import { foo } from './b';", nil)
+        )
+        let panel = SourceActionsPanel(model: model, actions: actions, available: CGSize(width: 900, height: 600))
+        let elements = AccessibilityAuditHelper.audit(panel, size: CGSize(width: 900, height: 260))
+        let labels = elements.compactMap(\.label)
+        #expect(labels.contains("Update import from \"./b\""))
+        #expect(labels.contains("Organize Imports"))
+        #expect(labels.contains("Remove Unused Imports"))
+        #expect(!labels.contains("source.organizeImports.ts"))
+        #expect(SourceActionsPanel.actionKindLabel(organize) == "Source action")
+        #expect(SourceActionsPanel.actionKindLabel(remove) == "Source action")
+        #expect(SourceActionsPanel.actionKindLabel(quickfix) == "Quick fix")
+        #expect(SourceActionsPanel.isSecondarySubmenuAction(organize))
+        #expect(!SourceActionsPanel.isSecondarySubmenuAction(quickfix))
+    }
 }
 
 extension SourceActionsTests {

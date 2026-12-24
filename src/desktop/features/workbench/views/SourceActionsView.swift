@@ -517,7 +517,7 @@ struct SourceActionsPanel: View {
         case let .action(action, displayTitle):
             let icon = actionIcon(for: action, isPrimary: index == 0 && submenuPath.isEmpty)
             let hasPreviewCard = !SourceActions.isBuiltIn(action)
-            let showsChevron = (isSelected && hasPreviewCard) || isSecondarySubmenuAction(action)
+            let showsChevron = (isSelected && hasPreviewCard) || Self.isSecondarySubmenuAction(action)
             return EntryPresentation(
                 title: displayTitle,
                 iconName: icon.name,
@@ -534,7 +534,7 @@ struct SourceActionsPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             // Header: Severity icon + code + diagnostic message (or action kind)
             VStack(alignment: .leading, spacing: 4) {
-                if let issue = actions.diagnostic {
+                if let issue = actions.diagnostic, !Self.isSourceAction(action) {
                     let severity = WorkbenchDiagnosticSeverity(rawValue: issue.severity) ?? .info
                     HStack(spacing: 6) {
                         MinkIcon(
@@ -558,7 +558,7 @@ struct SourceActionsPanel: View {
                         let icon = actionIcon(for: action, isPrimary: true)
                         MinkIcon(icon.name, size: 14, appliesBakedRotation: false, tint: icon.tint)
                             .frame(width: 14, height: 14)
-                        Text(actionKindLabel(action))
+                        Text(Self.actionKindLabel(action))
                             .font(MinkTypography.font(size: 12, weight: .semibold, family: .ui))
                             .foregroundStyle(MinkPalette.ink.color)
                             .lineLimit(1)
@@ -843,12 +843,20 @@ struct SourceActionsPanel: View {
             if action.payload == SourceActions.BuiltInPayload.goToDefinition {
                 return 2
             }
-            return isSecondarySubmenuAction(action) ? 2 : 1
+            return Self.isSecondarySubmenuAction(action) ? 2 : 1
         }
     }
 
-    private func isSecondarySubmenuAction(_ action: QuickAction) -> Bool {
-        if action.description == "refactor" { return true }
+    static func isSourceAction(_ action: QuickAction) -> Bool {
+        action.description == "source" || action.description.hasPrefix("source.")
+    }
+
+    static func isSecondarySubmenuAction(_ action: QuickAction) -> Bool {
+        if action.description == "refactor"
+            || action.description.hasPrefix("refactor.")
+            || isSourceAction(action) {
+            return true
+        }
         let lower = action.title.lowercased()
         return lower.hasPrefix("refactor")
             || lower.hasPrefix("configure")
@@ -886,13 +894,21 @@ struct SourceActionsPanel: View {
         return (.lightbulb, 14, MinkPalette.sub.color)
     }
 
-    private func actionKindLabel(_ action: QuickAction) -> String {
-        switch action.description {
-        case "quickfix": return "Quick fix"
-        case "refactor": return "Refactoring"
-        case "": return "Action"
-        default: return action.description
+    static func actionKindLabel(_ action: QuickAction) -> String {
+        let kind = action.description
+        if kind == "quickfix" || kind.hasPrefix("quickfix.") {
+            return "Quick fix"
         }
+        if kind == "refactor" || kind.hasPrefix("refactor.") {
+            return "Refactoring"
+        }
+        if isSourceAction(action) {
+            return "Source action"
+        }
+        if kind.isEmpty {
+            return "Action"
+        }
+        return kind
     }
 
     private func severityIcon(_ severity: WorkbenchDiagnosticSeverity) -> MinkIconName {
@@ -922,8 +938,11 @@ struct SourceActionsPanel: View {
         default:
             break
         }
-        if isPrimary && action.description != "refactor" {
+        if isPrimary && !action.description.hasPrefix("refactor") && !Self.isSourceAction(action) {
             return (.lightbulb, 14, MinkPalette.warn.color)
+        }
+        if Self.isSourceAction(action) {
+            return (.wandSparkles, 14, isPrimary ? MinkPalette.warn.color : MinkPalette.sub.color)
         }
         let lower = action.title.lowercased()
         if action.description == "refactor" || lower.hasPrefix("refactor") || lower.hasPrefix("extract") || lower.hasPrefix("inline") {
