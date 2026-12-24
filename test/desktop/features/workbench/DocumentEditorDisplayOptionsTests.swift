@@ -188,8 +188,13 @@ struct DocumentEditorDisplayOptionsTests {
         #expect(storage.length == characterLength)
         let wrappedUsed = layoutManager.usedRect(for: textContainer)
         #expect(wrappedUsed.height > unwrappedHeight)
-        #expect(textView.frame.width <= max(scrollView.contentView.bounds.width, unwrappedWidth) + 1)
-        #expect(abs(textView.frame.width - max(scrollView.contentView.bounds.width, 1)) < 1.5)
+        let clip = scrollView.contentView
+        let expectedVisibleWidth = max(
+            clip.bounds.width - clip.contentInsets.left - clip.contentInsets.right,
+            1
+        )
+        #expect(textView.frame.width <= max(expectedVisibleWidth, unwrappedWidth) + 1)
+        #expect(abs(textView.frame.width - expectedVisibleWidth) < 1.5)
         #expect(layoutManager.numberOfGlyphs <= characterLength)
     }
 
@@ -259,7 +264,7 @@ struct DocumentEditorDisplayOptionsTests {
         #expect(window.firstResponder === textView)
         #expect(textView.selectedRange() == selection)
         #expect(textView.textContainer?.widthTracksTextView == true)
-        #expect(abs(clip.bounds.origin.x) < 0.5)
+        #expect(abs(clip.bounds.origin.x + clip.contentInsets.left) < 0.5)
         #expect(abs(clip.bounds.origin.y - scrollBefore) < 1.5)
         #expect(textView.string == text)
     }

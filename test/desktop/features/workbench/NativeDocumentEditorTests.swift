@@ -490,4 +490,144 @@ struct NativeDocumentEditorTests {
         #expect(weakTextView == nil)
         #expect(weakScrollView == nil)
     }
+
+    // MARK: - Horizontal scroll and ruler contentInsets
+
+    @Test("Wide document opens at the left edge with vertical ruler visible")
+    func wideDocumentOpensAtLeftEdgeWithRuler() throws {
+        let wideLine = "just server migration <name> " + String(repeating: "abcdef0123456789 ", count: 14)
+        let text80 = (1...80).map { "line \($0): \(wideLine)" }.joined(separator: "\n")
+
+        let coordinator = DocumentEditorCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        scrollView.scrollerStyle = .legacy
+        let sessionA = DocumentEditorSession()
+
+        // Start from zero frame matching SwiftUI's NSViewRepresentable lifecycle.
+        apply(coordinator, session: sessionA, documentId: "wide-a", text: text80)
+        scrollView.frame = NSRect(x: 0, y: 0, width: 360, height: 180)
+        settle(scrollView, coordinator)
+
+        let clip = scrollView.contentView
+        let ruler = try #require(coordinator.rulerView)
+        #expect(clip.contentInsets.left >= 48)
+        #expect(abs(clip.bounds.origin.x + clip.contentInsets.left) < 0.5)
+        #expect(abs(scrollView.horizontalScroller?.doubleValue ?? -1) < 0.001)
+        #expect(sessionA.savedScrollOffset.x == 0)
+        let col1X = sessionA.textView.convert(
+            NSPoint(x: sessionA.textView.textContainerOrigin.x, y: 0),
+            to: scrollView
+        ).x
+        #expect(col1X >= ruler.ruleThickness + sessionA.textView.textContainerInset.width - 0.5)
+
+        // Vertical scrolling keeps horizontal scroll flush left.
+        clip.scroll(
+            to: NSPoint(
+                x: -clip.contentInsets.left,
+                y: 120 - clip.contentInsets.top
+            )
+        )
+        scrollView.reflectScrolledClipView(clip)
+        coordinator.clipViewBoundsDidChange()
+        #expect(abs(clip.bounds.origin.x + clip.contentInsets.left) < 0.5)
+        #expect(abs(scrollView.horizontalScroller?.doubleValue ?? -1) < 0.001)
+        #expect(sessionA.savedScrollOffset.x == 0)
+
+        // Tab switch away and back preserves the left-edge origin.
+        let sessionB = DocumentEditorSession()
+        apply(coordinator, session: sessionB, documentId: "short-b", text: "beta\ntwo")
+        settle(scrollView, coordinator)
+        apply(coordinator, session: sessionA, documentId: "wide-a", text: text80)
+        settle(scrollView, coordinator)
+        #expect(abs(clip.bounds.origin.x + clip.contentInsets.left) < 0.5)
+        #expect(abs(scrollView.horizontalScroller?.doubleValue ?? -1) < 0.001)
+        #expect(sessionA.savedScrollOffset.x == 0)
+
+        // Remounting into a new coordinator/scrollView stays flush left.
+        coordinator.dismantle(scrollView: scrollView)
+        let remounted = DocumentEditorCoordinator()
+        let scrollView2 = remounted.makeScrollView()
+        defer { remounted.dismantle(scrollView: scrollView2) }
+        scrollView2.scrollerStyle = .legacy
+        apply(remounted, session: sessionA, documentId: "wide-a", text: text80)
+        scrollView2.frame = NSRect(x: 0, y: 0, width: 360, height: 180)
+        settle(scrollView2, remounted)
+
+        let clip2 = scrollView2.contentView
+        let ruler2 = try #require(remounted.rulerView)
+        let initialThickness = ruler2.ruleThickness
+        #expect(abs(clip2.bounds.origin.x + clip2.contentInsets.left) < 0.5)
+        #expect(abs(scrollView2.horizontalScroller?.doubleValue ?? -1) < 0.001)
+        #expect(sessionA.savedScrollOffset.x == 0)
+
+        // Growing to 1,200 lines widens ruleThickness and triggers tile() directly.
+        let text1200 = (1...1200).map { "line \($0): \(wideLine)" }.joined(separator: "\n")
+        apply(remounted, session: sessionA, documentId: "wide-a", text: text1200)
+        #expect(ruler2.ruleThickness > initialThickness)
+        #expect(abs(clip2.bounds.origin.x + clip2.contentInsets.left) < 0.5)
+        #expect(abs(scrollView2.horizontalScroller?.doubleValue ?? -1) < 0.001)
+
+        // Direct ruleThickness change outside update()/layout() keeps left edge via tile().
+        ruler2.ruleThickness = ruler2.ruleThickness + 16
+        #expect(abs(clip2.bounds.origin.x + clip2.contentInsets.left) < 0.5)
+        #expect(abs(scrollView2.horizontalScroller?.doubleValue ?? -1) < 0.001)
+    }
+
+    @Test("Horizontal scroll restores logical offset across tab switch and remount")
+    func horizontalScrollRestoresLogicalOffsetAcrossTabSwitchAndRemount() throws {
+        let wideLine = String(repeating: "segment_0123456789 ", count: 16)
+        let textA = (1...80).map { "line \($0): \(wideLine)" }.joined(separator: "\n")
+
+        let coordinator = DocumentEditorCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        scrollView.scrollerStyle = .legacy
+        scrollView.frame = NSRect(x: 0, y: 0, width: 360, height: 180)
+        let sessionA = DocumentEditorSession()
+
+        apply(coordinator, session: sessionA, documentId: "wide-a", text: textA)
+        settle(scrollView, coordinator)
+
+        let clip = scrollView.contentView
+        #expect(clip.contentInsets.left >= 48)
+        clip.scroll(
+            to: NSPoint(
+                x: 120 - clip.contentInsets.left,
+                y: 40 - clip.contentInsets.top
+            )
+        )
+        scrollView.reflectScrolledClipView(clip)
+        coordinator.clipViewBoundsDidChange()
+        #expect(abs(sessionA.savedScrollOffset.x - 120) < 1)
+        #expect((scrollView.horizontalScroller?.doubleValue ?? 0) > 0)
+
+        let sessionB = DocumentEditorSession()
+        apply(coordinator, session: sessionB, documentId: "short-b", text: "beta\ntwo")
+        settle(scrollView, coordinator)
+
+        apply(coordinator, session: sessionA, documentId: "wide-a", text: textA)
+        settle(scrollView, coordinator)
+        #expect(abs((clip.bounds.origin.x + clip.contentInsets.left) - 120) < 1)
+        #expect((scrollView.horizontalScroller?.doubleValue ?? 0) > 0)
+
+        coordinator.dismantle(scrollView: scrollView)
+
+        let remounted = DocumentEditorCoordinator()
+        let scrollView2 = remounted.makeScrollView()
+        defer { remounted.dismantle(scrollView: scrollView2) }
+        scrollView2.scrollerStyle = .legacy
+        scrollView2.frame = NSRect(x: 0, y: 0, width: 360, height: 180)
+        apply(remounted, session: sessionA, documentId: "wide-a", text: textA)
+        settle(scrollView2, remounted)
+
+        let clip2 = scrollView2.contentView
+        #expect(abs((clip2.bounds.origin.x + clip2.contentInsets.left) - 120) < 1)
+        #expect((scrollView2.horizontalScroller?.doubleValue ?? 0) > 0)
+
+        // Scrolling back to logical x = 0 returns the horizontal scroller to 0.
+        clip2.scroll(to: NSPoint(x: -clip2.contentInsets.left, y: clip2.bounds.origin.y))
+        scrollView2.reflectScrolledClipView(clip2)
+        remounted.clipViewBoundsDidChange()
+        #expect(abs(scrollView2.horizontalScroller?.doubleValue ?? -1) < 0.001)
+        #expect(sessionA.savedScrollOffset.x == 0)
+    }
 }

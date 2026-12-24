@@ -1264,7 +1264,13 @@ final class NativeDocumentTextView: NSTextView {
 @MainActor
 final class NativeEditorScrollView: NSScrollView {
     var onLayout: (() -> Void)?
+    var onTile: (() -> Void)?
     var onWindowChange: (() -> Void)?
+
+    override func tile() {
+        super.tile()
+        onTile?()
+    }
 
     override func layout() {
         super.layout()
@@ -1553,6 +1559,47 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private var lastReportedScrollY: CGFloat?
     private var lastIssueNavigationRevealToken: Int = 0
     private var lastScrollRestoreToken: Int = 0
+    private var lastClipContentInsets = NSEdgeInsetsZero
+    private var pendingSelectionReveal = false
+
+    private static func visibleViewportSize(of clipView: NSClipView) -> NSSize {
+        let boundsSize = clipView.bounds.size
+        let insets = clipView.contentInsets
+        return NSSize(
+            width: max(0, boundsSize.width - insets.left - insets.right),
+            height: max(0, boundsSize.height - insets.top - insets.bottom)
+        )
+    }
+
+    private static func logicalScrollOffset(from clipView: NSClipView) -> NSPoint {
+        let origin = clipView.bounds.origin
+        let insets = clipView.contentInsets
+        return NSPoint(
+            x: max(0, origin.x + insets.left),
+            y: max(0, origin.y + insets.top)
+        )
+    }
+
+    private static func clipOrigin(
+        forLogicalOffset offset: NSPoint,
+        in clipView: NSClipView
+    ) -> NSPoint {
+        let insets = clipView.contentInsets
+        return NSPoint(
+            x: max(0, offset.x) - insets.left,
+            y: max(0, offset.y) - insets.top
+        )
+    }
+
+    private static func contentInsetsDiffer(
+        _ lhs: NSEdgeInsets,
+        _ rhs: NSEdgeInsets
+    ) -> Bool {
+        abs(lhs.left - rhs.left) > 0.5
+            || abs(lhs.top - rhs.top) > 0.5
+            || abs(lhs.right - rhs.right) > 0.5
+            || abs(lhs.bottom - rhs.bottom) > 0.5
+    }
 
     override init() {
         super.init()
@@ -1591,6 +1638,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         // Pin the code editor to left-to-right: in RTL environments AppKit
         // mirrors NSScrollView, which would open documents at the right edge.
         scrollView.userInterfaceLayoutDirection = .leftToRight
+        scrollView.contentView.userInterfaceLayoutDirection = .leftToRight
         let canvas = MinkPalette.canvas.dynamicNSColor
         scrollView.drawsBackground = true
         scrollView.backgroundColor = canvas
@@ -1614,6 +1662,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         )
         scrollView.onLayout = { [weak self] in
             self?.layoutDidChange()
+        }
+        scrollView.onTile = { [weak self] in
+            self?.scrollViewDidTile()
         }
         scrollView.onWindowChange = { [weak self] in
             self?.windowDidChange()
@@ -1762,11 +1813,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             newSession.hasSavedScrollOffset = true
             self.needsScrollRestore = true
             needsScrollRestore = true
+            pendingSelectionReveal = false
         }
         if previousDocumentId == documentId,
            let lastSeenScroll = lastSeenDocumentScrollOffset,
            abs(scrollOffset - lastSeenScroll) > 0.5 {
-            let originY = scrollView.contentView.bounds.origin.y
+            let originY = Self.logicalScrollOffset(from: scrollView.contentView).y
             if abs(scrollOffset - originY) > 0.5
                 || abs(scrollOffset - newSession.savedScrollOffset.y) > 0.5 {
                 newSession.savedScrollOffset = NSPoint(
@@ -1777,6 +1829,14 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 needsScrollRestore = true
                 self.needsScrollRestore = true
             }
+        }
+        if isReady,
+           Self.contentInsetsDiffer(
+               scrollView.contentView.contentInsets,
+               lastClipContentInsets
+           ) {
+            self.needsScrollRestore = true
+            needsScrollRestore = true
         }
 
         if needsScrollRestore || textChanged || scaleChanged || needsAttach || softWrapChanged {
@@ -1790,14 +1850,17 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             lastIssueNavigationRevealToken = issueNavigationRevealToken
         }
         if !restoresScroll, adoptedExternalSelection || revealsNavigationRange {
-            textView.scrollRangeToVisible(textView.selectedRange())
-            let revealedOrigin = scrollView.contentView.bounds.origin
-            newSession.savedScrollOffset = NSPoint(
-                x: max(0, revealedOrigin.x),
-                y: max(0, revealedOrigin.y)
-            )
-            newSession.hasSavedScrollOffset = true
-            lastReportedScrollY = newSession.savedScrollOffset.y
+            let visibleSize = Self.visibleViewportSize(of: scrollView.contentView)
+            if visibleSize.width > 0 || visibleSize.height > 0 {
+                revealSelectedRange(
+                    in: textView,
+                    session: newSession,
+                    scrollView: scrollView
+                )
+                pendingSelectionReveal = false
+            } else {
+                pendingSelectionReveal = true
+            }
         }
 
         updateRulerCurrentLine()
@@ -1851,6 +1914,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     ) {
         session = newSession
         let textView = newSession.textView
+        textView.userInterfaceLayoutDirection = .leftToRight
         if textView.superview != nil {
             textView.removeFromSuperview()
         }
@@ -1891,6 +1955,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
         needsScrollRestore = true
         isReady = false
+        lastClipContentInsets = NSEdgeInsetsZero
+        pendingSelectionReveal = false
         rulerNeedsLineStarts = true
         lastSeenDocumentId = nil
         lastSeenDocumentCursor = nil
@@ -1920,6 +1986,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             oldTextView.removeFromSuperview()
         }
         needsScrollRestore = false
+        pendingSelectionReveal = false
         isReady = false
     }
 
@@ -1946,6 +2013,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             }
         }
         scrollView.onLayout = nil
+        scrollView.onTile = nil
         scrollView.onWindowChange = nil
         rulerView?.clientView = nil
         scrollView.verticalRulerView = nil
@@ -1968,6 +2036,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         lastAssistanceText = nil
         lastAssistanceCaret = nil
         needsScrollRestore = false
+        lastClipContentInsets = NSEdgeInsetsZero
+        pendingSelectionReveal = false
         isReady = false
         isApplyingState = false
         isApplyingScroll = false
@@ -1979,12 +2049,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         if !textView.hasMarkedText() {
             session.savedSelection = textView.selectedRange()
         }
-        if !needsScrollRestore {
-            let origin = scrollView.contentView.bounds.origin
-            session.savedScrollOffset = NSPoint(
-                x: max(0, origin.x),
-                y: max(0, origin.y)
-            )
+        if !needsScrollRestore,
+           !Self.contentInsetsDiffer(
+               scrollView.contentView.contentInsets,
+               lastClipContentInsets
+           ) {
+            session.savedScrollOffset = Self.logicalScrollOffset(from: scrollView.contentView)
             session.hasSavedScrollOffset = true
         }
     }
@@ -2432,8 +2502,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
               let scrollView, let session else {
             return
         }
-        let rawOrigin = scrollView.contentView.bounds.origin
-        let origin = NSPoint(x: max(0, rawOrigin.x), y: max(0, rawOrigin.y))
+        let clipView = scrollView.contentView
+        if Self.contentInsetsDiffer(clipView.contentInsets, lastClipContentInsets) {
+            needsScrollRestore = true
+            return
+        }
+        let origin = Self.logicalScrollOffset(from: clipView)
         session.savedScrollOffset = origin
         session.hasSavedScrollOffset = true
         if let lastReportedScrollY,
@@ -2447,12 +2521,45 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         updateAssistanceGeometry()
     }
 
+    func scrollViewDidTile() {
+        guard !isApplyingState, !isHandlingLayout, !isApplyingScroll,
+              isReady, let scrollView else {
+            return
+        }
+        guard Self.contentInsetsDiffer(
+            scrollView.contentView.contentInsets,
+            lastClipContentInsets
+        ) else {
+            return
+        }
+        needsScrollRestore = true
+        layoutDidChange()
+    }
+
     func layoutDidChange() {
-        guard !isHandlingLayout, self.scrollView != nil else { return }
+        guard !isHandlingLayout, let scrollView else { return }
         isHandlingLayout = true
         defer { isHandlingLayout = false }
+        if isReady,
+           Self.contentInsetsDiffer(
+               scrollView.contentView.contentInsets,
+               lastClipContentInsets
+           ) {
+            needsScrollRestore = true
+        }
         updateDocumentViewSize()
         restoreScrollIfNeeded()
+        if pendingSelectionReveal, isReady, let session {
+            let visibleSize = Self.visibleViewportSize(of: scrollView.contentView)
+            if visibleSize.width > 0 || visibleSize.height > 0 {
+                pendingSelectionReveal = false
+                revealSelectedRange(
+                    in: session.textView,
+                    session: session,
+                    scrollView: scrollView
+                )
+            }
+        }
         rulerView?.needsDisplay = true
         updateAssistanceGeometry()
     }
@@ -2463,6 +2570,21 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             layoutDidChange()
             syncFocusIfNeeded()
         }
+    }
+
+    private func revealSelectedRange(
+        in textView: NSTextView,
+        session: DocumentEditorSession,
+        scrollView: NativeEditorScrollView
+    ) {
+        isApplyingScroll = true
+        textView.scrollRangeToVisible(textView.selectedRange())
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        isApplyingScroll = false
+        let revealedLogical = Self.logicalScrollOffset(from: scrollView.contentView)
+        session.savedScrollOffset = revealedLogical
+        session.hasSavedScrollOffset = true
+        lastReportedScrollY = revealedLogical.y
     }
 
     private func updateDocumentViewSize() {
@@ -2476,20 +2598,20 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         isSizingDocumentView = true
         defer { isSizingDocumentView = false }
         let inset = textView.textContainerInset
-        let clipSize = scrollView.contentView.bounds.size
+        let visibleSize = Self.visibleViewportSize(of: scrollView.contentView)
         if session.softWrap {
             // #53: Wrapped text tracks the viewport width so lines reflow
             // instead of widening the document view horizontally.
-            let width = max(clipSize.width, 1)
+            let width = max(visibleSize.width, 1)
             if abs(textView.frame.width - width) > 0.5 {
                 textView.setFrameSize(
-                    NSSize(width: width, height: max(textView.frame.height, clipSize.height, 1))
+                    NSSize(width: width, height: max(textView.frame.height, visibleSize.height, 1))
                 )
             }
             layoutManager.ensureLayout(for: textContainer)
             let usedRect = layoutManager.usedRect(for: textContainer)
             let contentHeight = ceil(usedRect.maxY + inset.height * 2)
-            let height = max(clipSize.height, contentHeight, 1)
+            let height = max(visibleSize.height, contentHeight, 1)
             if abs(textView.frame.width - width) > 0.5
                 || abs(textView.frame.height - height) > 0.5 {
                 textView.setFrameSize(NSSize(width: width, height: height))
@@ -2499,8 +2621,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             let usedRect = layoutManager.usedRect(for: textContainer)
             let contentWidth = ceil(usedRect.maxX + inset.width * 2)
             let contentHeight = ceil(usedRect.maxY + inset.height * 2)
-            let width = max(clipSize.width, contentWidth, 1)
-            let height = max(clipSize.height, contentHeight, 1)
+            let width = max(visibleSize.width, contentWidth, 1)
+            let height = max(visibleSize.height, contentHeight, 1)
             if abs(textView.frame.width - width) > 0.5
                 || abs(textView.frame.height - height) > 0.5 {
                 textView.setFrameSize(NSSize(width: width, height: height))
@@ -2511,23 +2633,25 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private func restoreScrollIfNeeded() {
         guard needsScrollRestore, let scrollView, let session else { return }
         let clipView = scrollView.contentView
-        let clipSize = clipView.bounds.size
-        guard clipSize.width > 0 || clipSize.height > 0 else { return }
+        let visibleSize = Self.visibleViewportSize(of: clipView)
+        guard visibleSize.width > 0 || visibleSize.height > 0 else { return }
         let textView = session.textView
         let documentSize = textView.frame.size
         let target = session.hasSavedScrollOffset
             ? session.savedScrollOffset
             : NSPoint(x: 0, y: 0)
-        let maxX = max(0, documentSize.width - clipSize.width)
-        let maxY = max(0, documentSize.height - clipSize.height)
+        let maxX = max(0, documentSize.width - visibleSize.width)
+        let maxY = max(0, documentSize.height - visibleSize.height)
         let clamped = NSPoint(
             x: min(max(0, target.x), maxX),
             y: min(max(0, target.y), maxY)
         )
+        let targetOrigin = Self.clipOrigin(forLogicalOffset: clamped, in: clipView)
         isApplyingScroll = true
-        clipView.scroll(to: clamped)
+        clipView.scroll(to: targetOrigin)
         scrollView.reflectScrolledClipView(clipView)
         isApplyingScroll = false
+        lastClipContentInsets = clipView.contentInsets
         session.savedScrollOffset = clamped
         session.hasSavedScrollOffset = true
         lastReportedScrollY = clamped.y
@@ -2574,13 +2698,18 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             forUTF16Location: targetLocation,
             lineStarts: DocumentEditorText.lineStarts(in: text)
         )
-        textView.scrollRangeToVisible(targetRange)
         lastReportedCursor = (cursorLine, cursorColumn)
-        let origin = scrollView.contentView.bounds.origin
-        let clampedOrigin = NSPoint(x: max(0, origin.x), y: max(0, origin.y))
-        session.savedScrollOffset = clampedOrigin
-        session.hasSavedScrollOffset = true
-        lastReportedScrollY = clampedOrigin.y
+        let visibleSize = Self.visibleViewportSize(of: scrollView.contentView)
+        if visibleSize.width > 0 || visibleSize.height > 0 {
+            revealSelectedRange(
+                in: textView,
+                session: session,
+                scrollView: scrollView
+            )
+            pendingSelectionReveal = false
+        } else {
+            pendingSelectionReveal = true
+        }
     }
 
     private func cursorPosition(
@@ -2706,6 +2835,7 @@ public struct NativeDocumentEditor: View {
             )
             NavigationOverlayView(model: viewModel, document: document)
         }
+        .environment(\.layoutDirection, .leftToRight)
     }
 }
 
