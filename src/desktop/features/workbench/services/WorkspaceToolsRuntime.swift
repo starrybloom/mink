@@ -28,6 +28,16 @@ public struct LiveWorkspaceToolsProvider: WorkspaceToolsProviding {
             workspaceRoot: live.workspaceRoot
         )
     }
+
+    public func makeNuGetBackend(
+        for instance: any WorkspaceToolsInstance
+    ) -> (any NuGetBackend)? {
+        guard let live = instance as? LiveWorkspaceToolsInstance else { return nil }
+        return LiveNuGetBackend(
+            tools: live.sharedTools(),
+            workspaceRoot: live.workspaceRoot
+        )
+    }
 }
 
 final class LiveWorkspaceToolsInstance: WorkspaceToolsInstance, @unchecked Sendable {

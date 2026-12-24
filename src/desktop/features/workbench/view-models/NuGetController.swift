@@ -1,0 +1,1370 @@
+import Foundation
+import Observation
+
+/// Owns NuGet package management state for one workspace visit (#100–#106):
+/// offline sources and references, single-source browse with stale-request
+/// rejection, explicit install/update/remove confirmations, the #94 save guard,
+/// and update-check reporting. All runtime access goes through `NuGetBackend`.
+@Observable
+@MainActor
+public final class NuGetController {
+    public let workspacePath: String
+
+    @ObservationIgnored private let backend: any NuGetBackend
+    @ObservationIgnored private let workspaceTools: WorkspaceToolsController?
+    @ObservationIgnored private var eventToken: AnyObject?
+    @ObservationIgnored private var isClosed = false
+
+    // MARK: - Host hooks
+
+    @ObservationIgnored public var dirtyDocumentsProvider: (() -> [BuildRunDirtyDocument])?
+    @ObservationIgnored public var saveDocumentHandler: ((String) async -> BuildRunSaveResult)?
+    @ObservationIgnored public var openFileHandler: ((String) -> Void)?
+
+    // MARK: - Navigation & sidebar
+
+    public var selectedSection: NuGetSection = .installed
+    public var projects: [NuGetProjectItem]
+    public var selectedProjectPath: String? {
+        didSet {
+            guard oldValue != selectedProjectPath else { return }
+            selectedTransitivePackageID = nil
+            postRemovalNotice = nil
+            if let active = activeUpdateCheckRequestID {
+                backend.cancelCheckUpdates(requestID: active)
+                activeUpdateCheckRequestID = nil
+                activeUpdateCheckProjectPath = nil
+                activeUpdateCheckOnlySourceKey = nil
+            }
+        }
+    }
+
+    // MARK: - Sources (#100)
+
+    public private(set) var sourcesReport: NuGetSourcesReport?
+    public var selectedSourceKey: String? {
+        didSet {
+            guard oldValue != selectedSourceKey else { return }
+            handleSourceSelectionChange()
+        }
+    }
+
+    // MARK: - References (#101, #106)
+
+    public private(set) var referencesByProjectPath: [String: NuGetProjectReferencesReport] = [:]
+    public private(set) var selectedTransitivePackageID: String?
+
+    // MARK: - Browse (#102)
+
+    public var includePrerelease = false
+    public private(set) var browseState: NuGetBrowseState = .idle
+    public private(set) var activeSearchRequestID: UInt64?
+    @ObservationIgnored private var activeSearchSourceKey: String?
+    @ObservationIgnored private var activeSearchQuery: String?
+    public private(set) var selectedBrowsePackageID: String?
+    public private(set) var selectedBrowseVersion: String?
+
+    // MARK: - Trust gate (#27)
+
+    public private(set) var pendingActionAfterTrust: NuGetPendingTrustAction?
+
+    // MARK: - Save guard (#94)
+
+    public private(set) var saveGuardState: NuGetSaveGuardState?
+    @ObservationIgnored private var pendingGuardedMutation: PendingGuardedMutation?
+
+    private enum PendingGuardedMutation {
+        case install(NuGetInstallConfirmation)
+        case update(NuGetUpdatePreview)
+        case remove(NuGetRemoveConfirmation)
+    }
+
+    // MARK: - Install (#103)
+
+    public private(set) var pendingInstallConfirmation: NuGetInstallConfirmation?
+    @ObservationIgnored private var pendingInstallReviewedSelection: String?
+    @ObservationIgnored private var pendingInstallReviewedProject: NuGetProjectItem?
+    public private(set) var activeInstallProgress: NuGetInstallProgress?
+    public private(set) var installFailure: NuGetInstallFailure?
+
+    // MARK: - Update checks (#104)
+
+    public private(set) var updateCheckReport: NuGetUpdateCheckReport?
+    public private(set) var activeUpdateCheckRequestID: UInt64?
+    @ObservationIgnored private var activeUpdateCheckProjectPath: String?
+    @ObservationIgnored private var activeUpdateCheckOnlySourceKey: String?
+
+    public var isCheckingUpdates: Bool { activeUpdateCheckRequestID != nil }
+
+    // MARK: - Update mutation (#105)
+
+    public private(set) var pendingUpdateConfirmation: NuGetUpdatePreview?
+    public private(set) var activeUpdateOperation: NuGetUpdateProgress?
+    public private(set) var updateFailure: NuGetUpdateFailure?
+
+    // MARK: - Remove mutation (#106)
+
+    public private(set) var pendingRemoveConfirmation: NuGetRemoveConfirmation?
+    public private(set) var activeRemoveOperation: NuGetRemoveProgress?
+    public private(set) var removeFailure: NuGetRemoveFailure?
+    public private(set) var postRemovalNotice: NuGetPostRemovalNotice?
+
+    // MARK: - Validation errors
+
+    public private(set) var lastError: String?
+
+    public init(
+        workspacePath: String,
+        backend: any NuGetBackend,
+        workspaceTools: WorkspaceToolsController? = nil,
+        projects: [NuGetProjectItem] = []
+    ) {
+        self.workspacePath = workspacePath
+        self.backend = backend
+        self.workspaceTools = workspaceTools
+        self.projects = projects
+        self.eventToken = backend.subscribeEvents { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleBackendEvent(event)
+            }
+        }
+    }
+
+    // MARK: - Derived state
+
+    public var selectedProject: NuGetProjectItem? {
+        guard let selectedProjectPath else { return nil }
+        return projects.first { $0.path == selectedProjectPath }
+    }
+
+    public var selectedReferencesReport: NuGetProjectReferencesReport? {
+        guard let selectedProjectPath else { return nil }
+        return referencesByProjectPath[selectedProjectPath]
+    }
+
+    public var directReferences: [NuGetDirectPackageReference] {
+        if let selectedProjectPath {
+            return referencesByProjectPath[selectedProjectPath]?.directReferences ?? []
+        }
+        return projects.flatMap { referencesByProjectPath[$0.path]?.directReferences ?? [] }
+    }
+
+    public var transitiveDependencies: [NuGetTransitiveDependency] {
+        if let selectedProjectPath {
+            return referencesByProjectPath[selectedProjectPath]?.transitiveDependencies ?? []
+        }
+        return projects.flatMap { referencesByProjectPath[$0.path]?.transitiveDependencies ?? [] }
+    }
+
+    public var isSelectedProjectEmpty: Bool {
+        guard let selectedProjectPath else { return false }
+        guard let report = referencesByProjectPath[selectedProjectPath] else { return false }
+        return report.directReferences.isEmpty
+    }
+
+    public var selectedTransitiveDependency: NuGetTransitiveDependency? {
+        guard let selectedTransitivePackageID else { return nil }
+        return transitiveDependencies.first { $0.packageID == selectedTransitivePackageID }
+    }
+
+    public func selectTransitivePackage(_ packageID: String?) {
+        selectedTransitivePackageID = packageID
+    }
+
+    /// Replaces the workspace project list while keeping a still-present
+    /// selection and clearing one that no longer exists.
+    public func setProjects(_ newProjects: [NuGetProjectItem]) {
+        guard !isClosed else { return }
+        projects = newProjects
+        if let selectedProjectPath,
+           !newProjects.contains(where: { $0.path == selectedProjectPath }) {
+            self.selectedProjectPath = nil
+        }
+    }
+
+    /// Loads sources and missing project references strictly offline.
+    public func loadOfflineWorkspace() {
+        guard !isClosed else { return }
+        loadSourcesOffline()
+        for project in projects where referencesByProjectPath[project.path] == nil {
+            loadReferencesOffline(forProjectPath: project.path)
+        }
+    }
+
+    public var selectedSource: NuGetPackageSource? {
+        guard let selectedSourceKey, let report = sourcesReport else { return nil }
+        return report.sources.first { $0.key == selectedSourceKey }
+    }
+
+    public var browsePackages: [NuGetSearchPackage] {
+        if case let .results(_, _, packages, _) = browseState {
+            return packages
+        }
+        return []
+    }
+
+    public var selectedBrowsePackage: NuGetSearchPackage? {
+        guard let selectedBrowsePackageID else { return nil }
+        return browsePackages.first {
+            $0.packageID == selectedBrowsePackageID || $0.id == selectedBrowsePackageID
+        }
+    }
+
+    // MARK: - Offline loading (#100, #101)
+
+    @discardableResult
+    public func loadSourcesOffline() -> NuGetSourcesReport? {
+        guard !isClosed else { return nil }
+        let report = backend.listSources()
+        sourcesReport = report
+        if let selected = selectedSourceKey,
+           report.sources.contains(where: { $0.key == selected && $0.status == .enabled }) {
+            return report
+        }
+        selectedSourceKey = report.sources.first(where: { $0.status == .enabled })?.key
+        return report
+    }
+
+    @discardableResult
+    public func loadReferencesOffline(forProjectPath projectPath: String) -> NuGetProjectReferencesReport? {
+        guard !isClosed else { return nil }
+        let report = backend.inspectReferences(projectPath: projectPath)
+        referencesByProjectPath[projectPath] = report
+        return report
+    }
+
+    // MARK: - Browse (#102)
+
+    public func selectBrowsePackage(id: String) {
+        selectedBrowsePackageID = id
+        if let package = browsePackages.first(where: { $0.packageID == id || $0.id == id }) {
+            selectedBrowseVersion = package.latestVersion
+        } else {
+            selectedBrowseVersion = nil
+        }
+    }
+
+    public func selectBrowseVersion(_ version: String?) {
+        selectedBrowseVersion = version
+    }
+
+    public func search(query: String) {
+        guard !isClosed else { return }
+        lastError = nil
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let sourceKey = selectedSourceKey, enabledSource(forKey: sourceKey) != nil else {
+            cancelActiveSearch()
+            selectedBrowsePackageID = nil
+            selectedBrowseVersion = nil
+            browseState = .sourceUnavailable(
+                sourceKey: selectedSourceKey ?? "",
+                reason: "No enabled package source is selected."
+            )
+            return
+        }
+
+        guard !trimmed.isEmpty else {
+            cancelActiveSearch()
+            selectedBrowsePackageID = nil
+            selectedBrowseVersion = nil
+            browseState = .empty(sourceKey: sourceKey, query: "")
+            return
+        }
+
+        let action = NuGetPendingTrustAction.search(
+            sourceKey: sourceKey,
+            query: trimmed,
+            includePrerelease: includePrerelease
+        )
+        guard shouldStartNow(for: action) else {
+            cancelActiveSearch()
+            selectedBrowsePackageID = nil
+            selectedBrowseVersion = nil
+            browseState = .idle
+            return
+        }
+        startSearchNow(sourceKey: sourceKey, query: trimmed, includePrerelease: includePrerelease)
+    }
+
+    public func cancelSearch() {
+        guard !isClosed else { return }
+        let context: (sourceKey: String, query: String)?
+        if let requestID = activeSearchRequestID {
+            context = (activeSearchSourceKey ?? selectedSourceKey ?? "", activeSearchQuery ?? "")
+            backend.cancelSearch(requestID: requestID)
+            invalidateActiveSearch()
+        } else {
+            context = browseContext(from: browseState)
+        }
+        selectedBrowsePackageID = nil
+        selectedBrowseVersion = nil
+        guard let context else { return }
+        browseState = .cancelled(sourceKey: context.sourceKey, query: context.query)
+    }
+
+    private func enabledSource(forKey key: String) -> NuGetPackageSource? {
+        sourcesReport?.sources.first { $0.key == key && $0.status == .enabled }
+    }
+
+    private func handleSourceSelectionChange() {
+        if let requestID = activeSearchRequestID {
+            let sourceKey = activeSearchSourceKey ?? selectedSourceKey ?? ""
+            let query = activeSearchQuery ?? ""
+            backend.cancelSearch(requestID: requestID)
+            invalidateActiveSearch()
+            browseState = .cancelled(sourceKey: sourceKey, query: query)
+        } else {
+            switch browseState {
+            case .idle, .sourceUnavailable:
+                break
+            default:
+                browseState = .idle
+            }
+        }
+        selectedBrowsePackageID = nil
+        selectedBrowseVersion = nil
+    }
+
+    private func startSearchNow(sourceKey: String, query: String, includePrerelease: Bool) {
+        guard !isClosed else { return }
+        if let active = activeSearchRequestID {
+            backend.cancelSearch(requestID: active)
+        }
+        invalidateActiveSearch()
+        selectedBrowsePackageID = nil
+        selectedBrowseVersion = nil
+        let requestID = backend.startSearch(
+            sourceKey: sourceKey,
+            query: query,
+            includePrerelease: includePrerelease
+        )
+        activeSearchRequestID = requestID
+        activeSearchSourceKey = sourceKey
+        activeSearchQuery = query
+        browseState = .searching(requestID: requestID, sourceKey: sourceKey, query: query)
+    }
+
+    private func cancelActiveSearch() {
+        if let requestID = activeSearchRequestID {
+            backend.cancelSearch(requestID: requestID)
+        }
+        invalidateActiveSearch()
+    }
+
+    private func invalidateActiveSearch() {
+        activeSearchRequestID = nil
+        activeSearchSourceKey = nil
+        activeSearchQuery = nil
+    }
+
+    private func browseContext(from state: NuGetBrowseState) -> (sourceKey: String, query: String)? {
+        switch state {
+        case .idle, .sourceUnavailable:
+            return nil
+        case let .searching(_, sourceKey, query):
+            return (sourceKey, query)
+        case let .results(sourceKey, query, _, _):
+            return (sourceKey, query)
+        case let .empty(sourceKey, query):
+            return (sourceKey, query)
+        case let .authFailed(sourceKey, query, _, _):
+            return (sourceKey, query)
+        case let .cancelled(sourceKey, query):
+            return (sourceKey, query)
+        case let .error(sourceKey, query, _):
+            return (sourceKey, query)
+        }
+    }
+
+    private func handleSearchUpdate(_ update: NuGetSearchUpdate) {
+        guard let activeID = activeSearchRequestID,
+              update.requestID == activeID,
+              update.sourceKey == activeSearchSourceKey,
+              update.query == activeSearchQuery,
+              update.sourceKey == selectedSourceKey else { return }
+        invalidateActiveSearch()
+        switch update.outcome {
+        case let .results(packages, totalHits):
+            browseState = .results(
+                sourceKey: update.sourceKey,
+                query: update.query,
+                packages: packages,
+                totalHits: totalHits
+            )
+        case .empty:
+            browseState = .empty(sourceKey: update.sourceKey, query: update.query)
+        case let .authFailed(sanitizedURL, message):
+            browseState = .authFailed(
+                sourceKey: update.sourceKey,
+                query: update.query,
+                sanitizedURL: NuGetSanitizer.sanitizeURL(sanitizedURL),
+                message: NuGetSanitizer.sanitizeMessage(message)
+            )
+        case .cancelled:
+            selectedBrowsePackageID = nil
+            selectedBrowseVersion = nil
+            browseState = .cancelled(sourceKey: update.sourceKey, query: update.query)
+        case let .sourceUnavailable(reason):
+            selectedBrowsePackageID = nil
+            selectedBrowseVersion = nil
+            browseState = .sourceUnavailable(
+                sourceKey: update.sourceKey,
+                reason: NuGetSanitizer.sanitizeMessage(reason)
+            )
+        case let .failed(message):
+            browseState = .error(
+                sourceKey: update.sourceKey,
+                query: update.query,
+                message: NuGetSanitizer.sanitizeMessage(message)
+            )
+        }
+    }
+
+    // MARK: - Trust gate (#27)
+
+    private func shouldStartNow(for action: NuGetPendingTrustAction) -> Bool {
+        guard let tools = workspaceTools else {
+            pendingActionAfterTrust = nil
+            return true
+        }
+        if tools.isClosed {
+            pendingActionAfterTrust = nil
+            return false
+        }
+        if !tools.hasLoadedTrust {
+            pendingActionAfterTrust = action
+            Task { [weak self] in
+                await tools.ensureTrustLoaded()
+                guard let self, !self.isClosed, self.pendingActionAfterTrust == action else { return }
+                self.resumeTrustDependentAction(action)
+            }
+            return false
+        }
+        if tools.isTrusted {
+            pendingActionAfterTrust = nil
+            return true
+        }
+        pendingActionAfterTrust = action
+        tools.requestWorkspaceTrust()
+        return false
+    }
+
+    private func resumeTrustDependentAction(_ action: NuGetPendingTrustAction) {
+        guard !isClosed else { return }
+        guard let tools = workspaceTools else {
+            pendingActionAfterTrust = nil
+            executeTrustResumedAction(action)
+            return
+        }
+        guard !tools.isClosed else {
+            pendingActionAfterTrust = nil
+            return
+        }
+        if tools.isTrusted {
+            pendingActionAfterTrust = nil
+            executeTrustResumedAction(action)
+        } else {
+            pendingActionAfterTrust = action
+            tools.requestWorkspaceTrust()
+        }
+    }
+
+    private func executeTrustResumedAction(_ action: NuGetPendingTrustAction) {
+        switch action {
+        case let .search(sourceKey, query, includePrerelease):
+            guard selectedSourceKey == sourceKey, enabledSource(forKey: sourceKey) != nil else {
+                browseState = .sourceUnavailable(
+                    sourceKey: sourceKey,
+                    reason: "The selected package source is unavailable."
+                )
+                return
+            }
+            startSearchNow(sourceKey: sourceKey, query: query, includePrerelease: includePrerelease)
+        case let .checkUpdates(projectPath, includePrerelease):
+            guard (selectedProjectPath ?? workspacePath) == projectPath else { return }
+            startUpdateCheckNow(
+                projectPath: projectPath,
+                includePrerelease: includePrerelease,
+                onlySourceKey: nil
+            )
+        case let .recheckFailedFeed(sourceKey, projectPath, includePrerelease):
+            guard (selectedProjectPath ?? workspacePath) == projectPath else { return }
+            startUpdateCheckNow(
+                projectPath: projectPath,
+                includePrerelease: includePrerelease,
+                onlySourceKey: sourceKey
+            )
+        }
+    }
+
+    public func workspaceTrustDidChange() {
+        guard !isClosed else { return }
+        guard let tools = workspaceTools, tools.isTrusted else {
+            pendingActionAfterTrust = nil
+            return
+        }
+        guard let action = pendingActionAfterTrust else { return }
+        pendingActionAfterTrust = nil
+        executeTrustResumedAction(action)
+    }
+
+    public func cancelPendingActionAfterTrust() {
+        pendingActionAfterTrust = nil
+    }
+
+    // MARK: - Update checks (#104)
+
+    public func checkForUpdates() {
+        guard !isClosed else { return }
+        lastError = nil
+        let projectPath = selectedProjectPath ?? workspacePath
+        let prerelease = includePrerelease
+        let action = NuGetPendingTrustAction.checkUpdates(
+            projectPath: projectPath,
+            includePrerelease: prerelease
+        )
+        guard shouldStartNow(for: action) else { return }
+        startUpdateCheckNow(projectPath: projectPath, includePrerelease: prerelease, onlySourceKey: nil)
+    }
+
+    public func recheckFailedFeed(sourceKey: String) {
+        guard !isClosed else { return }
+        lastError = nil
+        let projectPath = selectedProjectPath ?? updateCheckReport?.projectPath ?? workspacePath
+        let prerelease = includePrerelease
+        let action = NuGetPendingTrustAction.recheckFailedFeed(
+            sourceKey: sourceKey,
+            projectPath: projectPath,
+            includePrerelease: prerelease
+        )
+        guard shouldStartNow(for: action) else { return }
+        startUpdateCheckNow(
+            projectPath: projectPath,
+            includePrerelease: prerelease,
+            onlySourceKey: sourceKey
+        )
+    }
+
+    private func startUpdateCheckNow(
+        projectPath: String,
+        includePrerelease: Bool,
+        onlySourceKey: String?
+    ) {
+        guard !isClosed else { return }
+        if let active = activeUpdateCheckRequestID {
+            backend.cancelCheckUpdates(requestID: active)
+            activeUpdateCheckRequestID = nil
+            activeUpdateCheckProjectPath = nil
+            activeUpdateCheckOnlySourceKey = nil
+        }
+        pendingActionAfterTrust = nil
+        let requestID = backend.startCheckUpdates(
+            projectPath: projectPath,
+            includePrerelease: includePrerelease,
+            onlySourceKey: onlySourceKey
+        )
+        activeUpdateCheckRequestID = requestID
+        activeUpdateCheckProjectPath = projectPath
+        activeUpdateCheckOnlySourceKey = onlySourceKey
+    }
+
+    private func handleUpdateCheckCompleted(requestID: UInt64, report: NuGetUpdateCheckReport) {
+        guard let activeID = activeUpdateCheckRequestID,
+              requestID == activeID,
+              let projectPath = activeUpdateCheckProjectPath,
+              report.projectPath == projectPath,
+              (selectedProjectPath ?? workspacePath) == projectPath else { return }
+        let recheckedSourceKey = activeUpdateCheckOnlySourceKey
+        activeUpdateCheckRequestID = nil
+        activeUpdateCheckProjectPath = nil
+        activeUpdateCheckOnlySourceKey = nil
+        if let recheckedSourceKey,
+           let existing = updateCheckReport,
+           existing.projectPath == report.projectPath,
+           existing.includePrerelease == report.includePrerelease {
+            updateCheckReport = Self.mergeRecheckedUpdateReport(
+                existing: existing,
+                recheck: report,
+                recheckedSourceKey: recheckedSourceKey
+            )
+        } else {
+            updateCheckReport = report
+        }
+    }
+
+    private func handleUpdateCheckCancelled(requestID: UInt64) {
+        guard activeUpdateCheckRequestID == requestID else { return }
+        activeUpdateCheckRequestID = nil
+        activeUpdateCheckProjectPath = nil
+        activeUpdateCheckOnlySourceKey = nil
+    }
+
+    private static func mergeRecheckedUpdateReport(
+        existing: NuGetUpdateCheckReport,
+        recheck: NuGetUpdateCheckReport,
+        recheckedSourceKey: String
+    ) -> NuGetUpdateCheckReport {
+        var confirmed = existing.confirmedFeedNames
+        for name in recheck.confirmedFeedNames {
+            if !confirmed.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+                confirmed.append(name)
+            }
+        }
+        var failed = existing.failedFeeds.filter {
+            $0.sourceKey.caseInsensitiveCompare(recheckedSourceKey) != .orderedSame
+        }
+        for failure in recheck.failedFeeds {
+            if !failed.contains(where: { $0.sourceKey.caseInsensitiveCompare(failure.sourceKey) == .orderedSame }) {
+                failed.append(failure)
+            }
+        }
+        let recheckByKey = Dictionary(
+            recheck.items.map { ("\($0.projectPath)::\($0.packageID.lowercased())", $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        var seenKeys: Set<String> = []
+        var mergedItems: [NuGetPackageUpdateItem] = existing.items.map { oldItem in
+            let key = "\(oldItem.projectPath)::\(oldItem.packageID.lowercased())"
+            seenKeys.insert(key)
+            guard let newItem = recheckByKey[key] else {
+                return oldItem
+            }
+            switch (oldItem.status, newItem.status) {
+            case (_, .updateAvailable):
+                return newItem
+            case (.updateAvailable, _):
+                return oldItem
+            case (.unknown, .upToDate):
+                return failed.isEmpty ? newItem : oldItem
+            case (.upToDate, _):
+                return failed.isEmpty ? oldItem : newItem
+            case (.unknown, .unknown):
+                return newItem.latestVersion != nil ? newItem : oldItem
+            }
+        }
+        for newItem in recheck.items {
+            let key = "\(newItem.projectPath)::\(newItem.packageID.lowercased())"
+            if !seenKeys.contains(key) {
+                mergedItems.append(newItem)
+            }
+        }
+        return NuGetUpdateCheckReport(
+            projectPath: existing.projectPath,
+            includePrerelease: existing.includePrerelease,
+            checkedFeedCount: max(confirmed.count + failed.count, existing.checkedFeedCount),
+            confirmedFeedNames: confirmed,
+            items: mergedItems,
+            failedFeeds: failed,
+            checkedAt: recheck.checkedAt
+        )
+    }
+
+    // MARK: - Install (#103)
+
+    @discardableResult
+    public func requestInstall(
+        packageID: String,
+        version: String,
+        destinationProjectPath: String
+    ) -> Bool {
+        guard !isClosed else { return false }
+        installFailure = nil
+        lastError = nil
+        guard let project = projects.first(where: { $0.path == destinationProjectPath }) else {
+            pendingInstallConfirmation = nil
+            pendingInstallReviewedSelection = nil
+            pendingInstallReviewedProject = nil
+            lastError = "The destination project is no longer available."
+            return false
+        }
+        guard let sourceKey = selectedSourceKey ?? selectedBrowsePackage?.sourceKey,
+              !sourceKey.isEmpty else {
+            pendingInstallConfirmation = nil
+            pendingInstallReviewedSelection = nil
+            pendingInstallReviewedProject = nil
+            lastError = "Select a package source before installing \(packageID)."
+            return false
+        }
+        let report = referencesByProjectPath[destinationProjectPath]
+        let isCentrallyManaged = report?.managesVersionsCentrally == true
+            || report?.directReferences.first(where: { $0.packageID == packageID })?.isCentrallyManaged == true
+        pendingInstallConfirmation = NuGetInstallConfirmation(
+            packageID: packageID,
+            version: version,
+            sourceKey: sourceKey,
+            destinationProjectPath: project.path,
+            destinationProjectName: project.name,
+            destinationProjectFileName: Self.fileName(forProjectPath: project.path),
+            isCentrallyManaged: isCentrallyManaged
+        )
+        pendingInstallReviewedSelection = selectedProjectPath
+        pendingInstallReviewedProject = project
+        return true
+    }
+
+    public func cancelInstallConfirmation() {
+        guard !isClosed else { return }
+        pendingInstallConfirmation = nil
+        pendingInstallReviewedSelection = nil
+        pendingInstallReviewedProject = nil
+        if case .install = pendingGuardedMutation {
+            pendingGuardedMutation = nil
+            saveGuardState = nil
+        }
+    }
+
+    public func confirmInstall() {
+        guard !isClosed, let confirmation = pendingInstallConfirmation else { return }
+        lastError = nil
+        guard destinationProjectMatches(confirmation) else {
+            let message = "The destination project changed before install. Nothing was modified."
+            let prior = verifiedInstalledVersion(
+                projectPath: confirmation.destinationProjectPath,
+                packageID: confirmation.packageID
+            )
+            pendingInstallConfirmation = nil
+            pendingInstallReviewedSelection = nil
+            pendingInstallReviewedProject = nil
+            installFailure = NuGetInstallFailure(
+                packageID: confirmation.packageID,
+                version: confirmation.version,
+                sourceKey: confirmation.sourceKey,
+                destinationProjectPath: confirmation.destinationProjectPath,
+                destinationProjectName: confirmation.destinationProjectName,
+                summary: message,
+                detail: "The project no longer matches the reviewed confirmation.",
+                fileWasWritten: false,
+                priorVerifiedVersion: prior
+            )
+            lastError = message
+            return
+        }
+        if installSaveGuardIfNeeded(
+            action: .install,
+            pending: .install(confirmation),
+            relevantProjectPath: confirmation.destinationProjectPath
+        ) {
+            return
+        }
+        beginInstall(confirmation)
+    }
+
+    private func destinationProjectMatches(_ confirmation: NuGetInstallConfirmation) -> Bool {
+        guard selectedProjectPath == pendingInstallReviewedSelection else { return false }
+        guard let reviewed = pendingInstallReviewedProject,
+              let project = projects.first(where: { $0.path == confirmation.destinationProjectPath }),
+              project == reviewed else { return false }
+        return project.name == confirmation.destinationProjectName
+            && Self.fileName(forProjectPath: project.path) == confirmation.destinationProjectFileName
+    }
+
+    private func beginInstall(_ confirmation: NuGetInstallConfirmation) {
+        guard !isClosed else { return }
+        let request = NuGetInstallRequest(
+            packageID: confirmation.packageID,
+            version: confirmation.version,
+            sourceKey: confirmation.sourceKey,
+            destinationProjectPath: confirmation.destinationProjectPath,
+            destinationProjectName: confirmation.destinationProjectName,
+            destinationProjectFileName: confirmation.destinationProjectFileName,
+            isCentrallyManaged: confirmation.isCentrallyManaged
+        )
+        let operationID = backend.startInstall(request: request)
+        activeInstallProgress = NuGetInstallProgress(
+            operationID: operationID,
+            packageID: confirmation.packageID,
+            version: confirmation.version,
+            sourceKey: confirmation.sourceKey,
+            destinationProjectPath: confirmation.destinationProjectPath,
+            destinationProjectName: confirmation.destinationProjectName
+        )
+        pendingInstallConfirmation = nil
+        pendingInstallReviewedSelection = nil
+        pendingInstallReviewedProject = nil
+        installFailure = nil
+    }
+
+    private func handleInstallUpdate(_ update: NuGetMutationUpdate) {
+        guard let progress = activeInstallProgress,
+              update.operationID == progress.operationID,
+              update.kind == .install else { return }
+        switch update.outcome {
+        case .inProgress:
+            activeInstallProgress = NuGetInstallProgress(
+                operationID: progress.operationID,
+                packageID: progress.packageID,
+                version: progress.version,
+                sourceKey: progress.sourceKey,
+                destinationProjectPath: progress.destinationProjectPath,
+                destinationProjectName: progress.destinationProjectName,
+                readStep: update.readStep,
+                writeStep: update.writeStep,
+                restoreStep: update.restoreStep
+            )
+        case .succeeded:
+            activeInstallProgress = nil
+            installFailure = nil
+            loadReferencesOffline(forProjectPath: progress.destinationProjectPath)
+        case let .failed(summary, detail, fileWasWritten, priorVerifiedVersion):
+            activeInstallProgress = nil
+            installFailure = NuGetInstallFailure(
+                packageID: progress.packageID,
+                version: progress.version,
+                sourceKey: progress.sourceKey,
+                destinationProjectPath: progress.destinationProjectPath,
+                destinationProjectName: progress.destinationProjectName,
+                summary: summary,
+                detail: detail,
+                fileWasWritten: fileWasWritten,
+                priorVerifiedVersion: priorVerifiedVersion ?? verifiedInstalledVersion(
+                    projectPath: progress.destinationProjectPath,
+                    packageID: progress.packageID
+                )
+            )
+        }
+    }
+
+    // MARK: - Update mutation (#105)
+
+    @discardableResult
+    public func requestUpdate(
+        packageID: String,
+        projectPath: String,
+        targetVersion: String,
+        sourceKey: String
+    ) -> Bool {
+        guard !isClosed else { return false }
+        updateFailure = nil
+        lastError = nil
+        guard let preview = backend.previewUpdate(
+            projectPath: projectPath,
+            packageID: packageID,
+            targetVersion: targetVersion,
+            sourceKey: sourceKey
+        ) else {
+            pendingUpdateConfirmation = nil
+            lastError = "Unable to preview the update for \(packageID) to \(targetVersion)."
+            return false
+        }
+        pendingUpdateConfirmation = preview
+        return true
+    }
+
+    public func cancelUpdateConfirmation() {
+        guard !isClosed else { return }
+        pendingUpdateConfirmation = nil
+        if case .update = pendingGuardedMutation {
+            pendingGuardedMutation = nil
+            saveGuardState = nil
+        }
+    }
+
+    public func confirmUpdate() {
+        guard !isClosed, let preview = pendingUpdateConfirmation else { return }
+        lastError = nil
+        if installSaveGuardIfNeeded(
+            action: .update,
+            pending: .update(preview),
+            relevantProjectPath: preview.projectPath
+        ) {
+            return
+        }
+        beginUpdate(preview)
+    }
+
+    private func beginUpdate(_ preview: NuGetUpdatePreview) {
+        guard !isClosed else { return }
+        let request = NuGetUpdateRequest(
+            packageID: preview.packageID,
+            projectPath: preview.projectPath,
+            projectName: preview.projectName,
+            currentVersion: preview.currentVersion,
+            targetVersion: preview.targetVersion,
+            sourceKey: preview.sourceKey,
+            declarationFilePath: preview.declarationFilePath,
+            declarationFileName: preview.declarationFileName,
+            declarationLine: preview.declarationLine,
+            isSharedCentral: preview.isSharedCentral,
+            affectedProjectNames: preview.affectedProjectNames
+        )
+        let operationID = backend.startUpdate(request: request)
+        activeUpdateOperation = NuGetUpdateProgress(
+            operationID: operationID,
+            packageID: preview.packageID,
+            projectPath: preview.projectPath,
+            projectName: preview.projectName,
+            currentVersion: preview.currentVersion,
+            targetVersion: preview.targetVersion,
+            sourceKey: preview.sourceKey,
+            declarationFileName: preview.declarationFileName
+        )
+        pendingUpdateConfirmation = nil
+        updateFailure = nil
+    }
+
+    private func handleUpdateUpdate(_ update: NuGetMutationUpdate) {
+        guard let active = activeUpdateOperation,
+              update.operationID == active.operationID,
+              update.kind == .update else { return }
+        switch update.outcome {
+        case .inProgress:
+            activeUpdateOperation = NuGetUpdateProgress(
+                operationID: active.operationID,
+                packageID: active.packageID,
+                projectPath: active.projectPath,
+                projectName: active.projectName,
+                currentVersion: active.currentVersion,
+                targetVersion: active.targetVersion,
+                sourceKey: active.sourceKey,
+                declarationFileName: active.declarationFileName,
+                readStep: update.readStep,
+                writeStep: update.writeStep,
+                restoreStep: update.restoreStep
+            )
+        case .succeeded:
+            activeUpdateOperation = nil
+            updateFailure = nil
+            loadReferencesOffline(forProjectPath: active.projectPath)
+            let installed = verifiedInstalledVersion(
+                projectPath: active.projectPath,
+                packageID: active.packageID
+            ) ?? active.targetVersion
+            updateUpdateCheckItem(
+                projectPath: active.projectPath,
+                packageID: active.packageID,
+                installedVersion: installed
+            )
+        case let .failed(summary, detail, fileWasWritten, _):
+            activeUpdateOperation = nil
+            updateFailure = NuGetUpdateFailure(
+                packageID: active.packageID,
+                projectPath: active.projectPath,
+                projectName: active.projectName,
+                currentVersion: active.currentVersion,
+                targetVersion: active.targetVersion,
+                fileModified: fileWasWritten,
+                summary: summary,
+                detail: detail,
+                declarationFileName: active.declarationFileName
+            )
+        }
+    }
+
+    public func refreshResolvedStateAfterFailure() {
+        guard !isClosed else { return }
+        let projectPath = updateFailure?.projectPath ?? selectedProjectPath
+        guard let projectPath else { return }
+        let packageID = updateFailure?.packageID
+        loadReferencesOffline(forProjectPath: projectPath)
+        updateFailure = nil
+        if let packageID,
+           let installed = verifiedInstalledVersion(projectPath: projectPath, packageID: packageID) {
+            updateUpdateCheckItem(
+                projectPath: projectPath,
+                packageID: packageID,
+                installedVersion: installed
+            )
+        }
+    }
+
+    private func verifiedInstalledVersion(projectPath: String, packageID: String) -> String? {
+        guard let reference = referencesByProjectPath[projectPath]?.directReferences
+            .first(where: { $0.packageID == packageID }) else { return nil }
+        return reference.resolvedVersion ?? reference.declaredVersion
+    }
+
+    private func updateUpdateCheckItem(
+        projectPath: String,
+        packageID: String,
+        installedVersion: String
+    ) {
+        guard let report = updateCheckReport,
+              let index = report.items.firstIndex(where: {
+                  $0.projectPath == projectPath && $0.packageID == packageID
+              }) else { return }
+        let item = report.items[index]
+        let status: NuGetUpdateStatus
+        let detail: String
+        if let latest = item.latestVersion {
+            if latest == installedVersion {
+                status = .upToDate
+                detail = "Up to date"
+            } else {
+                status = .updateAvailable
+                detail = "Update \(installedVersion) → \(latest) available"
+            }
+        } else {
+            status = .unknown
+            detail = item.statusDetail.isEmpty ? "Latest version unknown" : item.statusDetail
+        }
+        var items = report.items
+        items[index] = NuGetPackageUpdateItem(
+            id: item.id,
+            packageID: item.packageID,
+            authors: item.authors,
+            projectPath: item.projectPath,
+            projectName: item.projectName,
+            installedVersion: installedVersion,
+            latestVersion: item.latestVersion,
+            status: status,
+            statusDetail: detail,
+            sourceKey: item.sourceKey,
+            isPrerelease: item.isPrerelease
+        )
+        updateCheckReport = NuGetUpdateCheckReport(
+            projectPath: report.projectPath,
+            includePrerelease: report.includePrerelease,
+            checkedFeedCount: report.checkedFeedCount,
+            confirmedFeedNames: report.confirmedFeedNames,
+            items: items,
+            failedFeeds: report.failedFeeds,
+            checkedAt: report.checkedAt
+        )
+    }
+
+    // MARK: - Remove (#106)
+
+    @discardableResult
+    public func requestRemove(packageID: String, projectPath: String) -> Bool {
+        guard !isClosed else { return false }
+        lastError = nil
+        removeFailure = nil
+        postRemovalNotice = nil
+        let report: NuGetProjectReferencesReport?
+        if let cached = referencesByProjectPath[projectPath] {
+            report = cached
+        } else {
+            report = loadReferencesOffline(forProjectPath: projectPath)
+        }
+        guard let report else {
+            pendingRemoveConfirmation = nil
+            lastError = "Unable to inspect \(projectPath)."
+            return false
+        }
+        let direct = report.directReferences.first { $0.packageID == packageID }
+        if let direct, direct.isEditableDirect {
+            let otherProjects = direct.sharedProjectNames.filter {
+                !$0.isEmpty && $0 != report.projectName
+            }
+            pendingRemoveConfirmation = NuGetRemoveConfirmation(
+                packageID: packageID,
+                projectPath: projectPath,
+                projectName: report.projectName,
+                declaredVersion: direct.declaredVersion ?? direct.resolvedVersion,
+                declarationFileName: direct.declaredFileName,
+                isCentrallyManaged: direct.isCentrallyManaged,
+                otherProjectsUnaffected: otherProjects.isEmpty
+            )
+            selectedTransitivePackageID = nil
+            return true
+        }
+        pendingRemoveConfirmation = nil
+        selectedTransitivePackageID = packageID
+        if direct != nil {
+            lastError = "\(packageID) is declared in a file that cannot be edited directly."
+        } else if report.transitiveDependencies.contains(where: { $0.packageID == packageID }) {
+            lastError = "\(packageID) is a transitive dependency of \(report.projectName) and cannot be removed directly."
+        } else {
+            lastError = "\(packageID) is not a direct package reference in \(report.projectName)."
+        }
+        return false
+    }
+
+    public func cancelRemoveConfirmation() {
+        guard !isClosed else { return }
+        pendingRemoveConfirmation = nil
+        if case .remove = pendingGuardedMutation {
+            pendingGuardedMutation = nil
+            saveGuardState = nil
+        }
+    }
+
+    public func confirmRemove() {
+        guard !isClosed, let confirmation = pendingRemoveConfirmation else { return }
+        lastError = nil
+        if installSaveGuardIfNeeded(
+            action: .remove,
+            pending: .remove(confirmation),
+            relevantProjectPath: confirmation.projectPath
+        ) {
+            return
+        }
+        beginRemove(confirmation)
+    }
+
+    private func beginRemove(_ confirmation: NuGetRemoveConfirmation) {
+        guard !isClosed else { return }
+        let request = NuGetRemoveRequest(
+            packageID: confirmation.packageID,
+            projectPath: confirmation.projectPath,
+            projectName: confirmation.projectName,
+            declaredVersion: confirmation.declaredVersion,
+            declarationFileName: confirmation.declarationFileName,
+            isCentrallyManaged: confirmation.isCentrallyManaged
+        )
+        let operationID = backend.startRemove(request: request)
+        activeRemoveOperation = NuGetRemoveProgress(
+            operationID: operationID,
+            packageID: confirmation.packageID,
+            projectPath: confirmation.projectPath,
+            projectName: confirmation.projectName,
+            declarationFileName: confirmation.declarationFileName
+        )
+        pendingRemoveConfirmation = nil
+        removeFailure = nil
+        postRemovalNotice = nil
+    }
+
+    private func handleRemoveUpdate(_ update: NuGetMutationUpdate) {
+        guard let active = activeRemoveOperation,
+              update.operationID == active.operationID,
+              update.kind == .remove else { return }
+        switch update.outcome {
+        case .inProgress:
+            activeRemoveOperation = NuGetRemoveProgress(
+                operationID: active.operationID,
+                packageID: active.packageID,
+                projectPath: active.projectPath,
+                projectName: active.projectName,
+                declarationFileName: active.declarationFileName,
+                readStep: update.readStep,
+                writeStep: update.writeStep,
+                restoreStep: update.restoreStep
+            )
+        case .succeeded:
+            activeRemoveOperation = nil
+            removeFailure = nil
+            let report = loadReferencesOffline(forProjectPath: active.projectPath)
+                ?? referencesByProjectPath[active.projectPath]
+            let transitive = report?.transitiveDependencies.first { $0.packageID == active.packageID }
+            let remainedTransitive = transitive != nil
+            postRemovalNotice = NuGetPostRemovalNotice(
+                packageID: active.packageID,
+                projectPath: active.projectPath,
+                projectName: active.projectName,
+                declarationFileName: active.declarationFileName,
+                remainedTransitive: remainedTransitive,
+                transitiveDependency: transitive
+            )
+            if remainedTransitive {
+                selectedTransitivePackageID = active.packageID
+            } else if selectedTransitivePackageID == active.packageID {
+                selectedTransitivePackageID = nil
+            }
+        case let .failed(summary, detail, fileWasWritten, _):
+            activeRemoveOperation = nil
+            removeFailure = NuGetRemoveFailure(
+                packageID: active.packageID,
+                projectPath: active.projectPath,
+                projectName: active.projectName,
+                summary: summary,
+                detail: detail,
+                fileWasWritten: fileWasWritten,
+                declarationFileName: active.declarationFileName
+            )
+        }
+    }
+
+    // MARK: - Save guard (#94)
+
+    private func installSaveGuardIfNeeded(
+        action: NuGetGuardedAction,
+        pending: PendingGuardedMutation,
+        relevantProjectPath: String
+    ) -> Bool {
+        let affected = affectedDirtyFiles(relevantProjectPath: relevantProjectPath)
+        guard !affected.isEmpty else { return false }
+        pendingGuardedMutation = pending
+        let summary: String
+        if affected.count == 1 {
+            summary = "Saving this workspace file before modifying package references."
+        } else {
+            summary = "Saving these \(affected.count) workspace files before modifying package references."
+        }
+        saveGuardState = .confirm(
+            action: action,
+            affectedFiles: affected,
+            summaryMessage: summary,
+            isSaving: false
+        )
+        return true
+    }
+
+    private func affectedDirtyFiles(relevantProjectPath: String?) -> [BuildRunAffectedFile] {
+        let documents = dirtyDocumentsProvider?() ?? []
+        return documents.compactMap { document in
+            guard !document.isUntitled, let path = document.path, !path.isEmpty else { return nil }
+            let isInWorkspace = workspaceContains(path)
+            let isRelevantProject = relevantProjectPath.map {
+                DiagnosticTargetIdentity.pathsMatch(path, $0)
+            } ?? false
+            guard isInWorkspace || isRelevantProject else { return nil }
+            return BuildRunAffectedFile(
+                id: document.id,
+                path: path,
+                displayName: document.displayName,
+                relativeDetail: document.relativeDetail
+            )
+        }
+    }
+
+    private func workspaceContains(_ path: String) -> Bool {
+        if workspacePath.isEmpty { return true }
+        let candidate = DiagnosticTargetIdentity.canonicalPath(path)
+        let root = DiagnosticTargetIdentity.canonicalPath(workspacePath)
+        if candidate == root { return true }
+        return candidate.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+    }
+
+    public func confirmSaveAffectedAndContinue() async {
+        guard case let .confirm(action, files, summary, isSaving) = saveGuardState,
+              !isSaving else { return }
+        saveGuardState = .confirm(
+            action: action,
+            affectedFiles: files,
+            summaryMessage: summary,
+            isSaving: true
+        )
+        await saveFiles(files, action: action, savedFileNames: [])
+    }
+
+    public func retryFailedSaves() async {
+        guard case let .saveFailed(
+            action,
+            failedFile,
+            cause,
+            savedFileNames,
+            remainingFiles,
+            isRetrying
+        ) = saveGuardState, !isRetrying else { return }
+        saveGuardState = .saveFailed(
+            action: action,
+            failedFile: failedFile,
+            cause: cause,
+            savedFileNames: savedFileNames,
+            remainingFiles: remainingFiles,
+            isRetrying: true
+        )
+        await saveFiles(remainingFiles, action: action, savedFileNames: savedFileNames)
+    }
+
+    public func cancelSaveGuard() {
+        saveGuardState = nil
+        pendingGuardedMutation = nil
+        pendingInstallConfirmation = nil
+        pendingInstallReviewedSelection = nil
+        pendingInstallReviewedProject = nil
+        pendingUpdateConfirmation = nil
+        pendingRemoveConfirmation = nil
+    }
+
+    private func saveFiles(
+        _ files: [BuildRunAffectedFile],
+        action: NuGetGuardedAction,
+        savedFileNames: [String]
+    ) async {
+        var saved = savedFileNames
+        for (index, file) in files.enumerated() {
+            guard !isClosed else { return }
+            let result: BuildRunSaveResult
+            if let handler = saveDocumentHandler {
+                result = await handler(file.path)
+            } else {
+                result = .saved
+            }
+            guard !isClosed else { return }
+            switch result {
+            case .saved:
+                saved.append(file.displayName)
+            case let .failed(reason):
+                saveGuardState = .saveFailed(
+                    action: action,
+                    failedFile: file,
+                    cause: reason,
+                    savedFileNames: saved,
+                    remainingFiles: Array(files[index...]),
+                    isRetrying: false
+                )
+                return
+            }
+        }
+        saveGuardState = nil
+        resumePendingGuardedMutation()
+    }
+
+    private func resumePendingGuardedMutation() {
+        guard !isClosed, let pending = pendingGuardedMutation else { return }
+        pendingGuardedMutation = nil
+        switch pending {
+        case let .install(confirmation):
+            guard pendingInstallConfirmation == confirmation else { return }
+            beginInstall(confirmation)
+        case let .update(preview):
+            guard pendingUpdateConfirmation == preview else { return }
+            beginUpdate(preview)
+        case let .remove(confirmation):
+            guard pendingRemoveConfirmation == confirmation else { return }
+            beginRemove(confirmation)
+        }
+    }
+
+    // MARK: - Event handling
+
+    private func handleBackendEvent(_ event: NuGetBackendEvent) {
+        guard !isClosed else { return }
+        switch event {
+        case let .searchUpdated(update):
+            handleSearchUpdate(update)
+        case let .updateCheckCompleted(requestID, report):
+            handleUpdateCheckCompleted(requestID: requestID, report: report)
+        case let .updateCheckCancelled(requestID):
+            handleUpdateCheckCancelled(requestID: requestID)
+        case let .mutationUpdated(update):
+            switch update.kind {
+            case .install:
+                handleInstallUpdate(update)
+            case .update:
+                handleUpdateUpdate(update)
+            case .remove:
+                handleRemoveUpdate(update)
+            }
+        }
+    }
+
+    private static func fileName(forProjectPath path: String) -> String {
+        (path as NSString).lastPathComponent
+    }
+
+    // MARK: - Teardown
+
+    public func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        if let activeSearchRequestID {
+            backend.cancelSearch(requestID: activeSearchRequestID)
+        }
+        invalidateActiveSearch()
+        if let activeUpdateCheckRequestID {
+            backend.cancelCheckUpdates(requestID: activeUpdateCheckRequestID)
+        }
+        activeUpdateCheckRequestID = nil
+        activeUpdateCheckProjectPath = nil
+        activeUpdateCheckOnlySourceKey = nil
+        if let eventToken {
+            backend.unsubscribeEvents(eventToken)
+            self.eventToken = nil
+        }
+        pendingActionAfterTrust = nil
+        saveGuardState = nil
+        pendingGuardedMutation = nil
+        pendingInstallConfirmation = nil
+        pendingInstallReviewedSelection = nil
+        pendingInstallReviewedProject = nil
+        pendingUpdateConfirmation = nil
+        pendingRemoveConfirmation = nil
+        activeInstallProgress = nil
+        activeUpdateOperation = nil
+        activeRemoveOperation = nil
+    }
+}

@@ -46,10 +46,15 @@ public protocol WorkspaceToolsInstance: AnyObject, Sendable {
 public protocol WorkspaceToolsProviding: Sendable {
     func makeWorkspaceTools(path: String, storageDir: String) -> any WorkspaceToolsInstance
     func makeBuildRunBackend(for instance: any WorkspaceToolsInstance) -> (any BuildRunBackend)?
+    func makeNuGetBackend(for instance: any WorkspaceToolsInstance) -> (any NuGetBackend)?
 }
 
 public extension WorkspaceToolsProviding {
     func makeBuildRunBackend(for instance: any WorkspaceToolsInstance) -> (any BuildRunBackend)? {
+        nil
+    }
+
+    func makeNuGetBackend(for instance: any WorkspaceToolsInstance) -> (any NuGetBackend)? {
         nil
     }
 }

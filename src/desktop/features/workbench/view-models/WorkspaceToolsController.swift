@@ -291,6 +291,13 @@ public final class WorkspaceToolsController {
         return provider.makeBuildRunBackend(for: instance)
     }
 
+    /// Builds the NuGet backend against the exact same workspace tools handle
+    /// when the provider supports it.
+    func makeNuGetBackend() -> (any NuGetBackend)? {
+        guard let instance else { return nil }
+        return provider.makeNuGetBackend(for: instance)
+    }
+
     // MARK: - Tool availability
 
     /// Probes .NET SDK availability off the main actor, only after trust. Never
