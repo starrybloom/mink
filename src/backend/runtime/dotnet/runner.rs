@@ -1294,6 +1294,13 @@ fn prepare_run_command(
             &resolved.args,
         ) {
             command
+        } else if let Some(command) = find_output_subdir_launch_command(
+            &out_dir,
+            &descriptor.assembly_name,
+            working_directory,
+            &resolved.args,
+        ) {
+            command
         } else {
             return Err(format!(
                 "Failed to launch '{}': executable not found at {}.",
@@ -1373,7 +1380,123 @@ fn find_artifacts_launch_command(
             return Some(command);
         }
     }
-    None
+
+    // When framework is omitted (e.g. inherited from an imported props file)
+    // or a RID pivot sits inside the artifacts folder, scan matching pivots.
+    let prefix = format!("{config_lower}_");
+    let mut best: Option<(SystemTime, bool, PathBuf)> = None;
+    let Ok(entries) = fs::read_dir(&bin_root) else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name != config_lower && !name.starts_with(&prefix) {
+            continue;
+        }
+        consider_binary_in_dir(&path, &descriptor.assembly_name, &mut best);
+        if let Ok(children) = fs::read_dir(&path) {
+            for child in children.flatten() {
+                let child_path = child.path();
+                if !child_path.is_dir() {
+                    continue;
+                }
+                let child_name = child.file_name().to_string_lossy().to_ascii_lowercase();
+                if child_name == "ref" || child_name == "refint" {
+                    continue;
+                }
+                consider_binary_in_dir(&child_path, &descriptor.assembly_name, &mut best);
+            }
+        }
+    }
+    best.map(|(_, is_dll, binary)| command_for_binary(working_directory, &binary, is_dll, args))
+}
+
+fn find_output_subdir_launch_command(
+    out_dir: &Path,
+    assembly_name: &str,
+    working_directory: &Path,
+    args: &[String],
+) -> Option<Command> {
+    let mut best: Option<(SystemTime, bool, PathBuf)> = None;
+    let Ok(first_level) = fs::read_dir(out_dir) else {
+        return None;
+    };
+    for entry in first_level.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name == "ref" || name == "refint" {
+            continue;
+        }
+        consider_binary_in_dir(&path, assembly_name, &mut best);
+        if let Ok(second_level) = fs::read_dir(&path) {
+            for child in second_level.flatten() {
+                let child_path = child.path();
+                if !child_path.is_dir() {
+                    continue;
+                }
+                let child_name = child.file_name().to_string_lossy().to_ascii_lowercase();
+                if child_name == "ref" || child_name == "refint" {
+                    continue;
+                }
+                consider_binary_in_dir(&child_path, assembly_name, &mut best);
+            }
+        }
+    }
+    best.map(|(_, is_dll, binary)| command_for_binary(working_directory, &binary, is_dll, args))
+}
+
+fn consider_binary_in_dir(
+    dir: &Path,
+    assembly_name: &str,
+    best: &mut Option<(SystemTime, bool, PathBuf)>,
+) {
+    let dll = dir.join(format!("{assembly_name}.dll"));
+    if dll.is_file() {
+        let mtime = fs::metadata(&dll)
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
+        let replace = match best {
+            None => true,
+            Some((prev_mtime, prev_is_dll, _)) => mtime > *prev_mtime || (mtime == *prev_mtime && !*prev_is_dll),
+        };
+        if replace {
+            *best = Some((mtime, true, dll));
+        }
+        return;
+    }
+    let apphost = dir.join(assembly_name);
+    if apphost.is_file() {
+        let mtime = fs::metadata(&apphost)
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
+        let replace = match best {
+            None => true,
+            Some((prev_mtime, _, _)) => mtime > *prev_mtime,
+        };
+        if replace {
+            *best = Some((mtime, false, apphost));
+        }
+    }
+}
+
+fn command_for_binary(working_directory: &Path, binary: &Path, is_dll: bool, args: &[String]) -> Command {
+    if is_dll {
+        let mut command = dotnet(working_directory);
+        command.arg("exec").arg(binary);
+        command.args(args);
+        command
+    } else {
+        let mut command = Command::new(binary);
+        command.args(args);
+        command
+    }
 }
 
 fn resolve_executable(executable: &Path, working_directory: &Path) -> Option<PathBuf> {

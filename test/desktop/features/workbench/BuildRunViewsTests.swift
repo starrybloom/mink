@@ -2760,6 +2760,82 @@ struct BuildRunViewsTests {
             #expect(anchors.profileX > anchors.pillX + 120)
         }
     }
+
+    @Test("Target picker shrink-wraps a small runnable list inside a tall window")
+    func targetPickerShrinkWrapsSmallListInTallWindow() async throws {
+        let singleApp = BuildRunTarget(
+            id: "/work/Single.Api.csproj",
+            name: "Single.Api",
+            path: "/work/Single.Api.csproj",
+            kind: .project,
+            frameworks: [],
+            isRunnable: true,
+            outputType: "Exe",
+            sdk: "Microsoft.NET.Sdk.Web",
+            assemblyName: "Single.Api"
+        )
+        let backend = FakeBuildRunBackend(
+            workspacePath: "/work",
+            targets: [singleApp],
+            defaultSelection: BuildRunTargetSelection(targetID: singleApp.id, configuration: .debug, framework: nil)
+        )
+        let controller = BuildRunController(workspacePath: "/work", backend: backend)
+        await controller.loadTargets()
+        defer { controller.close() }
+
+        try viewsWithHost(
+            BuildRunTargetPickerView(buildRun: controller, maxHeight: 440),
+            size: CGSize(width: 480, height: 900)
+        ) { _, elements in
+            let picker = try #require(elements.first { $0.identifier == "buildRun.targetPicker" })
+            #expect(picker.frame.height < 160, "expected tight shrink-wrap, got \(picker.frame.height)")
+        }
+    }
+
+    @Test("Launch profile popover shrink-wraps a small profile list inside a tall window")
+    func launchProfileShrinkWrapsSmallListInTallWindow() async throws {
+        let http = viewsLunchProfile(
+            name: "http",
+            isDefault: true,
+            args: [],
+            rawArgs: "",
+            argsDisplay: "",
+            detail: "Project · http://localhost:5236",
+            environment: [
+                BuildRunEnvEntry(key: "ASPNETCORE_ENVIRONMENT", displayValue: "Development", isMasked: false),
+            ],
+            maskedEnvCount: 0
+        )
+        let https = viewsLunchProfile(
+            name: "https",
+            args: [],
+            rawArgs: "",
+            argsDisplay: "",
+            detail: "Project · https://localhost:7236;http://localhost:5236",
+            environment: [
+                BuildRunEnvEntry(key: "ASPNETCORE_ENVIRONMENT", displayValue: "Development", isMasked: false),
+            ],
+            maskedEnvCount: 0
+        )
+        let report = BuildRunLaunchProfilesReport(
+            projectPath: viewsApiID,
+            settingsFilePath: "/work/launchSettings.json",
+            settingsFileExists: true,
+            profiles: [http, https],
+            errors: [],
+            defaultProfileName: "http"
+        )
+        let (controller, _) = await viewsMakeController(profiles: report)
+        defer { controller.close() }
+
+        try viewsWithHost(
+            BuildRunLaunchProfileView(buildRun: controller, maxHeight: 520),
+            size: CGSize(width: 500, height: 900)
+        ) { _, elements in
+            let profile = try #require(elements.first { $0.identifier == "buildRun.launchProfile" })
+            #expect(profile.frame.height < 420, "expected tight shrink-wrap, got \(profile.frame.height)")
+        }
+    }
 }
 
 @MainActor

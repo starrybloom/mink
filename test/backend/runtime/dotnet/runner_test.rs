@@ -1893,3 +1893,110 @@ fn start_run_resolves_artifacts_output_executable() {
         "expected multi-tfm artifacts dll invocation, got: {release_output}"
     );
 }
+
+#[test]
+fn start_run_resolves_inherited_tfm_nested_rid_and_artifacts_without_framework() {
+    let temp = TempDir::new("fallback-run");
+    let workspace = temp.child("workspace");
+    let bin = temp.path().join("bin");
+    write_fake_dotnet(&bin, "echo \"exec_args=$*\"\nexit 0");
+    let _path = PathGuard::prepend(&bin);
+    let tools = make_tools(&temp, &workspace, true);
+    let recorder = EventRecorder::new();
+    let ws = workspace_string(&workspace);
+
+    // 1. TargetFramework inherited from Directory.Build.props.
+    temp.write(
+        "workspace/Directory.Build.props",
+        r#"<Project><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>"#,
+    );
+    let inherited = temp.write(
+        "workspace/src/Inherited.Api/Inherited.Api.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk.Web"></Project>"#,
+    );
+    let inherited_dll = temp.write(
+        "workspace/src/Inherited.Api/bin/Debug/net9.0/Inherited.Api.dll",
+        b"fake-dll",
+    );
+    let r1 = tools.start_run(DotnetRunRequest {
+        project_path: inherited.to_string_lossy().into_owned(),
+        configuration: DotnetConfiguration::Debug,
+        framework: None,
+        profile_name: None,
+    });
+    assert!(r1.started, "inherited TFM run should start: {r1:?}");
+    let t1 = recorder.wait_operation_state(&ws, r1.operation_id, DotnetOperationState::Exited, Duration::from_secs(5));
+    assert_eq!(t1.exit_code, Some(0));
+    assert!(transcript_lines(&tools, r1.operation_id).join("\n").contains(&format!("exec {}", inherited_dll.to_string_lossy())));
+
+    // 2. Fallback scan finds <out_dir>/<tfm>/<rid>/<AssemblyName>.dll (ignoring ref/ and refint/).
+    let rid_app = temp.write(
+        "workspace/src/Rid.Api/Rid.Api.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>"#,
+    );
+    let _ref_dll = temp.write("workspace/src/Rid.Api/bin/Debug/net9.0/ref/Rid.Api.dll", b"ref");
+    let _refint_dll = temp.write("workspace/src/Rid.Api/bin/Debug/net9.0/refint/Rid.Api.dll", b"refint");
+    let rid_dll = temp.write(
+        "workspace/src/Rid.Api/bin/Debug/net9.0/osx-arm64/Rid.Api.dll",
+        b"real-rid-dll",
+    );
+    let r2 = tools.start_run(DotnetRunRequest {
+        project_path: rid_app.to_string_lossy().into_owned(),
+        configuration: DotnetConfiguration::Debug,
+        framework: Some("net9.0".into()),
+        profile_name: None,
+    });
+    assert!(r2.started, "RID nested run should start: {r2:?}");
+    let t2 = recorder.wait_operation_state(&ws, r2.operation_id, DotnetOperationState::Exited, Duration::from_secs(5));
+    assert_eq!(t2.exit_code, Some(0));
+    let out2 = transcript_lines(&tools, r2.operation_id).join("\n");
+    assert!(out2.contains(&format!("exec {}", rid_dll.to_string_lossy())), "got: {out2}");
+    assert!(!out2.contains("/ref/"));
+    assert!(!out2.contains("/refint/"));
+
+    // 3. Fallback scan finds <out_dir>/<tfm>/<AssemblyName>.dll even when framework is None.
+    let no_fw_app = temp.write(
+        "workspace/src/NoFw.Api/NoFw.Api.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>"#,
+    );
+    let no_fw_dll = temp.write(
+        "workspace/src/NoFw.Api/bin/Debug/net10.0/NoFw.Api.dll",
+        b"nofw-dll",
+    );
+    // Remove Directory.Build.props temporarily so framework stays None during discovery.
+    fs::remove_file(workspace.join("Directory.Build.props")).unwrap();
+    let r3 = tools.start_run(DotnetRunRequest {
+        project_path: no_fw_app.to_string_lossy().into_owned(),
+        configuration: DotnetConfiguration::Debug,
+        framework: None,
+        profile_name: None,
+    });
+    assert!(r3.started, "framework-less subdir scan run should start: {r3:?}");
+    let t3 = recorder.wait_operation_state(&ws, r3.operation_id, DotnetOperationState::Exited, Duration::from_secs(5));
+    assert_eq!(t3.exit_code, Some(0));
+    assert!(transcript_lines(&tools, r3.operation_id).join("\n").contains(&format!("exec {}", no_fw_dll.to_string_lossy())));
+
+    // 4. Artifacts pivot scan finds <artifacts_root>/bin/<Project>/<config_lower>_<tfm>/<AssemblyName>.dll when framework is None.
+    temp.write(
+        "workspace/Directory.Build.props",
+        r#"<Project><PropertyGroup><UseArtifactsOutput>true</UseArtifactsOutput></PropertyGroup></Project>"#,
+    );
+    let art_app = temp.write(
+        "workspace/src/ArtNoFw.Api/ArtNoFw.Api.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>"#,
+    );
+    let art_dll = temp.write(
+        "workspace/artifacts/bin/ArtNoFw.Api/debug_net11.0/ArtNoFw.Api.dll",
+        b"art-dll",
+    );
+    let r4 = tools.start_run(DotnetRunRequest {
+        project_path: art_app.to_string_lossy().into_owned(),
+        configuration: DotnetConfiguration::Debug,
+        framework: None,
+        profile_name: None,
+    });
+    assert!(r4.started, "artifacts pivot scan run should start: {r4:?}");
+    let t4 = recorder.wait_operation_state(&ws, r4.operation_id, DotnetOperationState::Exited, Duration::from_secs(5));
+    assert_eq!(t4.exit_code, Some(0));
+    assert!(transcript_lines(&tools, r4.operation_id).join("\n").contains(&format!("exec {}", art_dll.to_string_lossy())));
+}

@@ -115,18 +115,34 @@ public struct BuildRunTargetPickerView: View {
         }
     }
 
+    private var estimatedListHeight: CGFloat {
+        if !runnableProjects.isEmpty {
+            return runnableProjects.reduce(CGFloat(0)) { total, target in
+                let fwHeight: CGFloat = (isSelected(target) && !target.frameworks.isEmpty)
+                    ? CGFloat(target.frameworks.count) * 22 + 6
+                    : 0
+                return total + 30 + fwHeight
+            }
+        }
+        if !solutions.isEmpty {
+            return CGFloat(solutions.count) * 26
+        }
+        return 30
+    }
+
     public var body: some View {
         let listMaxHeight = max(100, maxHeight - 82)
         let pickerWidth = Self.preferredWidth(for: buildRun, maxWidth: maxWidth)
+        let needsScroll = estimatedListHeight > listMaxHeight
         VStack(alignment: .leading, spacing: 0) {
-            ViewThatFits(in: .vertical) {
-                targetListContent
+            if needsScroll {
                 ScrollView(.vertical) {
                     targetListContent
                 }
                 .frame(height: listMaxHeight)
+            } else {
+                targetListContent
             }
-            .frame(maxHeight: listMaxHeight)
             divider
             restoreRow
             summaryRow

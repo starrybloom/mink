@@ -1,6 +1,6 @@
 //! Offline .NET project and solution target discovery and combination selection (#92).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
 use std::io::Read;
@@ -220,7 +220,7 @@ fn discover_single_project(project_path: &Path) -> DotnetWorkspaceTargets {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| canonical_project.clone());
-    let targets = vec![build_project_target(&canonical_project)];
+    let targets = vec![build_project_target(&canonical_project, None)];
     let default_selection = default_selection_for(&targets);
 
     DotnetWorkspaceTargets {
@@ -258,7 +258,7 @@ fn discover_solution(solution_path: &Path) -> DotnetWorkspaceTargets {
     let mut non_runnable = Vec::new();
 
     for path in project_paths {
-        let target = build_project_target(&path);
+        let target = build_project_target(&path, Some(&solution_dir));
         if target.is_runnable {
             runnable.push(target);
         } else {
@@ -321,7 +321,7 @@ fn discover_directory(directory: &Path) -> DotnetWorkspaceTargets {
     let mut runnable = Vec::new();
     let mut non_runnable = Vec::new();
     for path in project_paths {
-        let target = build_project_target(&path);
+        let target = build_project_target(&path, Some(&canonical_root));
         if target.is_runnable {
             runnable.push(target);
         } else {
@@ -520,14 +520,17 @@ fn build_solution_target(
     }
 }
 
-fn build_project_target(canonical_project: &Path) -> DotnetTargetDescriptor {
+fn build_project_target(
+    canonical_project: &Path,
+    workspace_root: Option<&Path>,
+) -> DotnetTargetDescriptor {
     let path = path_to_string(canonical_project);
     let stem = canonical_project
         .file_stem()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    match parse_project_file(canonical_project) {
+    match parse_project_file(canonical_project, &stem, workspace_root) {
         Ok(facts) => DotnetTargetDescriptor {
             id: path.clone(),
             name: stem.clone(),
@@ -745,7 +748,137 @@ impl RawProperties {
     }
 }
 
-fn parse_project_file(path: &Path) -> Result<ProjectFacts, &'static str> {
+struct AncestorProps {
+    unconditional: RawProperties,
+    conditional: RawProperties,
+    scalars: HashMap<String, String>,
+    has_test_package: bool,
+}
+
+fn collect_ancestor_props(project_path: &Path, workspace_root: Option<&Path>) -> AncestorProps {
+    let mut collected = AncestorProps {
+        unconditional: RawProperties::default(),
+        conditional: RawProperties::default(),
+        scalars: HashMap::new(),
+        has_test_package: false,
+    };
+    let Some(start_dir) = project_path.parent() else {
+        return collected;
+    };
+    let canonical_ws = workspace_root.map(canonicalize_best);
+    let mut current = canonicalize_best(start_dir);
+
+    for _ in 0..MAX_PROPS_WALK_DEPTH {
+        let props_path = current.join("Directory.Build.props");
+        if props_path.is_file() {
+            read_props_into(&props_path, &mut collected);
+        }
+        if let Some(ws) = &canonical_ws {
+            if current == *ws || !current.starts_with(ws) {
+                break;
+            }
+        } else if current.join(".git").exists() {
+            break;
+        }
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        if parent == current {
+            break;
+        }
+        current = parent.to_path_buf();
+    }
+
+    collected
+}
+
+fn read_props_into(props_path: &Path, target: &mut AncestorProps) {
+    let Ok(bytes) = read_bounded(props_path, MAX_XML_BYTES) else {
+        return;
+    };
+    let Ok(text) = decode_xml_text(&bytes) else {
+        return;
+    };
+    if contains_forbidden_xml_decl(&text) {
+        return;
+    }
+    let Ok(doc) = Document::parse(&text) else {
+        return;
+    };
+    let root = doc.root_element();
+    if root.tag_name().name() != "Project" {
+        return;
+    }
+    if has_test_package_reference(&root) {
+        target.has_test_package = true;
+    }
+    for group in root
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "PropertyGroup")
+    {
+        let group_conditional = group.attribute("Condition").is_some();
+        for property in group.children().filter(|n| n.is_element()) {
+            let name = property.tag_name().name();
+            let value = property.text().unwrap_or("").trim();
+            if value.is_empty() {
+                continue;
+            }
+            let is_conditional = group_conditional || property.attribute("Condition").is_some();
+            if is_conditional {
+                target.conditional.record(name, value);
+            } else {
+                target.unconditional.record(name, value);
+                target
+                    .scalars
+                    .entry(name.to_ascii_lowercase())
+                    .or_insert_with(|| value.to_string());
+            }
+        }
+    }
+}
+
+fn expand_msbuild_properties(value: &str, scalars: &HashMap<String, String>) -> String {
+    let mut current = value.to_string();
+    for _ in 0..4 {
+        if !current.contains("$(") {
+            break;
+        }
+        let mut next = String::with_capacity(current.len());
+        let mut rest = current.as_str();
+        let mut changed = false;
+        while let Some(start) = rest.find("$(") {
+            next.push_str(&rest[..start]);
+            let after_open = &rest[start + 2..];
+            if let Some(end) = after_open.find(')') {
+                let name = after_open[..end].trim();
+                let key = name.to_ascii_lowercase();
+                if let Some(replacement) = scalars.get(&key) {
+                    next.push_str(replacement);
+                    changed = true;
+                } else {
+                    next.push_str(&rest[start..start + 2 + end + 1]);
+                }
+                rest = &after_open[end + 1..];
+            } else {
+                next.push_str(&rest[start..]);
+                rest = "";
+                break;
+            }
+        }
+        next.push_str(rest);
+        current = next;
+        if !changed {
+            break;
+        }
+    }
+    current
+}
+
+fn parse_project_file(
+    path: &Path,
+    stem: &str,
+    workspace_root: Option<&Path>,
+) -> Result<ProjectFacts, &'static str> {
     let bytes = read_bounded(path, MAX_XML_BYTES).map_err(|_| "Project file could not be read")?;
     let text = decode_xml_text(&bytes).map_err(|_| "Project XML could not be parsed")?;
     if contains_forbidden_xml_decl(&text) {
@@ -770,6 +903,10 @@ fn parse_project_file(path: &Path) -> Result<ProjectFacts, &'static str> {
 
     let mut unconditional = RawProperties::default();
     let mut conditional = RawProperties::default();
+    let mut scalars: HashMap<String, String> = HashMap::new();
+    if !stem.is_empty() {
+        scalars.insert("msbuildprojectname".to_string(), stem.to_string());
+    }
 
     for group in root
         .children()
@@ -787,52 +924,83 @@ fn parse_project_file(path: &Path) -> Result<ProjectFacts, &'static str> {
                 conditional.record(name, value);
             } else {
                 unconditional.record(name, value);
+                scalars
+                    .entry(name.to_ascii_lowercase())
+                    .or_insert_with(|| value.to_string());
             }
         }
     }
 
-    let frameworks = resolve_frameworks(&unconditional, &conditional);
-    let output_type = unconditional
-        .output_type
-        .clone()
-        .or_else(|| conditional.output_type.clone())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let ancestor = collect_ancestor_props(path, workspace_root);
+    for (k, v) in ancestor.scalars {
+        scalars.entry(k).or_insert(v);
+    }
 
-    let explicit_test_flag = unconditional.is_test_project.as_deref().and_then(|v| {
-        let trimmed = v.trim();
-        if trimmed.eq_ignore_ascii_case("true") {
+    let frameworks = resolve_frameworks(
+        &unconditional,
+        &conditional,
+        &ancestor.unconditional,
+        &ancestor.conditional,
+        &scalars,
+    );
+    let output_type = [
+        unconditional.output_type.as_deref(),
+        conditional.output_type.as_deref(),
+        ancestor.unconditional.output_type.as_deref(),
+        ancestor.conditional.output_type.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|s| expand_msbuild_properties(s.trim(), &scalars))
+    .find(|s| !s.is_empty() && !is_unresolved_msbuild(s));
+
+    let parse_bool = |raw: Option<&str>| -> Option<bool> {
+        let expanded = expand_msbuild_properties(raw?.trim(), &scalars);
+        if expanded.eq_ignore_ascii_case("true") {
             Some(true)
-        } else if trimmed.eq_ignore_ascii_case("false") {
+        } else if expanded.eq_ignore_ascii_case("false") {
             Some(false)
         } else {
             None
         }
-    });
-    let is_test_project = explicit_test_flag.unwrap_or_else(|| {
-        is_test_sdk(sdk.as_deref())
+    };
+
+    let explicit_project_test = parse_bool(unconditional.is_test_project.as_deref());
+    let explicit_ancestor_test = parse_bool(ancestor.unconditional.is_test_project.as_deref());
+    let is_test_project = explicit_project_test.unwrap_or_else(|| {
+        if is_test_sdk(sdk.as_deref())
             || unconditional.has_test_runner_flag()
             || has_test_package_reference(&root)
+        {
+            return true;
+        }
+        explicit_ancestor_test.unwrap_or_else(|| {
+            ancestor.unconditional.has_test_runner_flag() || ancestor.has_test_package
+        })
     });
 
-    let append_target_framework_to_output_path = !unconditional
-        .append_tfm_to_output_path
-        .as_deref()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("false"));
+    let append_target_framework_to_output_path = parse_bool(
+        unconditional
+            .append_tfm_to_output_path
+            .as_deref()
+            .or(ancestor.unconditional.append_tfm_to_output_path.as_deref()),
+    )
+    .unwrap_or(true);
 
     let output_path = unconditional
         .output_path
         .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
+        .or(ancestor.unconditional.output_path.as_deref())
+        .map(|v| expand_msbuild_properties(v.trim(), &scalars))
+        .filter(|v| !v.is_empty() && !is_unresolved_msbuild(v))
         .map(|v| v.replace('\\', "/"));
 
     let assembly_name = unconditional
         .assembly_name
         .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
+        .or(ancestor.unconditional.assembly_name.as_deref())
+        .map(|v| expand_msbuild_properties(v.trim(), &scalars))
+        .filter(|v| !v.is_empty() && !is_unresolved_msbuild(v));
 
     let is_runnable = compute_is_runnable(is_test_project, output_type.as_deref(), sdk.as_deref());
     let unavailable_reason = if is_test_project {
@@ -856,17 +1024,28 @@ fn parse_project_file(path: &Path) -> Result<ProjectFacts, &'static str> {
     })
 }
 
-fn resolve_frameworks(unconditional: &RawProperties, conditional: &RawProperties) -> Vec<String> {
+fn resolve_frameworks(
+    unconditional: &RawProperties,
+    conditional: &RawProperties,
+    ancestor_unconditional: &RawProperties,
+    ancestor_conditional: &RawProperties,
+    scalars: &HashMap<String, String>,
+) -> Vec<String> {
     for raw in [
         unconditional.target_frameworks.as_deref(),
         unconditional.target_framework.as_deref(),
         conditional.target_frameworks.as_deref(),
         conditional.target_framework.as_deref(),
+        ancestor_unconditional.target_frameworks.as_deref(),
+        ancestor_unconditional.target_framework.as_deref(),
+        ancestor_conditional.target_frameworks.as_deref(),
+        ancestor_conditional.target_framework.as_deref(),
     ]
     .into_iter()
     .flatten()
     {
-        let frameworks = split_frameworks(raw);
+        let expanded = expand_msbuild_properties(raw, scalars);
+        let frameworks = split_frameworks(&expanded);
         if !frameworks.is_empty() {
             return frameworks;
         }

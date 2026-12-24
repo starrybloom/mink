@@ -58,8 +58,21 @@ public struct BuildRunLaunchProfileView: View {
 
     // MARK: - Picker (`dl66r`)
 
+    private var estimatedMiddleHeight: CGFloat {
+        let profiles = buildRun.launchProfilesReport?.profiles ?? []
+        var height: CGFloat = 24 + CGFloat(profiles.count) * 44
+        if let profile = buildRun.selectedProfile, profile.validationError == nil {
+            let extraArgLines = max(0, (profile.argsDisplay.count - 1) / 48)
+            height += 146 + CGFloat(extraArgLines) * 16 + 26 + CGFloat(max(1, profile.environment.count)) * 22 + 12
+        } else if profiles.isEmpty {
+            height += 38
+        }
+        return height
+    }
+
     private var pickerDialog: some View {
         let middleMaxHeight = max(140, maxHeight - 112)
+        let needsScroll = estimatedMiddleHeight > middleMaxHeight
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -102,14 +115,14 @@ public struct BuildRunLaunchProfileView: View {
 
             divider
 
-            ViewThatFits(in: .vertical) {
-                pickerMiddleContent
+            if needsScroll {
                 ScrollView(.vertical) {
                     pickerMiddleContent
                 }
                 .frame(height: middleMaxHeight)
+            } else {
+                pickerMiddleContent
             }
-            .frame(maxHeight: middleMaxHeight)
 
             divider
                 .padding(.top, 6)

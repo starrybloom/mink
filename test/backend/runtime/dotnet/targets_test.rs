@@ -888,3 +888,119 @@ fn resolves_artifacts_root_from_directory_build_props() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn inherits_properties_and_expands_scalars_from_directory_build_props() {
+    let root = temp_dir("props-inherit");
+    let root_props = root.join("Directory.Build.props");
+    write(
+        &root_props,
+        r#"<Project>
+  <PropertyGroup>
+    <DefaultTargetFramework>net9.0</DefaultTargetFramework>
+    <TargetFramework>$(DefaultTargetFramework)</TargetFramework>
+    <OutputPath>bin\$(MSBuildProjectName)\</OutputPath>
+  </PropertyGroup>
+</Project>"#,
+    );
+
+    // Project omits <TargetFramework> and expands $(MSBuildProjectName) in AssemblyName.
+    let api = root.join("src/Actors.Api/Actors.Api.csproj");
+    write(
+        &api,
+        r#"<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <AssemblyName>$(MSBuildProjectName).Host</AssemblyName>
+  </PropertyGroup>
+</Project>"#,
+    );
+
+    // Direct single-project discovery also walks up to Directory.Build.props.
+    let direct = discover_dotnet_targets(&api);
+    assert_eq!(direct.targets.len(), 1);
+    let direct_api = &direct.targets[0];
+    assert_eq!(direct_api.frameworks, vec!["net9.0"]);
+    assert_eq!(direct_api.assembly_name, "Actors.Api.Host");
+    assert_eq!(direct_api.output_path.as_deref(), Some("bin/Actors.Api/"));
+    assert!(direct_api.is_runnable);
+
+    // Project overriding TargetFramework wins over ancestor Directory.Build.props.
+    let override_proj = root.join("src/Override.App/Override.App.csproj");
+    write(
+        &override_proj,
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>"#,
+    );
+
+    // Nested tests/Directory.Build.props marks child projects as test projects.
+    write(
+        &root.join("tests/Directory.Build.props"),
+        r#"<Project>
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+</Project>"#,
+    );
+    let nested_test = root.join("tests/Actors.Tests/Actors.Tests.csproj");
+    write(
+        &nested_test,
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+</Project>"#,
+    );
+    let opt_out = root.join("tests/Actors.Harness/Actors.Harness.csproj");
+    write(
+        &opt_out,
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+</Project>"#,
+    );
+
+    // Unresolved MSBuild expressions fall back safely to None / file stem.
+    let unresolved = root.join("src/Unresolved.App/Unresolved.App.csproj");
+    write(
+        &unresolved,
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <OutputPath>$(UnknownOutDir)</OutputPath>
+    <AssemblyName>$(UnknownAsm)</AssemblyName>
+  </PropertyGroup>
+</Project>"#,
+    );
+
+    let ws = discover_dotnet_targets(&root);
+    let by_name = |name: &str| {
+        ws.targets
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("missing target {name}"))
+    };
+    assert_eq!(by_name("Actors.Api").frameworks, vec!["net9.0"]);
+    assert_eq!(by_name("Actors.Api").assembly_name, "Actors.Api.Host");
+    assert_eq!(by_name("Override.App").frameworks, vec!["net10.0"]);
+
+    let t = by_name("Actors.Tests");
+    assert!(t.is_test_project);
+    assert!(!t.is_runnable);
+    assert_eq!(t.frameworks, vec!["net9.0"]);
+
+    let h = by_name("Actors.Harness");
+    assert!(!h.is_test_project);
+    assert!(h.is_runnable);
+
+    let u = by_name("Unresolved.App");
+    assert_eq!(u.output_path, None);
+    assert_eq!(u.assembly_name, "Unresolved.App");
+
+    let _ = fs::remove_dir_all(&root);
+}
