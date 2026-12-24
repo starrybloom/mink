@@ -72,7 +72,8 @@ public struct WorkbenchStatusStripView: View {
             let width = proxy.size.width
             let height: CGFloat = self.height
             let document = viewModel.activeDocument
-            let buildStatus = legacyBuildStatus
+            let buildRun = viewModel.buildRun
+            let buildStatus = buildRun == nil ? legacyBuildStatus : nil
             let hasDocument = document != nil
             let zoomIcon: MinkIconName = hasDocument ? .lucideType : .lucideMonitor
 
@@ -158,6 +159,10 @@ public struct WorkbenchStatusStripView: View {
                 .accessibilityLabel("Zoom \(viewModel.displayedZoomPercent)%")
                 .accessibilityIdentifier("workbench.status.zoom")
 
+                if let buildRun {
+                    buildRunStatusCue(buildRun: buildRun, height: height, x: 398)
+                }
+
                 // Build result and diagnostics (only when a real build outcome exists)
                 if let buildStatus {
                     WorkbenchIcon(
@@ -222,9 +227,11 @@ public struct WorkbenchStatusStripView: View {
                     let text = document.statusDocumentMetrics.joined(separator: String(repeating: " ", count: 7))
                     let metricsFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
                     let measuredWidth = ceil((text as NSString).size(withAttributes: [.font: metricsFont]).width)
-                    let metricsX: CGFloat = buildStatus == nil
-                        ? max(385, width - measuredWidth - 12)
-                        : max(385, width - 405)
+                    let metricsX: CGFloat = buildRun != nil
+                        ? max(540, width - 405)
+                        : (buildStatus == nil
+                            ? max(385, width - measuredWidth - 12)
+                            : max(385, width - 405))
                     let availableWidth = max(0, width - metricsX - 12)
 
                     WorkbenchLabel(
@@ -256,16 +263,18 @@ public struct WorkbenchStatusStripView: View {
             let width = proxy.size.width
             let height = self.height
             let hasDocument = viewModel.activeDocument != nil
+            let buildRun = viewModel.buildRun
             let zoomIcon: MinkIconName = hasDocument ? .lucideType : .lucideMonitor
             let zoomHighlighted = isZoomHighlighted || viewModel.isZoomPopoverOpen
             let outputActive = viewModel.bottomPanelVisible
             let inspectorActive = viewModel.isInspectorVisible && viewModel.selectedRightRailTab == .properties
             let languagePresentation = viewModel.languageStatus.presentation()
-            let metricsAnchorX = Self.resolvedMetricsX(
+            let resolvedAnchorX = Self.resolvedMetricsX(
                 width: width,
                 metricsX: metricsX,
                 document: viewModel.activeDocument
             )
+            let metricsAnchorX = buildRun != nil ? max(540, resolvedAnchorX) : resolvedAnchorX
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -377,6 +386,10 @@ public struct WorkbenchStatusStripView: View {
                     viewModel.toggleZoomPopover()
                 }
                 .accessibilityValue(zoomHighlighted ? "Expanded" : "Collapsed")
+
+                if let buildRun {
+                    buildRunStatusCue(buildRun: buildRun, height: height, x: 398)
+                }
 
                 // Document metrics derived from the active document and hidden
                 // when no document is selected (#777).
@@ -566,6 +579,100 @@ public struct WorkbenchStatusStripView: View {
         .accessibilityLabel("Language mode \(activeLanguage.displayName)")
         .accessibilityValue(activeLanguage.displayName)
         .accessibilityIdentifier("workbench.status.languageMode")
+    }
+
+    // MARK: - Build / Outcome cue (#92–#99)
+
+    private func buildRunStatusCue(
+        buildRun: BuildRunController,
+        height: CGFloat,
+        x: CGFloat
+    ) -> some View {
+        let status = buildRun.toolbarStatus
+        let icon: MinkIconName
+        let tint: Color
+        switch status {
+        case .ready:
+            icon = .circleCheck
+            tint = MinkPalette.pass.color
+        case .library:
+            icon = .info
+            tint = MinkPalette.sub.color
+        case .restoring:
+            icon = .loaderCircle
+            tint = MinkPalette.link.color
+        case .restoreFailed:
+            icon = .circleX
+            tint = MinkPalette.fail.color
+        case .restoreCancelled:
+            icon = .triangleAlert
+            tint = MinkPalette.warn.color
+        case .building:
+            icon = .loaderCircle
+            tint = MinkPalette.link.color
+        case .buildFailed:
+            icon = .circleX
+            tint = MinkPalette.fail.color
+        case .buildCancelled:
+            icon = .triangleAlert
+            tint = MinkPalette.warn.color
+        case .running:
+            icon = .play
+            tint = MinkPalette.link.color
+        case .runEnded:
+            icon = .circleCheck
+            tint = MinkPalette.pass.color
+        case .launchFailed:
+            icon = .circleX
+            tint = MinkPalette.fail.color
+        }
+        let labelFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
+        let labelWidth = ceil(MinkTypography.measuredTextWidth(status.label, font: labelFont))
+        let width = 30 + labelWidth + 12
+        let iconY = max(0, (height - 14) / 2)
+        let labelY = max(0, (height - 14) / 2 - 1)
+
+        return ZStack(alignment: .topLeading) {
+            WorkbenchIcon(
+                icon,
+                x: 0,
+                y: iconY,
+                width: 14,
+                height: 14,
+                tint: tint
+            )
+            WorkbenchLabel(
+                text: status.label,
+                x: 21,
+                y: labelY,
+                font: labelFont,
+                color: MinkPalette.ink.color,
+                width: labelWidth + 4,
+                truncationMode: .tail,
+                accessibilityHidden: true
+            )
+            checkpointButton(
+                x: 0,
+                y: 0,
+                width: width,
+                height: height,
+                label: status.label,
+                identifier: "workbench.status.build"
+            ) {
+                viewModel.bottomPanelVisible = true
+                if status == .buildFailed {
+                    viewModel.selectBottomPanelTab(.issues)
+                } else {
+                    viewModel.selectBottomPanelTab(.build)
+                }
+                viewModel.focusRegion(.bottomPanel)
+            }
+            .accessibilityValue("Build outcome")
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+        .offset(x: x, y: 0)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("workbench.status.buildRun")
     }
 
     private func checkpointButton(

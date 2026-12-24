@@ -264,6 +264,744 @@ public struct WorkbenchToolbarView: View {
 
     @ViewBuilder
     private func toolbarContent(width: CGFloat) -> some View {
+        if let buildRun = viewModel.buildRun {
+            buildRunToolbarContent(width: width, buildRun: buildRun)
+        } else {
+            legacyToolbarContent(width: width)
+        }
+    }
+
+    // MARK: - Build / Toolbar section 42 (`m9d3CY`)
+
+    private struct BuildRunToolbarLayout {
+        let exitFullScreenX: CGFloat?
+        let sidebarToggleX: CGFloat?
+        let baseX: CGFloat
+        let titleX: CGFloat
+        let showsBranch: Bool
+        let branchTextMaxWidth: CGFloat
+        let branchChevronX: CGFloat
+        let pillX: CGFloat
+        let pillWidth: CGFloat
+        let pillHeight: CGFloat
+        let pillY: CGFloat
+        let profileX: CGFloat?
+        let destinationX: CGFloat?
+        let segmentedX: CGFloat?
+        let runX: CGFloat
+        let searchX: CGFloat
+        let inspectorToggleX: CGFloat?
+        let overflowX: CGFloat
+        let usesWideActions: Bool
+    }
+
+    private func computeBuildRunLayout(width: CGFloat, buildRun: BuildRunController) -> BuildRunToolbarLayout {
+        let exitFullScreenX: CGFloat? = isFullScreen ? (isWindowToolbar ? 17 : leadingSafeInset + 18) : nil
+        let sidebarToggleX: CGFloat? = showsShellToggles
+            ? (isFullScreen ? leadingSafeInset + 56 : leadingSafeInset + 14)
+            : nil
+        let baseX: CGFloat
+        if isWindowToolbar {
+            baseX = isFullScreen ? 40 : 82
+        } else {
+            let offset: CGFloat
+            switch (isFullScreen, showsShellToggles) {
+            case (true, true): offset = 78
+            case (true, false): offset = 40
+            case (false, true): offset = 38
+            case (false, false): offset = 0
+            }
+            baseX = leadingSafeInset + offset
+        }
+        let titleX = baseX + 78
+        let trailingSearchX = max(0, width - 80)
+        let maxPillRight = trailingSearchX - 24
+        let preferredMinX = titleX + 110
+        let centered = max(0, floor((width - 680) / 2))
+        let pillWidth: CGFloat
+        let pillX: CGFloat
+        if width >= 1080 {
+            pillWidth = 680
+            var x = max(centered, preferredMinX)
+            if x + pillWidth > maxPillRight {
+                x = max(0, maxPillRight - pillWidth)
+            }
+            pillX = x
+        } else {
+            let available = max(0, maxPillRight - preferredMinX)
+            if available >= 286 {
+                pillWidth = min(680, available)
+                pillX = preferredMinX
+            } else {
+                let minX = titleX + 100
+                let narrowAvailable = max(0, maxPillRight - minX)
+                let resolvedWidth = min(286, narrowAvailable)
+                pillWidth = resolvedWidth
+                pillX = max(0, maxPillRight - resolvedWidth)
+            }
+        }
+        let pillHeight: CGFloat = toolbarHeight >= 52 ? 30 : 28
+        let pillY = floor((toolbarHeight - pillHeight) / 2)
+        let searchX = max(pillX + pillWidth + 24, trailingSearchX)
+        let runX = pillX + max(0, pillWidth - 168)
+        let profileX: CGFloat? = pillWidth >= 668 ? pillX + 124 : nil
+        let destinationX: CGFloat? = pillWidth >= 562
+            ? (profileX != nil ? pillX + 246 : pillX + 120)
+            : nil
+        let showsSegmented = pillWidth >= 452
+        let segmentedX: CGFloat? = showsSegmented ? runX - 16 - 144 : nil
+        let inspectorX: CGFloat? = showsShellToggles ? max(baseX + 158, width - 81) : nil
+        let overflowX = width - 40
+
+        let status = buildRun.toolbarStatus
+        let usesWideActions: Bool
+        switch status {
+        case .restoring, .restoreFailed, .restoreCancelled,
+             .buildFailed, .buildCancelled, .runEnded, .launchFailed:
+            usesWideActions = true
+        case .ready, .library, .building, .running:
+            usesWideActions = false
+        }
+
+        let branchTextX = titleX + 17
+        let branchMaxWidth = max(24, pillX - branchTextX - 22)
+        let branchFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
+        let measuredBranchWidth = ceil(
+            (viewModel.branchName as NSString).size(withAttributes: [.font: branchFont]).width
+        )
+        let clampedBranchWidth = min(measuredBranchWidth, branchMaxWidth)
+        let branchChevronX = branchTextX + clampedBranchWidth + 6
+
+        return BuildRunToolbarLayout(
+            exitFullScreenX: exitFullScreenX,
+            sidebarToggleX: sidebarToggleX,
+            baseX: baseX,
+            titleX: titleX,
+            showsBranch: !viewModel.branchName.isEmpty,
+            branchTextMaxWidth: branchMaxWidth,
+            branchChevronX: branchChevronX,
+            pillX: pillX,
+            pillWidth: pillWidth,
+            pillHeight: pillHeight,
+            pillY: pillY,
+            profileX: profileX,
+            destinationX: destinationX,
+            segmentedX: segmentedX,
+            runX: runX,
+            searchX: searchX,
+            inspectorToggleX: inspectorX,
+            overflowX: overflowX,
+            usesWideActions: usesWideActions
+        )
+    }
+
+    private struct BuildRunStatusStyle {
+        let label: String
+        let icon: MinkIconName
+        let tint: Color
+        let isActive: Bool
+    }
+
+    private func buildRunStatusStyle(_ status: BuildRunToolbarStatus) -> BuildRunStatusStyle {
+        switch status {
+        case .ready:
+            return BuildRunStatusStyle(label: status.label, icon: .circleCheck, tint: MinkPalette.pass.color, isActive: false)
+        case .library:
+            return BuildRunStatusStyle(label: status.label, icon: .info, tint: MinkPalette.sub.color, isActive: false)
+        case .restoring:
+            return BuildRunStatusStyle(label: status.label, icon: .loaderCircle, tint: MinkPalette.link.color, isActive: true)
+        case .restoreFailed:
+            return BuildRunStatusStyle(label: status.label, icon: .circleX, tint: MinkPalette.fail.color, isActive: false)
+        case .restoreCancelled:
+            return BuildRunStatusStyle(label: status.label, icon: .triangleAlert, tint: MinkPalette.warn.color, isActive: false)
+        case .building:
+            return BuildRunStatusStyle(label: status.label, icon: .loaderCircle, tint: MinkPalette.link.color, isActive: true)
+        case .buildFailed:
+            return BuildRunStatusStyle(label: status.label, icon: .circleX, tint: MinkPalette.fail.color, isActive: false)
+        case .buildCancelled:
+            return BuildRunStatusStyle(label: status.label, icon: .triangleAlert, tint: MinkPalette.warn.color, isActive: false)
+        case .running:
+            return BuildRunStatusStyle(label: status.label, icon: .play, tint: MinkPalette.link.color, isActive: true)
+        case .runEnded:
+            return BuildRunStatusStyle(label: status.label, icon: .circleCheck, tint: MinkPalette.pass.color, isActive: false)
+        case .launchFailed:
+            return BuildRunStatusStyle(label: status.label, icon: .circleX, tint: MinkPalette.fail.color, isActive: false)
+        }
+    }
+
+    private func buildRunActiveLabel(_ status: BuildRunToolbarStatus) -> String {
+        switch status {
+        case .restoring: return "Cancel Restore"
+        case .building: return "Cancel Build"
+        case .running: return "Stop"
+        default: return "Stop"
+        }
+    }
+
+    @ViewBuilder
+    private func buildRunToolbarContent(width: CGFloat, buildRun: BuildRunController) -> some View {
+        let layout = computeBuildRunLayout(width: width, buildRun: buildRun)
+        let dy = (toolbarHeight - 52) / 2
+        let status = buildRun.toolbarStatus
+        let statusStyle = buildRunStatusStyle(status)
+        let selectedTarget = buildRun.selectedTarget
+        let selectedFramework = buildRun.selection?.framework
+        let selectedConfig = buildRun.selection?.configuration ?? viewModel.buildConfiguration
+        let isProfileEnabled = selectedTarget?.isRunnable == true
+        let profileName = buildRun.selectedProfileName ?? "Profile"
+        let projectName = selectedTarget?.name ?? (viewModel.targetName.isEmpty ? "Select target" : viewModel.targetName)
+        let destinationName = selectedFramework
+            ?? (viewModel.destinationName.isEmpty ? "Local" : viewModel.destinationName)
+        let showsFramework = selectedFramework != nil
+        let locationPath = trimmedWorkspaceLocationPath
+        let showsLocationPath = !locationPath.isEmpty
+        let showsSecondaryTitleLine = layout.showsBranch || showsLocationPath
+        let titleMaxWidth = isWindowToolbar
+            ? min(max(24, layout.pillX - layout.titleX - 10), 82)
+            : max(24, layout.pillX - layout.titleX - 10)
+
+        ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(MinkPalette.bar.color)
+                .frame(width: width, height: toolbarHeight)
+
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .frame(width: width, height: 1)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .accessibilityHidden(true)
+
+            if isWindowToolbar && showsTrafficLights && !isFullScreen {
+                WorkbenchWindowTrafficLights(
+                    isWindowActive: isWindowActive,
+                    toolbarHeight: toolbarHeight
+                )
+            }
+
+            if isWindowToolbar && isFullScreen {
+                WorkbenchIcon(.minimize2, x: 17, y: 17 + dy, width: 18, height: 18, tint: MinkPalette.ink.color)
+            } else if let exitX = layout.exitFullScreenX {
+                WorkbenchIcon(.minimize2, x: exitX, y: 17 + dy, width: 17, height: 17, tint: MinkPalette.sub.color)
+            }
+
+            if let sidebarX = layout.sidebarToggleX {
+                WorkbenchIcon(
+                    .panelLeft,
+                    x: sidebarX,
+                    y: 17 + dy,
+                    width: 18,
+                    height: 18,
+                    tint: viewModel.isSidebarVisible ? MinkPalette.ink.color : MinkPalette.sub.color
+                )
+            }
+
+            WorkbenchIcon(
+                .chevronLeft,
+                x: layout.baseX + 14,
+                y: 17 + dy,
+                width: 18,
+                height: 18,
+                tint: viewModel.canGoBack ? MinkPalette.ink.color : WorkbenchColors.chevronDisabled
+            )
+            WorkbenchIcon(
+                .chevronRight,
+                x: layout.baseX + 42,
+                y: 17 + dy,
+                width: 18,
+                height: 18,
+                tint: viewModel.canGoForward ? MinkPalette.ink.color : WorkbenchColors.chevronDisabled
+            )
+
+            if !viewModel.workspaceTitle.isEmpty {
+                WorkbenchLabel(
+                    text: viewModel.workspaceTitle,
+                    x: layout.titleX,
+                    y: (showsSecondaryTitleLine ? 9 : 17) + dy,
+                    font: WorkbenchNSFonts.ui14Semibold,
+                    color: MinkPalette.ink.color,
+                    width: titleMaxWidth,
+                    alignment: .leading,
+                    truncationMode: .tail
+                )
+                .accessibilityLabel(workspaceTitleAccessibilityLabel)
+                .accessibilityIdentifier("workbench.toolbar.title")
+                .help(workspaceTitleHelp)
+
+                if showsLocationPath, !layout.showsBranch {
+                    WorkbenchLabel(
+                        text: locationPath,
+                        x: layout.titleX,
+                        y: 28 + dy,
+                        font: WorkbenchNSFonts.ui12Regular,
+                        color: MinkPalette.sub.color,
+                        width: max(24, layout.pillX - layout.titleX - 10),
+                        alignment: .leading,
+                        truncationMode: .tail
+                    )
+                    .accessibilityLabel(locationPath)
+                    .accessibilityIdentifier("workbench.toolbar.locationPath")
+                    .help(locationPath)
+                }
+            }
+
+            if layout.showsBranch {
+                WorkbenchIcon(
+                    .gitBranch,
+                    x: layout.titleX,
+                    y: 29 + dy,
+                    width: 12,
+                    height: 12,
+                    tint: MinkPalette.sub.color
+                )
+                WorkbenchLabel(
+                    text: viewModel.branchName,
+                    x: layout.titleX + 17,
+                    y: 26 + dy,
+                    font: WorkbenchNSFonts.ui12Regular,
+                    color: MinkPalette.sub.color,
+                    width: layout.branchTextMaxWidth,
+                    alignment: .leading,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
+                )
+                WorkbenchIcon(
+                    .chevronDown,
+                    x: layout.branchChevronX,
+                    y: 29 + dy,
+                    width: 12,
+                    height: 12,
+                    tint: MinkPalette.sub.color
+                )
+            }
+
+            // Scheme / project / launch profile / destination / config pill
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(MinkPalette.readyToolbarScheme.color)
+                .frame(width: layout.pillWidth, height: layout.pillHeight)
+                .offset(x: layout.pillX, y: layout.pillY)
+
+            WorkbenchIcon(
+                .box,
+                x: layout.pillX + 12,
+                y: layout.pillY + 7,
+                width: 16,
+                height: 16,
+                tint: MinkPalette.iconProject.color
+            )
+            WorkbenchLabel(
+                text: projectName,
+                x: layout.pillX + 35,
+                y: layout.pillY + 7,
+                font: WorkbenchNSFonts.ui13Medium,
+                color: MinkPalette.ink.color,
+                width: 70,
+                alignment: .leading,
+                truncationMode: .tail,
+                accessibilityHidden: true
+            )
+            WorkbenchIcon(
+                .chevronRight,
+                x: layout.pillX + 110,
+                y: layout.pillY + 9,
+                width: 12,
+                height: 12,
+                tint: MinkPalette.sub.color
+            )
+
+            if let profileX = layout.profileX {
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MinkPalette.readyToolbarSegment.color)
+                        .frame(width: 116, height: 25)
+                    WorkbenchIcon(
+                        .slidersHorizontal,
+                        x: 8,
+                        y: 6,
+                        width: 13,
+                        height: 13,
+                        tint: MinkPalette.readyToolbarSecondary.color
+                    )
+                    WorkbenchLabel(
+                        text: profileName,
+                        x: 24,
+                        y: 6,
+                        font: MinkTypography.nsFont(size: 11, weight: .medium, family: .ui),
+                        color: MinkPalette.ink.color,
+                        width: 70,
+                        alignment: .leading,
+                        truncationMode: .tail,
+                        accessibilityHidden: true
+                    )
+                    WorkbenchIcon(
+                        .chevronsUpDown,
+                        x: 99,
+                        y: 7,
+                        width: 12,
+                        height: 12,
+                        tint: MinkPalette.readyToolbarSecondary.color
+                    )
+                }
+                .frame(width: 116, height: 25, alignment: .topLeading)
+                .opacity(isProfileEnabled ? 1 : 0.45)
+                .offset(x: profileX, y: layout.pillY + 3)
+            }
+
+            if let destinationX = layout.destinationX {
+                WorkbenchIcon(
+                    showsFramework ? .layers : .laptop,
+                    x: destinationX + 6,
+                    y: layout.pillY + 7,
+                    width: 16,
+                    height: 16,
+                    tint: MinkPalette.readyToolbarSecondary.color
+                )
+                WorkbenchLabel(
+                    text: destinationName,
+                    x: destinationX + 28,
+                    y: layout.pillY + 7,
+                    font: WorkbenchNSFonts.ui13Regular,
+                    color: MinkPalette.ink.color,
+                    width: 52,
+                    alignment: .leading,
+                    truncationMode: .tail,
+                    accessibilityHidden: true
+                )
+                WorkbenchIcon(
+                    .chevronsUpDown,
+                    x: destinationX + 84,
+                    y: layout.pillY + 8,
+                    width: 14,
+                    height: 14,
+                    tint: MinkPalette.readyToolbarSecondary.color
+                )
+            }
+
+            if let segmentedX = layout.segmentedX {
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MinkPalette.readyToolbarSegment.color)
+                        .frame(width: 144, height: 25)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(MinkPalette.readyToolbarChosen.color)
+                        .frame(width: 70, height: 21)
+                        .offset(x: selectedConfig == .debug ? 2 : 72, y: 2)
+                    WorkbenchLabel(
+                        text: BuildConfiguration.debug.title,
+                        x: 15,
+                        y: 5,
+                        font: WorkbenchNSFonts.ui12Medium,
+                        color: selectedConfig == .debug ? MinkPalette.readyToolbarDebug.color : MinkPalette.readyToolbarRelease.color,
+                        accessibilityHidden: true
+                    )
+                    WorkbenchLabel(
+                        text: BuildConfiguration.release.title,
+                        x: 85,
+                        y: 5,
+                        font: WorkbenchNSFonts.ui12Medium,
+                        color: selectedConfig == .release ? MinkPalette.readyToolbarDebug.color : MinkPalette.readyToolbarRelease.color,
+                        accessibilityHidden: true
+                    )
+                }
+                .frame(width: 144, height: 25, alignment: .topLeading)
+                .offset(x: segmentedX, y: layout.pillY + 3)
+            }
+
+            buildRunControls(
+                buildRun: buildRun,
+                statusStyle: statusStyle,
+                layout: layout,
+                xOffset: layout.runX,
+                yShift: dy
+            )
+
+            WorkbenchIcon(
+                .search,
+                x: layout.searchX,
+                y: 17 + dy,
+                width: 18,
+                height: 18,
+                tint: MinkPalette.ink.color
+            )
+
+            if let inspectorX = layout.inspectorToggleX {
+                WorkbenchIcon(
+                    .panelRight,
+                    x: inspectorX,
+                    y: 17 + dy,
+                    width: 18,
+                    height: 18,
+                    tint: isInspectorVisible ? MinkPalette.ink.color : MinkPalette.sub.color
+                )
+            }
+
+            WorkbenchIcon(
+                .ellipsis,
+                x: layout.overflowX,
+                y: 17 + dy,
+                width: 18,
+                height: 18,
+                tint: MinkPalette.ink.color
+            )
+
+            buildRunToolbarHitTargets(
+                layout: layout,
+                buildRun: buildRun,
+                status: status,
+                statusStyle: statusStyle,
+                isProfileEnabled: isProfileEnabled,
+                projectName: projectName,
+                profileName: profileName,
+                destinationName: destinationName,
+                showsFramework: showsFramework
+            )
+        }
+        .frame(width: width, height: toolbarHeight, alignment: .topLeading)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func buildRunControls(
+        buildRun: BuildRunController,
+        statusStyle: BuildRunStatusStyle,
+        layout: BuildRunToolbarLayout,
+        xOffset: CGFloat,
+        yShift: CGFloat
+    ) -> some View {
+        let buildX: CGFloat = layout.usesWideActions ? 124 : 104
+        let primaryX: CGFloat = layout.usesWideActions ? 150 : 140
+        let dividerX: CGFloat = layout.usesWideActions ? 116 : 90
+        let hasTarget = buildRun.selectedTarget != nil
+        let buildAvailable = hasTarget
+        let runAvailable = buildRun.canRunSelectedTarget
+        let playTint: Color = runAvailable ? MinkPalette.pass.color : MinkPalette.checkpointDisabledText.color
+
+        ZStack(alignment: .topLeading) {
+            WorkbenchIcon(
+                statusStyle.icon,
+                x: 10,
+                y: 19,
+                width: 14,
+                height: 14,
+                tint: statusStyle.tint
+            )
+            WorkbenchLabel(
+                text: statusStyle.label,
+                x: 30,
+                y: 18,
+                font: WorkbenchNSFonts.ui12Medium,
+                color: statusStyle.tint,
+                width: max(20, dividerX - 36),
+                alignment: .leading,
+                truncationMode: .tail,
+                accessibilityHidden: true
+            )
+            Rectangle()
+                .fill(MinkPalette.readyToolbarDivider.color)
+                .frame(width: 1, height: 18)
+                .offset(x: dividerX, y: 17)
+                .accessibilityHidden(true)
+            WorkbenchIcon(
+                .hammer,
+                x: buildX,
+                y: 17,
+                width: 18,
+                height: 18,
+                tint: buildAvailable ? MinkPalette.ink.color : MinkPalette.checkpointDisabledText.color
+            )
+
+            if statusStyle.isActive {
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .fill(MinkPalette.stop.color)
+                    .frame(width: 12, height: 12)
+                    .offset(x: primaryX + 1, y: 20)
+            } else {
+                WorkbenchIcon(
+                    .run,
+                    x: primaryX,
+                    y: 18,
+                    width: 14,
+                    height: 16,
+                    tint: playTint
+                )
+            }
+        }
+        .frame(width: 168, height: 52, alignment: .topLeading)
+        .offset(x: xOffset, y: yShift)
+    }
+
+    @ViewBuilder
+    private func buildRunToolbarHitTargets(
+        layout: BuildRunToolbarLayout,
+        buildRun: BuildRunController,
+        status: BuildRunToolbarStatus,
+        statusStyle: BuildRunStatusStyle,
+        isProfileEnabled: Bool,
+        projectName: String,
+        profileName: String,
+        destinationName: String,
+        showsFramework: Bool
+    ) -> some View {
+        let dy = (toolbarHeight - 52) / 2
+        let buildX: CGFloat = layout.usesWideActions ? 124 : 104
+        let primaryX: CGFloat = layout.usesWideActions ? 150 : 140
+
+        if isWindowToolbar && isFullScreen {
+            transparentButton(
+                id: "exitFullScreen", x: 13, y: 13 + dy, width: 26, height: 26,
+                label: "Exit Full Screen", identifier: "workbench.toolbar.exitFullScreen"
+            ) { onExitFullScreen?() }
+        } else if let exitX = layout.exitFullScreenX {
+            transparentButton(
+                id: "exitFullScreen", x: exitX - 4, y: 14 + dy, width: 26, height: 24,
+                label: "Exit Full Screen", identifier: "workbench.toolbar.exitFullScreen"
+            ) { onExitFullScreen?() }
+        }
+
+        if let sidebarX = layout.sidebarToggleX {
+            transparentButton(
+                id: "toggleSidebar", x: sidebarX - 4, y: 14 + dy, width: 26, height: 24,
+                label: viewModel.isSidebarVisible ? "Hide Navigator" : "Show Navigator",
+                identifier: "workbench.toolbar.toggleSidebar"
+            ) {
+                if let onToggleSidebar { onToggleSidebar() } else { viewModel.toggleSidebar() }
+            }
+        }
+
+        transparentButton(
+            id: "back", x: layout.baseX + 10, y: 14 + dy, width: 26, height: 24,
+            label: viewModel.canGoBack ? (viewModel.navigationBackwardDestinationLabel ?? "Back") : "Back",
+            identifier: "workbench.toolbar.back",
+            isEnabled: viewModel.canGoBack
+        ) { Task { await viewModel.goBack() } }
+
+        transparentButton(
+            id: "forward", x: layout.baseX + 38, y: 14 + dy, width: 26, height: 24,
+            label: viewModel.canGoForward ? (viewModel.navigationForwardDestinationLabel ?? "Forward") : "Forward",
+            identifier: "workbench.toolbar.forward",
+            isEnabled: viewModel.canGoForward
+        ) { Task { await viewModel.goForward() } }
+
+        if layout.showsBranch {
+            transparentButton(
+                id: "branch", x: layout.titleX - 4, y: 22 + dy,
+                width: max(48, layout.branchChevronX + 16 - (layout.titleX - 4)), height: 26,
+                label: "Branch \(viewModel.branchName)", identifier: "workbench.toolbar.branch"
+            ) {}
+        }
+
+        transparentButton(
+            id: "target", x: layout.pillX + 4, y: layout.pillY + 2, width: 112, height: 26,
+            label: "Target \(projectName)", identifier: "workbench.toolbar.target"
+        ) { buildRun.toggleTargetPicker() }
+
+        if let profileX = layout.profileX {
+            transparentButton(
+                id: "profile", x: profileX, y: layout.pillY + 3, width: 116, height: 25,
+                label: "Launch profile \(profileName)",
+                identifier: "workbench.toolbar.profile",
+                isEnabled: isProfileEnabled,
+                disabledReason: isProfileEnabled ? nil : (buildRun.runUnavailableReason ?? "Select a runnable project")
+            ) { buildRun.toggleLaunchProfilePopover() }
+        }
+
+        if let destinationX = layout.destinationX {
+            transparentButton(
+                id: "framework", x: destinationX, y: layout.pillY + 2, width: 100, height: 26,
+                label: showsFramework ? "Framework \(destinationName)" : "Destination \(destinationName)",
+                identifier: "workbench.toolbar.framework"
+            ) { buildRun.toggleTargetPicker() }
+        }
+
+        if let segmentedX = layout.segmentedX {
+            transparentButton(
+                id: "debug", x: segmentedX + 2, y: layout.pillY + 3, width: 70, height: 25,
+                label: BuildConfiguration.debug.title,
+                identifier: "workbench.toolbar.config.debug"
+            ) {
+                buildRun.selectConfiguration(.debug)
+                viewModel.setBuildConfiguration(.debug)
+            }
+            transparentButton(
+                id: "release", x: segmentedX + 72, y: layout.pillY + 3, width: 70, height: 25,
+                label: BuildConfiguration.release.title,
+                identifier: "workbench.toolbar.config.release"
+            ) {
+                buildRun.selectConfiguration(.release)
+                viewModel.setBuildConfiguration(.release)
+            }
+        }
+
+        WorkbenchToolbarHitButton(
+            label: statusStyle.label,
+            identifier: "workbench.toolbar.status",
+            width: 80,
+            height: 26,
+            onHoverChange: { _ in }
+        ) {}
+        .offset(x: layout.runX + 6, y: 13 + dy)
+
+        transparentButton(
+            id: "build", x: layout.runX + buildX - 4, y: 14 + dy, width: 26, height: 24,
+            label: "Build",
+            identifier: "workbench.toolbar.build",
+            isEnabled: buildRun.selectedTarget != nil,
+            disabledReason: buildRun.selectedTarget == nil ? "Select a target to build." : nil
+        ) { buildRun.requestBuild() }
+
+        let primaryLabel = statusStyle.isActive ? buildRunActiveLabel(status) : "Run"
+        let primaryIdentifier = statusStyle.isActive ? "workbench.toolbar.stop" : "workbench.toolbar.run"
+        let primaryEnabled = statusStyle.isActive || buildRun.canRunSelectedTarget
+        let primaryDisabledReason: String? = (statusStyle.isActive || primaryEnabled)
+            ? nil
+            : buildRun.runUnavailableReason
+        transparentButton(
+            id: "primaryAction", x: layout.runX + primaryX - 8, y: 13 + dy, width: 30, height: 26,
+            label: primaryLabel,
+            identifier: primaryIdentifier,
+            isEnabled: primaryEnabled,
+            disabledReason: primaryDisabledReason
+        ) {
+            if statusStyle.isActive {
+                switch status {
+                case .restoring:
+                    if let restore = buildRun.activeRestoreOperation {
+                        buildRun.cancelOperation(id: restore.id)
+                    }
+                case .building:
+                    if let build = buildRun.activeBuildOperation {
+                        buildRun.cancelOperation(id: build.id)
+                    }
+                case .running:
+                    buildRun.stopActiveRun()
+                default:
+                    break
+                }
+            } else {
+                buildRun.requestRun()
+            }
+        }
+
+        transparentButton(
+            id: "search", x: layout.searchX - 3, y: 14 + dy, width: 26, height: 24,
+            label: "Search", identifier: "workbench.toolbar.search"
+        ) { viewModel.requestSearch() }
+
+        if let inspectorX = layout.inspectorToggleX {
+            transparentButton(
+                id: "toggleInspector", x: inspectorX - 4, y: 14 + dy, width: 26, height: 24,
+                label: isInspectorVisible ? "Hide Inspector" : "Show Inspector",
+                identifier: "workbench.toolbar.toggleInspector"
+            ) { onToggleInspector?() }
+        }
+
+        transparentButton(
+            id: "overflow", x: layout.overflowX - 4, y: 14 + dy, width: 26, height: 24,
+            label: "More Toolbar Actions", identifier: "workbench.toolbar.overflow"
+        ) { onOverflowTapped?() }
+    }
+
+    @ViewBuilder
+    private func legacyToolbarContent(width: CGFloat) -> some View {
         let layout = computeLayout(width: width)
         let availableTitleWidth = max(24, layout.pillX - layout.titleX - 10)
         let titleMaxWidth = isWindowToolbar

@@ -237,22 +237,32 @@ public struct WorkbenchBottomPanelView: View {
                 viewModel.toggleBottomPanel()
             }
 
-            // Build log surface
-            Rectangle()
-                .fill(MinkPalette.console.color)
-                .frame(width: width, height: max(0, height - 38))
-                .offset(x: 0, y: 38)
+            if isOutputActive, let buildRun = viewModel.buildRun {
+                BuildRunOutputPanelView(
+                    viewModel: viewModel,
+                    buildRun: buildRun,
+                    width: width,
+                    height: height,
+                    topInset: 38
+                )
+            } else {
+                // Build log surface
+                Rectangle()
+                    .fill(MinkPalette.console.color)
+                    .frame(width: width, height: max(0, height - 38))
+                    .offset(x: 0, y: 38)
 
-            if isOutputActive {
-                ForEach(Array(viewModel.outputLines.enumerated()), id: \.offset) { index, line in
-                    WorkbenchLabel(
-                        text: line,
-                        x: 18,
-                        y: 51 + CGFloat(index) * 24,
-                        font: WorkbenchNSFonts.mono13Regular,
-                        color: checkpointOutputLineColor(line),
-                        accessibilityHidden: true
-                    )
+                if isOutputActive {
+                    ForEach(Array(viewModel.outputLines.enumerated()), id: \.offset) { index, line in
+                        WorkbenchLabel(
+                            text: line,
+                            x: 18,
+                            y: 51 + CGFloat(index) * 24,
+                            font: WorkbenchNSFonts.mono13Regular,
+                            color: checkpointOutputLineColor(line),
+                            accessibilityHidden: true
+                        )
+                    }
                 }
             }
 
@@ -856,12 +866,23 @@ public struct WorkbenchBottomPanelView: View {
                         scale: scale
                     )
                 case .build:
-                    adaptiveStandardBuildBody(
-                        width: width,
-                        height: height,
-                        metrics: metrics,
-                        scale: scale
-                    )
+                    if let buildRun = viewModel.buildRun {
+                        BuildRunOutputPanelView(
+                            viewModel: viewModel,
+                            buildRun: buildRun,
+                            width: width,
+                            height: height,
+                            topInset: metrics.headerHeight,
+                            scale: scale
+                        )
+                    } else {
+                        adaptiveStandardBuildBody(
+                            width: width,
+                            height: height,
+                            metrics: metrics,
+                            scale: scale
+                        )
+                    }
                 case .issues:
                     if showsSourceIssues {
                         WorkbenchIssuesBySourceBodyView(
@@ -1252,6 +1273,32 @@ public struct WorkbenchBottomPanelView: View {
 
     @ViewBuilder
     private func adaptiveCheckpointBuildContent(
+        width: CGFloat,
+        height: CGFloat,
+        metrics: LayoutMetrics,
+        scale: CGFloat
+    ) -> some View {
+        if viewModel.activeBottomPanelTab == .build, let buildRun = viewModel.buildRun {
+            BuildRunOutputPanelView(
+                viewModel: viewModel,
+                buildRun: buildRun,
+                width: width,
+                height: height,
+                topInset: metrics.headerHeight,
+                scale: scale
+            )
+        } else {
+            legacyAdaptiveCheckpointBuildContent(
+                width: width,
+                height: height,
+                metrics: metrics,
+                scale: scale
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func legacyAdaptiveCheckpointBuildContent(
         width: CGFloat,
         height: CGFloat,
         metrics: LayoutMetrics,
@@ -1951,13 +1998,23 @@ public struct WorkbenchBottomPanelView: View {
                 case .debugConsole:
                     debugConsoleBody(width: width, height: height)
                 case .build:
-                    emptyTabBody(
-                        icon: .hammer,
-                        title: "No build output yet",
-                        subtitle: "Run a build to inspect compiler diagnostics and timing.",
-                        width: width,
-                        height: height
-                    )
+                    if let buildRun = viewModel.buildRun {
+                        BuildRunOutputPanelView(
+                            viewModel: viewModel,
+                            buildRun: buildRun,
+                            width: width,
+                            height: height,
+                            topInset: 36
+                        )
+                    } else {
+                        emptyTabBody(
+                            icon: .hammer,
+                            title: "No build output yet",
+                            subtitle: "Run a build to inspect compiler diagnostics and timing.",
+                            width: width,
+                            height: height
+                        )
+                    }
                 case .issues:
                     emptyTabBody(
                         icon: .circleCheck,

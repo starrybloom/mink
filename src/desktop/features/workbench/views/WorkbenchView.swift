@@ -255,6 +255,9 @@ public struct WorkbenchView: View {
                 )
             }
         }
+        .onExitCommand {
+            handleWorkbenchExitCommand()
+        }
     }
 
     @ViewBuilder
@@ -291,7 +294,9 @@ public struct WorkbenchView: View {
         )
         let editorColumnWidth = max(0, centralWidth - inspectorWidth)
         let inspectorX = centralX + editorColumnWidth
-        let editorTop = contentTop + (viewModel.hasOpenDocuments ? tabHeight + breadcrumbHeight : 0)
+        let showsFrameworkBanner = viewModel.buildRun?.frameworkResetNotice != nil
+        let noDocumentBannerOffset: CGFloat = showsFrameworkBanner && !viewModel.hasOpenDocuments ? 31 : 0
+        let editorTop = contentTop + (viewModel.hasOpenDocuments ? tabHeight + breadcrumbHeight : noDocumentBannerOffset)
         let availableEditorAndPanelHeight = max(0, contentBottom - editorTop)
         let showsReferences = viewModel.referencesController.isPresented
         let showsCollapsedStrip = showsCollapsedBottomStrip && !showsReferences
@@ -531,6 +536,15 @@ public struct WorkbenchView: View {
                     .frame(width: editorColumnWidth, height: editorHeight)
                     .workbenchRegion(.editor)
                     .offset(x: centralX, y: contentTop)
+            }
+
+            if let buildRun = viewModel.buildRun, buildRun.frameworkResetNotice != nil {
+                FrameworkResetNoticeBanner(buildRun: buildRun)
+                    .frame(width: editorColumnWidth, height: 31)
+                    .offset(
+                        x: centralX,
+                        y: contentTop + (viewModel.hasOpenDocuments ? tabHeight : 0)
+                    )
             }
 
             if showsReferences {
@@ -808,6 +822,36 @@ public struct WorkbenchView: View {
                 .offset(x: menuX, y: showsCompactToolbar ? 38 : toolbarHeight - 7)
             }
 
+            if let buildRun = viewModel.buildRun {
+                if buildRun.isTargetPickerOpen {
+                    BuildRunTargetPickerView(buildRun: buildRun)
+                        .offset(
+                            x: min(max(8, 432), max(8, width - 320 - 8)),
+                            y: 62
+                        )
+                }
+                if buildRun.isLaunchProfilePopoverOpen {
+                    let isMalformed = buildRun.selectedProfile?.validationError != nil
+                        || buildRun.malformedProfileError != nil
+                    let popoverWidth: CGFloat = isMalformed ? 500 : 420
+                    let popoverX: CGFloat = isMalformed
+                        ? max(8, (width - popoverWidth) / 2)
+                        : min(max(8, 420), max(8, width - popoverWidth - 8))
+                    let popoverY: CGFloat = isMalformed
+                        ? max(toolbarHeight + 8, min(340, height - 420))
+                        : 62
+                    BuildRunLaunchProfileView(buildRun: buildRun)
+                        .offset(x: popoverX, y: popoverY)
+                }
+                if buildRun.saveGuardState != nil {
+                    BuildRunSaveGuardView(
+                        buildRun: buildRun,
+                        workspaceName: viewModel.workspaceDisplayName ?? viewModel.workspaceTitle
+                    )
+                    .frame(width: width, height: height)
+                }
+            }
+
             if let activeTransition {
                 WorkbenchTransitionDialogHost(
                     transition: activeTransition,
@@ -851,6 +895,33 @@ public struct WorkbenchView: View {
         viewModel.dismissOverflowMenu()
         viewModel.dismissDocumentChooser()
         isLanguageServicePopoverOpen = false
+    }
+
+    /// Escape closes build-run overlays in order (save guard → launch profile →
+    /// target picker) before dismissing the workspace trust prompt.
+    private func handleWorkbenchExitCommand() {
+        if let buildRun = viewModel.buildRun {
+            if let state = buildRun.saveGuardState {
+                switch state {
+                case let .confirm(_, _, _, isSaving):
+                    if !isSaving { buildRun.cancelSaveGuard() }
+                case let .saveFailed(_, _, _, _, _, isRetrying):
+                    if !isRetrying { buildRun.cancelSaveGuard() }
+                }
+                return
+            }
+            if buildRun.isLaunchProfilePopoverOpen {
+                buildRun.dismissLaunchProfilePopover()
+                return
+            }
+            if buildRun.isTargetPickerOpen {
+                buildRun.dismissTargetPicker()
+                return
+            }
+        }
+        if viewModel.workspaceTools?.pendingTrustRequest != nil {
+            viewModel.workspaceTools?.dismissTrustPrompt()
+        }
     }
 
     @ViewBuilder

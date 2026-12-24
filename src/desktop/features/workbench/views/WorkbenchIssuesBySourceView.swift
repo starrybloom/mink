@@ -148,18 +148,24 @@ public struct WorkbenchIssuesBySourceBodyView: View {
 
         let rowX = 8 * s
         let rowWidth = max(0, w - 2 * rowX)
+        let showsTargetColumn = allIssues.contains { $0.target != nil || $0.framework != nil }
+            || viewModel.lastClearedBuildRowsNotice != nil
+        let targetColumnWidth = 148 * s
         let columnSum = (136 + 92 + 124 + 192 + 182) * s
+            + (showsTargetColumn ? targetColumnWidth : 0)
         let messageColumn = max(0, rowWidth - columnSum)
         let severityTextX = 34 * s
         let codeX = 136 * s
         let messageX = 228 * s
         let sourceX = messageX + messageColumn
-        let fileX = sourceX + 124 * s
+        let targetX = sourceX + 124 * s
+        let fileX = showsTargetColumn ? targetX + targetColumnWidth : sourceX + 124 * s
         let rangeX = fileX + 192 * s
 
         let headingY = contentTop + (showsFilterBar ? 8 : 10) * s
         let rowsTop = headingY + 25 * s
         let rowFont = MinkTypography.nsFont(size: 13 * s, weight: .medium, family: .ui)
+        let targetFont = MinkTypography.nsFont(size: 11 * s, weight: .regular, family: .ui)
         let rowLineHeight = MinkTypography.lineHeight(for: rowFont)
         let rowMetrics = Self.rowMetrics(
             height: h,
@@ -181,7 +187,21 @@ public struct WorkbenchIssuesBySourceBodyView: View {
         let iconY = floor((rowHeight - iconSize) / 2)
         let textGap = 8 * s
 
-        let detailText = viewModel.selectedIssueDetail
+        let selectedIssue = viewModel.selectedIssue
+        let selectedDetailText: String? = {
+            guard let baseDetail = viewModel.selectedIssueDetail else { return nil }
+            if let label = selectedIssue?.targetDisplayLabel,
+               !label.isEmpty,
+               !baseDetail.hasPrefix(label) {
+                return "\(label)  ›  \(baseDetail)"
+            }
+            return baseDetail
+        }()
+        let clearedNotice = viewModel.selectedIssue == nil
+            ? viewModel.lastClearedBuildRowsNotice
+            : nil
+        let detailText = selectedDetailText
+            ?? clearedNotice?.message
             ?? "Select a diagnostic to inspect its details."
         let summaryText: String = {
             if WorkbenchIssuesBySourceSummary.hasCompanionOrSpellingSources(in: allIssues) {
@@ -196,7 +216,7 @@ public struct WorkbenchIssuesBySourceBodyView: View {
         let measuredSummaryWidth = ceil(MinkTypography.measuredTextWidth(summaryText, font: headingFont))
         let summaryWidth = min(max(203 * s, measuredSummaryWidth + 4 * s), max(0, w - 36 * s))
         let summaryX = max(20 * s, w - summaryWidth - 16 * s)
-        let detailX = 20 * s
+        let detailX = (clearedNotice != nil ? 44 : 20) * s
         let notice = viewModel.issueNavigationNotice.flatMap { notice in
             notice.issueId == selectedId ? notice : nil
         }
@@ -256,6 +276,16 @@ public struct WorkbenchIssuesBySourceBodyView: View {
                     color: MinkPalette.sub.color,
                     accessibilityHidden: true
                 )
+                if showsTargetColumn {
+                    WorkbenchLabel(
+                        text: "Target",
+                        x: rowX + targetX,
+                        y: headingY,
+                        font: headingFont,
+                        color: MinkPalette.sub.color,
+                        accessibilityHidden: true
+                    )
+                }
                 WorkbenchLabel(
                     text: "File",
                     x: rowX + fileX,
@@ -285,7 +315,9 @@ public struct WorkbenchIssuesBySourceBodyView: View {
                                 let codeWidth = max(0, messageX - codeX - textGap)
                                 let messageWidth = max(0, messageColumn - textGap)
                                 let sourceWidth = max(0, 124 * s - textGap)
+                                let targetWidth = max(0, targetColumnWidth - textGap)
                                 let fileWidth = max(0, 192 * s - textGap)
+                                let targetLabel = issue.targetDisplayLabel ?? "—"
 
                                 ZStack(alignment: .topLeading) {
                                     if isSelected {
@@ -349,6 +381,18 @@ public struct WorkbenchIssuesBySourceBodyView: View {
                                         truncationMode: .tail,
                                         accessibilityHidden: true
                                     )
+                                    if showsTargetColumn {
+                                        WorkbenchLabel(
+                                            text: targetLabel,
+                                            x: targetX,
+                                            y: rowTextY,
+                                            font: targetFont,
+                                            color: MinkPalette.sub.color,
+                                            width: targetWidth,
+                                            truncationMode: .tail,
+                                            accessibilityHidden: true
+                                        )
+                                    }
                                     WorkbenchLabel(
                                         text: issue.fileName,
                                         x: fileX,
@@ -379,7 +423,9 @@ public struct WorkbenchIssuesBySourceBodyView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel(
-                                        "\(issue.severity.displayName), \(issue.code), \(issue.message), \(issue.source), \(issue.fileName), \(issue.rangeLabel)"
+                                        showsTargetColumn
+                                            ? "\(issue.severity.displayName), \(issue.code), \(issue.message), \(issue.source), \(targetLabel), \(issue.fileName), \(issue.rangeLabel)"
+                                            : "\(issue.severity.displayName), \(issue.code), \(issue.message), \(issue.source), \(issue.fileName), \(issue.rangeLabel)"
                                     )
                                     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                                     .accessibilityIdentifier("workbench.issues.row.\(issue.id)")
@@ -416,6 +462,17 @@ public struct WorkbenchIssuesBySourceBodyView: View {
                 let detailWidth = notice != nil
                     ? max(0, noticeX - detailX - 16 * s)
                     : max(0, summaryX - detailX - 16 * s)
+
+                if clearedNotice != nil {
+                    WorkbenchIcon(
+                        .circleCheck,
+                        x: 20 * s,
+                        y: separatorY + 11 * s,
+                        width: 15 * s,
+                        height: 15 * s,
+                        tint: MinkPalette.pass.color
+                    )
+                }
 
                 WorkbenchLabel(
                     text: detailText,
