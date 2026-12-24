@@ -883,7 +883,7 @@ public struct WorkbenchView: View {
                             maxHeight: min(520, maxPopoverHeight)
                         )
                             .offset(
-                                x: min(max(8, anchors.profileX), max(8, width - 420 - 8)),
+                                x: min(max(8, anchors.profileX), max(8, width - 440 - 8)),
                                 y: popoverTop
                             )
                     }

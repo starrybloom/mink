@@ -43,6 +43,8 @@ struct PaletteContrastTests {
         "popoverTextPrimary": ("#151820", "#EBECEF"),
         "popoverTextSecondary": ("#4F5666", "#A4ABB8"),
         "popoverSeparator": ("#E0E3EB", "#2A2C33"),
+        "popoverControlSurface": ("#E6E9F0", "#282A31"),
+        "popoverEditorSurface": ("#FFFFFF", "#1C1D20"),
         "homeInactiveRow": ("#EAECEF", "#23252C"),
         "homeInactiveWindowTint": ("#F0F2F536", "#191C2236"),
         "homeInactiveBorder": ("#CFD4DF", "#363944"),

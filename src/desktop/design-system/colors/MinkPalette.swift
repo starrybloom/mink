@@ -173,6 +173,8 @@ public enum MinkPalette {
     public static let popoverTextPrimary = MinkColorToken(lightHex: "#151820", darkHex: "#EBECEF")
     public static let popoverTextSecondary = MinkColorToken(lightHex: "#4F5666", darkHex: "#A4ABB8")
     public static let popoverSeparator = MinkColorToken(lightHex: "#E0E3EB", darkHex: "#2A2C33")
+    public static let popoverControlSurface = MinkColorToken(lightHex: "#E6E9F0", darkHex: "#282A31")
+    public static let popoverEditorSurface = MinkColorToken(lightHex: "#FFFFFF", darkHex: "#1C1D20")
 
     public static let homeInactiveRow = MinkColorToken(lightHex: "#EAECEF", darkHex: "#23252C")
     public static let homeInactiveWindowTint = MinkColorToken(lightHex: "#F0F2F536", darkHex: "#191C2236")
@@ -381,6 +383,8 @@ public enum MinkPalette {
         MinkNamedColorToken(name: "popoverTextPrimary", token: popoverTextPrimary),
         MinkNamedColorToken(name: "popoverTextSecondary", token: popoverTextSecondary),
         MinkNamedColorToken(name: "popoverSeparator", token: popoverSeparator),
+        MinkNamedColorToken(name: "popoverControlSurface", token: popoverControlSurface),
+        MinkNamedColorToken(name: "popoverEditorSurface", token: popoverEditorSurface),
         MinkNamedColorToken(name: "homeInactiveRow", token: homeInactiveRow),
         MinkNamedColorToken(name: "homeInactiveWindowTint", token: homeInactiveWindowTint),
         MinkNamedColorToken(name: "homeInactiveBorder", token: homeInactiveBorder),

@@ -19,39 +19,41 @@ public struct BuildRunTargetPickerView: View {
     /// badges, restore labels, and the combination summary render without
     /// premature truncation.
     public static func preferredWidth(for buildRun: BuildRunController, maxWidth: CGFloat = 480) -> CGFloat {
-        let rowFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
-        let badgeFont = MinkTypography.nsFont(size: 10, weight: .regular, family: .ui)
-        let summaryFont = MinkTypography.nsFont(size: 11, weight: .medium, family: .ui)
+        let rowFont = MinkTypography.nsFont(size: 13, weight: .medium, family: .ui)
+        let detailFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
         let runnable = buildRun.targets.filter { $0.kind == .project && $0.isRunnable && !$0.isTestProject }
         let solutions = buildRun.targets.filter { $0.kind == .solution }
 
-        var widest: CGFloat = 320
+        var widest: CGFloat = 332
         if !runnable.isEmpty {
-            let badgeWidth = ceil(MinkTypography.measuredTextWidth("Runnable", font: badgeFont))
+            let badgeWidth = ceil(MinkTypography.measuredTextWidth("Runnable", font: detailFont))
             for target in runnable {
                 let nameWidth = ceil(MinkTypography.measuredTextWidth(target.name, font: rowFont))
-                widest = max(widest, 8 + 13 + 8 + nameWidth + 16 + 11 + 8 + badgeWidth + 16)
+                widest = max(widest, 27 + nameWidth + 16 + badgeWidth + 18)
             }
         } else {
-            let badgeWidth = ceil(MinkTypography.measuredTextWidth("Solution · Build all", font: badgeFont))
+            let badgeWidth = ceil(MinkTypography.measuredTextWidth("Solution", font: detailFont))
             for target in solutions {
                 let nameWidth = ceil(MinkTypography.measuredTextWidth(target.name, font: rowFont))
-                widest = max(widest, 8 + 13 + 8 + nameWidth + 16 + badgeWidth + 16)
+                widest = max(widest, 27 + nameWidth + 16 + badgeWidth + 18)
             }
         }
 
         let restoreText = buildRun.selectedTarget.map { "Restore \($0.name)" } ?? "Restore Dependencies"
-        widest = max(widest, 10 + 13 + 8 + ceil(MinkTypography.measuredTextWidth(restoreText, font: rowFont)) + 20)
+        widest = max(widest, 27 + ceil(MinkTypography.measuredTextWidth(restoreText, font: rowFont)) + 18)
 
         let configTitle = (buildRun.selection?.configuration ?? .debug).title
         let summary: String
+        let shortcut: String
         if let target = buildRun.selectedTarget {
             let fw = buildRun.selection?.framework
             switch target.kind {
             case .solution:
                 summary = "Build \(target.name) · \(configTitle)"
+                shortcut = "⌘B"
             case .project:
                 let verb = target.isRunnable ? "Run" : "Build"
+                shortcut = target.isRunnable ? "F5" : "⌘B"
                 if let fw, !fw.isEmpty {
                     summary = "\(verb) \(target.name) · \(fw) · \(configTitle)"
                 } else {
@@ -60,9 +62,11 @@ public struct BuildRunTargetPickerView: View {
             }
         } else {
             summary = "Select a target"
+            shortcut = ""
         }
-        widest = max(widest, 12 + 11 + 7 + ceil(MinkTypography.measuredTextWidth(summary, font: summaryFont)) + 18 + 12 + 12)
-        return min(max(320, maxWidth), max(320, ceil(widest)))
+        let shortcutWidth = shortcut.isEmpty ? 0 : ceil(MinkTypography.measuredTextWidth(shortcut, font: detailFont)) + 16
+        widest = max(widest, 27 + ceil(MinkTypography.measuredTextWidth(summary, font: rowFont)) + shortcutWidth + 18)
+        return min(max(332, maxWidth), max(332, ceil(widest)))
     }
 
     private var configuration: BuildConfiguration {
@@ -89,15 +93,15 @@ public struct BuildRunTargetPickerView: View {
         buildRun.targets.filter { $0.kind == .project && $0.isRunnable && !$0.isTestProject }
     }
 
-    private var libraries: [BuildRunTarget] {
-        buildRun.targets.filter { $0.kind == .project && !$0.isRunnable }
-    }
-
     private var restoreLabel: String {
         if let target = selectedTarget {
             return "Restore \(target.name)"
         }
         return "Restore Dependencies"
+    }
+
+    private var isRunnableSelection: Bool {
+        selectedTarget?.kind == .project && selectedTarget?.isRunnable == true
     }
 
     private var summaryText: String {
@@ -119,19 +123,19 @@ public struct BuildRunTargetPickerView: View {
         if !runnableProjects.isEmpty {
             return runnableProjects.reduce(CGFloat(0)) { total, target in
                 let fwHeight: CGFloat = (isSelected(target) && !target.frameworks.isEmpty)
-                    ? CGFloat(target.frameworks.count) * 22 + 6
+                    ? CGFloat(target.frameworks.count) * 27
                     : 0
-                return total + 30 + fwHeight
+                return total + 27 + fwHeight
             }
         }
         if !solutions.isEmpty {
-            return CGFloat(solutions.count) * 26
+            return CGFloat(solutions.count) * 27
         }
-        return 30
+        return 27
     }
 
     public var body: some View {
-        let listMaxHeight = max(100, maxHeight - 82)
+        let listMaxHeight = max(100, maxHeight - 86)
         let pickerWidth = Self.preferredWidth(for: buildRun, maxWidth: maxWidth)
         let needsScroll = estimatedListHeight > listMaxHeight
         VStack(alignment: .leading, spacing: 0) {
@@ -145,19 +149,20 @@ public struct BuildRunTargetPickerView: View {
             }
             divider
             restoreRow
+            divider
             summaryRow
         }
         .padding(.vertical, 6)
         .frame(width: pickerWidth, alignment: .topLeading)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(MinkPalette.rail.color)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(MinkPalette.popoverSurface.color)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(MinkPalette.popoverBorder.color, lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.16), radius: 14, x: 0, y: 6)
+        .shadow(color: Color.black.opacity(0.18), radius: 16, x: 0, y: 6)
         .onExitCommand {
             buildRun.dismissTargetPicker()
         }
@@ -169,25 +174,25 @@ public struct BuildRunTargetPickerView: View {
         VStack(alignment: .leading, spacing: 0) {
             if !runnableProjects.isEmpty {
                 ForEach(runnableProjects) { target in
-                    runnableRow(target)
+                    menuTargetRow(target, detail: "Runnable")
                     if isSelected(target) {
                         frameworkRows(for: target)
                     }
                 }
             } else if !solutions.isEmpty {
                 ForEach(solutions) { target in
-                    targetRow(target, detail: "Solution · Build all", isRunnableRow: false)
+                    menuTargetRow(target, detail: "Solution")
                 }
             } else {
                 MinkCrispText(
                     "No runnable applications",
-                    size: 12,
+                    size: 13,
                     weight: .regular,
-                    color: MinkPalette.sub.color,
+                    color: MinkPalette.popoverTextSecondary.color,
                     lineLimit: 1
                 )
-                .padding(.horizontal, 12)
-                .frame(height: 30, alignment: .leading)
+                .padding(.horizontal, 27)
+                .frame(height: 27, alignment: .leading)
                 .accessibilityIdentifier("buildRun.targetPicker.empty")
             }
         }
@@ -195,164 +200,68 @@ public struct BuildRunTargetPickerView: View {
 
     private var divider: some View {
         Rectangle()
-            .fill(MinkPalette.line.color)
+            .fill(MinkPalette.popoverSeparator.color)
             .frame(height: 1)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 13)
             .padding(.vertical, 4)
             .accessibilityHidden(true)
     }
 
-    private func targetRow(_ target: BuildRunTarget, detail: String, isRunnableRow: Bool) -> some View {
+    private func menuTargetRow(_ target: BuildRunTarget, detail: String) -> some View {
         let selected = isSelected(target)
+        let primaryColor = selected ? MinkPalette.onPrimary.color : MinkPalette.popoverTextPrimary.color
+        let secondaryColor = selected ? MinkPalette.onPrimary.color : MinkPalette.popoverTextSecondary.color
         return Button {
             buildRun.selectTarget(id: target.id)
         } label: {
-            HStack(spacing: 8) {
-                MinkIcon(
-                    .layers,
-                    size: 13,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: MinkPalette.sub.color
-                )
+            HStack(spacing: 0) {
+                ZStack {
+                    if selected {
+                        MinkIcon(
+                            .check,
+                            size: 12,
+                            accessibilityLabel: nil,
+                            appliesBakedRotation: false,
+                            tint: MinkPalette.onPrimary.color
+                        )
+                    }
+                }
+                .frame(width: 17, height: 12)
                 .accessibilityHidden(true)
+
                 MinkCrispText(
                     target.name,
-                    size: 12,
-                    weight: .regular,
-                    color: MinkPalette.ink.color,
+                    size: 13,
+                    weight: selected ? .medium : .regular,
+                    color: primaryColor,
                     lineLimit: 1,
                     accessibilityHidden: true
                 )
-                Spacer(minLength: 8)
+                Spacer(minLength: 12)
                 MinkCrispText(
                     detail,
-                    size: 10,
-                    weight: .regular,
-                    color: MinkPalette.sub.color,
-                    lineLimit: 1,
-                    accessibilityHidden: true
-                )
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 26)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(rowBackground(selected: selected))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 4)
-        .accessibilityLabel("\(target.name), \(detail)")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("buildRun.targetPicker.target.\(target.name)")
-    }
-
-    private func runnableRow(_ target: BuildRunTarget) -> some View {
-        let selected = isSelected(target)
-        return Button {
-            buildRun.selectTarget(id: target.id)
-        } label: {
-            HStack(spacing: 8) {
-                MinkIcon(
-                    selected ? .circleCheck : .box,
-                    size: 13,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: selected ? MinkPalette.link.color : MinkPalette.sub.color
-                )
-                .accessibilityHidden(true)
-                MinkCrispText(
-                    target.name,
-                    size: 12,
-                    weight: .medium,
-                    color: MinkPalette.ink.color,
-                    lineLimit: 1,
-                    accessibilityHidden: true
-                )
-                Spacer(minLength: 8)
-                MinkIcon(
-                    .play,
-                    size: 11,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: MinkPalette.pass.color
-                )
-                .accessibilityHidden(true)
-                MinkCrispText(
-                    "Runnable",
-                    size: 10,
-                    weight: .regular,
-                    color: MinkPalette.pass.color,
-                    lineLimit: 1,
-                    accessibilityHidden: true
-                )
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 30)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(rowBackground(selected: selected))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 4)
-        .accessibilityLabel("\(target.name), Runnable")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("buildRun.targetPicker.target.\(target.name)")
-    }
-
-    private func libraryRow(_ target: BuildRunTarget) -> some View {
-        let selected = isSelected(target)
-        let detail = target.unavailableReason ?? "Library · not runnable"
-        return Button {
-            buildRun.selectTarget(id: target.id)
-        } label: {
-            HStack(spacing: 8) {
-                MinkIcon(
-                    .box,
-                    size: 13,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: MinkPalette.sub.color
-                )
-                .accessibilityHidden(true)
-                MinkCrispText(
-                    target.name,
                     size: 12,
                     weight: .regular,
-                    color: MinkPalette.sub.color,
-                    lineLimit: 1,
-                    accessibilityHidden: true
-                )
-                Spacer(minLength: 8)
-                MinkCrispText(
-                    detail,
-                    size: 10,
-                    weight: .regular,
-                    color: MinkPalette.sub.color,
+                    color: secondaryColor,
                     lineLimit: 1,
                     accessibilityHidden: true
                 )
             }
-            .padding(.horizontal, 8)
-            .frame(height: 26)
+            .padding(.leading, 5)
+            .padding(.trailing, 13)
+            .frame(height: 27)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(rowBackground(selected: selected))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 4)
-        .accessibilityLabel("\(target.name), \(detail)")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("buildRun.targetPicker.target.\(target.name)")
-    }
-
-    private func rowBackground(selected: Bool) -> some View {
-        RoundedRectangle(cornerRadius: 5, style: .continuous)
-            .fill(selected ? MinkPalette.selection.color : Color.clear)
-            .overlay(
+            .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(selected ? MinkPalette.link.color : Color.clear, lineWidth: 1)
+                    .fill(selected ? MinkPalette.checkpointAccent.color : Color.clear)
             )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 5)
+        .accessibilityLabel("\(target.name), \(detail)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("buildRun.targetPicker.target.\(target.name)")
     }
 
     private func frameworkRows(for target: BuildRunTarget) -> some View {
@@ -366,27 +275,26 @@ public struct BuildRunTargetPickerView: View {
                     HStack(spacing: 7) {
                         MinkIcon(
                             .check,
-                            size: 11,
+                            size: 12,
                             accessibilityLabel: nil,
                             appliesBakedRotation: false,
-                            tint: MinkPalette.link.color
+                            tint: MinkPalette.popoverTextPrimary.color
                         )
                         .opacity(isCurrent ? 1 : 0)
                         .accessibilityHidden(true)
                         MinkCrispText(
                             framework,
-                            size: 11,
-                            weight: .regular,
-                            family: .monospaced,
-                            color: MinkPalette.ink.color,
+                            size: 13,
+                            weight: isCurrent ? .medium : .regular,
+                            color: MinkPalette.popoverTextPrimary.color,
                             lineLimit: 1,
                             accessibilityHidden: true
                         )
                         Spacer(minLength: 0)
                     }
-                    .padding(.leading, 24)
-                    .padding(.trailing, 8)
-                    .frame(height: 22)
+                    .padding(.leading, 19)
+                    .padding(.trailing, 18)
+                    .frame(height: 27)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -395,8 +303,6 @@ public struct BuildRunTargetPickerView: View {
                 .accessibilityIdentifier("buildRun.targetPicker.framework.\(framework)")
             }
         }
-        .padding(.top, 2)
-        .padding(.bottom, 4)
     }
 
     private var restoreRow: some View {
@@ -404,73 +310,69 @@ public struct BuildRunTargetPickerView: View {
             buildRun.requestRestore()
             buildRun.dismissTargetPicker()
         } label: {
-            HStack(spacing: 8) {
-                MinkIcon(
-                    .refreshCw,
-                    size: 13,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: MinkPalette.link.color
-                )
-                .accessibilityHidden(true)
+            HStack(spacing: 0) {
                 MinkCrispText(
                     restoreLabel,
-                    size: 12,
-                    weight: .medium,
-                    color: MinkPalette.ink.color,
+                    size: 13,
+                    weight: .regular,
+                    color: MinkPalette.popoverTextPrimary.color,
                     lineLimit: 1,
                     accessibilityHidden: true
                 )
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
+            .padding(.leading, 27)
+            .padding(.trailing, 18)
+            .frame(height: 27)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 4)
         .accessibilityLabel(restoreLabel)
         .accessibilityIdentifier("buildRun.targetPicker.restore")
     }
 
     private var summaryRow: some View {
-        let isRunnable = selectedTarget?.kind == .project && selectedTarget?.isRunnable == true
-        return HStack(spacing: 7) {
-            MinkIcon(
-                isRunnable ? .play : .hammer,
-                size: 11,
-                accessibilityLabel: nil,
-                appliesBakedRotation: false,
-                tint: MinkPalette.sub.color
-            )
-            .accessibilityHidden(true)
-            MinkCrispText(
-                summaryText,
-                size: 11,
-                weight: .medium,
-                color: MinkPalette.ink.color,
-                horizontalAlignment: .leading,
-                lineLimit: 1,
-                accessibilityHidden: true
-            )
-            Spacer(minLength: 6)
-            if selectedTarget != nil {
-                MinkIcon(
-                    .check,
-                    size: 12,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: MinkPalette.pass.color
-                )
-                .accessibilityHidden(true)
+        let shortcut = selectedTarget == nil ? "" : (isRunnableSelection ? "F5" : "⌘B")
+        return Button {
+            if isRunnableSelection {
+                buildRun.requestRun()
+            } else if selectedTarget != nil {
+                buildRun.requestBuild()
             }
+            buildRun.dismissTargetPicker()
+        } label: {
+            HStack(spacing: 8) {
+                MinkCrispText(
+                    summaryText,
+                    size: 13,
+                    weight: .medium,
+                    color: MinkPalette.popoverTextPrimary.color,
+                    horizontalAlignment: .leading,
+                    lineLimit: 1,
+                    accessibilityHidden: true
+                )
+                Spacer(minLength: 8)
+                if !shortcut.isEmpty {
+                    MinkCrispText(
+                        shortcut,
+                        size: 12,
+                        weight: .regular,
+                        color: MinkPalette.popoverTextSecondary.color,
+                        lineLimit: 1,
+                        accessibilityHidden: true
+                    )
+                }
+            }
+            .padding(.leading, 27)
+            .padding(.trailing, 18)
+            .frame(height: 28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 12)
-        .frame(height: 30)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(summaryText)
+        .buttonStyle(.plain)
+        .disabled(selectedTarget == nil)
+        .accessibilityLabel(shortcut.isEmpty ? summaryText : "\(summaryText), \(shortcut)")
         .accessibilityIdentifier("buildRun.targetPicker.summary")
     }
 }
@@ -479,63 +381,9 @@ public struct BuildRunTargetPickerView: View {
 @MainActor
 public struct FrameworkResetNoticeBanner: View {
     @Bindable private var buildRun: BuildRunController
-    public let maxHeight: CGFloat
-    public let maxWidth: CGFloat
 
-    public init(buildRun: BuildRunController, maxHeight: CGFloat = 440, maxWidth: CGFloat = 480) {
+    public init(buildRun: BuildRunController) {
         self.buildRun = buildRun
-        self.maxHeight = maxHeight
-        self.maxWidth = maxWidth
-    }
-
-    /// Computes a content-adaptive picker width so runnable application names,
-    /// badges, restore labels, and the combination summary render without
-    /// premature truncation.
-    public static func preferredWidth(for buildRun: BuildRunController, maxWidth: CGFloat = 480) -> CGFloat {
-        let rowFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
-        let badgeFont = MinkTypography.nsFont(size: 10, weight: .regular, family: .ui)
-        let summaryFont = MinkTypography.nsFont(size: 11, weight: .medium, family: .ui)
-        let runnable = buildRun.targets.filter { $0.kind == .project && $0.isRunnable && !$0.isTestProject }
-        let solutions = buildRun.targets.filter { $0.kind == .solution }
-
-        var widest: CGFloat = 320
-        if !runnable.isEmpty {
-            let badgeWidth = ceil(MinkTypography.measuredTextWidth("Runnable", font: badgeFont))
-            for target in runnable {
-                let nameWidth = ceil(MinkTypography.measuredTextWidth(target.name, font: rowFont))
-                widest = max(widest, 8 + 13 + 8 + nameWidth + 16 + 11 + 8 + badgeWidth + 16)
-            }
-        } else {
-            let badgeWidth = ceil(MinkTypography.measuredTextWidth("Solution · Build all", font: badgeFont))
-            for target in solutions {
-                let nameWidth = ceil(MinkTypography.measuredTextWidth(target.name, font: rowFont))
-                widest = max(widest, 8 + 13 + 8 + nameWidth + 16 + badgeWidth + 16)
-            }
-        }
-
-        let restoreText = buildRun.selectedTarget.map { "Restore \($0.name)" } ?? "Restore Dependencies"
-        widest = max(widest, 10 + 13 + 8 + ceil(MinkTypography.measuredTextWidth(restoreText, font: rowFont)) + 20)
-
-        let configTitle = (buildRun.selection?.configuration ?? .debug).title
-        let summary: String
-        if let target = buildRun.selectedTarget {
-            let fw = buildRun.selection?.framework
-            switch target.kind {
-            case .solution:
-                summary = "Build \(target.name) · \(configTitle)"
-            case .project:
-                let verb = target.isRunnable ? "Run" : "Build"
-                if let fw, !fw.isEmpty {
-                    summary = "\(verb) \(target.name) · \(fw) · \(configTitle)"
-                } else {
-                    summary = "\(verb) \(target.name) · \(configTitle)"
-                }
-            }
-        } else {
-            summary = "Select a target"
-        }
-        widest = max(widest, 12 + 11 + 7 + ceil(MinkTypography.measuredTextWidth(summary, font: summaryFont)) + 18 + 12 + 12)
-        return min(max(320, maxWidth), max(320, ceil(widest)))
     }
 
     public var body: some View {

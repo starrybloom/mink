@@ -433,7 +433,9 @@ struct BuildRunViewsTests {
             #expect(!text.contains("Test project"))
             #expect(text.contains("Restore Harbor.Api"))
             #expect(text.contains("Run Harbor.Api · net9.0 · Debug"))
+            #expect(text.contains("F5"))
         }
+        #expect(BuildRunTargetPickerView.preferredWidth(for: controller) >= 332)
 
         // Framework click selects the framework; Restore starts an explicit restore and dismisses the picker.
         controller.toggleTargetPicker()
@@ -558,11 +560,13 @@ struct BuildRunViewsTests {
             #expect(text.contains("Restore, Build and Run read files from disk. Save your latest edits first."))
             #expect(text.contains("AFFECTED WORKSPACE FILES · 2"))
             #expect(text.contains("The tool will read the saved versions of these 2 workspace files from disk."))
-            #expect(text.contains("Open untitled files and files outside Harbor stay untouched and are not listed."))
+            #expect(text.contains("Untitled and out-of-workspace files stay untouched and are not listed."))
             #expect(text.contains("Save Affected & Continue"))
             #expect(text.contains("Cancel"))
             #expect(text.contains("Harbor.Api / Models · unsaved changes"))
             #expect(text.contains("Harbor.Api / Services · unsaved changes"))
+            let dialog = try #require(elements.first { $0.identifier == "buildRun.saveGuard.confirmDialog" })
+            #expect(abs(dialog.frame.width - 460) <= 1)
         }
 
         // Cancel closes without launching.
@@ -697,7 +701,7 @@ struct BuildRunViewsTests {
     func launchProfilePickerDarkAndLight() async throws {
         let (controller, backend) = await viewsMakeController()
         defer { controller.close() }
-        let size = CGSize(width: 420, height: 520)
+        let size = CGSize(width: 440, height: 520)
 
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = viewsAudit(
@@ -720,16 +724,17 @@ struct BuildRunViewsTests {
             #expect(ids.contains("buildRun.launchProfile.cancel"))
             #expect(text.contains("Launch profile"))
             #expect(text.contains("Harbor.Api · net9.0 · Debug"))
-            #expect(text.contains("PROFILES"))
+            #expect(text.contains("LAUNCH PROFILES"))
             #expect(text.contains("Development"))
             #expect(text.contains("Default"))
-            #expect(text.contains("EFFECTIVE · DEVELOPMENT"))
+            #expect(text.contains("EFFECTIVE CONFIGURATION"))
             #expect(text.contains("Working directory"))
             #expect(text.contains("Harbor/src/Harbor.Api"))
             #expect(text.contains("Arguments"))
             #expect(text.contains("quotes & empty args kept"))
             #expect(text.contains(#""http://localhost:5080"  ""  "local dev""#))
-            #expect(text.contains("ENVIRONMENT · 2 MASKED"))
+            #expect(text.contains("ENVIRONMENT VARIABLES"))
+            #expect(text.contains("2 masked"))
             #expect(text.contains("ASPNETCORE_ENVIRONMENT"))
             #expect(text.contains("HARBOR_API_KEY"))
             #expect(text.contains("••••••••••••"))
@@ -739,6 +744,8 @@ struct BuildRunViewsTests {
             #expect(text.contains("Cancel"))
             // Masked values must never leak raw secrets.
             #expect(!text.contains("super-secret-value-123"))
+            let picker = try #require(elements.first { $0.identifier == "buildRun.launchProfile" })
+            #expect(abs(picker.frame.width - 440) <= 1)
         }
 
         // Staging has no masked env values and a distinct args string.
@@ -746,10 +753,10 @@ struct BuildRunViewsTests {
         let stagingText = viewsJoinedText(
             viewsAudit(BuildRunLaunchProfileView(buildRun: controller), size: size)
         )
-        #expect(stagingText.contains("EFFECTIVE · STAGING"))
+        #expect(stagingText.contains("EFFECTIVE CONFIGURATION"))
         #expect(stagingText.contains("--env Staging"))
-        #expect(stagingText.contains("ENVIRONMENT"))
-        #expect(!stagingText.contains("MASKED"))
+        #expect(stagingText.contains("ENVIRONMENT VARIABLES"))
+        #expect(!stagingText.contains("masked"))
 
         // Empty args and environment show explicit empties.
         controller.selectLaunchProfile("Empty")
@@ -757,7 +764,7 @@ struct BuildRunViewsTests {
             viewsAudit(BuildRunLaunchProfileView(buildRun: controller), size: size)
         )
         #expect(emptyText.contains("No arguments"))
-        #expect(emptyText.contains("ENVIRONMENT"))
+        #expect(emptyText.contains("ENVIRONMENT VARIABLES"))
 
         // Row selection, settings link, cancel, and run actions.
         controller.selectLaunchProfile("Development")
@@ -815,7 +822,6 @@ struct BuildRunViewsTests {
             #expect(!ids.contains("buildRun.launchProfile.run"))
             #expect(text.contains("Launch profile is invalid"))
             #expect(text.contains("Harbor.Api · net9.0 · Debug"))
-            #expect(text.contains("PROFILE"))
             #expect(text.contains("Broken"))
             #expect(text.contains("Not started"))
             #expect(text.contains("INVALID FIELD"))
@@ -826,6 +832,8 @@ struct BuildRunViewsTests {
             #expect(text.contains("No process was started. Run stays disabled until the profile is valid."))
             #expect(text.contains("Open launchSettings.json"))
             #expect(text.contains("Cancel"))
+            let dialog = try #require(elements.first { $0.identifier == "buildRun.launchProfile.malformed" })
+            #expect(abs(dialog.frame.width - 440) <= 1)
         }
 
         // Opening launchSettings.json still works and no run was attempted.

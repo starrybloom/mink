@@ -60,10 +60,13 @@ public struct BuildRunLaunchProfileView: View {
 
     private var estimatedMiddleHeight: CGFloat {
         let profiles = buildRun.launchProfilesReport?.profiles ?? []
-        var height: CGFloat = 24 + CGFloat(profiles.count) * 44
+        let hasSelected = profiles.contains { buildRun.selectedProfileName == $0.name }
+        let selectedHeight: CGFloat = hasSelected ? 42 : 0
+        let unselectedCount = hasSelected ? max(0, profiles.count - 1) : profiles.count
+        var height: CGFloat = 34 + selectedHeight + CGFloat(unselectedCount) * 26
         if let profile = buildRun.selectedProfile, profile.validationError == nil {
             let extraArgLines = max(0, (profile.argsDisplay.count - 1) / 48)
-            height += 146 + CGFloat(extraArgLines) * 16 + 26 + CGFloat(max(1, profile.environment.count)) * 22 + 12
+            height += 118 + CGFloat(extraArgLines) * 16 + 30 + CGFloat(max(1, profile.environment.count)) * 20 + 14
         } else if profiles.isEmpty {
             height += 38
         }
@@ -71,14 +74,28 @@ public struct BuildRunLaunchProfileView: View {
     }
 
     private var pickerDialog: some View {
-        let middleMaxHeight = max(140, maxHeight - 112)
+        let middleMaxHeight = max(140, maxHeight - 110)
         let needsScroll = estimatedMiddleHeight > middleMaxHeight
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(MinkPalette.selection.color)
+                    .frame(width: 26, height: 26)
+                    .overlay(
+                        MinkIcon(
+                            .rocket,
+                            size: 14,
+                            accessibilityLabel: nil,
+                            appliesBakedRotation: false,
+                            tint: MinkPalette.link.color
+                        )
+                    )
+                    .accessibilityHidden(true)
+
                 VStack(alignment: .leading, spacing: 2) {
                     MinkCrispText(
                         "Launch profile",
-                        size: 14,
+                        size: 15,
                         weight: .semibold,
                         color: MinkPalette.ink.color,
                         lineLimit: 1
@@ -109,9 +126,8 @@ public struct BuildRunLaunchProfileView: View {
                 .accessibilityLabel("Close launch profile")
                 .accessibilityIdentifier("buildRun.launchProfile.close")
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 16)
+            .frame(height: 52)
 
             divider
 
@@ -125,20 +141,19 @@ public struct BuildRunLaunchProfileView: View {
             }
 
             divider
-                .padding(.top, 6)
 
             pickerFooter
         }
-        .frame(width: 420)
+        .frame(width: 440)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(MinkPalette.rail.color)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(MinkPalette.line.color, lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.16), radius: 14, x: 0, y: 6)
+        .shadow(color: Color.black.opacity(0.18), radius: 16, x: 0, y: 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("buildRun.launchProfile")
     }
@@ -146,23 +161,23 @@ public struct BuildRunLaunchProfileView: View {
     private var pickerMiddleContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             MinkCrispText(
-                "PROFILES",
+                "LAUNCH PROFILES",
                 size: 10,
                 weight: .regular,
                 family: .monospaced,
                 color: MinkPalette.sub.color,
                 lineLimit: 1
             )
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
 
-            VStack(spacing: 4) {
+            VStack(spacing: 2) {
                 ForEach(buildRun.launchProfilesReport?.profiles ?? []) { profile in
                     profileRow(profile)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
 
             if let profile = buildRun.selectedProfile, profile.validationError == nil {
                 effectiveSection(profile)
@@ -175,10 +190,11 @@ public struct BuildRunLaunchProfileView: View {
                     horizontalAlignment: .leading,
                     lineLimit: nil
                 )
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
         }
+        .padding(.bottom, 10)
     }
 
     private var divider: some View {
@@ -199,70 +215,116 @@ public struct BuildRunLaunchProfileView: View {
         return Button {
             buildRun.selectLaunchProfile(profile.name)
         } label: {
-            HStack(spacing: 8) {
-                MinkIcon(
-                    selected ? .circleCheck : .circleDot,
-                    size: 14,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: selected ? MinkPalette.link.color : MinkPalette.sub.color
-                )
-                .accessibilityHidden(true)
+            Group {
+                if selected {
+                    HStack(spacing: 8) {
+                        MinkIcon(
+                            .circleCheck,
+                            size: 16,
+                            accessibilityLabel: nil,
+                            appliesBakedRotation: false,
+                            tint: MinkPalette.link.color
+                        )
+                        .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    MinkCrispText(
-                        profile.name,
-                        size: 12,
-                        weight: selected ? .semibold : .regular,
-                        color: MinkPalette.ink.color,
-                        lineLimit: 1,
-                        accessibilityHidden: true
-                    )
-                    MinkCrispText(
-                        profile.detail,
-                        size: 10,
-                        weight: .regular,
-                        color: MinkPalette.sub.color,
-                        lineLimit: 1,
-                        accessibilityHidden: true
-                    )
-                }
-                Spacer(minLength: 8)
-                if hasError {
-                    MinkIcon(
-                        .triangleAlert,
-                        size: 12,
-                        accessibilityLabel: nil,
-                        appliesBakedRotation: false,
-                        tint: MinkPalette.warn.color
-                    )
-                    .accessibilityHidden(true)
-                }
-                if profile.isDefault {
-                    MinkCrispText(
-                        "Default",
-                        size: 10,
-                        weight: .regular,
-                        color: MinkPalette.sub.color,
-                        lineLimit: 1,
-                        accessibilityHidden: true
-                    )
-                }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 40)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(selected ? MinkPalette.selection.color : Color.clear)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(
-                                selected ? MinkPalette.link.color : Color.clear,
-                                lineWidth: 1
+                        VStack(alignment: .leading, spacing: 2) {
+                            MinkCrispText(
+                                profile.name,
+                                size: 13,
+                                weight: .semibold,
+                                color: MinkPalette.ink.color,
+                                lineLimit: 1,
+                                accessibilityHidden: true
+                            )
+                            MinkCrispText(
+                                profile.detail,
+                                size: 11,
+                                weight: .regular,
+                                color: MinkPalette.sub.color,
+                                lineLimit: 1,
+                                truncationMode: .tail,
+                                accessibilityHidden: true
+                            )
+                        }
+                        Spacer(minLength: 8)
+                        if hasError {
+                            MinkIcon(
+                                .triangleAlert,
+                                size: 12,
+                                accessibilityLabel: nil,
+                                appliesBakedRotation: false,
+                                tint: MinkPalette.warn.color
+                            )
+                            .accessibilityHidden(true)
+                        }
+                        if profile.isDefault {
+                            defaultBadge
+                        }
+                    }
+                    .padding(.leading, 12)
+                    .padding(.trailing, 18)
+                    .frame(height: 42)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(MinkPalette.selection.color)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(MinkPalette.link.color, lineWidth: 1)
                             )
                     )
-            )
+                } else {
+                    HStack(spacing: 9) {
+                        MinkIcon(
+                            .circle,
+                            size: 11,
+                            accessibilityLabel: nil,
+                            appliesBakedRotation: false,
+                            tint: MinkPalette.sub.color
+                        )
+                        .accessibilityHidden(true)
+
+                        MinkCrispText(
+                            profile.name,
+                            size: 12,
+                            weight: .regular,
+                            color: MinkPalette.ink.color,
+                            lineLimit: 1,
+                            accessibilityHidden: true
+                        )
+                        .frame(width: 124, alignment: .leading)
+
+                        MinkCrispText(
+                            profile.detail,
+                            size: 11,
+                            weight: .regular,
+                            color: MinkPalette.sub.color,
+                            lineLimit: 1,
+                            truncationMode: .tail,
+                            accessibilityHidden: true
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if hasError {
+                            MinkIcon(
+                                .triangleAlert,
+                                size: 12,
+                                accessibilityLabel: nil,
+                                appliesBakedRotation: false,
+                                tint: MinkPalette.warn.color
+                            )
+                            .accessibilityHidden(true)
+                        }
+                        if profile.isDefault {
+                            defaultBadge
+                        }
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, 14)
+                    .frame(height: 26)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -271,22 +333,42 @@ public struct BuildRunLaunchProfileView: View {
         .accessibilityIdentifier("buildRun.launchProfile.row.\(profile.name)")
     }
 
+    private var defaultBadge: some View {
+        MinkCrispText(
+            "Default",
+            size: 10,
+            weight: .regular,
+            color: MinkPalette.sub.color,
+            lineLimit: 1,
+            accessibilityHidden: true
+        )
+        .frame(width: 52, height: 20)
+        .background(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(MinkPalette.rail.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+        )
+    }
+
     @ViewBuilder
     private func effectiveSection(_ profile: BuildRunLaunchProfile) -> some View {
         divider
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
 
         MinkCrispText(
-            "EFFECTIVE · \(profile.name.uppercased())",
+            "EFFECTIVE CONFIGURATION",
             size: 10,
             weight: .regular,
             family: .monospaced,
             color: MinkPalette.sub.color,
             lineLimit: 1
         )
-        .padding(.horizontal, 14)
-        .padding(.top, 9)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
 
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             MinkCrispText(
@@ -296,10 +378,10 @@ public struct BuildRunLaunchProfileView: View {
                 color: MinkPalette.sub.color,
                 lineLimit: 1
             )
-            .frame(width: 112, alignment: .leading)
+            .frame(width: 134, alignment: .leading)
             MinkCrispText(
                 profile.workingDirectoryDisplay,
-                size: 11,
+                size: 12,
                 weight: .regular,
                 family: .monospaced,
                 color: MinkPalette.ink.color,
@@ -308,10 +390,10 @@ public struct BuildRunLaunchProfileView: View {
             .accessibilityIdentifier("buildRun.launchProfile.workingDir")
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.top, 8)
 
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 MinkCrispText(
                     "Arguments",
@@ -333,49 +415,68 @@ public struct BuildRunLaunchProfileView: View {
             let argumentText = profile.args.isEmpty ? "No arguments" : profile.argsDisplay
             MinkCrispText(
                 argumentText,
-                size: 11,
+                size: 12,
                 weight: .regular,
                 family: .monospaced,
                 color: profile.args.isEmpty ? MinkPalette.sub.color : MinkPalette.ink.color,
                 horizontalAlignment: .leading,
                 lineLimit: nil
             )
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(MinkPalette.bar.color)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(MinkPalette.line.color, lineWidth: 1)
             )
             .accessibilityIdentifier("buildRun.launchProfile.args")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.top, 8)
 
         divider
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
 
-        let envHeader = profile.maskedEnvCount > 0
-            ? "ENVIRONMENT · \(profile.maskedEnvCount) MASKED"
-            : "ENVIRONMENT"
-        MinkCrispText(
-            envHeader,
-            size: 10,
-            weight: .regular,
-            family: .monospaced,
-            color: MinkPalette.sub.color,
-            lineLimit: 1
-        )
-        .padding(.horizontal, 14)
-        .padding(.top, 9)
-        .padding(.bottom, 4)
+        HStack(spacing: 6) {
+            MinkCrispText(
+                "ENVIRONMENT VARIABLES",
+                size: 10,
+                weight: .regular,
+                family: .monospaced,
+                color: MinkPalette.sub.color,
+                lineLimit: 1
+            )
+            Spacer(minLength: 8)
+            if profile.maskedEnvCount > 0 {
+                HStack(spacing: 4) {
+                    MinkIcon(
+                        .lockKeyhole,
+                        size: 10,
+                        accessibilityLabel: nil,
+                        appliesBakedRotation: false,
+                        tint: MinkPalette.sub.color
+                    )
+                    .accessibilityHidden(true)
+                    MinkCrispText(
+                        "\(profile.maskedEnvCount) masked",
+                        size: 10,
+                        weight: .regular,
+                        color: MinkPalette.sub.color,
+                        lineLimit: 1
+                    )
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
 
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             if profile.environment.isEmpty {
                 MinkCrispText(
                     "No environment variables",
@@ -390,8 +491,7 @@ public struct BuildRunLaunchProfileView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 16)
     }
 
     private func environmentRow(_ entry: BuildRunEnvEntry) -> some View {
@@ -404,26 +504,27 @@ public struct BuildRunLaunchProfileView: View {
         return HStack(spacing: 8) {
             MinkCrispText(
                 entry.key,
-                size: 10,
+                size: 11,
                 weight: .regular,
                 family: .monospaced,
                 color: MinkPalette.ink.color,
                 lineLimit: 1
             )
-            .frame(width: 176, alignment: .leading)
+            .frame(width: 188, alignment: .leading)
             if entry.isMasked {
-                HStack(spacing: 6) {
-                    MinkCrispText(
-                        "••••••••••••",
-                        size: 10,
-                        weight: .regular,
-                        family: .monospaced,
-                        color: MinkPalette.sub.color,
-                        lineLimit: 1
-                    )
+                MinkCrispText(
+                    "••••••••••••",
+                    size: 11,
+                    weight: .regular,
+                    family: .monospaced,
+                    color: MinkPalette.sub.color,
+                    lineLimit: 1
+                )
+                Spacer(minLength: 4)
+                HStack(spacing: 5) {
                     MinkIcon(
                         .lockKeyhole,
-                        size: 10,
+                        size: 11,
                         accessibilityLabel: nil,
                         appliesBakedRotation: false,
                         tint: MinkPalette.sub.color
@@ -440,23 +541,23 @@ public struct BuildRunLaunchProfileView: View {
             } else {
                 MinkCrispText(
                     entry.displayValue,
-                    size: 10,
+                    size: 11,
                     weight: .regular,
                     family: .monospaced,
                     color: MinkPalette.pass.color,
                     lineLimit: 1
                 )
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
         }
-        .frame(height: 18)
+        .frame(height: 20)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rowLabel)
         .accessibilityIdentifier("buildRun.launchProfile.env.\(entry.key)")
     }
 
     private var pickerFooter: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Button {
                 buildRun.openLaunchSettings()
             } label: {
@@ -471,8 +572,8 @@ public struct BuildRunLaunchProfileView: View {
                     .accessibilityHidden(true)
                     MinkCrispText(
                         "Open launchSettings.json",
-                        size: 11,
-                        weight: .regular,
+                        size: 12,
+                        weight: .medium,
                         color: MinkPalette.link.color,
                         lineLimit: 1,
                         accessibilityHidden: true
@@ -491,14 +592,13 @@ public struct BuildRunLaunchProfileView: View {
             } label: {
                 MinkCrispText(
                     "Cancel",
-                    size: 11,
+                    size: 12,
                     weight: .medium,
                     color: MinkPalette.ink.color,
                     lineLimit: 1,
                     accessibilityHidden: true
                 )
-                .padding(.horizontal, 10)
-                .frame(height: 28)
+                .frame(width: 72, height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(MinkPalette.bar.color)
@@ -517,7 +617,7 @@ public struct BuildRunLaunchProfileView: View {
                 buildRun.requestRun()
                 buildRun.dismissLaunchProfilePopover()
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     MinkIcon(
                         .play,
                         size: 11,
@@ -528,15 +628,14 @@ public struct BuildRunLaunchProfileView: View {
                     .accessibilityHidden(true)
                     MinkCrispText(
                         "Run",
-                        size: 11,
+                        size: 12,
                         weight: .semibold,
                         color: MinkPalette.onPrimary.color,
                         lineLimit: 1,
                         accessibilityHidden: true
                     )
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 28)
+                .frame(width: 84, height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(Self.primaryFill)
@@ -548,8 +647,8 @@ public struct BuildRunLaunchProfileView: View {
             .accessibilityLabel("Run")
             .accessibilityIdentifier("buildRun.launchProfile.run")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     // MARK: - Malformed (`tepyV`)
@@ -557,7 +656,7 @@ public struct BuildRunLaunchProfileView: View {
     private func malformedDialog(_ error: BuildRunLaunchProfileError) -> some View {
         let profileName = error.profileName ?? buildRun.selectedProfileName ?? "Launch profile"
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 MinkIcon(
                     .circleX,
                     size: 18,
@@ -565,22 +664,21 @@ public struct BuildRunLaunchProfileView: View {
                     appliesBakedRotation: false,
                     tint: MinkPalette.fail.color
                 )
-                .padding(.top, 1)
                 .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     MinkCrispText(
                         "Launch profile is invalid",
                         size: 15,
                         weight: .semibold,
-                        color: MinkPalette.ink.color,
+                        color: MinkPalette.popoverTextPrimary.color,
                         lineLimit: 1
                     )
                     MinkCrispText(
                         contextText,
-                        size: 12,
+                        size: 11,
                         weight: .regular,
-                        color: MinkPalette.sub.color,
+                        color: MinkPalette.popoverTextSecondary.color,
                         lineLimit: 1
                     )
                 }
@@ -590,10 +688,10 @@ public struct BuildRunLaunchProfileView: View {
                 } label: {
                     MinkIcon(
                         .x,
-                        size: 15,
+                        size: 14,
                         accessibilityLabel: nil,
                         appliesBakedRotation: false,
-                        tint: MinkPalette.sub.color
+                        tint: MinkPalette.popoverTextSecondary.color
                     )
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
@@ -602,80 +700,95 @@ public struct BuildRunLaunchProfileView: View {
                 .accessibilityLabel("Close launch profile")
                 .accessibilityIdentifier("buildRun.launchProfile.close")
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 16)
+            .frame(height: 54)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("buildRun.launchProfile")
 
-            divider
+            popoverDivider
 
-            VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 MinkCrispText(
-                    "PROFILE",
-                    size: 10,
-                    weight: .regular,
-                    family: .monospaced,
-                    color: MinkPalette.sub.color,
+                    profileName,
+                    size: 13,
+                    weight: .medium,
+                    color: MinkPalette.popoverTextPrimary.color,
                     lineLimit: 1
                 )
-                .padding(.top, 8)
+                Spacer(minLength: 8)
+                MinkCrispText(
+                    "Not started",
+                    size: 11,
+                    weight: .regular,
+                    color: MinkPalette.popoverTextSecondary.color,
+                    lineLimit: 1
+                )
+                .frame(width: 90, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MinkPalette.popoverControlSurface.color)
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
 
-                HStack(spacing: 8) {
-                    MinkCrispText(
-                        profileName,
-                        size: 13,
-                        weight: .semibold,
-                        color: MinkPalette.ink.color,
-                        lineLimit: 1
-                    )
-                    Spacer(minLength: 8)
-                    MinkCrispText(
-                        "Not started",
-                        size: 12,
-                        weight: .regular,
-                        color: MinkPalette.sub.color,
-                        lineLimit: 1
-                    )
-                }
+            popoverDivider
+                .padding(.horizontal, 16)
 
+            VStack(alignment: .leading, spacing: 8) {
                 MinkCrispText(
                     "INVALID FIELD",
                     size: 10,
-                    weight: .regular,
-                    family: .monospaced,
-                    color: MinkPalette.sub.color,
+                    weight: .semibold,
+                    color: MinkPalette.popoverTextSecondary.color,
                     lineLimit: 1
                 )
-                .padding(.top, 10)
 
                 invalidFieldBox(error)
-
-                MinkCrispText(
-                    error.message,
-                    size: 13,
-                    weight: .regular,
-                    color: MinkPalette.ink.color,
-                    horizontalAlignment: .leading,
-                    lineLimit: nil
-                )
-                .padding(.top, 8)
-
-                MinkCrispText(
-                    "No process was started. Run stays disabled until the profile is valid.",
-                    size: 12,
-                    weight: .regular,
-                    color: MinkPalette.sub.color,
-                    horizontalAlignment: .leading,
-                    lineLimit: nil
-                )
             }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
 
-            divider
+            popoverDivider
+                .padding(.horizontal, 16)
 
-            HStack(spacing: 14) {
+            HStack(alignment: .top, spacing: 6) {
+                MinkIcon(
+                    .circleX,
+                    size: 14,
+                    accessibilityLabel: nil,
+                    appliesBakedRotation: false,
+                    tint: MinkPalette.fail.color
+                )
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    MinkCrispText(
+                        error.message,
+                        size: 12,
+                        weight: .medium,
+                        color: MinkPalette.popoverTextPrimary.color,
+                        horizontalAlignment: .leading,
+                        lineLimit: nil
+                    )
+                    MinkCrispText(
+                        "No process was started. Run stays disabled until the profile is valid.",
+                        size: 11,
+                        weight: .regular,
+                        color: MinkPalette.popoverTextSecondary.color,
+                        horizontalAlignment: .leading,
+                        lineLimit: nil
+                    )
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+
+            popoverDivider
+
+            HStack(spacing: 12) {
                 Spacer(minLength: 0)
                 Button {
                     buildRun.dismissLaunchProfilePopover()
@@ -683,12 +796,20 @@ public struct BuildRunLaunchProfileView: View {
                     MinkCrispText(
                         "Cancel",
                         size: 12,
-                        weight: .regular,
-                        color: MinkPalette.sub.color,
+                        weight: .medium,
+                        color: MinkPalette.popoverTextPrimary.color,
                         lineLimit: 1,
                         accessibilityHidden: true
                     )
-                    .frame(height: 28)
+                    .frame(width: 68, height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(MinkPalette.popoverControlSurface.color)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(MinkPalette.popoverBorder.color, lineWidth: 1)
+                    )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -701,17 +822,16 @@ public struct BuildRunLaunchProfileView: View {
                     MinkCrispText(
                         "Open launchSettings.json",
                         size: 12,
-                        weight: .medium,
+                        weight: .semibold,
                         color: MinkPalette.onPrimary.color,
                         horizontalAlignment: .center,
                         lineLimit: 1,
                         accessibilityHidden: true
                     )
-                    .padding(.horizontal, 12)
-                    .frame(width: 196, height: 28)
+                    .frame(width: 168, height: 26)
                     .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Self.primaryFill)
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(MinkPalette.checkpointAccent.color)
                     )
                     .contentShape(Rectangle())
                 }
@@ -719,28 +839,35 @@ public struct BuildRunLaunchProfileView: View {
                 .accessibilityLabel("Open launchSettings.json")
                 .accessibilityIdentifier("buildRun.launchProfile.openSettings")
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
-        .frame(width: 500)
+        .frame(width: 440)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(MinkPalette.rail.color)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(MinkPalette.popoverSurface.color)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(MinkPalette.popoverBorder.color, lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.22), radius: 18, x: 0, y: 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("buildRun.launchProfile.malformed")
     }
 
+    private var popoverDivider: some View {
+        Rectangle()
+            .fill(MinkPalette.popoverSeparator.color)
+            .frame(height: 1)
+            .accessibilityHidden(true)
+    }
+
     private func invalidFieldBox(_ error: BuildRunLaunchProfileError) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             MinkCrispText(
                 error.fieldPath,
-                size: 12,
+                size: 11,
                 weight: .regular,
                 family: .monospaced,
                 color: MinkPalette.link.color,
@@ -750,18 +877,17 @@ public struct BuildRunLaunchProfileView: View {
 
             MinkCrispText(
                 error.invalidValue,
-                size: 12,
+                size: 11,
                 weight: .regular,
                 family: .monospaced,
                 color: MinkPalette.fail.color,
                 lineLimit: 1
             )
-            .padding(.horizontal, 4)
-            .padding(.vertical, 3)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Color(red: 0xF4 / 255.0, green: 0x47 / 255.0, blue: 0x47 / 255.0).opacity(0.125))
+                    .fill(Color(hex: "#F8514920"))
             )
             .accessibilityIdentifier("buildRun.launchProfile.malformed.value")
 
@@ -769,22 +895,21 @@ public struct BuildRunLaunchProfileView: View {
                 error.expected,
                 size: 11,
                 weight: .regular,
-                color: MinkPalette.sub.color,
+                color: MinkPalette.popoverTextSecondary.color,
                 horizontalAlignment: .leading,
                 lineLimit: nil
             )
             .accessibilityIdentifier("buildRun.launchProfile.malformed.expected")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(MinkPalette.console.color)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(MinkPalette.popoverEditorSurface.color)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(MinkPalette.popoverSeparator.color, lineWidth: 1)
         )
     }
 }

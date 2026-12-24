@@ -464,7 +464,7 @@ public struct WorkbenchToolbarView: View {
         let titleFont = WorkbenchNSFonts.ui14Semibold
         let branchFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
         let projectFont = WorkbenchNSFonts.ui13Medium
-        let profileFont = MinkTypography.nsFont(size: 11, weight: .medium, family: .ui)
+        let profileFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
         let destFont = WorkbenchNSFonts.ui13Regular
         let statusFont = WorkbenchNSFonts.ui12Medium
 
@@ -485,7 +485,7 @@ public struct WorkbenchToolbarView: View {
         let segmentedW: CGFloat = 144
 
         let targetW: (CGFloat) -> CGFloat = { 61 + $0 }
-        let profileW: (CGFloat) -> CGFloat = { 48 + $0 }
+        let profileW: (CGFloat) -> CGFloat = { 52 + $0 }
         let destW: (CGFloat) -> CGFloat = { 52 + $0 }
 
         var showsProfile = true
@@ -643,17 +643,17 @@ public struct WorkbenchToolbarView: View {
         case .library:
             return BuildRunStatusStyle(label: status.label, icon: .info, tint: MinkPalette.sub.color, isActive: false)
         case .restoring:
-            return BuildRunStatusStyle(label: status.label, icon: .loaderCircle, tint: MinkPalette.link.color, isActive: true)
+            return BuildRunStatusStyle(label: status.label, icon: .loader, tint: MinkPalette.readyToolbarRunning.color, isActive: true)
         case .restoreFailed:
             return BuildRunStatusStyle(label: status.label, icon: .circleX, tint: MinkPalette.fail.color, isActive: false)
         case .restoreCancelled:
-            return BuildRunStatusStyle(label: status.label, icon: .triangleAlert, tint: MinkPalette.warn.color, isActive: false)
+            return BuildRunStatusStyle(label: status.label, icon: .circleMinus, tint: MinkPalette.readyToolbarHotReload.color, isActive: false)
         case .building:
-            return BuildRunStatusStyle(label: status.label, icon: .loaderCircle, tint: MinkPalette.link.color, isActive: true)
+            return BuildRunStatusStyle(label: status.label, icon: .loader, tint: MinkPalette.readyToolbarRunning.color, isActive: true)
         case .buildFailed:
             return BuildRunStatusStyle(label: status.label, icon: .circleX, tint: MinkPalette.fail.color, isActive: false)
         case .buildCancelled:
-            return BuildRunStatusStyle(label: status.label, icon: .triangleAlert, tint: MinkPalette.warn.color, isActive: false)
+            return BuildRunStatusStyle(label: status.label, icon: .circleMinus, tint: MinkPalette.readyToolbarHotReload.color, isActive: false)
         case .running:
             return BuildRunStatusStyle(label: status.label, icon: .play, tint: MinkPalette.link.color, isActive: true)
         case .runEnded:
@@ -853,18 +853,18 @@ public struct WorkbenchToolbarView: View {
                         .fill(MinkPalette.readyToolbarSegment.color)
                         .frame(width: layout.profileWidth, height: 25)
                     WorkbenchIcon(
-                        .slidersHorizontal,
+                        .rocket,
                         x: 8,
-                        y: 6,
-                        width: 13,
-                        height: 13,
-                        tint: MinkPalette.readyToolbarSecondary.color
+                        y: 5,
+                        width: 14,
+                        height: 14,
+                        tint: MinkPalette.readyToolbarRunning.color
                     )
                     WorkbenchLabel(
                         text: profileName,
-                        x: 24,
-                        y: 6,
-                        font: MinkTypography.nsFont(size: 11, weight: .medium, family: .ui),
+                        x: 27,
+                        y: 5,
+                        font: WorkbenchNSFonts.ui12Medium,
                         color: MinkPalette.ink.color,
                         width: layout.profileTextWidth,
                         alignment: .leading,
@@ -873,10 +873,10 @@ public struct WorkbenchToolbarView: View {
                     )
                     WorkbenchIcon(
                         .chevronsUpDown,
-                        x: layout.profileWidth - 17,
-                        y: 7,
-                        width: 12,
-                        height: 12,
+                        x: layout.profileWidth - 20,
+                        y: 6,
+                        width: 13,
+                        height: 13,
                         tint: MinkPalette.readyToolbarSecondary.color
                     )
                 }
@@ -1051,10 +1051,14 @@ public struct WorkbenchToolbarView: View {
             )
 
             if statusStyle.isActive {
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .strokeBorder(MinkPalette.stop.color, lineWidth: 1.5)
-                    .frame(width: 14, height: 14)
-                    .offset(x: primaryX, y: 19)
+                WorkbenchIcon(
+                    .square,
+                    x: primaryX,
+                    y: 19,
+                    width: 14,
+                    height: 14,
+                    tint: MinkPalette.stop.color
+                )
             } else {
                 WorkbenchIcon(
                     .run,
