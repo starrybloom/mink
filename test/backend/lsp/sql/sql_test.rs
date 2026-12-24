@@ -493,3 +493,40 @@ fn provision_script_can_fall_back_to_path_when_opted_in() {
     );
     assert!(!dest.join("tsgo").exists());
 }
+
+#[test]
+fn provision_script_copies_full_tool_directory_including_runtime_files() {
+    let root = TempDir::new("provision-dir");
+    let source = root.path.join("source");
+    let tsgo_dir = source.join("tsgo");
+    write_file(&tsgo_dir.join("tsgo"), "#!/bin/sh\necho tsgo\n");
+    write_file(&tsgo_dir.join("lib.d.ts"), "// stdlib\n");
+    write_file(&tsgo_dir.join("LICENSE"), "Apache-2.0\n");
+    let dest = root.path.join("dest");
+
+    let output = Command::new("/bin/sh")
+        .arg(provision_script())
+        .arg("--tool")
+        .arg("tsgo")
+        .arg("--require")
+        .arg("tsgo")
+        .env("COMPANION_TOOLS_DIR", &source)
+        .env("COMPANION_TOOLS_DEST_DIR", &dest)
+        .output()
+        .expect("run provisioning script");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{combined}");
+    assert!(dest.join("tsgo/tsgo").is_file(), "{combined}");
+    assert_eq!(
+        std::fs::read_to_string(dest.join("tsgo/lib.d.ts")).unwrap(),
+        "// stdlib\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dest.join("tsgo/LICENSE")).unwrap(),
+        "Apache-2.0\n"
+    );
+}

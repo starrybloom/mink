@@ -381,3 +381,80 @@ fn initialize_sequence_surfaces_initialize_errors() {
         other => panic!("expected server error, got {other:?}"),
     }
 }
+
+#[test]
+fn string_id_server_requests_and_responses_round_trip() {
+    let raw = json!({
+        "jsonrpc": "2.0",
+        "id": "ts1",
+        "method": "client/registerCapability",
+        "params": { "registrations": [] }
+    });
+    let expected = Message::StringRequest {
+        id: "ts1".into(),
+        method: "client/registerCapability".into(),
+        params: json!({ "registrations": [] }),
+    };
+    assert_eq!(Message::from_json(&raw), Some(expected.clone()));
+    assert_eq!(Message::from_json_owned(raw), Some(expected));
+
+    let resp = Message::StringResponse {
+        id: "ts1".into(),
+        result: Value::Null,
+    };
+    assert_eq!(
+        resp.to_json(),
+        json!({ "jsonrpc": "2.0", "id": "ts1", "result": null })
+    );
+    let mut buf = Vec::new();
+    write_message(&mut buf, &resp).unwrap();
+    assert_eq!(read_message(&mut io::Cursor::new(&buf)).unwrap(), resp);
+
+    let err = Message::StringError {
+        id: "ts2".into(),
+        code: -32601,
+        message: "unsupported".into(),
+        data: None,
+    };
+    assert_eq!(
+        err.to_json(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": "ts2",
+            "error": { "code": -32601, "message": "unsupported" }
+        })
+    );
+    let mut buf = Vec::new();
+    write_message(&mut buf, &err).unwrap();
+    assert_eq!(read_message(&mut io::Cursor::new(&buf)).unwrap(), err);
+}
+
+#[test]
+fn null_params_are_omitted_for_shutdown_and_exit() {
+    let shutdown = Message::Request {
+        id: 42,
+        method: "shutdown".into(),
+        params: Value::Null,
+    };
+    let encoded = shutdown.to_json();
+    assert!(
+        encoded.get("params").is_none(),
+        "shutdown must omit params: {encoded}"
+    );
+    let mut buf = Vec::new();
+    write_message(&mut buf, &shutdown).unwrap();
+    assert_eq!(read_message(&mut io::Cursor::new(&buf)).unwrap(), shutdown);
+
+    let exit = Message::Notification {
+        method: "exit".into(),
+        params: Value::Null,
+    };
+    let encoded_exit = exit.to_json();
+    assert!(
+        encoded_exit.get("params").is_none(),
+        "exit must omit params: {encoded_exit}"
+    );
+    let mut buf = Vec::new();
+    write_message(&mut buf, &exit).unwrap();
+    assert_eq!(read_message(&mut io::Cursor::new(&buf)).unwrap(), exit);
+}

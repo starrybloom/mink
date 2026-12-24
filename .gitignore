@@ -21,3 +21,10 @@ test/desktop/visual/artifacts/*
 # Provisioned Roslyn language server (bundled into the app, not kept in git)
 src/desktop/features/Resources/roslyn-language-server/*
 !src/desktop/features/Resources/roslyn-language-server/.gitkeep
+
+# Provisioned companion language servers (bundled into the app, not kept in git)
+src/desktop/features/Resources/companion-tools/*
+!src/desktop/features/Resources/companion-tools/.gitkeep
+
+# Packaged self-contained application bundles
+/dist

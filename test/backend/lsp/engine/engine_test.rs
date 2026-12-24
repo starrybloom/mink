@@ -414,6 +414,71 @@ fn open_stdio_tsgo_sends_shutdown_and_exit_on_drop() {
     );
 }
 
+#[test]
+fn stdio_handles_string_ids_pull_diagnostics_and_paramless_shutdown() {
+    let workspace = TempDir::new("pull-tsgo");
+    let log = workspace.path.join("lsp.log");
+    let recorder = Recorder::new();
+    let backend = open_launch(
+        &workspace.path,
+        "pull-tsgo",
+        &log,
+        Duration::from_secs(5),
+        recorder.clone(),
+    );
+    let session = LanguageServerSession::from_backend(
+        backend as Arc<dyn LanguageBackend>,
+        workspace.path.clone(),
+    );
+
+    recorder.wait_for_state("ready");
+    let log_after_init = wait_for_log(&log, "\"ts1\"", Duration::from_secs(5));
+    assert!(
+        log_after_init.contains("\"method\":\"client-response\"")
+            && log_after_init.contains("\"id\":\"ts1\"")
+            && log_after_init.contains("\"result\":null"),
+        "expected null response to string-ID server request: {log_after_init}"
+    );
+
+    let path = workspace.path.join("app.ts");
+    let path_string = path.to_string_lossy().into_owned();
+    session
+        .sync_document(path_string.clone(), "const broken = 'x';\n".to_owned(), 1)
+        .expect("sync broken");
+    let seen = recorder.wait_for_diagnostics(|items| {
+        items.iter().any(|(item_path, version, diagnostics)| {
+            item_path == &path_string && *version == 1 && diagnostics.len() == 1
+        })
+    });
+    let (_, _, items) = seen
+        .iter()
+        .find(|(item_path, version, _)| item_path == &path_string && *version == 1)
+        .expect("pulled diagnostics");
+    assert_eq!(items[0].code, "2322");
+    assert_eq!(items[0].severity, "error");
+    assert_eq!(items[0].start_line, 0);
+    assert_eq!(items[0].start_column, 6);
+    assert_eq!(items[0].end_column, 7);
+
+    session
+        .sync_document(path_string.clone(), "const ok = 1;\n".to_owned(), 2)
+        .expect("sync clean");
+    recorder.wait_for_diagnostics(|items| {
+        items.iter().any(|(item_path, version, diagnostics)| {
+            item_path == &path_string && *version == 2 && diagnostics.is_empty()
+        })
+    });
+
+    drop(session);
+    let final_log = wait_for_log(&log, "\"exit\"", Duration::from_secs(5));
+    assert!(
+        !final_log.contains("shutdown-had-params"),
+        "shutdown must omit params: {final_log}"
+    );
+    assert!(final_log.contains("\"shutdown\""), "{final_log}");
+    assert!(final_log.contains("\"exit\""), "{final_log}");
+}
+
 // ---------------------------------------------------------------------------
 // Sync, completion, signature help, hover
 // ---------------------------------------------------------------------------

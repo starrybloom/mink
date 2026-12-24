@@ -12,6 +12,9 @@ Modes are selected with ``--mode=<mode>``:
 * ``full`` (default) - every capability advertised.
 * ``limited`` - omits implementation, typeDefinition, references, rename and
   formatting capabilities.
+* ``pull-tsgo`` - sends a string-ID server request after initialized, uses
+  ``diagnosticProvider`` pull diagnostics (no ``publishDiagnostics``), and
+  rejects ``shutdown`` if ``params`` is present.
 * ``malformed`` - answers initialize then writes a malformed frame.
 * ``exit-early`` - exits before reading anything.
 
@@ -252,6 +255,12 @@ def capabilities():
             "resolveProvider": True,
         },
     }
+    if mode == "pull-tsgo":
+        caps["diagnosticProvider"] = {
+            "identifier": "typescript",
+            "interFileDependencies": True,
+            "workspaceDiagnostics": False,
+        }
     if mode != "limited":
         caps.update(
             {
@@ -366,6 +375,18 @@ def handle_message(message):
         write_result(message_id, {"capabilities": capabilities()})
         return True
     if method == "initialized":
+        if mode == "pull-tsgo":
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": "ts1",
+                    "method": "client/registerCapability",
+                    "params": {"registrations": []},
+                }
+            )
+        return True
+    if method is None and "id" in message:
+        log({"method": "client-response", "id": message.get("id"), "result": message.get("result")})
         return True
     if method == "textDocument/didOpen":
         document = params.get("textDocument", {})
@@ -375,7 +396,8 @@ def handle_message(message):
                 "text": document.get("text", ""),
                 "version": document.get("version", 0),
             }
-        publish(uri, document.get("version"), document.get("text", ""))
+        if mode != "pull-tsgo":
+            publish(uri, document.get("version"), document.get("text", ""))
         return True
     if method == "textDocument/didChange":
         document = params.get("textDocument", {})
@@ -386,16 +408,39 @@ def handle_message(message):
             stored["version"] = document.get("version", stored["version"])
             version = stored["version"]
             text = stored["text"]
-        publish(uri, version, text)
+        if mode != "pull-tsgo":
+            publish(uri, version, text)
         return True
     if method == "textDocument/didClose":
         document = params.get("textDocument", {})
         uri = document.get("uri", "")
         with docs_lock:
             docs.pop(uri, None)
-        publish(uri, None, "")
+        if mode != "pull-tsgo":
+            publish(uri, None, "")
+        return True
+    if method == "textDocument/diagnostic":
+        uri = params.get("textDocument", {}).get("uri", "")
+        document = current_document(uri)
+        text = document["text"] if document else ""
+        items = []
+        if "broken" in text:
+            items.append(
+                {
+                    "range": span(0, 6, 0, 7),
+                    "severity": 1,
+                    "code": 2322,
+                    "source": "ts",
+                    "message": "Type 'string' is not assignable to type 'number'.",
+                }
+            )
+        write_result(message_id, {"kind": "full", "items": items})
         return True
     if method == "shutdown":
+        if mode == "pull-tsgo" and "params" in message:
+            log({"method": "shutdown-had-params", "id": message_id, "params": message.get("params")})
+            write_error(message_id, -32602, "InvalidParams: expected no params")
+            return True
         write_result(message_id, None)
         return True
     if method == "exit":

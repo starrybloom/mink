@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "tools": [
+    {
+      "name": "roslyn-language-server",
+      "version": "5.11.0",
+      "release": "https://github.com/dotnet/roslyn",
+      "dotnet_runtime": {
+        "version": "10.0.16",
+        "release": "https://github.com/dotnet/core/blob/main/release-notes/10.0/10.0.16/10.0.16.md",
+        "assets": {
+          "macos-arm64": {
+            "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-osx-arm64.tar.gz",
+            "sha256": "fa832935df78a4fc7888645bc7adf7fa6ec402acb94b3b032e32d74904409b52",
+            "sha512": "33373e33c543962c02936761c1f5f0fa766896b503f878bc4b6bcb153175f1595e2788c40a9c8592bfc338cfc13080189668cc9b97dba396d8370dee1ba727f7"
+          },
+          "linux-x64": {
+            "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-linux-x64.tar.gz",
+            "sha256": "44eba45968ab7c657bb4eed34de8833c0e682703ab86d0748bb837f0e349f123",
+            "sha512": "b4cd850a1a2e35254220372ee825feca202df3f51d869c14e7b98ea348ee125c3bbc4f6fa41270f73041d3a167cac2010f148aa2e3070c7791eeb75ad706265d"
+          },
+          "windows-x64": {
+            "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-win-x64.zip",
+            "sha256": "d1259eddbd6dcbceee3ec848373bbd22dffc49961807fea1912e2da29ce61e74",
+            "sha512": "49d59abed15d08c1369a9b8b4441dc472ef95a915d38c0c1090d0b2d6b5fa9e430cf4e6a410629afeab54dac4b3b0d102ebcdc07ae3930f5954dcf8fe630858"
+          }
+        }
+      },
+      "assets": {
+        "macos-arm64": {
+          "url": "https://api.nuget.org/v3-flatcontainer/roslyn-language-server.osx-arm64/5.11.0/roslyn-language-server.osx-arm64.5.11.0.nupkg",
+          "sha256": "db3de4312b1ccaa3a1645e5821b18af1748c548ba549cfd078414c3d20e498a5"
+        },
+        "linux-x64": {
+          "url": "https://api.nuget.org/v3-flatcontainer/roslyn-language-server.linux-x64/5.11.0/roslyn-language-server.linux-x64.5.11.0.nupkg",
+          "sha256": "9680fd63baf9512bf8ff937260fda3e8c402903310baa11bb5f24d6afdf6eac6"
+        },
+        "windows-x64": {
+          "url": "https://api.nuget.org/v3-flatcontainer/roslyn-language-server.win-x64/5.11.0/roslyn-language-server.win-x64.5.11.0.nupkg",
+          "sha256": "c06d68dda27dfb5ec314b49e59c3daf5140ee6b7f168199a86e99238e5d899d4"
+        }
+      },
+      "licenses": [
+        {
+          "name": "LICENSE",
+          "url": "https://raw.githubusercontent.com/dotnet/roslyn/dc1db3e7dee178e2744a73eb06dce107c07fa7b1/License.txt",
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ]
+    },
+    {
+      "name": "tsgo",
+      "version": "7.1.2",
+      "release": "https://www.npmjs.com/package/typescript/v/7.1.2",
+      "archive_layout": "npm-typescript-lib",
+      "binary_rename": {
+        "from": "tsc",
+        "to": "tsgo"
+      },
+      "assets": {
+        "macos-arm64": {
+          "url": "https://registry.npmjs.org/@typescript/typescript-darwin-arm64/-/typescript-darwin-arm64-7.1.2.tgz",
+          "sha256": "2b7fe05be9042551561fe37c9e5e9056d2dd44682593e236246a99c45698e673"
+        },
+        "macos-x64": {
+          "url": "https://registry.npmjs.org/@typescript/typescript-darwin-x64/-/typescript-darwin-x64-7.1.2.tgz",
+          "sha256": "d1765962e9176fda231636bcf6e7b42ac0db538dcf52f01c93786a6cd27a1c60"
+        },
+        "linux-x64": {
+          "url": "https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.1.2.tgz",
+          "sha256": "aebf2043dea481bfe914e5c5243c3cd988ab3b390a412340de0f96583938e866"
+        },
+        "windows-x64": {
+          "url": "https://registry.npmjs.org/@typescript/typescript-win32-x64/-/typescript-win32-x64-7.1.2.tgz",
+          "sha256": "8b337c0f12bdd65c6377bee8a9457e0f9ad5684d738601af0557de550f4b6b66"
+        }
+      },
+      "licenses": [
+        {
+          "name": "LICENSE",
+          "bundled": true
+        },
+        {
+          "name": "NOTICE.txt",
+          "bundled": true
+        }
+      ]
+    },
+    {
+      "name": "postgres-language-server",
+      "version": "0.28.2",
+      "release": "https://github.com/supabase-community/postgres-language-server/releases/tag/0.28.2",
+      "archive_layout": "raw-binary",
+      "assets": {
+        "macos-arm64": {
+          "url": "https://github.com/supabase-community/postgres-language-server/releases/download/0.28.2/postgres-language-server_aarch64-apple-darwin",
+          "sha256": "e6d113284280977265e9d9000a47d9600d0fb58fe6d5d076726328678f5a66ec"
+        },
+        "macos-x64": {
+          "url": "https://github.com/supabase-community/postgres-language-server/releases/download/0.28.2/postgres-language-server_x86_64-apple-darwin",
+          "sha256": "8c709d766ea9c6715a150dbca7c9c0e07dc0b6e585ba329449b0a22839921eca"
+        },
+        "linux-x64": {
+          "url": "https://github.com/supabase-community/postgres-language-server/releases/download/0.28.2/postgres-language-server_x86_64-unknown-linux-gnu",
+          "sha256": "82ff82e39be65824378afa5d02626a1b42e8d8e48f97cb4938e4d477c8a9be52"
+        },
+        "windows-x64": {
+          "url": "https://github.com/supabase-community/postgres-language-server/releases/download/0.28.2/postgres-language-server_x86_64-pc-windows-msvc.exe",
+          "sha256": "585e028278d37f373510129f216a7163afd7e340127334aa6da6ca711a446060"
+        }
+      },
+      "licenses": [
+        {
+          "name": "LICENSE",
+          "url": "https://raw.githubusercontent.com/supabase-community/postgres-language-server/0.28.2/LICENSE",
+          "sha256": "fcd3687f0b40662b0abd423979f75484d54e0e4e2b8d0d74a6b2662efeeee375"
+        }
+      ]
+    },
+    {
+      "name": "sqls",
+      "version": "v0.2.48",
+      "release": "https://github.com/sqls-server/sqls/releases/tag/v0.2.48",
+      "archive_layout": "zip-binary",
+      "go_source": "github.com/sqls-server/sqls@v0.2.48",
+      "assets": {
+        "macos-x64": {
+          "url": "https://github.com/sqls-server/sqls/releases/download/v0.2.48/sqls-darwin-0.2.48.zip",
+          "sha256": "b44165ca597a4b4298d56657bc911aa3ca8a591befefde4e29566923c6229f3d"
+        },
+        "linux-x64": {
+          "url": "https://github.com/sqls-server/sqls/releases/download/v0.2.48/sqls-linux-0.2.48.zip",
+          "sha256": "30047b92c41658c821b7803d2c2a3a1ce4e17ee769ceff6f24bb9e3daaf5d4dc"
+        },
+        "windows-x64": {
+          "url": "https://github.com/sqls-server/sqls/releases/download/v0.2.48/sqls-windows-0.2.48.zip",
+          "sha256": "df6453b2ddcb4e748547d0288b826251a24af099749dc7a9ddea587aac3d4365"
+        }
+      },
+      "licenses": [
+        {
+          "name": "LICENSE",
+          "url": "https://raw.githubusercontent.com/sqls-server/sqls/v0.2.48/LICENSE",
+          "sha256": "00aa9f139248c5e0f7ce8d8e56191a06c825818f689f26839bb6c80c4e6f3aa5"
+        }
+      ]
+    }
+  ]
+}

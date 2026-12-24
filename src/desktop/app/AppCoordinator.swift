@@ -17,8 +17,12 @@ final class AppCoordinator: ObservableObject {
     private static let preferences = DesktopPreferencesStore(defaults: defaults)
     private static let settings = PreferencesSettingsWindowController(
         preferences: preferences,
-        availability: [.csharp: RoslynLspService.isAvailable
-            ? .available : .unavailable(reason: "Roslyn could not be found.")]
+        availability: [
+            .csharp: RoslynLspService.isAvailable
+                ? .available : .unavailable(reason: "Roslyn could not be found."),
+            .typescript: CompanionLspService.isTypeScriptAvailable
+                ? .available : .unavailable(reason: "tsgo could not be found."),
+        ]
     )
 
     init(

@@ -52,11 +52,17 @@ fn uni_ffi_api_exposes_tsgo_sql_and_bundled_tool_probes() {
     std::fs::create_dir_all(sqls.join("sqls")).unwrap();
     std::fs::write(sqls.join("sqls/sqls"), b"#!/bin/sh\n").unwrap();
 
-    assert!(!companion_tool_available(
-        "typescript".to_owned(),
-        None,
-        Some(empty.to_string_lossy().into_owned())
-    ));
+    // With an empty tools directory, availability reflects only host fallbacks
+    // (`~/.mink/tools` or `PATH`), which may have provisioned `tsgo`.
+    let host_has_tsgo = mink_lsp::engine::ToolResolver::new().available("tsgo", "tsgo", None);
+    assert_eq!(
+        companion_tool_available(
+            "typescript".to_owned(),
+            None,
+            Some(empty.to_string_lossy().into_owned())
+        ),
+        host_has_tsgo
+    );
     assert!(companion_tool_available(
         "typescript".to_owned(),
         None,

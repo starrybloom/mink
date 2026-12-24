@@ -98,7 +98,10 @@ let appTargets: [Target] = [
         name: "MinkFeatures",
         dependencies: featureDependencies,
         path: "features",
-        resources: [.copy("Resources/roslyn-language-server")]
+        resources: [
+            .copy("Resources/roslyn-language-server"),
+            .copy("Resources/companion-tools"),
+        ]
     ),
     .target(
         name: "MinkShell",

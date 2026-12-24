@@ -205,13 +205,31 @@ public struct CompanionLspService: LspService {
         )
     }
 
-    /// Directory where optional companion tools (`tsgo`, SQL servers) are
-    /// bundled inside the app (`Contents/Resources/companion-tools`).
+    /// Directory where companion tools (`tsgo`, SQL servers) are bundled
+    /// inside the app (`Mink.app/Contents/Resources/companion-tools` first,
+    /// then the SwiftPM module bundle for `swift run` / `swift test`).
+    /// Returns `nil` when the directory is missing or holds only `.gitkeep`.
     public static var bundledCompanionToolsDirectory: String? {
-        guard let resourceURL = Bundle.module.resourceURL else { return nil }
-        let directory = resourceURL.appendingPathComponent("companion-tools", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
-        return directory.path
+        let candidates = [
+            Bundle.main.resourceURL?.appendingPathComponent("companion-tools", isDirectory: true),
+            Bundle.module.resourceURL?.appendingPathComponent("companion-tools", isDirectory: true),
+        ]
+        for case let directory? in candidates {
+            guard let entries = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
+                  entries.contains(where: { $0 != ".gitkeep" && $0 != ".DS_Store" }) else {
+                continue
+            }
+            return directory.path
+        }
+        return nil
+    }
+
+    public static var isTypeScriptAvailable: Bool {
+        MinkLsp.companionToolAvailable(
+            language: "typescript",
+            workspaceRoot: nil,
+            toolsDir: bundledCompanionToolsDirectory
+        )
     }
 
     /// Display name of the provider that serves `family`.

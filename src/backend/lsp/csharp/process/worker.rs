@@ -774,20 +774,40 @@ impl Worker<'_> {
                 }
             }
             Message::Request { id, method, params } => {
-                let response = self.server_request_response(id, &method, &params, pulls);
+                let response = match self.server_request_result(&method, &params, pulls) {
+                    Ok(result) => Message::Response { id, result },
+                    Err((code, message)) => Message::Error {
+                        id,
+                        code,
+                        message,
+                        data: None,
+                    },
+                };
                 write_message(writer, &response).map_err(|error| error.to_string())?;
             }
+            Message::StringRequest { id, method, params } => {
+                let response = match self.server_request_result(&method, &params, pulls) {
+                    Ok(result) => Message::StringResponse { id, result },
+                    Err((code, message)) => Message::StringError {
+                        id,
+                        code,
+                        message,
+                        data: None,
+                    },
+                };
+                write_message(writer, &response).map_err(|error| error.to_string())?;
+            }
+            Message::StringResponse { .. } | Message::StringError { .. } => {}
         }
         Ok(())
     }
 
-    fn server_request_response(
+    fn server_request_result(
         &mut self,
-        id: i64,
         method: &str,
         params: &Value,
         pulls: &mut PullSchedule,
-    ) -> Message {
+    ) -> Result<Value, (i64, String)> {
         let result = match method {
             "window/workDoneProgress/create" => Value::Null,
             "workspace/configuration" => Value::Array(
@@ -854,15 +874,10 @@ impl Worker<'_> {
                 Value::Null
             }
             _ => {
-                return Message::Error {
-                    id,
-                    code: -32601,
-                    message: format!("Unsupported server request: {method}"),
-                    data: None,
-                };
+                return Err((-32601, format!("Unsupported server request: {method}")));
             }
         };
-        Message::Response { id, result }
+        Ok(result)
     }
 
     fn refresh_shared_capabilities(&self) {

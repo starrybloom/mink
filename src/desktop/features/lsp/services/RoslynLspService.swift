@@ -32,15 +32,23 @@ public struct RoslynLspService: LspService {
     }
 
     /// Directory where the Roslyn language server is bundled inside the app
-    /// (`Contents/Resources/roslyn-language-server`, populated by
-    /// `scripts/provision-roslyn.sh`). Returns `nil` when the tool has not been
-    /// provisioned, in which case the resolver falls back to a user-local
-    /// install (PATH / `~/.mink/tools`) for development.
+    /// (`Mink.app/Contents/Resources/roslyn-language-server` first, then the
+    /// SwiftPM module bundle for `swift run` / `swift test`). Returns `nil`
+    /// when the tool has not been provisioned, in which case the resolver falls
+    /// back to a user-local install (PATH / `~/.mink/tools`) for development.
     static var bundledRoslynDirectory: String? {
-        guard let resourceURL = Bundle.module.resourceURL else { return nil }
-        let directory = resourceURL.appendingPathComponent("roslyn-language-server", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
-        return directory.path
+        let candidates = [
+            Bundle.main.resourceURL?.appendingPathComponent("roslyn-language-server", isDirectory: true),
+            Bundle.module.resourceURL?.appendingPathComponent("roslyn-language-server", isDirectory: true),
+        ]
+        for case let directory? in candidates {
+            guard let entries = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
+                  entries.contains(where: { $0 != ".gitkeep" && $0 != ".DS_Store" }) else {
+                continue
+            }
+            return directory.path
+        }
+        return nil
     }
 
     public static var isAvailable: Bool {

@@ -95,7 +95,7 @@ public enum LanguagePluginID: String, CaseIterable, Identifiable, Hashable, Send
     public var serverDescription: String {
         switch self {
         case .csharp: return "Roslyn (bundled)"
-        case .typescript: return "tsgo (native)"
+        case .typescript: return "tsgo (bundled)"
         case .razor, .markdown: return "Built-in"
         }
     }

@@ -15,13 +15,13 @@
 //! * malformed frames and early server exits fail only this session;
 //! * `Drop` performs the LSP `shutdown` / `exit` handshake and reaps the child.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -31,8 +31,8 @@ use crate::ServerSpec;
 use crate::csharp::capabilities::{
     DEFAULT_REQUEST_TIMEOUT, LSP_METHOD_CANCEL_REQUEST, LSP_METHOD_CODE_ACTION,
     LSP_METHOD_CODE_ACTION_RESOLVE, LSP_METHOD_COMPLETION, LSP_METHOD_COMPLETION_RESOLVE,
-    LSP_METHOD_DID_CHANGE, LSP_METHOD_DID_CLOSE, LSP_METHOD_DID_OPEN, LSP_METHOD_HOVER,
-    LSP_METHOD_PREPARE_RENAME, LSP_METHOD_REFERENCES, LSP_METHOD_RENAME,
+    LSP_METHOD_DIAGNOSTIC, LSP_METHOD_DID_CHANGE, LSP_METHOD_DID_CLOSE, LSP_METHOD_DID_OPEN,
+    LSP_METHOD_HOVER, LSP_METHOD_PREPARE_RENAME, LSP_METHOD_REFERENCES, LSP_METHOD_RENAME,
     LSP_METHOD_SIGNATURE_HELP, LanguageCapabilities,
 };
 use crate::csharp::code_actions::{
@@ -222,6 +222,22 @@ struct OpenDocument {
     version: i64,
 }
 
+struct PullQueue {
+    pending: HashMap<PathBuf, i64>,
+    order: VecDeque<PathBuf>,
+    shutdown: bool,
+}
+
+impl PullQueue {
+    fn new() -> Self {
+        Self {
+            pending: HashMap::new(),
+            order: VecDeque::new(),
+            shutdown: false,
+        }
+    }
+}
+
 struct StdioInner {
     language_id: String,
     lsp_language_id: String,
@@ -233,6 +249,9 @@ struct StdioInner {
     events: Arc<LanguageEvents>,
     documents: Mutex<HashMap<PathBuf, OpenDocument>>,
     reference_searches: Mutex<ReferenceSearchCache>,
+    pull_queue: Mutex<PullQueue>,
+    pull_notify: Condvar,
+    pull_worker: Mutex<Option<JoinHandle<()>>>,
     child: Mutex<Option<Child>>,
     reader: Mutex<Option<JoinHandle<()>>>,
     shutdown_started: AtomicBool,
@@ -242,6 +261,67 @@ struct StdioInner {
 }
 
 impl StdioInner {
+    fn lock_pull_queue(&self) -> MutexGuard<'_, PullQueue> {
+        self.pull_queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn stop_pull_queue(&self) {
+        {
+            let mut queue = self.lock_pull_queue();
+            queue.shutdown = true;
+            queue.pending.clear();
+            queue.order.clear();
+        }
+        self.pull_notify.notify_all();
+    }
+
+    fn join_pull_worker(&self) {
+        if let Some(handle) = self
+            .pull_worker
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+        {
+            let _ = handle.join();
+        }
+    }
+
+    fn supports_pull_diagnostics(&self) -> bool {
+        self.capabilities_snapshot()
+            .is_some_and(|capabilities| capabilities.supports_pull_diagnostics())
+    }
+
+    fn schedule_pull_diagnostics(&self, path: &Path, version: i64) {
+        if !self.supports_pull_diagnostics() {
+            return;
+        }
+        {
+            let mut queue = self.lock_pull_queue();
+            if queue.shutdown {
+                return;
+            }
+            if !queue.pending.contains_key(path) {
+                queue.order.push_back(path.to_path_buf());
+            }
+            queue.pending.insert(path.to_path_buf(), version);
+        }
+        self.pull_notify.notify_one();
+    }
+
+    fn cancel_pull_diagnostics(&self, path: &Path) {
+        {
+            let mut queue = self.lock_pull_queue();
+            queue.pending.remove(path);
+            queue.order.retain(|item| item != path);
+        }
+        if self.supports_pull_diagnostics() {
+            let path_str = path.to_string_lossy().into_owned();
+            self.events.diagnostics(path_str, 0, Vec::new());
+        }
+    }
+
     fn lock_transport(&self) -> MutexGuard<'_, Transport> {
         self.transport
             .lock()
@@ -483,6 +563,7 @@ impl StdioInner {
 
     fn abort(&self) {
         self.shutdown_requested.store(true, Ordering::Release);
+        self.stop_pull_queue();
         self.mark_closed("language server stopped");
         let child = self.child.lock().ok().and_then(|mut guard| guard.take());
         if let Some(mut child) = child {
@@ -492,6 +573,7 @@ impl StdioInner {
         if let Some(handle) = self.reader.lock().ok().and_then(|mut guard| guard.take()) {
             let _ = handle.join();
         }
+        self.join_pull_worker();
         self.events.deactivate();
     }
 
@@ -500,6 +582,7 @@ impl StdioInner {
             return;
         }
         self.shutdown_requested.store(true, Ordering::Release);
+        self.stop_pull_queue();
         let alive = {
             let transport = self.lock_transport();
             !transport.closed && transport.writer.is_some()
@@ -534,6 +617,7 @@ impl StdioInner {
         if let Some(handle) = self.reader.lock().ok().and_then(|mut guard| guard.take()) {
             let _ = handle.join();
         }
+        self.join_pull_worker();
         if !self.closed_reported.swap(true, Ordering::AcqRel) {
             self.events.status(STATE_CLOSED, "language server closed", 0, 0);
         }
@@ -558,9 +642,30 @@ impl StdioInner {
                 }
             }
             Message::Request { id, method, params } => {
-                let response = self.server_request_response(id, &method, &params);
+                let response = match self.server_request_result(&method, &params) {
+                    Ok(result) => Message::Response { id, result },
+                    Err((code, message)) => Message::Error {
+                        id,
+                        code,
+                        message,
+                        data: None,
+                    },
+                };
                 let _ = self.write_message(&response);
             }
+            Message::StringRequest { id, method, params } => {
+                let response = match self.server_request_result(&method, &params) {
+                    Ok(result) => Message::StringResponse { id, result },
+                    Err((code, message)) => Message::StringError {
+                        id,
+                        code,
+                        message,
+                        data: None,
+                    },
+                };
+                let _ = self.write_message(&response);
+            }
+            Message::StringResponse { .. } | Message::StringError { .. } => {}
         }
     }
 
@@ -590,7 +695,7 @@ impl StdioInner {
         self.events.diagnostics(path, version, items);
     }
 
-    fn server_request_response(&self, id: i64, method: &str, params: &Value) -> Message {
+    fn server_request_result(&self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
         let result = match method {
             "window/workDoneProgress/create"
             | "client/registerCapability"
@@ -616,15 +721,10 @@ impl StdioInner {
                 "failureReason": "Workspace edits require an explicit editor operation"
             }),
             _ => {
-                return Message::Error {
-                    id,
-                    code: -32601,
-                    message: format!("Unsupported server request: {method}"),
-                    data: None,
-                };
+                return Err((-32601, format!("Unsupported server request: {method}")));
             }
         };
-        Message::Response { id, result }
+        Ok(result)
     }
 }
 
@@ -682,6 +782,7 @@ fn run_reader(inner: Arc<StdioInner>, stdout: ChildStdout) {
             Ok(message) => inner.handle_message(message),
             Err(error) => {
                 let detail = format!("{} language server stopped: {error}", inner.source_name);
+                inner.stop_pull_queue();
                 inner.mark_closed(&detail);
                 if !inner.shutdown_requested.load(Ordering::Acquire) {
                     inner.report_failure(&detail);
@@ -689,6 +790,57 @@ fn run_reader(inner: Arc<StdioInner>, stdout: ChildStdout) {
                 break;
             }
         }
+    }
+}
+
+fn run_pull_diagnostics(inner: Arc<StdioInner>) {
+    loop {
+        let next = {
+            let mut queue = inner.lock_pull_queue();
+            while queue.order.is_empty() && !queue.shutdown {
+                queue = inner
+                    .pull_notify
+                    .wait(queue)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            if queue.shutdown {
+                break;
+            }
+            let Some(path) = queue.order.pop_front() else {
+                continue;
+            };
+            let Some(version) = queue.pending.remove(&path) else {
+                continue;
+            };
+            (path, version)
+        };
+        let (path, version) = next;
+        let uri = file_uri(&path);
+        let params = json!({ "textDocument": { "uri": uri } });
+        let cancel_key = default_cancel_key("diagnostic", &path);
+        let Ok(result) = inner.send_request(
+            LSP_METHOD_DIAGNOSTIC,
+            params,
+            Some(cancel_key),
+            inner.timeout,
+        ) else {
+            continue;
+        };
+        if inner.check_current(&path, version).is_err() {
+            continue;
+        }
+        if result.get("kind").and_then(Value::as_str) == Some("unchanged") {
+            continue;
+        }
+        let Some(raw_items) = result.get("items").and_then(Value::as_array) else {
+            continue;
+        };
+        let items: Vec<LanguageDiagnostic> = raw_items
+            .iter()
+            .filter_map(parse_language_diagnostic)
+            .collect();
+        let path_str = path.to_string_lossy().into_owned();
+        inner.events.diagnostics(path_str, version, items);
     }
 }
 
@@ -758,6 +910,9 @@ fn start_inner(
         events: Arc::clone(&events),
         documents: Mutex::new(HashMap::new()),
         reference_searches: Mutex::new(ReferenceSearchCache::new()),
+        pull_queue: Mutex::new(PullQueue::new()),
+        pull_notify: Condvar::new(),
+        pull_worker: Mutex::new(None),
         child: Mutex::new(Some(child)),
         reader: Mutex::new(None),
         shutdown_started: AtomicBool::new(false),
@@ -810,6 +965,7 @@ fn start_inner(
             return Err(LspError::Unavailable { message });
         }
     };
+    let pull_enabled = capabilities.supports_pull_diagnostics();
     *inner
         .capabilities
         .write()
@@ -819,6 +975,16 @@ fn start_inner(
         inner.report_failure(&message);
         inner.abort();
         return Err(LspError::Unavailable { message });
+    }
+    if pull_enabled {
+        let pull_inner = Arc::clone(&inner);
+        if let Ok(handle) = thread::Builder::new()
+            .name(format!("mink-lsp-{language_id}-diag-pull"))
+            .spawn(move || run_pull_diagnostics(pull_inner))
+            && let Ok(mut guard) = inner.pull_worker.lock()
+        {
+            *guard = Some(handle);
+        }
     }
     inner
         .events
@@ -1394,6 +1560,8 @@ impl LanguageBackend for StdioLspBackend {
                 version,
             },
         );
+        drop(documents);
+        self.inner.schedule_pull_diagnostics(path, version);
         Ok(())
     }
 
@@ -1411,6 +1579,8 @@ impl LanguageBackend for StdioLspBackend {
             .write_message(&message)
             .map_err(request_failed)?;
         documents.remove(path);
+        drop(documents);
+        self.inner.cancel_pull_diagnostics(path);
         Ok(())
     }
 

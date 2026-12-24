@@ -925,6 +925,73 @@ struct CompanionLspIntegrationTests {
         #expect(model.languageWorkspace?.session == nil)
         #expect(model.languageStatus.state == "local")
     }
+
+    @Test(
+        "Live bundled tsgo delivers pull diagnostics, completion, hover and clean shutdown",
+        .enabled(if: CompanionLspService.bundledCompanionToolsDirectory != nil)
+    )
+    func liveBundledTypeScriptSession() async throws {
+        let root = try makeCompanionRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (plugins, suiteName) = makePluginStore()
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+        plugins.setEnabled(true, for: .typescript)
+        let model = await makeTrustedModel(root: root, plugins: plugins)
+        defer { model.closeWorkspaceTools() }
+
+        let tsURL = root.appendingPathComponent("app.ts")
+        let source = "const x: number = \"oops\";\nconst arr = [1, 2];\narr.\n"
+        model.presentDocument(try makeSavedDocument(
+            id: "app.ts", fileName: "app.ts", path: tsURL, text: source
+        ))
+
+        let session = model.languageWorkspace?.managedSession(for: .typescript)
+        #expect(session != nil, "Expected bundled tsgo session; status: \(model.languageStatus)")
+
+        let diagnosed = await waitForCondition(timeout: .seconds(15)) {
+            model.issues.contains {
+                $0.source == "TypeScript"
+                    && $0.path == tsURL.path
+                    && ($0.code == "2322" || $0.message.localizedCaseInsensitiveContains("not assignable"))
+            }
+        }
+        #expect(diagnosed, "Expected TS2322 pull diagnostic; issues: \(model.issues)")
+
+        let lspDoc = model.lspDocument(for: "app.ts", text: source)
+        let completion = try await model.lspService.completion(
+            at: 2, character: 4, in: lspDoc, reason: .memberAccess
+        )
+        let labels = Set(completion.items.map(\.label))
+        #expect(labels.contains("push") && labels.contains("length"), "Got completion labels: \(labels.prefix(20))")
+
+        let hover = try await model.lspService.hover(at: 0, character: 6, in: lspDoc)
+        #expect(hover != nil, "Expected hover info for `x`")
+    }
+
+    @Test(
+        "Live bundled SQL server delivers diagnostics and shuts down cleanly",
+        .enabled(if: CompanionLspService.bundledCompanionToolsDirectory != nil)
+    )
+    func liveBundledSqlSession() async throws {
+        let root = try makeCompanionRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = await makeTrustedModel(root: root)
+        defer { model.closeWorkspaceTools() }
+
+        let sqlURL = root.appendingPathComponent("query.sql")
+        model.presentDocument(try makeSavedDocument(
+            id: "query.sql", fileName: "query.sql", path: sqlURL,
+            text: "SELECT * FORM users;\n"
+        ))
+
+        let session = model.languageWorkspace?.managedSession(for: .sql)
+        #expect(session != nil, "Expected bundled SQL session; status: \(model.languageStatus)")
+
+        let diagnosed = await waitForCondition(timeout: .seconds(15)) {
+            model.issues.contains { $0.source == "SQL" && $0.path == sqlURL.path }
+        }
+        #expect(diagnosed, "Expected SQL diagnostic; status: \(model.languageStatus), issues: \(model.issues)")
+    }
 }
 
 private struct RecordingLanguageService: LspService {
