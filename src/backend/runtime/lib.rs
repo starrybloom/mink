@@ -6,6 +6,7 @@ pub mod capability;
 pub mod dotnet;
 pub mod events;
 pub mod info;
+pub mod nuget;
 pub mod tools;
 
 use std::sync::Arc;

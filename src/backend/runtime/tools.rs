@@ -31,7 +31,17 @@ use crate::dotnet::targets::{
 };
 use crate::dotnet::transcript::OperationTranscriptSnapshot;
 use crate::dotnet::unsaved::{self, DirtyDocumentInput, UnsavedResolution};
-use crate::events::DotnetOperationSnapshot;
+use crate::events::{
+    DotnetOperationSnapshot, NugetMutationEvent, NugetMutationKind, NugetMutationState,
+    NugetMutationStep, NugetSearchEvent, NugetSearchOutcome, NugetUpdateCheckEvent,
+    NugetUpdateCheckState,
+};
+use crate::nuget::client::{perform_search, perform_update_check};
+use crate::nuget::mutations::{
+    NugetInstallRequest, NugetRemoveRequest, NugetUpdateRequest, perform_install, perform_remove,
+    perform_update, preview_update, production_restore_runner,
+};
+use crate::nuget::{NugetOperationTag, NugetState};
 
 mod trust;
 pub use trust::{TrustedWorkspace, revoke_workspace_trust, trusted_workspaces};
@@ -80,6 +90,7 @@ pub(crate) struct Inner {
     pub(crate) next_id: u64,
     ops: BTreeMap<u64, Arc<Operation>>,
     pub(crate) dotnet: runner::DotnetState,
+    pub(crate) nuget: NugetState,
 }
 
 impl Inner {
@@ -133,6 +144,7 @@ impl WorkspaceTools {
             next_id: 1,
             ops: BTreeMap::new(),
             dotnet: runner::DotnetState::new(),
+            nuget: NugetState::new(),
         }));
         sessions
             .entry((storage_dir.clone(), scope.clone()))
@@ -204,6 +216,7 @@ impl WorkspaceTools {
             // Workers finish their own cleanup; nothing new can enter.
             inner.ops.clear();
             inner.dotnet.operations.clear();
+            inner.nuget.cancel_all();
             (ops, claimed, dotnet_ops, dotnet_claimed)
         };
 
@@ -378,6 +391,459 @@ impl WorkspaceTools {
     pub fn list_operations(&self) -> Vec<DotnetOperationSnapshot> {
         runner::list_operations(self)
     }
+
+    /// Lists NuGet package sources resolved offline for this workspace.
+    pub fn nuget_list_sources(&self) -> crate::nuget::sources::NugetSourcesReport {
+        crate::nuget::sources::list_sources(&self.workspace)
+    }
+
+    /// Inspects direct and transitive package references for one project.
+    pub fn nuget_inspect_references(
+        &self,
+        project_path: String,
+    ) -> crate::nuget::references::NugetProjectReferencesReport {
+        crate::nuget::references::inspect_references(
+            Path::new(&project_path),
+            Some(&self.workspace),
+        )
+    }
+
+    /// Previews the exact declaration scope for a package update.
+    pub fn nuget_preview_update(
+        &self,
+        project_path: String,
+        package_id: String,
+        target_version: String,
+        source_key: String,
+    ) -> Option<crate::nuget::mutations::NugetUpdatePreview> {
+        preview_update(
+            Path::new(&project_path),
+            Some(&self.workspace),
+            &package_id,
+            &target_version,
+            &source_key,
+        )
+    }
+
+    /// Starts a single-source NuGet package search.
+    pub fn nuget_start_search(
+        &self,
+        source_key: String,
+        query: String,
+        include_prerelease: bool,
+    ) -> u64 {
+        let workspace_path = nuget_path_string(&self.workspace);
+        let requested_key = crate::nuget::sources::sanitize_credentials_text(source_key.trim());
+        let (id, active) = {
+            let mut inner = lock(&self.inner);
+            let id = inner.allocate_id();
+            if inner.closed || !inner.trusted || !self.valid_workspace() {
+                let message = if inner.closed {
+                    self.closed_message(Some("nuget search"))
+                } else {
+                    self.restricted_message(Some("nuget search"))
+                };
+                (id, Err(message))
+            } else {
+                let cancel = inner
+                    .nuget
+                    .register(id, NugetOperationTag::Search, "nuget search");
+                (id, Ok(cancel))
+            }
+        };
+        let cancel = match active {
+            Ok(cancel) => cancel,
+            Err(message) => {
+                crate::events::dispatch(NugetSearchEvent {
+                    workspace_path,
+                    request_id: id,
+                    source_key: requested_key,
+                    query,
+                    outcome: NugetSearchOutcome::Error,
+                    packages: Vec::new(),
+                    total_hits: 0,
+                    sanitized_url: None,
+                    message: Some(crate::nuget::sources::sanitize_credentials_text(
+                        &message,
+                    )),
+                });
+                return id;
+            }
+        };
+        crate::events::dispatch(NugetSearchEvent {
+            workspace_path: workspace_path.clone(),
+            request_id: id,
+            source_key: requested_key.clone(),
+            query: query.clone(),
+            outcome: NugetSearchOutcome::Searching,
+            packages: Vec::new(),
+            total_hits: 0,
+            sanitized_url: None,
+            message: None,
+        });
+        let inner = Arc::clone(&self.inner);
+        let workspace = self.workspace.clone();
+        let thread_key = source_key.clone();
+        let thread_query = query.clone();
+        let spawn = thread::Builder::new()
+            .name(format!("mink-nuget-search-{id}"))
+            .spawn(move || {
+                let event = perform_search(
+                    &workspace,
+                    &thread_key,
+                    &thread_query,
+                    include_prerelease,
+                    id,
+                    &cancel,
+                );
+                crate::events::dispatch(event);
+                lock(&inner).nuget.finish(id);
+            });
+        if let Err(error) = spawn {
+            lock(&self.inner).nuget.finish(id);
+            crate::events::dispatch(NugetSearchEvent {
+                workspace_path,
+                request_id: id,
+                source_key: requested_key.clone(),
+                query,
+                outcome: NugetSearchOutcome::Error,
+                packages: Vec::new(),
+                total_hits: 0,
+                sanitized_url: None,
+                message: Some(crate::nuget::sources::sanitize_credentials_text(
+                    &format!("NuGet search could not be started ({error})."),
+                )),
+            });
+        }
+        id
+    }
+
+    /// Requests cancellation of an in-flight NuGet search.
+    pub fn nuget_cancel_search(&self, request_id: u64) {
+        lock(&self.inner)
+            .nuget
+            .cancel(request_id, NugetOperationTag::Search);
+    }
+
+    /// Starts a manual update check for one project.
+    pub fn nuget_start_check_updates(
+        &self,
+        project_path: String,
+        include_prerelease: bool,
+        only_source_key: Option<String>,
+    ) -> u64 {
+        let workspace_path = nuget_path_string(&self.workspace);
+        let canonical_project = crate::nuget::canonicalize_best(Path::new(project_path.trim()));
+        let project_string = nuget_path_string(&canonical_project);
+        let (id, active) = {
+            let mut inner = lock(&self.inner);
+            let id = inner.allocate_id();
+            if inner.closed || !inner.trusted || !self.valid_workspace() {
+                let message = if inner.closed {
+                    self.closed_message(Some("nuget update check"))
+                } else {
+                    self.restricted_message(Some("nuget update check"))
+                };
+                (id, Err(message))
+            } else {
+                let cancel = inner.nuget.register(
+                    id,
+                    NugetOperationTag::CheckUpdates,
+                    "nuget update check",
+                );
+                (id, Ok(cancel))
+            }
+        };
+        let cancel = match active {
+            Ok(cancel) => cancel,
+            Err(message) => {
+                crate::events::dispatch(NugetUpdateCheckEvent {
+                    workspace_path,
+                    request_id: id,
+                    project_path: project_string,
+                    include_prerelease,
+                    state: NugetUpdateCheckState::Failed,
+                    checked_feed_count: 0,
+                    confirmed_feed_names: Vec::new(),
+                    items: Vec::new(),
+                    failed_feeds: Vec::new(),
+                    message: Some(crate::nuget::sources::sanitize_credentials_text(
+                        &message,
+                    )),
+                });
+                return id;
+            }
+        };
+        crate::events::dispatch(NugetUpdateCheckEvent {
+            workspace_path: workspace_path.clone(),
+            request_id: id,
+            project_path: project_string.clone(),
+            include_prerelease,
+            state: NugetUpdateCheckState::Running,
+            checked_feed_count: 0,
+            confirmed_feed_names: Vec::new(),
+            items: Vec::new(),
+            failed_feeds: Vec::new(),
+            message: None,
+        });
+        let inner = Arc::clone(&self.inner);
+        let workspace = self.workspace.clone();
+        let spawn = thread::Builder::new()
+            .name(format!("mink-nuget-update-check-{id}"))
+            .spawn(move || {
+                let event = perform_update_check(
+                    &workspace,
+                    Path::new(&project_path),
+                    include_prerelease,
+                    only_source_key.as_deref(),
+                    id,
+                    &cancel,
+                );
+                crate::events::dispatch(event);
+                lock(&inner).nuget.finish(id);
+            });
+        if let Err(error) = spawn {
+            lock(&self.inner).nuget.finish(id);
+            crate::events::dispatch(NugetUpdateCheckEvent {
+                workspace_path,
+                request_id: id,
+                project_path: project_string,
+                include_prerelease,
+                state: NugetUpdateCheckState::Failed,
+                checked_feed_count: 0,
+                confirmed_feed_names: Vec::new(),
+                items: Vec::new(),
+                failed_feeds: Vec::new(),
+                message: Some(crate::nuget::sources::sanitize_credentials_text(
+                    &format!("NuGet update check could not be started ({error})."),
+                )),
+            });
+        }
+        id
+    }
+
+    /// Requests cancellation of an in-flight NuGet update check.
+    pub fn nuget_cancel_check_updates(&self, request_id: u64) {
+        lock(&self.inner)
+            .nuget
+            .cancel(request_id, NugetOperationTag::CheckUpdates);
+    }
+
+    /// Starts installing one package into a project.
+    pub fn nuget_start_install(&self, request: NugetInstallRequest) -> u64 {
+        let (id, active) = {
+            let mut inner = lock(&self.inner);
+            let id = inner.allocate_id();
+            if inner.closed || !inner.trusted || !self.valid_workspace() {
+                let message = if inner.closed {
+                    self.closed_message(Some("nuget install"))
+                } else {
+                    self.restricted_message(Some("nuget install"))
+                };
+                (id, Err(message))
+            } else {
+                let cancel =
+                    inner
+                        .nuget
+                        .register(id, NugetOperationTag::Mutation, "nuget install");
+                (id, Ok(cancel))
+            }
+        };
+        let cancel = match active {
+            Ok(cancel) => cancel,
+            Err(message) => {
+                crate::events::dispatch(untrusted_mutation_event(
+                    &self.workspace,
+                    id,
+                    NugetMutationKind::Install,
+                    &request.package_id,
+                    &request.project_path,
+                    Some(&request.source_key),
+                    None,
+                    Some(&request.version),
+                    &message,
+                ));
+                return id;
+            }
+        };
+        let inner = Arc::clone(&self.inner);
+        let workspace = self.workspace.clone();
+        let thread_request = request.clone();
+        let spawn = thread::Builder::new()
+            .name(format!("mink-nuget-install-{id}"))
+            .spawn(move || {
+                let restore = production_restore_runner();
+                let _ = perform_install(
+                    &workspace,
+                    &thread_request,
+                    id,
+                    &cancel,
+                    restore.as_ref(),
+                    &mut |event| {
+                        crate::events::dispatch(event);
+                    },
+                );
+                lock(&inner).nuget.finish(id);
+            });
+        if let Err(error) = spawn {
+            lock(&self.inner).nuget.finish(id);
+            crate::events::dispatch(mutation_spawn_failure_event(
+                &self.workspace,
+                id,
+                NugetMutationKind::Install,
+                &request.package_id,
+                &request.project_path,
+                Some(&request.source_key),
+                Some(&request.version),
+                &error,
+            ));
+        }
+        id
+    }
+
+    /// Starts updating one package reference to a target version.
+    pub fn nuget_start_update(&self, request: NugetUpdateRequest) -> u64 {
+        let (id, active) = {
+            let mut inner = lock(&self.inner);
+            let id = inner.allocate_id();
+            if inner.closed || !inner.trusted || !self.valid_workspace() {
+                let message = if inner.closed {
+                    self.closed_message(Some("nuget update"))
+                } else {
+                    self.restricted_message(Some("nuget update"))
+                };
+                (id, Err(message))
+            } else {
+                let cancel =
+                    inner
+                        .nuget
+                        .register(id, NugetOperationTag::Mutation, "nuget update");
+                (id, Ok(cancel))
+            }
+        };
+        let cancel = match active {
+            Ok(cancel) => cancel,
+            Err(message) => {
+                crate::events::dispatch(untrusted_mutation_event(
+                    &self.workspace,
+                    id,
+                    NugetMutationKind::Update,
+                    &request.package_id,
+                    &request.project_path,
+                    Some(&request.source_key),
+                    Some(&request.current_version),
+                    Some(&request.target_version),
+                    &message,
+                ));
+                return id;
+            }
+        };
+        let inner = Arc::clone(&self.inner);
+        let workspace = self.workspace.clone();
+        let thread_request = request.clone();
+        let spawn = thread::Builder::new()
+            .name(format!("mink-nuget-update-{id}"))
+            .spawn(move || {
+                let restore = production_restore_runner();
+                let _ = perform_update(
+                    &workspace,
+                    &thread_request,
+                    id,
+                    &cancel,
+                    restore.as_ref(),
+                    &mut |event| {
+                        crate::events::dispatch(event);
+                    },
+                );
+                lock(&inner).nuget.finish(id);
+            });
+        if let Err(error) = spawn {
+            lock(&self.inner).nuget.finish(id);
+            crate::events::dispatch(mutation_spawn_failure_event(
+                &self.workspace,
+                id,
+                NugetMutationKind::Update,
+                &request.package_id,
+                &request.project_path,
+                Some(&request.source_key),
+                Some(&request.target_version),
+                &error,
+            ));
+        }
+        id
+    }
+
+    /// Starts removing one direct package reference from a project.
+    pub fn nuget_start_remove(&self, request: NugetRemoveRequest) -> u64 {
+        let (id, active) = {
+            let mut inner = lock(&self.inner);
+            let id = inner.allocate_id();
+            if inner.closed || !inner.trusted || !self.valid_workspace() {
+                let message = if inner.closed {
+                    self.closed_message(Some("nuget remove"))
+                } else {
+                    self.restricted_message(Some("nuget remove"))
+                };
+                (id, Err(message))
+            } else {
+                let cancel =
+                    inner
+                        .nuget
+                        .register(id, NugetOperationTag::Mutation, "nuget remove");
+                (id, Ok(cancel))
+            }
+        };
+        let cancel = match active {
+            Ok(cancel) => cancel,
+            Err(message) => {
+                crate::events::dispatch(untrusted_mutation_event(
+                    &self.workspace,
+                    id,
+                    NugetMutationKind::Remove,
+                    &request.package_id,
+                    &request.project_path,
+                    None,
+                    None,
+                    None,
+                    &message,
+                ));
+                return id;
+            }
+        };
+        let inner = Arc::clone(&self.inner);
+        let workspace = self.workspace.clone();
+        let thread_request = request.clone();
+        let spawn = thread::Builder::new()
+            .name(format!("mink-nuget-remove-{id}"))
+            .spawn(move || {
+                let restore = production_restore_runner();
+                let _ = perform_remove(
+                    &workspace,
+                    &thread_request,
+                    id,
+                    &cancel,
+                    restore.as_ref(),
+                    &mut |event| {
+                        crate::events::dispatch(event);
+                    },
+                );
+                lock(&inner).nuget.finish(id);
+            });
+        if let Err(error) = spawn {
+            lock(&self.inner).nuget.finish(id);
+            crate::events::dispatch(mutation_spawn_failure_event(
+                &self.workspace,
+                id,
+                NugetMutationKind::Remove,
+                &request.package_id,
+                &request.project_path,
+                None,
+                None,
+                &error,
+            ));
+        }
+        id
+    }
 }
 
 impl WorkspaceTools {
@@ -482,6 +948,104 @@ impl WorkspaceTools {
             }
         }
     }
+}
+
+fn nuget_path_string(path: &Path) -> String {
+    crate::nuget::path_to_string(path)
+}
+
+fn rejected_mutation_event(
+    workspace: &Path,
+    operation_id: u64,
+    kind: NugetMutationKind,
+    package_id: &str,
+    project_path: &str,
+    source_key: Option<&str>,
+    prior_version: Option<&str>,
+    target_version: Option<&str>,
+    summary: &str,
+    detail: &str,
+) -> NugetMutationEvent {
+    let project_hint = crate::nuget::canonicalize_best(Path::new(project_path.trim()));
+    let project_name = project_hint
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    NugetMutationEvent {
+        workspace_path: nuget_path_string(workspace),
+        operation_id,
+        kind,
+        state: NugetMutationState::Failed,
+        step: NugetMutationStep::ReadConfig,
+        package_id: crate::nuget::sources::sanitize_credentials_text(package_id),
+        project_path: nuget_path_string(&project_hint),
+        project_name,
+        source_key: source_key
+            .map(crate::nuget::sources::sanitize_credentials_text),
+        prior_version: prior_version
+            .map(crate::nuget::sources::sanitize_credentials_text),
+        target_version: target_version
+            .map(crate::nuget::sources::sanitize_credentials_text),
+        declaration_file_name: None,
+        file_modified: false,
+        verified: false,
+        remained_transitive: false,
+        remaining_transitive_required_by: None,
+        remaining_transitive_chain: Vec::new(),
+        summary: crate::nuget::sources::sanitize_credentials_text(summary),
+        detail: Some(crate::nuget::sources::sanitize_credentials_text(detail)),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn untrusted_mutation_event(
+    workspace: &Path,
+    operation_id: u64,
+    kind: NugetMutationKind,
+    package_id: &str,
+    project_path: &str,
+    source_key: Option<&str>,
+    prior_version: Option<&str>,
+    target_version: Option<&str>,
+    message: &str,
+) -> NugetMutationEvent {
+    rejected_mutation_event(
+        workspace,
+        operation_id,
+        kind,
+        package_id,
+        project_path,
+        source_key,
+        prior_version,
+        target_version,
+        "Workspace trust required",
+        message,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mutation_spawn_failure_event(
+    workspace: &Path,
+    operation_id: u64,
+    kind: NugetMutationKind,
+    package_id: &str,
+    project_path: &str,
+    source_key: Option<&str>,
+    target_version: Option<&str>,
+    error: &std::io::Error,
+) -> NugetMutationEvent {
+    rejected_mutation_event(
+        workspace,
+        operation_id,
+        kind,
+        package_id,
+        project_path,
+        source_key,
+        None,
+        target_version,
+        "NuGet operation could not be started",
+        &format!("NuGet operation thread could not be started ({error})."),
+    )
 }
 
 impl Drop for WorkspaceTools {

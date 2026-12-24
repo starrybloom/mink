@@ -12,6 +12,7 @@ libc = "0.2"
 roxmltree = "0.21"
 serde_json = "1"
 uniffi = "0.33.0"
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
 
 [[test]]
 name = "runtime_info"
@@ -48,3 +49,23 @@ path = "../../../test/backend/runtime/dotnet/diagnostics_test.rs"
 [[test]]
 name = "dotnet_runner"
 path = "../../../test/backend/runtime/dotnet/runner_test.rs"
+
+[[test]]
+name = "nuget_sources"
+path = "../../../test/backend/runtime/nuget/sources_test.rs"
+
+[[test]]
+name = "nuget_version"
+path = "../../../test/backend/runtime/nuget/version_test.rs"
+
+[[test]]
+name = "nuget_references"
+path = "../../../test/backend/runtime/nuget/references_test.rs"
+
+[[test]]
+name = "nuget_client"
+path = "../../../test/backend/runtime/nuget/client_test.rs"
+
+[[test]]
+name = "nuget_mutations"
+path = "../../../test/backend/runtime/nuget/mutations_test.rs"

@@ -66,6 +66,13 @@ pub(super) fn revoke(storage_dir: &Path, scope: &Path) -> Revocation {
                 }
             }
             inner.dotnet.operations.clear();
+            interrupted.extend(
+                inner
+                    .nuget
+                    .cancel_all()
+                    .into_iter()
+                    .map(str::to_string),
+            );
         }
         drop(windows);
         for op in &claimed {

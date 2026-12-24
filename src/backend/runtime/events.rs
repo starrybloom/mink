@@ -133,6 +133,152 @@ pub struct DotnetBuildProblemsUpdated {
     pub diagnostics: Vec<ParsedBuildDiagnostic>,
 }
 
+/// Outcome of a single-source NuGet package search (#102).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NugetSearchOutcome {
+    Searching,
+    Results,
+    Empty,
+    AuthFailed,
+    Cancelled,
+    SourceUnavailable,
+    Error,
+}
+
+/// Package metadata returned by a single-source NuGet search.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NugetSearchPackage {
+    pub package_id: String,
+    pub authors: String,
+    pub description: String,
+    pub latest_version: String,
+    pub available_versions: Vec<String>,
+    pub source_key: String,
+    pub project_url: Option<String>,
+    pub license_expression: Option<String>,
+    pub repository_url: Option<String>,
+    pub total_downloads: Option<u64>,
+}
+
+/// Payload for [`Event::NugetSearchUpdated`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NugetSearchEvent {
+    pub workspace_path: String,
+    pub request_id: u64,
+    pub source_key: String,
+    pub query: String,
+    pub outcome: NugetSearchOutcome,
+    pub packages: Vec<NugetSearchPackage>,
+    pub total_hits: u64,
+    pub sanitized_url: Option<String>,
+    pub message: Option<String>,
+}
+
+/// Availability status of a direct NuGet package reference (#104).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NugetUpdateStatus {
+    UpdateAvailable,
+    UpToDate,
+    Unknown,
+}
+
+/// One direct package checked against configured feeds.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NugetPackageUpdateItem {
+    pub package_id: String,
+    pub project_path: String,
+    pub project_name: String,
+    pub installed_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub status: NugetUpdateStatus,
+    pub status_detail: String,
+    pub source_key: Option<String>,
+    pub is_prerelease: bool,
+}
+
+/// Per-feed failure reported by an update check.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NugetFeedCheckFailure {
+    pub source_key: String,
+    pub sanitized_url: String,
+    pub message: String,
+}
+
+/// Lifecycle state of a manual update check.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NugetUpdateCheckState {
+    Running,
+    Completed,
+    Incomplete,
+    Cancelled,
+    Failed,
+}
+
+/// Payload for [`Event::NugetUpdateCheckUpdated`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NugetUpdateCheckEvent {
+    pub workspace_path: String,
+    pub request_id: u64,
+    pub project_path: String,
+    pub include_prerelease: bool,
+    pub state: NugetUpdateCheckState,
+    pub checked_feed_count: u32,
+    pub confirmed_feed_names: Vec<String>,
+    pub items: Vec<NugetPackageUpdateItem>,
+    pub failed_feeds: Vec<NugetFeedCheckFailure>,
+    pub message: Option<String>,
+}
+
+/// Kind of NuGet project mutation (#103, #105, #106).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NugetMutationKind {
+    Install,
+    Update,
+    Remove,
+}
+
+/// Lifecycle state of a NuGet project mutation.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NugetMutationState {
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+/// Step of a NuGet project mutation.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NugetMutationStep {
+    ReadConfig,
+    WriteFile,
+    RestoreVerify,
+    Done,
+}
+
+/// Payload for [`Event::NugetMutationUpdated`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NugetMutationEvent {
+    pub workspace_path: String,
+    pub operation_id: u64,
+    pub kind: NugetMutationKind,
+    pub state: NugetMutationState,
+    pub step: NugetMutationStep,
+    pub package_id: String,
+    pub project_path: String,
+    pub project_name: String,
+    pub source_key: Option<String>,
+    pub prior_version: Option<String>,
+    pub target_version: Option<String>,
+    pub declaration_file_name: Option<String>,
+    pub file_modified: bool,
+    pub verified: bool,
+    pub remained_transitive: bool,
+    pub remaining_transitive_required_by: Option<String>,
+    pub remaining_transitive_chain: Vec<String>,
+    pub summary: String,
+    pub detail: Option<String>,
+}
+
 impl CustomEvent {
     pub fn new(name: impl Into<String>, payload: impl Into<String>) -> Self {
         Self {
@@ -155,6 +301,9 @@ pub enum Event {
     DotnetOperationChanged(DotnetOperationSnapshot),
     DotnetOutputAppended(DotnetOutputAppended),
     DotnetBuildProblemsUpdated(DotnetBuildProblemsUpdated),
+    NugetSearchUpdated(NugetSearchEvent),
+    NugetUpdateCheckUpdated(NugetUpdateCheckEvent),
+    NugetMutationUpdated(NugetMutationEvent),
 }
 
 /// Converts a typed payload into an [`Event`] for dispatching.
@@ -225,6 +374,24 @@ impl IntoEvent for DotnetOutputAppended {
 impl IntoEvent for DotnetBuildProblemsUpdated {
     fn into_event(self) -> Event {
         Event::DotnetBuildProblemsUpdated(self)
+    }
+}
+
+impl IntoEvent for NugetSearchEvent {
+    fn into_event(self) -> Event {
+        Event::NugetSearchUpdated(self)
+    }
+}
+
+impl IntoEvent for NugetUpdateCheckEvent {
+    fn into_event(self) -> Event {
+        Event::NugetUpdateCheckUpdated(self)
+    }
+}
+
+impl IntoEvent for NugetMutationEvent {
+    fn into_event(self) -> Event {
+        Event::NugetMutationUpdated(self)
     }
 }
 
