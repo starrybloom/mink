@@ -1,5 +1,11 @@
+use mink_plugins::companion::{
+    CompanionCapability, CompanionProviderState, CompanionProviderStatus, binary_available_in_dirs,
+    command_for_language, resolve_companion_provider,
+};
 use mink_plugins::plugin::{PluginAvailability, PluginDescriptor, builtin_descriptors};
 use mink_plugins::provider::{Resolution, reason, resolve_provider};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 fn provider(id: &str, languages: &[&str]) -> PluginDescriptor {
     PluginDescriptor::new(id, id).with_languages(languages.iter().copied())
 }
@@ -280,4 +286,316 @@ fn desktop_selection_respects_saved_overrides_and_trust() {
     assert_eq!(builtin_provider("csharp".into(), Some(true), false), None);
     assert_eq!(builtin_provider("typescript".into(), None, true), None);
     assert_eq!(builtin_provider("plaintext".into(), Some(true), true), None);
+}
+
+const COMPANION_LANGUAGES: &[(&str, &str, &str)] = &[
+    ("typescript", "typescript", "TypeScript"),
+    ("ts", "typescript", "TypeScript"),
+    ("tsx", "tsx", "TypeScript"),
+    ("javascript", "javascript", "JavaScript"),
+    ("js", "javascript", "JavaScript"),
+    ("jsx", "jsx", "JavaScript"),
+    ("yaml", "yaml", "YAML"),
+    ("yml", "yaml", "YAML"),
+    ("json", "json", "JSON"),
+    ("jsonc", "jsonc", "JSON"),
+    ("html", "html", "HTML"),
+    ("css", "css", "CSS"),
+    ("scss", "scss", "CSS"),
+    ("less", "less", "CSS"),
+    ("razor", "razor", "Razor"),
+    ("markdown", "markdown", "Markdown"),
+    ("mdx", "mdx", "Markdown"),
+];
+
+const PASSIVE_LANGUAGES: &[&str] = &[
+    "shell",
+    "dockerfile",
+    "patch",
+    "sql",
+    "graphql",
+    "protobuf",
+    "toml",
+    "xml",
+    "xaml",
+    "msbuild",
+];
+
+const LOCAL_SYNTAX: &str = "Local syntax highlighting";
+const SEMANTIC_CAPABILITIES: &[&str] = &[
+    "Completion and diagnostics",
+    "Go to Definition and Find All References",
+];
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+#[test]
+fn companion_languages_route_to_active_own_provider() {
+    for &(input, provider_id, provider_name) in COMPANION_LANGUAGES {
+        let status = resolve_companion_provider(input, true, true, true);
+        assert_eq!(
+            status.language, provider_id,
+            "normalized language for {input}"
+        );
+        assert_eq!(status.provider_id.as_deref(), Some(provider_id), "{input}");
+        assert_eq!(status.provider_name, provider_name, "{input}");
+        assert_eq!(status.state, CompanionProviderState::Active, "{input}");
+        assert_eq!(
+            status.active_capabilities,
+            strings(&[
+                LOCAL_SYNTAX,
+                "Completion and diagnostics",
+                "Go to Definition and Find All References",
+            ]),
+            "{input}"
+        );
+        assert!(status.unavailable_capabilities.is_empty(), "{input}");
+        assert!(!status.reason.is_empty(), "{input}");
+    }
+}
+
+#[test]
+fn companion_languages_never_route_to_csharp_or_another_provider() {
+    for &(input, provider_id, _) in COMPANION_LANGUAGES {
+        let status = resolve_companion_provider(input, true, true, true);
+        let selected = status.provider_id.as_deref().expect("provider id");
+        assert_ne!(selected, "csharp", "{input}");
+        assert_ne!(selected, "roslyn", "{input}");
+        assert!(!selected.to_ascii_lowercase().contains("roslyn"), "{input}");
+        assert_eq!(selected, provider_id, "{input}");
+    }
+    let csharp = resolve_companion_provider("csharp", true, true, true);
+    assert_eq!(csharp.state, CompanionProviderState::LocalOnly);
+    assert_eq!(csharp.provider_id, None);
+    assert_eq!(csharp.active_capabilities, strings(&[LOCAL_SYNTAX]));
+}
+
+#[test]
+fn missing_companion_binary_reports_unavailable_with_local_fallback() {
+    for &(input, provider_id, provider_name) in COMPANION_LANGUAGES {
+        let status = resolve_companion_provider(input, true, true, false);
+        assert_eq!(status.state, CompanionProviderState::Unavailable, "{input}");
+        assert_eq!(status.provider_id.as_deref(), Some(provider_id), "{input}");
+        assert_eq!(status.provider_name, provider_name, "{input}");
+        assert_eq!(
+            status.active_capabilities,
+            strings(&[LOCAL_SYNTAX]),
+            "{input}"
+        );
+        assert_eq!(
+            status.unavailable_capabilities,
+            strings(SEMANTIC_CAPABILITIES),
+            "{input}"
+        );
+        assert!(
+            status.reason.to_ascii_lowercase().contains("not"),
+            "reason should explain missing binary for {input}: {}",
+            status.reason
+        );
+    }
+}
+
+#[test]
+fn disabled_and_untrusted_companions_keep_only_local_syntax() {
+    for &(input, provider_id, _) in COMPANION_LANGUAGES {
+        let disabled = resolve_companion_provider(input, false, true, true);
+        assert_eq!(disabled.state, CompanionProviderState::Disabled, "{input}");
+        assert_eq!(
+            disabled.provider_id.as_deref(),
+            Some(provider_id),
+            "{input}"
+        );
+        assert_eq!(disabled.active_capabilities, strings(&[LOCAL_SYNTAX]));
+        assert_eq!(
+            disabled.unavailable_capabilities,
+            strings(SEMANTIC_CAPABILITIES)
+        );
+        assert!(disabled.reason.contains("disabled"), "{}", disabled.reason);
+
+        let untrusted = resolve_companion_provider(input, true, false, true);
+        assert_eq!(
+            untrusted.state,
+            CompanionProviderState::Untrusted,
+            "{input}"
+        );
+        assert_eq!(
+            untrusted.provider_id.as_deref(),
+            Some(provider_id),
+            "{input}"
+        );
+        assert_eq!(untrusted.active_capabilities, strings(&[LOCAL_SYNTAX]));
+        assert_eq!(
+            untrusted.unavailable_capabilities,
+            strings(SEMANTIC_CAPABILITIES)
+        );
+        assert!(untrusted.reason.contains("trusted"), "{}", untrusted.reason);
+    }
+    let both_off = resolve_companion_provider("yaml", false, false, false);
+    assert_eq!(both_off.state, CompanionProviderState::Disabled);
+}
+
+#[test]
+fn operational_and_schema_languages_stay_passive_local_only() {
+    for language in PASSIVE_LANGUAGES {
+        for binary_available in [true, false] {
+            let status = resolve_companion_provider(language, true, true, binary_available);
+            assert_eq!(
+                status.state,
+                CompanionProviderState::LocalOnly,
+                "{language}"
+            );
+            assert_eq!(status.provider_id, None, "{language}");
+            assert_eq!(status.active_capabilities, strings(&[LOCAL_SYNTAX]));
+            assert!(status.unavailable_capabilities.is_empty(), "{language}");
+            assert!(!status.reason.is_empty(), "{language}");
+        }
+        assert_eq!(command_for_language(language), None, "{language}");
+    }
+}
+
+#[test]
+fn plaintext_and_unknown_languages_are_local_only() {
+    for language in ["plaintext", "txt", "", "cobol", "  "] {
+        let status = resolve_companion_provider(language, true, true, true);
+        assert_eq!(
+            status.state,
+            CompanionProviderState::LocalOnly,
+            "{language:?}"
+        );
+        assert_eq!(status.provider_id, None, "{language:?}");
+        assert_eq!(status.active_capabilities, strings(&[LOCAL_SYNTAX]));
+        assert!(status.unavailable_capabilities.is_empty(), "{language:?}");
+    }
+}
+
+#[test]
+fn companion_capabilities_reflect_status() {
+    let active = resolve_companion_provider("yaml", true, true, true);
+    let caps = active.capabilities();
+    assert_eq!(
+        caps,
+        vec![
+            CompanionCapability {
+                name: LOCAL_SYNTAX.to_owned(),
+                available: true,
+            },
+            CompanionCapability {
+                name: "Completion and diagnostics".to_owned(),
+                available: true,
+            },
+            CompanionCapability {
+                name: "Go to Definition and Find All References".to_owned(),
+                available: true,
+            },
+        ]
+    );
+    let unavailable = resolve_companion_provider("yaml", true, true, false);
+    let caps = unavailable.capabilities();
+    assert_eq!(
+        caps,
+        vec![
+            CompanionCapability {
+                name: LOCAL_SYNTAX.to_owned(),
+                available: true,
+            },
+            CompanionCapability {
+                name: "Completion and diagnostics".to_owned(),
+                available: false,
+            },
+            CompanionCapability {
+                name: "Go to Definition and Find All References".to_owned(),
+                available: false,
+            },
+        ]
+    );
+    let passive = resolve_companion_provider("shell", true, true, true);
+    assert_eq!(
+        passive.capabilities(),
+        vec![CompanionCapability {
+            name: LOCAL_SYNTAX.to_owned(),
+            available: true,
+        }]
+    );
+}
+
+#[test]
+fn companion_binary_commands_match_server_specs() {
+    for (language, command) in [
+        ("typescript", "typescript-language-server"),
+        ("tsx", "typescript-language-server"),
+        ("javascript", "typescript-language-server"),
+        ("jsx", "typescript-language-server"),
+        ("yaml", "yaml-language-server"),
+        ("json", "vscode-json-language-server"),
+        ("jsonc", "vscode-json-language-server"),
+        ("html", "vscode-html-language-server"),
+        ("css", "vscode-css-language-server"),
+        ("scss", "vscode-css-language-server"),
+        ("less", "vscode-css-language-server"),
+        ("razor", "rzls"),
+        ("markdown", "marksman"),
+        ("mdx", "marksman"),
+    ] {
+        assert_eq!(command_for_language(language), Some(command), "{language}");
+    }
+    assert_eq!(command_for_language("csharp"), None);
+    assert_eq!(command_for_language("shell"), None);
+}
+
+#[test]
+fn companion_binary_availability_checks_path_without_spawning() {
+    static NEXT_BIN_ID: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "mink-plugin-binaries-{}-{}",
+        std::process::id(),
+        NEXT_BIN_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).expect("create temp dir");
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).expect("create empty dir");
+    let full = root.join("full");
+    std::fs::create_dir_all(&full).expect("create full dir");
+    std::fs::write(full.join("yaml-language-server"), b"#!/bin/sh\n").expect("write fake binary");
+
+    assert!(binary_available_in_dirs(
+        "yaml",
+        &[PathBuf::from(&full)],
+        "",
+    ));
+    assert!(binary_available_in_dirs("yml", &[PathBuf::from(&full)], ""));
+    assert!(!binary_available_in_dirs(
+        "yaml",
+        &[PathBuf::from(&empty)],
+        ""
+    ));
+    assert!(!binary_available_in_dirs(
+        "shell",
+        &[PathBuf::from(&full)],
+        ""
+    ));
+    assert!(!binary_available_in_dirs(
+        "csharp",
+        &[PathBuf::from(&full)],
+        ""
+    ));
+    assert!(binary_available_in_dirs(
+        "yaml",
+        &[PathBuf::from(&empty), PathBuf::from(&full)],
+        ""
+    ));
+
+    // Exported helper never claims passive or unknown languages have a binary.
+    use mink_plugins::{companion_binary_available, companion_provider_status};
+    assert!(!companion_binary_available("shell".to_owned()));
+    assert!(!companion_binary_available("cobol".to_owned()));
+    let status = companion_provider_status("yaml".to_owned(), true, true, false);
+    assert_eq!(status.state, CompanionProviderState::Unavailable);
+    let caps = mink_plugins::companion_capabilities("yaml".to_owned(), true, true, false);
+    assert_eq!(caps.len(), 3);
+    assert!(!caps[1].available);
+    let _type_check: CompanionProviderStatus = status;
+
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -1,6 +1,6 @@
 use mink_plugins::plugin::{
     FileStore, InMemoryStore, PluginAvailability, PluginDescriptor, PluginRegistry, Preferences,
-    Store, StoreError, decode_preferences, encode_preferences,
+    Store, StoreError, decode_preferences, encode_preferences, normalize_language_id,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,10 +9,7 @@ static NEXT_TEMP_ID: AtomicUsize = AtomicUsize::new(0);
 
 fn temp_dir(label: &str) -> PathBuf {
     let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "mink-plugins-{label}-{}-{id}",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("mink-plugins-{label}-{}-{id}", std::process::id()))
 }
 
 fn csharp_roslyn() -> PluginDescriptor {
@@ -51,7 +48,10 @@ fn descriptor_builders_configure_defaults_and_availability() {
     assert!(unavailable.enabled);
     assert!(!unavailable.is_available());
     assert!(!unavailable.is_active());
-    assert_eq!(unavailable.availability.unavailable_reason(), Some("dotnet not found"));
+    assert_eq!(
+        unavailable.availability.unavailable_reason(),
+        Some("dotnet not found")
+    );
 }
 
 #[test]
@@ -62,21 +62,27 @@ fn builtin_language_plugins_are_enabled_by_default() {
     assert!(!registry.contains("lsp"));
 
     for id in ["csharp", "razor", "markdown"] {
-        let plugin = registry.descriptor(id).unwrap_or_else(|| panic!("{id} descriptor"));
+        let plugin = registry
+            .descriptor(id)
+            .unwrap_or_else(|| panic!("{id} descriptor"));
         assert!(plugin.supports_language(id), "{id} supports its language");
         assert!(plugin.default_enabled, "{id} enabled by default");
         assert!(plugin.is_enabled(), "{id} enabled");
     }
 
     // TypeScript ships but is opt-in.
-    let typescript = registry.descriptor("typescript").expect("typescript descriptor");
+    let typescript = registry
+        .descriptor("typescript")
+        .expect("typescript descriptor");
     assert!(typescript.supports_language("typescript"));
     assert!(!typescript.default_enabled);
     assert!(!typescript.is_enabled());
 
     let csharp = registry.descriptor("csharp").expect("csharp descriptor");
     assert!(!csharp.supports_language("typescript"));
-    let markdown = registry.descriptor("markdown").expect("markdown descriptor");
+    let markdown = registry
+        .descriptor("markdown")
+        .expect("markdown descriptor");
     assert!(!markdown.supports_language("csharp"));
 }
 
@@ -158,8 +164,7 @@ fn preferences_survive_file_store_reload() {
     assert!(!dir.exists(), "file store must create files lazily");
 
     {
-        let mut registry =
-            PluginRegistry::with_builtins_and_store(FileStore::new(path.clone()));
+        let mut registry = PluginRegistry::with_builtins_and_store(FileStore::new(path.clone()));
         assert!(registry.disable("markdown"));
         assert!(path.exists());
     }
@@ -270,4 +275,64 @@ fn save_errors_do_not_block_in_memory_toggles() {
     assert_eq!(registry.is_enabled("markdown"), Some(false));
     assert!(registry.enable("markdown"));
     assert_eq!(registry.is_enabled("markdown"), Some(true));
+}
+
+#[test]
+fn normalizes_milestone_15_companion_languages_and_aliases() {
+    for (input, expected) in [
+        ("csharp", "csharp"),
+        ("C#", "csharp"),
+        ("cs", "csharp"),
+        ("typescript", "typescript"),
+        ("ts", "typescript"),
+        ("TSX", "tsx"),
+        ("typescriptreact", "tsx"),
+        ("javascript", "javascript"),
+        ("js", "javascript"),
+        ("mjs", "javascript"),
+        ("jsx", "jsx"),
+        ("javascriptreact", "jsx"),
+        ("xml", "xml"),
+        ("xaml", "xaml"),
+        ("msbuild", "msbuild"),
+        ("csproj", "msbuild"),
+        ("razor", "razor"),
+        ("cshtml", "razor"),
+        ("json", "json"),
+        ("jsonc", "jsonc"),
+        ("yaml", "yaml"),
+        ("yml", "yaml"),
+        ("toml", "toml"),
+        ("html", "html"),
+        ("htm", "html"),
+        ("css", "css"),
+        ("scss", "scss"),
+        ("less", "less"),
+        ("markdown", "markdown"),
+        ("md", "markdown"),
+        ("mdx", "mdx"),
+        ("sql", "sql"),
+        ("graphql", "graphql"),
+        ("gql", "graphql"),
+        ("protobuf", "protobuf"),
+        ("proto", "protobuf"),
+        ("shell", "shell"),
+        ("sh", "shell"),
+        ("bash", "shell"),
+        ("dockerfile", "dockerfile"),
+        ("docker", "dockerfile"),
+        ("patch", "patch"),
+        ("diff", "patch"),
+        ("plaintext", "plaintext"),
+        ("plain-text", "plaintext"),
+        ("txt", "plaintext"),
+        ("  YAML  ", "yaml"),
+        ("", ""),
+    ] {
+        assert_eq!(
+            normalize_language_id(input),
+            expected,
+            "normalization of {input:?}"
+        );
+    }
 }

@@ -1798,6 +1798,118 @@ public func FfiConverterTypeCallSignature_lift(_ buf: RustBuffer) throws -> Call
 
 
 /**
+ * One diagnostic reported by a companion language tool or local validator.
+ *
+ * Positions are zero-based UTF-16 coordinates, matching
+ * [`crate::csharp::LanguageDiagnostic`] and the LSP wire format.
+ */
+public struct CompanionDiagnostic: Equatable, Hashable {
+    /**
+     * Diagnostic provider name, e.g. `TypeScript`, `YAML` or `JSON`.
+     */
+    public var source: String
+    /**
+     * Stable diagnostic code such as `JSON001`, `YAML001` or a server code.
+     */
+    public var code: String
+    public var message: String
+    /**
+     * `error`, `warning` or `info`.
+     */
+    public var severity: String
+    /**
+     * Document path the diagnostic belongs to.
+     */
+    public var path: String
+    public var startLine: UInt32
+    public var startColumn: UInt32
+    public var endLine: UInt32
+    public var endColumn: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Diagnostic provider name, e.g. `TypeScript`, `YAML` or `JSON`.
+         */source: String, 
+        /**
+         * Stable diagnostic code such as `JSON001`, `YAML001` or a server code.
+         */code: String, message: String, 
+        /**
+         * `error`, `warning` or `info`.
+         */severity: String, 
+        /**
+         * Document path the diagnostic belongs to.
+         */path: String, startLine: UInt32, startColumn: UInt32, endLine: UInt32, endColumn: UInt32) {
+        self.source = source
+        self.code = code
+        self.message = message
+        self.severity = severity
+        self.path = path
+        self.startLine = startLine
+        self.startColumn = startColumn
+        self.endLine = endLine
+        self.endColumn = endColumn
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CompanionDiagnostic: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCompanionDiagnostic: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CompanionDiagnostic {
+        return
+            try CompanionDiagnostic(
+                source: FfiConverterString.read(from: &buf), 
+                code: FfiConverterString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                severity: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                startLine: FfiConverterUInt32.read(from: &buf), 
+                startColumn: FfiConverterUInt32.read(from: &buf), 
+                endLine: FfiConverterUInt32.read(from: &buf), 
+                endColumn: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CompanionDiagnostic, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.source, into: &buf)
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterString.write(value.severity, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterUInt32.write(value.startLine, into: &buf)
+        FfiConverterUInt32.write(value.startColumn, into: &buf)
+        FfiConverterUInt32.write(value.endLine, into: &buf)
+        FfiConverterUInt32.write(value.endColumn, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCompanionDiagnostic_lift(_ buf: RustBuffer) throws -> CompanionDiagnostic {
+    return try FfiConverterTypeCompanionDiagnostic.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCompanionDiagnostic_lower(_ value: CompanionDiagnostic) -> RustBuffer {
+    return FfiConverterTypeCompanionDiagnostic.lower(value)
+}
+
+
+/**
  * One completion suggestion with its concrete replacement range.
  */
 public struct CompletionItem: Equatable, Hashable {
@@ -3384,6 +3496,95 @@ public func FfiConverterTypeSignatureHelp_lift(_ buf: RustBuffer) throws -> Sign
 
 
 /**
+ * One spelling finding delivered to the editor.
+ */
+public struct SpellingDiagnostic: Equatable, Hashable {
+    public var code: String
+    public var source: String
+    public var severity: String
+    public var word: String
+    public var suggestion: String?
+    public var message: String
+    public var startLine: UInt32
+    public var startColumn: UInt32
+    public var endLine: UInt32
+    public var endColumn: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(code: String, source: String, severity: String, word: String, suggestion: String?, message: String, startLine: UInt32, startColumn: UInt32, endLine: UInt32, endColumn: UInt32) {
+        self.code = code
+        self.source = source
+        self.severity = severity
+        self.word = word
+        self.suggestion = suggestion
+        self.message = message
+        self.startLine = startLine
+        self.startColumn = startColumn
+        self.endLine = endLine
+        self.endColumn = endColumn
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SpellingDiagnostic: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSpellingDiagnostic: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpellingDiagnostic {
+        return
+            try SpellingDiagnostic(
+                code: FfiConverterString.read(from: &buf), 
+                source: FfiConverterString.read(from: &buf), 
+                severity: FfiConverterString.read(from: &buf), 
+                word: FfiConverterString.read(from: &buf), 
+                suggestion: FfiConverterOptionString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                startLine: FfiConverterUInt32.read(from: &buf), 
+                startColumn: FfiConverterUInt32.read(from: &buf), 
+                endLine: FfiConverterUInt32.read(from: &buf), 
+                endColumn: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SpellingDiagnostic, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.source, into: &buf)
+        FfiConverterString.write(value.severity, into: &buf)
+        FfiConverterString.write(value.word, into: &buf)
+        FfiConverterOptionString.write(value.suggestion, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterUInt32.write(value.startLine, into: &buf)
+        FfiConverterUInt32.write(value.startColumn, into: &buf)
+        FfiConverterUInt32.write(value.endLine, into: &buf)
+        FfiConverterUInt32.write(value.endColumn, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpellingDiagnostic_lift(_ buf: RustBuffer) throws -> SpellingDiagnostic {
+    return try FfiConverterTypeSpellingDiagnostic.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSpellingDiagnostic_lower(_ value: SpellingDiagnostic) -> RustBuffer {
+    return FfiConverterTypeSpellingDiagnostic.lower(value)
+}
+
+
+/**
  * One text replacement in an LSP document edit.
  */
 public struct TextEdit: Equatable, Hashable {
@@ -4180,6 +4381,31 @@ fileprivate struct FfiConverterSequenceTypeCallSignature: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeCompanionDiagnostic: FfiConverterRustBuffer {
+    typealias SwiftType = [CompanionDiagnostic]
+
+    public static func write(_ value: [CompanionDiagnostic], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCompanionDiagnostic.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CompanionDiagnostic] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CompanionDiagnostic]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCompanionDiagnostic.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeCompletionItem: FfiConverterRustBuffer {
     typealias SwiftType = [CompletionItem]
 
@@ -4455,6 +4681,31 @@ fileprivate struct FfiConverterSequenceTypeReviewChange: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSpellingDiagnostic: FfiConverterRustBuffer {
+    typealias SwiftType = [SpellingDiagnostic]
+
+    public static func write(_ value: [SpellingDiagnostic], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSpellingDiagnostic.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SpellingDiagnostic] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SpellingDiagnostic]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSpellingDiagnostic.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeTextEdit: FfiConverterRustBuffer {
     typealias SwiftType = [TextEdit]
 
@@ -4525,6 +4776,31 @@ fileprivate func uniffiFutureContinuationCallback(handle: UInt64, pollResult: In
     }
 }
 /**
+ * Offline spelling diagnostics for `text` in `language` (#91).
+ */
+public func checkSpelling(text: String, language: String, customWords: [String]) -> [SpellingDiagnostic]  {
+    return try!  FfiConverterSequenceTypeSpellingDiagnostic.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_func_check_spelling(
+        FfiConverterString.lower(text),
+        FfiConverterString.lower(language),
+        FfiConverterSequenceString.lower(customWords),uniffiCallStatus
+    )
+})
+}
+/**
+ * Display source name for a companion language, or `None` when the language
+ * is passive, C# or unknown.
+ */
+public func companionSourceName(language: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_func_companion_source_name(
+        FfiConverterString.lower(language),uniffiCallStatus
+    )
+})
+}
+/**
  * Returns the language server command for `language`, if supported.
  */
 public func lspServerCommand(language: String) -> String?  {
@@ -4532,6 +4808,19 @@ public func lspServerCommand(language: String) -> String?  {
         uniffiCallStatus in
     uniffi_mink_lsp_fn_func_lsp_server_command(
         FfiConverterString.lower(language),uniffiCallStatus
+    )
+})
+}
+/**
+ * Runs the zero-spawn local companion validator for `language` (#90/#91).
+ */
+public func validateCompanionDocument(text: String, language: String, path: String) -> [CompanionDiagnostic]  {
+    return try!  FfiConverterSequenceTypeCompanionDiagnostic.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_func_validate_companion_document(
+        FfiConverterString.lower(text),
+        FfiConverterString.lower(language),
+        FfiConverterString.lower(path),uniffiCallStatus
     )
 })
 }

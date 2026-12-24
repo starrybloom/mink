@@ -130,7 +130,29 @@ pub fn normalize_language_id(language: &str) -> String {
         "" => String::new(),
         "c#" | "cs" | "csharp" => "csharp".to_owned(),
         "ts" | "typescript" => "typescript".to_owned(),
+        "tsx" | "typescriptreact" | "typescript-react" => "tsx".to_owned(),
+        "js" | "javascript" | "mjs" | "cjs" => "javascript".to_owned(),
+        "jsx" | "javascriptreact" | "javascript-react" => "jsx".to_owned(),
         "md" | "markdown" => "markdown".to_owned(),
+        "mdx" => "mdx".to_owned(),
+        "json" => "json".to_owned(),
+        "jsonc" | "json5" => "jsonc".to_owned(),
+        "yaml" | "yml" => "yaml".to_owned(),
+        "html" | "htm" | "xhtml" => "html".to_owned(),
+        "css" => "css".to_owned(),
+        "scss" => "scss".to_owned(),
+        "less" => "less".to_owned(),
+        "xml" => "xml".to_owned(),
+        "xaml" => "xaml".to_owned(),
+        "msbuild" | "csproj" | "vbproj" | "fsproj" | "props" | "targets" => "msbuild".to_owned(),
+        "razor" | "cshtml" => "razor".to_owned(),
+        "toml" => "toml".to_owned(),
+        "sql" => "sql".to_owned(),
+        "graphql" | "gql" => "graphql".to_owned(),
+        "protobuf" | "proto" => "protobuf".to_owned(),
+        "shell" | "sh" | "bash" | "zsh" | "shellscript" | "console" => "shell".to_owned(),
+        "dockerfile" | "docker" => "dockerfile".to_owned(),
+        "patch" | "diff" => "patch".to_owned(),
         "plain" | "plain-text" | "plaintext" | "text" | "txt" => "plaintext".to_owned(),
         other => other.to_owned(),
     }
@@ -518,7 +540,10 @@ impl PluginRegistry {
     }
 
     pub fn ids(&self) -> Vec<&str> {
-        self.plugins.iter().map(|plugin| plugin.id.as_str()).collect()
+        self.plugins
+            .iter()
+            .map(|plugin| plugin.id.as_str())
+            .collect()
     }
 
     pub fn plugins(&self) -> &[PluginDescriptor] {

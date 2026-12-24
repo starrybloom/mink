@@ -573,6 +573,230 @@ fileprivate struct FfiConverterString: FfiConverter {
     }
 }
 
+
+/**
+ * One capability exposed alongside a companion provider status.
+ */
+public struct CompanionCapability: Equatable, Hashable {
+    public var name: String
+    public var available: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, available: Bool) {
+        self.name = name
+        self.available = available
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CompanionCapability: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCompanionCapability: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CompanionCapability {
+        return
+            try CompanionCapability(
+                name: FfiConverterString.read(from: &buf), 
+                available: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CompanionCapability, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.available, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCompanionCapability_lift(_ buf: RustBuffer) throws -> CompanionCapability {
+    return try FfiConverterTypeCompanionCapability.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCompanionCapability_lower(_ value: CompanionCapability) -> RustBuffer {
+    return FfiConverterTypeCompanionCapability.lower(value)
+}
+
+
+/**
+ * Resolved companion provider status for one document language.
+ */
+public struct CompanionProviderStatus: Equatable, Hashable {
+    public var language: String
+    public var providerId: String?
+    public var providerName: String
+    public var state: CompanionProviderState
+    public var reason: String
+    public var activeCapabilities: [String]
+    public var unavailableCapabilities: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(language: String, providerId: String?, providerName: String, state: CompanionProviderState, reason: String, activeCapabilities: [String], unavailableCapabilities: [String]) {
+        self.language = language
+        self.providerId = providerId
+        self.providerName = providerName
+        self.state = state
+        self.reason = reason
+        self.activeCapabilities = activeCapabilities
+        self.unavailableCapabilities = unavailableCapabilities
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CompanionProviderStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCompanionProviderStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CompanionProviderStatus {
+        return
+            try CompanionProviderStatus(
+                language: FfiConverterString.read(from: &buf), 
+                providerId: FfiConverterOptionString.read(from: &buf), 
+                providerName: FfiConverterString.read(from: &buf), 
+                state: FfiConverterTypeCompanionProviderState.read(from: &buf), 
+                reason: FfiConverterString.read(from: &buf), 
+                activeCapabilities: FfiConverterSequenceString.read(from: &buf), 
+                unavailableCapabilities: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CompanionProviderStatus, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.language, into: &buf)
+        FfiConverterOptionString.write(value.providerId, into: &buf)
+        FfiConverterString.write(value.providerName, into: &buf)
+        FfiConverterTypeCompanionProviderState.write(value.state, into: &buf)
+        FfiConverterString.write(value.reason, into: &buf)
+        FfiConverterSequenceString.write(value.activeCapabilities, into: &buf)
+        FfiConverterSequenceString.write(value.unavailableCapabilities, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCompanionProviderStatus_lift(_ buf: RustBuffer) throws -> CompanionProviderStatus {
+    return try FfiConverterTypeCompanionProviderStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCompanionProviderStatus_lower(_ value: CompanionProviderStatus) -> RustBuffer {
+    return FfiConverterTypeCompanionProviderStatus.lower(value)
+}
+
+
+/**
+ * Lifecycle state of the provider chosen for a language.
+ */
+
+public enum CompanionProviderState: Equatable, Hashable {
+    
+    case active
+    case unavailable
+    case disabled
+    case untrusted
+    case localOnly
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CompanionProviderState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCompanionProviderState: FfiConverterRustBuffer {
+    typealias SwiftType = CompanionProviderState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CompanionProviderState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .active
+        
+        case 2: return .unavailable
+        
+        case 3: return .disabled
+        
+        case 4: return .untrusted
+        
+        case 5: return .localOnly
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CompanionProviderState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .active:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .unavailable:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .disabled:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .untrusted:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .localOnly:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCompanionProviderState_lift(_ buf: RustBuffer) throws -> CompanionProviderState {
+    return try FfiConverterTypeCompanionProviderState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCompanionProviderState_lower(_ value: CompanionProviderState) -> RustBuffer {
+    return FfiConverterTypeCompanionProviderState.lower(value)
+}
+
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -620,6 +844,56 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
         }
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]
+
+    public static func write(_ value: [String], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [String]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCompanionCapability: FfiConverterRustBuffer {
+    typealias SwiftType = [CompanionCapability]
+
+    public static func write(_ value: [CompanionCapability], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCompanionCapability.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CompanionCapability] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CompanionCapability]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCompanionCapability.read(from: &buf))
+        }
+        return seq
+    }
+}
 /**
  * Returns the number of plugins bundled with the runtime.
  */
@@ -640,6 +914,46 @@ public func builtinProvider(language: String, enabled: Bool?, trusted: Bool) -> 
         FfiConverterString.lower(language),
         FfiConverterOptionBool.lower(enabled),
         FfiConverterBool.lower(trusted),uniffiCallStatus
+    )
+})
+}
+/**
+ * Checks whether a companion language server binary exists on `PATH` without
+ * spawning it. Passive, C# and unknown languages return `false`.
+ */
+public func companionBinaryAvailable(language: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_plugins_fn_func_companion_binary_available(
+        FfiConverterString.lower(language),uniffiCallStatus
+    )
+})
+}
+/**
+ * Lists the capabilities attached to the resolved companion provider status.
+ */
+public func companionCapabilities(language: String, enabled: Bool, trusted: Bool, binaryAvailable: Bool) -> [CompanionCapability]  {
+    return try!  FfiConverterSequenceTypeCompanionCapability.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_plugins_fn_func_companion_capabilities(
+        FfiConverterString.lower(language),
+        FfiConverterBool.lower(enabled),
+        FfiConverterBool.lower(trusted),
+        FfiConverterBool.lower(binaryAvailable),uniffiCallStatus
+    )
+})
+}
+/**
+ * Resolves the provider status for a companion or local-only language (#90).
+ */
+public func companionProviderStatus(language: String, enabled: Bool, trusted: Bool, binaryAvailable: Bool) -> CompanionProviderStatus  {
+    return try!  FfiConverterTypeCompanionProviderStatus_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_plugins_fn_func_companion_provider_status(
+        FfiConverterString.lower(language),
+        FfiConverterBool.lower(enabled),
+        FfiConverterBool.lower(trusted),
+        FfiConverterBool.lower(binaryAvailable),uniffiCallStatus
     )
 })
 }

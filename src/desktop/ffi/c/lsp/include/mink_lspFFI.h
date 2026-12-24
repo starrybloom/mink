@@ -463,9 +463,24 @@ void uniffi_mink_lsp_fn_init_callback_vtable_referencelistener(const UniffiVTabl
 void uniffi_mink_lsp_fn_method_referencelistener_first_page(uint64_t ptr, RustBuffer page, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_CHECK_SPELLING
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_CHECK_SPELLING
+RustBuffer uniffi_mink_lsp_fn_func_check_spelling(RustBuffer text, RustBuffer language, RustBuffer custom_words, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_COMPANION_SOURCE_NAME
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_COMPANION_SOURCE_NAME
+RustBuffer uniffi_mink_lsp_fn_func_companion_source_name(RustBuffer language, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_LSP_SERVER_COMMAND
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_LSP_SERVER_COMMAND
 RustBuffer uniffi_mink_lsp_fn_func_lsp_server_command(RustBuffer language, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_VALIDATE_COMPANION_DOCUMENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_VALIDATE_COMPANION_DOCUMENT
+RustBuffer uniffi_mink_lsp_fn_func_validate_companion_document(RustBuffer text, RustBuffer language, RustBuffer path, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_FN_FUNC_ROSLYN_AVAILABLE
@@ -733,9 +748,27 @@ void ffi_mink_lsp_rust_future_free_void(uint64_t handle
 void ffi_mink_lsp_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_CHECK_SPELLING
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_CHECK_SPELLING
+uint16_t uniffi_mink_lsp_checksum_func_check_spelling(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_COMPANION_SOURCE_NAME
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_COMPANION_SOURCE_NAME
+uint16_t uniffi_mink_lsp_checksum_func_companion_source_name(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_LSP_SERVER_COMMAND
 #define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_LSP_SERVER_COMMAND
 uint16_t uniffi_mink_lsp_checksum_func_lsp_server_command(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_VALIDATE_COMPANION_DOCUMENT
+#define UNIFFI_FFIDEF_UNIFFI_MINK_LSP_CHECKSUM_FUNC_VALIDATE_COMPANION_DOCUMENT
+uint16_t uniffi_mink_lsp_checksum_func_validate_companion_document(void
     
 );
 #endif

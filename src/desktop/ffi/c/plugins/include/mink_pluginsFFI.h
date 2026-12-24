@@ -254,6 +254,21 @@ uint32_t uniffi_mink_plugins_fn_func_builtin_plugin_count(RustCallStatus *_Nonnu
 RustBuffer uniffi_mink_plugins_fn_func_builtin_provider(RustBuffer language, RustBuffer enabled, int8_t trusted, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_COMPANION_BINARY_AVAILABLE
+#define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_COMPANION_BINARY_AVAILABLE
+int8_t uniffi_mink_plugins_fn_func_companion_binary_available(RustBuffer language, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_COMPANION_CAPABILITIES
+#define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_COMPANION_CAPABILITIES
+RustBuffer uniffi_mink_plugins_fn_func_companion_capabilities(RustBuffer language, int8_t enabled, int8_t trusted, int8_t binary_available, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_COMPANION_PROVIDER_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_COMPANION_PROVIDER_STATUS
+RustBuffer uniffi_mink_plugins_fn_func_companion_provider_status(RustBuffer language, int8_t enabled, int8_t trusted, int8_t binary_available, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_FFI_MINK_PLUGINS_RUSTBUFFER_ALLOC
 #define UNIFFI_FFIDEF_FFI_MINK_PLUGINS_RUSTBUFFER_ALLOC
 RustBuffer ffi_mink_plugins_rustbuffer_alloc(uint64_t size, RustCallStatus *_Nonnull out_status
@@ -523,6 +538,24 @@ uint16_t uniffi_mink_plugins_checksum_func_builtin_plugin_count(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_BUILTIN_PROVIDER
 #define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_BUILTIN_PROVIDER
 uint16_t uniffi_mink_plugins_checksum_func_builtin_provider(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_COMPANION_BINARY_AVAILABLE
+#define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_COMPANION_BINARY_AVAILABLE
+uint16_t uniffi_mink_plugins_checksum_func_companion_binary_available(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_COMPANION_CAPABILITIES
+#define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_COMPANION_CAPABILITIES
+uint16_t uniffi_mink_plugins_checksum_func_companion_capabilities(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_COMPANION_PROVIDER_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_COMPANION_PROVIDER_STATUS
+uint16_t uniffi_mink_plugins_checksum_func_companion_provider_status(void
     
 );
 #endif
