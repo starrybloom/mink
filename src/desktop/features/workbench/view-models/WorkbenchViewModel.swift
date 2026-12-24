@@ -208,6 +208,13 @@ public final class WorkbenchViewModel {
     /// `nil` for fixture, demo and standalone sessions that do not own a
     /// workspace location.
     public private(set) var workspaceTools: WorkspaceToolsController?
+    /// .NET target discovery, build/restore/run, and transcripts (#92–#99).
+    /// `nil` for fixture, demo and standalone sessions, and for providers that
+    /// do not expose a real build/run backend.
+    public private(set) var buildRun: BuildRunController?
+    /// Last notice that a clean rebuild cleared obsolete Build rows (#97).
+    public private(set) var lastClearedBuildRowsNotice: BuildRunClearedNotice?
+    @ObservationIgnored private var buildRunTargetsTask: Task<Void, Never>?
     private let workspaceToolsLineLimit = 2000
 
     public var managesWorkspaceTools: Bool { workspaceTools != nil }
@@ -515,6 +522,24 @@ public final class WorkbenchViewModel {
 
     var workspaceActivity: WorkspaceActivity {
         if runState == .paused { return .paused }
+        if let buildRun {
+            if let restore = buildRun.activeRestoreOperation {
+                return restore.isCancelRequested ? .cancelling : .restoring
+            }
+            if let build = buildRun.activeBuildOperation {
+                return build.isCancelRequested ? .cancelling : .building
+            }
+            if let run = buildRun.activeRunOperation {
+                return run.isCancelRequested ? .cancelling : .running
+            }
+            switch buildRun.toolbarStatus {
+            case .buildFailed, .restoreFailed, .launchFailed: return .failed
+            case .restoring: return .restoring
+            case .building: return .building
+            case .running: return .running
+            default: break
+            }
+        }
         if let operation = workspaceTools?.operations.last(where: { !$0.state.isTerminal }) {
             if operation.isCancelRequested { return .cancelling }
             let message = operation.message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2597,6 +2622,12 @@ public final class WorkbenchViewModel {
     }
 
     public func triggerBuild() {
+        if let buildRun {
+            guard windowMode != .standalone, windowMode != .emptyWorkspace else { return }
+            lastClearedBuildRowsNotice = nil
+            buildRun.requestBuild()
+            return
+        }
         if let workspaceTools {
             guard windowMode != .standalone, windowMode != .emptyWorkspace else { return }
             Task { await workspaceTools.perform(.build) }
@@ -2612,6 +2643,19 @@ public final class WorkbenchViewModel {
             message: "Build succeeded (\(target) • \(buildConfiguration.title)).",
             isEmphasized: true
         )
+    }
+
+    /// Starts an explicit .NET restore for the selected target (#95).
+    /// Never starts a build automatically when restore fails or is cancelled.
+    public func triggerRestore() {
+        guard let buildRun else { return }
+        guard windowMode != .standalone, windowMode != .emptyWorkspace else { return }
+        buildRun.requestRestore()
+    }
+
+    public func dismissBuildRowsClearedNotice() {
+        buildRun?.dismissClearedBuildRowsNotice()
+        lastClearedBuildRowsNotice = nil
     }
 
     /// Runs the .NET Compile target in a trusted,
@@ -2657,17 +2701,88 @@ public final class WorkbenchViewModel {
         }
         controller.onOperationStarted = { [weak self] in
             guard let self else { return }
-            self.replaceDiagnosticReport(source: "Build", with: [])
+            if self.buildRun == nil {
+                self.replaceDiagnosticReport(source: "Build", with: [])
+            }
             self.bottomPanelVisible = true
             self.activeBottomPanelTab = .build
         }
-        controller.onTrustChange = { [weak self] in self?.languageWorkspace?.refresh() }
+        controller.onTrustChange = { [weak self] in
+            self?.languageWorkspace?.refresh()
+            self?.buildRun?.workspaceTrustDidChange()
+        }
+        controller.onTrustPromptDismissed = { [weak self] in
+            self?.buildRun?.cancelPendingActionAfterTrust()
+        }
         workspaceTools = controller
+        if let backend = controller.makeBuildRunBackend() {
+            let run = BuildRunController(
+                workspacePath: path,
+                backend: backend,
+                workspaceTools: controller
+            )
+            run.onBuildProblemsUpdated = { [weak self] update in
+                guard let self else { return }
+                self.applyBuildRunProblems(update)
+                self.lastClearedBuildRowsNotice = self.buildRun?.lastClearedBuildRowsNotice
+            }
+            run.onShowOutputRequested = { [weak self] in
+                guard let self else { return }
+                self.bottomPanelVisible = true
+                self.activeBottomPanelTab = .build
+            }
+            run.onShowIssuesRequested = { [weak self] in
+                guard let self else { return }
+                self.bottomPanelVisible = true
+                self.activeBottomPanelTab = .issues
+            }
+            buildRun = run
+            buildRunTargetsTask = Task { @MainActor in
+                await run.loadTargets()
+            }
+        }
+    }
+
+    /// Awaits the initial offline target discovery started by
+    /// `configureWorkspaceTools` (used by integration wiring and tests).
+    package func waitForBuildRunTargets() async {
+        await buildRunTargetsTask?.value
+    }
+
+    private func applyBuildRunProblems(_ update: BuildRunProblemsUpdate) {
+        let diagnostics = update.diagnostics.map { item in
+            WorkbenchDiagnostic(
+                id: item.id,
+                code: item.code,
+                message: item.message,
+                fileName: item.fileName,
+                line: item.line,
+                severity: item.severity,
+                source: "Build",
+                column: item.column,
+                endLine: item.endLine,
+                endColumn: item.endColumn,
+                path: item.filePath,
+                target: update.targetPath,
+                framework: update.framework ?? item.framework
+            )
+        }
+        replaceDiagnosticReport(
+            source: "Build",
+            target: update.targetPath,
+            framework: update.framework,
+            with: diagnostics
+        )
     }
 
     /// Stops all processes owned by the current workspace visit. Safe to call
     /// during teardown and repeated resets.
     public func closeWorkspaceTools() {
+        buildRunTargetsTask?.cancel()
+        buildRunTargetsTask = nil
+        buildRun?.close()
+        buildRun = nil
+        lastClearedBuildRowsNotice = nil
         languageWorkspace?.stop()
         languageWorkspace = nil
         workspaceTools?.close()
@@ -2678,7 +2793,29 @@ public final class WorkbenchViewModel {
     /// Escape dismisses a window-owned trust prompt before other handlers.
     @discardableResult
     public func dismissWorkspaceTrustPromptIfNeeded() -> Bool {
-        workspaceTools?.dismissTrustPromptIfPresent() ?? false
+        let dismissed = workspaceTools?.dismissTrustPromptIfPresent() ?? false
+        if dismissed { buildRun?.cancelPendingActionAfterTrust() }
+        return dismissed
+    }
+
+    /// Escape dismisses the build/run save guard, launch profile popover, or
+    /// target picker before the trust prompt.
+    @discardableResult
+    public func dismissBuildRunOverlaysIfNeeded() -> Bool {
+        guard let buildRun else { return false }
+        if buildRun.saveGuardState != nil {
+            buildRun.cancelSaveGuard()
+            return true
+        }
+        if buildRun.isLaunchProfilePopoverOpen {
+            buildRun.dismissLaunchProfilePopover()
+            return true
+        }
+        if buildRun.isTargetPickerOpen {
+            buildRun.dismissTargetPicker()
+            return true
+        }
+        return false
     }
 
     public func stepOver() {
@@ -2712,6 +2849,11 @@ public final class WorkbenchViewModel {
     // MARK: - Toolbar run state
 
     public func run() {
+        if let buildRun {
+            guard windowMode != .standalone, windowMode != .emptyWorkspace else { return }
+            buildRun.requestRun()
+            return
+        }
         guard isRunAvailable else {
             isRunUnavailablePopoverOpen = true
             return
@@ -2730,10 +2872,28 @@ public final class WorkbenchViewModel {
     }
 
     public func stop() {
+        if let buildRun {
+            if buildRun.activeRunOperation != nil {
+                buildRun.stopActiveRun()
+            } else if let build = buildRun.activeBuildOperation {
+                buildRun.cancelOperation(id: build.id)
+            } else if let restore = buildRun.activeRestoreOperation {
+                buildRun.cancelOperation(id: restore.id)
+            }
+            return
+        }
         runState = .ready
     }
 
     public func toggleRunPause() {
+        if let buildRun {
+            if buildRun.activeRunOperation != nil {
+                buildRun.stopActiveRun()
+            } else {
+                buildRun.requestRun()
+            }
+            return
+        }
         guard isRunAvailable else {
             isRunUnavailablePopoverOpen = true
             return

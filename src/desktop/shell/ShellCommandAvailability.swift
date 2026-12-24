@@ -14,6 +14,7 @@ public struct ShellCommandAvailability: Equatable, Sendable {
     public var canToggleBottomPanel: Bool
     public var canSwitchExplorerMode: Bool
     public var canBuild: Bool
+    public var canRestore: Bool
     public var canCheck: Bool
     public var canRun: Bool
     public var canStop: Bool
@@ -57,6 +58,7 @@ public struct ShellCommandAvailability: Equatable, Sendable {
         canToggleBottomPanel: false,
         canSwitchExplorerMode: false,
         canBuild: false,
+        canRestore: false,
         canRun: false,
         canStop: false,
         canShowSolutionView: false,
@@ -92,6 +94,7 @@ public struct ShellCommandAvailability: Equatable, Sendable {
         canToggleBottomPanel: Bool = false,
         canSwitchExplorerMode: Bool = false,
         canBuild: Bool = false,
+        canRestore: Bool = false,
         canCheck: Bool = false,
         canRun: Bool = false,
         canStop: Bool = false,
@@ -126,6 +129,7 @@ public struct ShellCommandAvailability: Equatable, Sendable {
         self.canToggleBottomPanel = canToggleBottomPanel
         self.canSwitchExplorerMode = canSwitchExplorerMode
         self.canBuild = canBuild
+        self.canRestore = canRestore
         self.canCheck = canCheck
         self.canRun = canRun
         self.canStop = canStop
@@ -177,6 +181,18 @@ public struct ShellCommandAvailability: Equatable, Sendable {
         let fullScreenActive = isFullScreen
             || (isWorkbench && workbench.windowMode == .fullScreen)
 
+        let buildRun = workbench.buildRun
+        let canBuild = buildRun.map { isWorkbench && $0.selectedTarget != nil }
+            ?? (isWorkbench && (workbench.isRunAvailable || workbench.managesWorkspaceTools))
+        let canRestore = buildRun != nil && isWorkbench
+        let canRun = buildRun.map { isWorkbench && $0.canRunSelectedTarget }
+            ?? (isWorkbench && workbench.isRunAvailable && workbench.runState != .running)
+        let canStop = buildRun.map {
+            isWorkbench && ($0.activeRunOperation != nil
+                || $0.activeBuildOperation != nil
+                || $0.activeRestoreOperation != nil)
+        } ?? (isWorkbench && workbench.runState != .ready)
+
         return ShellCommandAvailability(
             canNewProject: true,
             canOpenProjectOrSolution: true,
@@ -187,10 +203,11 @@ public struct ShellCommandAvailability: Equatable, Sendable {
             canToggleSidebar: isWorkbench,
             canToggleBottomPanel: isWorkbench,
             canSwitchExplorerMode: isWorkbench,
-            canBuild: isWorkbench && (workbench.isRunAvailable || workbench.managesWorkspaceTools),
+            canBuild: canBuild,
+            canRestore: canRestore,
             canCheck: isWorkbench && workbench.managesWorkspaceTools,
-            canRun: isWorkbench && workbench.isRunAvailable && workbench.runState != .running,
-            canStop: isWorkbench && workbench.runState != .ready,
+            canRun: canRun,
+            canStop: canStop,
             canShowSolutionView: isWorkbench,
             canShowFileView: isWorkbench,
             toggleSidebarTitle: workbench.isSidebarVisible

@@ -45,6 +45,7 @@ extension WorkbenchViewModel {
         source: String,
         path: String? = nil,
         target: String? = nil,
+        framework: String? = nil,
         with reports: [WorkbenchDiagnostic]
     ) {
         let sourceName = source.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -57,12 +58,18 @@ extension WorkbenchViewModel {
         }
         let reportPath = path.flatMap { $0.isEmpty ? nil : canonical($0) }
         let reportTarget = target.flatMap { $0.isEmpty ? nil : canonical($0) }
+        let trimmedFramework = framework?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reportFramework = trimmedFramework?.isEmpty == false ? trimmedFramework : nil
         var previous: [WorkbenchDiagnostic] = []
         var updated = issues.filter { issue in
             guard issue.source.caseInsensitiveCompare(sourceName) == .orderedSame,
                   reportPath == nil || issue.path.map(canonical) == reportPath,
                   reportTarget == nil || issue.target.map(canonical) == reportTarget else {
                 return true
+            }
+            if let reportFramework {
+                let issueFramework = issue.framework?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard issueFramework == reportFramework else { return true }
             }
             previous.append(issue)
             return false
@@ -99,7 +106,9 @@ extension WorkbenchDiagnostic {
               line == other.line,
               column == other.column,
               endLine == other.endLine,
-              endColumn == other.endColumn else {
+              endColumn == other.endColumn,
+              framework?.trimmingCharacters(in: .whitespacesAndNewlines)
+                == other.framework?.trimmingCharacters(in: .whitespacesAndNewlines) else {
             return false
         }
         guard target == other.target

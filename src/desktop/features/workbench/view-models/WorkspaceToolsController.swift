@@ -28,6 +28,7 @@ public final class WorkspaceToolsController {
     @ObservationIgnored public var onOperationStarted: (() -> Void)?
 
     @ObservationIgnored var onTrustChange: (() -> Void)?
+    @ObservationIgnored var onTrustPromptDismissed: (() -> Void)?
     public private(set) var isTrusted = false {
         didSet { if oldValue != isTrusted { onTrustChange?() } }
     }
@@ -146,8 +147,10 @@ public final class WorkspaceToolsController {
     /// anything.
     public func dismissTrustPrompt() {
         guard !isGrantingTrust else { return }
+        let hadPrompt = pendingTrustRequest != nil
         pendingTrustRequest = nil
         lastErrorMessage = nil
+        if hadPrompt { onTrustPromptDismissed?() }
     }
 
     /// Consumes Escape for a window-owned trust prompt.
@@ -279,6 +282,13 @@ public final class WorkspaceToolsController {
 
     public func dismissError() {
         lastErrorMessage = nil
+    }
+
+    /// Builds the .NET build/run backend against the exact same workspace
+    /// tools handle when the provider supports it.
+    func makeBuildRunBackend() -> (any BuildRunBackend)? {
+        guard let instance else { return nil }
+        return provider.makeBuildRunBackend(for: instance)
     }
 
     // MARK: - Tool availability

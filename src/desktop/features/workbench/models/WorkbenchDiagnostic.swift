@@ -55,6 +55,8 @@ public struct WorkbenchDiagnostic: Identifiable, Sendable, Equatable, Hashable {
     /// Project or build target that produced the finding (for example
     /// `/work/App.csproj`). `nil` when the producing report did not name one.
     public let target: String?
+    /// Target framework of a build finding (for example `net9.0`).
+    public let framework: String?
 
     public init(
         id: String? = nil,
@@ -69,14 +71,16 @@ public struct WorkbenchDiagnostic: Identifiable, Sendable, Equatable, Hashable {
         endLine: Int? = nil,
         endColumn: Int? = nil,
         path: String? = nil,
-        target: String? = nil
+        target: String? = nil,
+        framework: String? = nil
     ) {
         let resolvedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedSource = resolvedSource.isEmpty ? "Build" : resolvedSource
         let resolvedEndLine = endLine ?? line
         let resolvedEndColumn = endColumn ?? column
         let trimmedTarget = target?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.id = id ?? "\(normalizedSource)|\(trimmedTarget ?? "")|\(path ?? fileName)|\(line):\(column)-\(resolvedEndLine):\(resolvedEndColumn)|\(severity.rawValue)|\(code)|\(message)"
+        let trimmedFramework = framework?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = id ?? "\(normalizedSource)|\(trimmedTarget ?? "")|\(trimmedFramework ?? "")|\(path ?? fileName)|\(line):\(column)-\(resolvedEndLine):\(resolvedEndColumn)|\(severity.rawValue)|\(code)|\(message)"
         self.code = code
         self.message = message
         self.fileName = fileName
@@ -90,6 +94,35 @@ public struct WorkbenchDiagnostic: Identifiable, Sendable, Equatable, Hashable {
         self.endColumn = resolvedEndColumn
         self.path = path
         self.target = trimmedTarget?.isEmpty == false ? trimmedTarget : nil
+        self.framework = trimmedFramework?.isEmpty == false ? trimmedFramework : nil
+    }
+
+    /// Target context label for Issues rows (for example `Harbor.Api · net9.0`).
+    public var targetDisplayLabel: String? {
+        let targetName = target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let frameworkName = framework?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let stem: String?
+        if targetName.isEmpty {
+            stem = nil
+        } else {
+            let fileName = (targetName as NSString).lastPathComponent
+            let ext = (fileName as NSString).pathExtension.lowercased()
+            let stripped = ["csproj", "fsproj", "vbproj"].contains(ext)
+                ? (fileName as NSString).deletingPathExtension
+                : fileName
+            stem = stripped.isEmpty ? nil : stripped
+        }
+        let frameworkLabel = frameworkName.isEmpty ? nil : frameworkName
+        switch (stem, frameworkLabel) {
+        case let (stem?, frameworkLabel?):
+            return "\(stem) · \(frameworkLabel)"
+        case let (stem?, nil):
+            return stem
+        case let (nil, frameworkLabel?):
+            return frameworkLabel
+        case (nil, nil):
+            return nil
+        }
     }
 
     /// Location label shown at the trailing edge of a diagnostic row.

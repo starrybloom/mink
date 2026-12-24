@@ -14,6 +14,11 @@ public typealias LspServerStateChanged = MinkRuntime.LspServerStateChanged
 public typealias LspDiagnosticsUpdated = MinkRuntime.LspDiagnosticsUpdated
 public typealias PluginEvent = MinkRuntime.PluginEvent
 public typealias CustomEvent = MinkRuntime.CustomEvent
+public typealias DotnetOperationKind = MinkRuntime.DotnetOperationKind
+public typealias DotnetOperationState = MinkRuntime.DotnetOperationState
+public typealias DotnetOperationSnapshot = MinkRuntime.DotnetOperationSnapshot
+public typealias DotnetOutputAppended = MinkRuntime.DotnetOutputAppended
+public typealias DotnetBuildProblemsUpdated = MinkRuntime.DotnetBuildProblemsUpdated
 
 /// A typed payload that maps to one variant of the generated `Event` enum.
 /// Enables generic `dispatch<T>` / `subscribe(T.self)` ergonomics on top of
@@ -84,4 +89,31 @@ extension MinkRuntime.CustomEvent: TypedEventPayload {
     }
 
     public var event: BackendEvent { .custom(self) }
+}
+
+extension MinkRuntime.DotnetOperationSnapshot: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .dotnetOperationChanged(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .dotnetOperationChanged(self) }
+}
+
+extension MinkRuntime.DotnetOutputAppended: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .dotnetOutputAppended(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .dotnetOutputAppended(self) }
+}
+
+extension MinkRuntime.DotnetBuildProblemsUpdated: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .dotnetBuildProblemsUpdated(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .dotnetBuildProblemsUpdated(self) }
 }

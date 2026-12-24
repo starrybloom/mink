@@ -18,9 +18,19 @@ public struct LiveWorkspaceToolsProvider: WorkspaceToolsProviding {
     ) -> any WorkspaceToolsInstance {
         LiveWorkspaceToolsInstance(path: path, storageDir: storageDir)
     }
+
+    public func makeBuildRunBackend(
+        for instance: any WorkspaceToolsInstance
+    ) -> (any BuildRunBackend)? {
+        guard let live = instance as? LiveWorkspaceToolsInstance else { return nil }
+        return LiveBuildRunBackend(
+            tools: live.sharedTools(),
+            workspaceRoot: live.workspaceRoot
+        )
+    }
 }
 
-private final class LiveWorkspaceToolsInstance: WorkspaceToolsInstance, @unchecked Sendable {
+final class LiveWorkspaceToolsInstance: WorkspaceToolsInstance, @unchecked Sendable {
     private let path: String
     private let storageDir: String
     private let lock = NSLock()
@@ -39,6 +49,22 @@ private final class LiveWorkspaceToolsInstance: WorkspaceToolsInstance, @uncheck
             runtime = created
             return created
         }
+    }
+
+    func sharedTools() -> MinkRuntime.WorkspaceTools {
+        tools
+    }
+
+    var workspaceRoot: String {
+        let url = URL(fileURLWithPath: path)
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue {
+            return url.deletingLastPathComponent()
+                .standardizedFileURL
+                .resolvingSymlinksInPath()
+                .path
+        }
+        return url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
     func isTrusted() -> Bool {

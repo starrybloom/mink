@@ -45,6 +45,13 @@ public protocol WorkspaceToolsInstance: AnyObject, Sendable {
 /// and app support storage directory.
 public protocol WorkspaceToolsProviding: Sendable {
     func makeWorkspaceTools(path: String, storageDir: String) -> any WorkspaceToolsInstance
+    func makeBuildRunBackend(for instance: any WorkspaceToolsInstance) -> (any BuildRunBackend)?
+}
+
+public extension WorkspaceToolsProviding {
+    func makeBuildRunBackend(for instance: any WorkspaceToolsInstance) -> (any BuildRunBackend)? {
+        nil
+    }
 }
 
 public enum WorkspaceToolsEnvironment {

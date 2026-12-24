@@ -1237,6 +1237,9 @@ public final class DesktopShellState {
             dismissFileAccessFailure()
             return true
         }
+        if workbenchViewModel.dismissBuildRunOverlaysIfNeeded() {
+            return true
+        }
         if workbenchViewModel.dismissWorkspaceTrustPromptIfNeeded() {
             return true
         }
@@ -1887,12 +1890,112 @@ public final class DesktopShellState {
             provider: workspaceToolsProvider,
             workspaceName: name
         )
+        if let buildRun = workbenchViewModel.buildRun {
+            wireBuildRunHooks(buildRun)
+        }
         if workspaceToolsProvider != nil {
             workbenchViewModel.configureWorkspaceLsp(
                 workspaceRoot: root,
                 selectedPath: path
             )
         }
+    }
+
+    private func wireBuildRunHooks(_ buildRun: BuildRunController) {
+        buildRun.dirtyDocumentsProvider = { [weak self] in
+            guard let self else { return [] }
+            let root = self.workbenchViewModel.buildRun?.workspacePath
+                ?? self.workbenchViewModel.workspaceLocationPath
+            return self.workbenchViewModel.openDocuments
+                .filter(\.isDirty)
+                .map { document in
+                    BuildRunDirtyDocument(
+                        id: document.id,
+                        path: document.fileURL?.path,
+                        displayName: document.fileName,
+                        relativeDetail: Self.buildRunRelativeDetail(
+                            for: document,
+                            workspacePath: root
+                        ),
+                        isUntitled: document.fileURL == nil
+                    )
+                }
+        }
+        buildRun.saveDocumentHandler = { [weak self] path in
+            guard let self else {
+                return .failed(reason: "The window closed before saving.")
+            }
+            return await self.saveBuildRunDocument(path: path)
+        }
+        buildRun.openFileHandler = { [weak self] path in
+            self?.openFileInWorkbench(path: path)
+        }
+    }
+
+    private func saveBuildRunDocument(path: String) async -> BuildRunSaveResult {
+        guard let document = workbenchViewModel.openDocuments.first(where: { document in
+            document.fileURL.map { Self.canonicalFileSystemPath($0.path) == Self.canonicalFileSystemPath(path) } ?? false
+        }), let url = document.fileURL else {
+            return .failed(reason: "The file is no longer open in the workspace.")
+        }
+        do {
+            let saved = try await persist(document, to: url)
+            if saved {
+                return .saved
+            }
+            return .failed(reason: "The file could not be saved. Review the document and try again.")
+        } catch {
+            return .failed(reason: error.localizedDescription)
+        }
+    }
+
+    private static func canonicalFileSystemPath(_ path: String) -> String {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+            .path
+    }
+
+    private static func buildRunRelativeDetail(
+        for document: WorkbenchDocument,
+        workspacePath: String
+    ) -> String {
+        guard let fileURL = document.fileURL, !workspacePath.isEmpty else {
+            return "unsaved changes"
+        }
+        let root = canonicalFileSystemPath(workspacePath)
+        let parent = canonicalFileSystemPath(fileURL.deletingLastPathComponent().path)
+        if parent == root {
+            return "unsaved changes"
+        }
+        if parent.hasPrefix(root + "/") {
+            let relative = String(parent.dropFirst(root.count + 1))
+            return relative.isEmpty ? "unsaved changes" : "\(relative) · unsaved changes"
+        }
+        return "unsaved changes"
+    }
+
+    private func openFileInWorkbench(path: String) {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let canonical = Self.canonicalFileSystemPath(url.path)
+        if let existing = workbenchViewModel.openDocuments.first(where: { document in
+            document.fileURL.map { Self.canonicalFileSystemPath($0.path) == canonical } ?? false
+        }) {
+            workbenchViewModel.activateDocument(existing.id)
+            return
+        }
+        guard let document = try? FileSystemWorkspaceLoader.loadDocumentSync(
+            at: url,
+            id: url.path,
+            workspaceTitle: workbenchViewModel.workspaceTitle,
+            folderPath: [],
+            iconKind: FileSystemWorkspaceLoader.fileIconKind(for: url)
+        ) else { return }
+        if surface == .home || workbenchViewModel.windowMode == .emptyWorkspace {
+            surface = .workbench
+        }
+        workbenchViewModel.presentDocument(document)
+        workbenchViewModel.focusedRegion = .editor
     }
 
     private func installWorkspace(
@@ -2917,6 +3020,11 @@ public final class DesktopShellState {
         workbenchViewModel.triggerBuild()
     }
 
+    public func restore() {
+        guard commandAvailability.canRestore else { return }
+        workbenchViewModel.triggerRestore()
+    }
+
     public func check() {
         guard commandAvailability.canCheck else { return }
         workbenchViewModel.triggerCheck()
@@ -2924,6 +3032,10 @@ public final class DesktopShellState {
 
     public func run() {
         guard commandAvailability.canRun else { return }
+        if workbenchViewModel.buildRun != nil {
+            workbenchViewModel.run()
+            return
+        }
         switch workbenchViewModel.runState {
         case .ready:
             workbenchViewModel.run()

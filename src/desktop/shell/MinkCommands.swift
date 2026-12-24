@@ -308,6 +308,17 @@ public struct MinkCommands: Commands {
             .keyboardShortcut("b", modifiers: [.command, .shift])
             .disabled(!(shellState?.commandAvailability.canCheck ?? false))
 
+            Button("Restore Dependencies") {
+                shellState?.restore()
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(!(shellState?.commandAvailability.canRestore ?? false))
+
+            Button("Launch Profiles…") {
+                shellState?.workbenchViewModel.buildRun?.toggleLaunchProfilePopover()
+            }
+            .disabled(shellState?.workbenchViewModel.buildRun?.selectedTarget?.isRunnable != true)
+
             if let tools = shellState?.workbenchViewModel.workspaceTools, !tools.isTrusted {
                 Button("Review Workspace Trust…") { tools.requestWorkspaceTrust() }
                     .disabled(!tools.hasLoadedTrust || shellState?.workspaceOpeningSession != nil)
