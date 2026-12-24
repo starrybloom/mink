@@ -222,6 +222,7 @@ public final class WorkbenchViewModel {
 
     private struct CachedDocumentOutline {
         let revision: Int
+        let recoveryRevision: Int
         let outline: DocumentOutline
     }
 
@@ -250,6 +251,28 @@ public final class WorkbenchViewModel {
     /// Local debounced well-formedness checks for edited project XML.
     @ObservationIgnored let projectXML = ProjectXMLDiagnostics()
 
+    // MARK: - Companion languages & spelling (#84–#91)
+
+    /// Local debounced companion language checks.
+    @ObservationIgnored let companionDiagnostics = CompanionDiagnosticsService()
+    /// Optional offline spelling diagnostics.
+    @ObservationIgnored let spellingDiagnostics = SpellingDiagnosticsService()
+
+    /// Whether offline spelling diagnostics are enabled (#91).
+    public var editorSpellingEnabled: Bool = false {
+        didSet {
+            guard oldValue != editorSpellingEnabled else { return }
+            spellingDiagnostics.isEnabled = editorSpellingEnabled
+        }
+    }
+    /// Custom dictionary words used by spelling diagnostics (#91).
+    public var editorSpellingCustomWords: [String] = [] {
+        didSet {
+            guard oldValue != editorSpellingCustomWords else { return }
+            spellingDiagnostics.customWords = editorSpellingCustomWords
+        }
+    }
+
     // MARK: - Editor assistance (#67–#69, #71)
 
     @ObservationIgnored public var lspService: any LspService
@@ -271,6 +294,9 @@ public final class WorkbenchViewModel {
 
     @ObservationIgnored public let pluginPreferences: LanguagePluginPreferencesStore
     @ObservationIgnored private var pluginObserver: AnyCancellable?
+    /// Built-in companion grammar switches (#84–#89).
+    @ObservationIgnored public let companionGrammars: CompanionGrammarPreferencesStore
+    @ObservationIgnored private var companionGrammarObserver: AnyCancellable?
 
     // MARK: - Init
 
@@ -278,10 +304,12 @@ public final class WorkbenchViewModel {
         propertiesModel: WorkbenchPropertiesModel = .makeEmptyModel(),
         lspService: any LspService = MockLspService(),
         pluginPreferences: LanguagePluginPreferencesStore = .shared,
-        issuesFilterStore: IssuesFilterStore? = nil
+        issuesFilterStore: IssuesFilterStore? = nil,
+        companionGrammars: CompanionGrammarPreferencesStore? = nil
     ) {
         self.lspService = lspService
         self.pluginPreferences = pluginPreferences
+        self.companionGrammars = companionGrammars ?? .shared
         self.completionController = CompletionController(service: lspService)
         self.quickInfoController = QuickInfoController(service: lspService)
         self.propertiesModel = propertiesModel
@@ -305,7 +333,16 @@ public final class WorkbenchViewModel {
                   let plugin = LanguagePluginID(rawValue: raw) else { return }
             self?.pluginPreferencesDidChange(plugin)
         }
+        companionGrammarObserver = NotificationCenter.default.publisher(
+            for: CompanionGrammarPreferencesStore.didChangeNotification, object: self.companionGrammars
+        ).sink { [weak self] notification in
+            guard let raw = notification.userInfo?[CompanionGrammarPreferencesStore.groupUserInfoKey] as? String,
+                  let group = CompanionGrammarGroup(rawValue: raw) else { return }
+            self?.companionGrammarPreferencesDidChange(group)
+        }
         projectXML.model = self
+        companionDiagnostics.model = self
+        spellingDiagnostics.model = self
         refreshIssueDerivedState()
     }
 
@@ -325,11 +362,39 @@ public final class WorkbenchViewModel {
         }
     }
 
+    private func companionGrammarPreferencesDidChange(_ group: CompanionGrammarGroup) {
+        for id in Array(documents.keys) {
+            guard let document = documents[id],
+                  document.documentLanguage.companionGrammarGroup == group else { continue }
+            let updated = normalizedForLanguagePlugins(document)
+            guard updated != document else { continue }
+            documents[id] = updated
+            invalidateOutline(for: id)
+        }
+        if let active = activeDocument,
+           active.documentLanguage.companionGrammarGroup == group {
+            languageWorkspace?.refresh()
+        }
+    }
+
     /// Effective language for local syntax features and outlines. C# keeps
     /// local highlighting as the fallback while its Roslyn plugin is off;
-    /// Razor, Markdown and TypeScript fall back to plain text when disabled.
+    /// Razor, Markdown and TypeScript fall back to plain text when disabled,
+    /// and companion grammar switches independently fall back to plain text.
     public func effectiveLanguage(for language: DocumentLanguage) -> DocumentLanguage {
-        return pluginPreferences.effectiveLanguage(for: language)
+        let pluginLanguage = pluginPreferences.effectiveLanguage(for: language)
+        return companionGrammars.effectiveLanguage(for: pluginLanguage)
+    }
+
+    /// Enables or disables optional offline spelling diagnostics (#91).
+    public func setEditorSpellingEnabled(_ isOn: Bool) {
+        editorSpellingEnabled = isOn
+    }
+
+    /// Replaces the custom spelling dictionary and re-evaluates open documents
+    /// when spelling is enabled (#91).
+    public func setEditorSpellingCustomWords(_ words: [String]) {
+        editorSpellingCustomWords = words
     }
 
     public func effectiveLanguage(for document: WorkbenchDocument) -> DocumentLanguage {
@@ -347,10 +412,15 @@ public final class WorkbenchViewModel {
         return pluginPreferences.isEnabled(plugin)
     }
 
-    private func normalizedForLanguagePlugins(_ document: WorkbenchDocument) -> WorkbenchDocument {
-        guard document.documentLanguage.languagePlugin?.ownsLocalSyntaxFeatures == true else { return document }
+    private func normalizedForLanguagePlugins(
+        _ document: WorkbenchDocument,
+        force: Bool = false
+    ) -> WorkbenchDocument {
+        let documentLanguage = document.documentLanguage
+        let ownsLocalSyntax = documentLanguage.languagePlugin?.ownsLocalSyntaxFeatures == true
+        guard force || ownsLocalSyntax || documentLanguage.companionGrammarGroup != nil else { return document }
         let language = effectiveLanguage(for: document)
-        guard document.tokenizedLanguage != language else { return document }
+        guard force || document.tokenizedLanguage != language else { return document }
         let text = DocumentEditorText.resolvedText(for: document).text
         let limit = SourceSyntaxTokenizer.maximumDocumentByteCount
         var normalized = document
@@ -737,6 +807,8 @@ public final class WorkbenchViewModel {
             languageWorkspace?.sync(updated)
             draftAutosaver?.documentEdited(updated)
             projectXML.documentChanged(updated)
+            companionDiagnostics.documentChanged(updated)
+            spellingDiagnostics.documentChanged(updated)
             let path = updated.fileURL?.path
             if let path {
                 referencesController.documentEdited(path: path, revision: updated.recoveryRevision)
@@ -959,6 +1031,8 @@ public final class WorkbenchViewModel {
             languageWorkspace?.sync(document)
             draftAutosaver?.documentEdited(document)
             projectXML.documentChanged(document)
+            companionDiagnostics.documentChanged(document)
+            spellingDiagnostics.documentChanged(document)
             changed = true
         }
         for document in newDocuments {
@@ -969,6 +1043,8 @@ public final class WorkbenchViewModel {
             invalidateOutline(for: document.id)
             draftAutosaver?.documentEdited(document)
             projectXML.documentChanged(document)
+            companionDiagnostics.documentChanged(document)
+            spellingDiagnostics.documentChanged(document)
             changed = true
         }
         if activeDocumentId == nil, let first = newDocuments.first {
@@ -1099,7 +1175,9 @@ public final class WorkbenchViewModel {
         let targetId = documentId ?? activeDocumentId
         guard let targetId, let document = documents[targetId] else { return .empty }
         let revision = outlineRevisions[targetId] ?? 0
-        if let cached = cachedOutlines[targetId], cached.revision == revision {
+        if let cached = cachedOutlines[targetId],
+           cached.revision == revision,
+           cached.recoveryRevision == document.recoveryRevision {
             return cached.outline
         }
         let derived: DocumentOutline
@@ -1117,7 +1195,11 @@ public final class WorkbenchViewModel {
               documents[targetId]?.recoveryID == document.recoveryID else {
             return outline(for: targetId)
         }
-        cachedOutlines[targetId] = CachedDocumentOutline(revision: revision, outline: derived)
+        cachedOutlines[targetId] = CachedDocumentOutline(
+            revision: revision,
+            recoveryRevision: document.recoveryRevision,
+            outline: derived
+        )
         return derived
     }
 
@@ -1270,9 +1352,10 @@ public final class WorkbenchViewModel {
         await draftAutosaver?.documentDiscardedAndWait(document)
     }
 
-    /// Single resolver for the document's active language (`#47`).
+    /// Single resolver for the document's active language (`#47`), honoring an
+    /// explicit language override (`#85`).
     private static func resolvedLanguage(for document: WorkbenchDocument) -> String {
-        DocumentLanguage(fileName: document.fileName, iconKind: document.iconKind).displayName
+        document.documentLanguage.displayName
     }
 
     package func updateFile(_ document: WorkbenchDocument, reloaded: Bool = false) {
@@ -1281,7 +1364,9 @@ public final class WorkbenchViewModel {
         // recompute the active language from the shared resolver.
         var updated = document
         updated.language = Self.resolvedLanguage(for: updated)
-        updated = normalizedForLanguagePlugins(updated)
+        let nameOrLocationChanged = previous?.fileName != updated.fileName
+            || previous?.fileURL != updated.fileURL
+        updated = normalizedForLanguagePlugins(updated, force: nameOrLocationChanged)
         let fileLocationChanged = documents[document.id]?.fileURL != updated.fileURL
         if reloaded {
             sessions.removeValue(forKey: document.id)
@@ -1290,6 +1375,8 @@ public final class WorkbenchViewModel {
         documents[document.id] = updated
         invalidateOutline(for: document.id)
         projectXML.documentChanged(updated, replacing: previous)
+        companionDiagnostics.documentChanged(updated, replacing: previous)
+        spellingDiagnostics.documentChanged(updated, replacing: previous)
         syncDocumentDerivedState()
         if fileLocationChanged { notifySessionStateChange() }
     }
@@ -1313,6 +1400,8 @@ public final class WorkbenchViewModel {
             invalidateOutline(for: document.id)
             showDocument(document.id)
             projectXML.documentChanged(document)
+            companionDiagnostics.documentChanged(document)
+            spellingDiagnostics.documentChanged(document)
             completePendingIssueNavigation(for: document)
         }
         returnFocusToEditor()
@@ -1365,6 +1454,10 @@ public final class WorkbenchViewModel {
             openDocumentIds.append(documentId)
         }
         activeDocumentId = documentId
+        if let document = documents[documentId] {
+            companionDiagnostics.documentChanged(document)
+            spellingDiagnostics.documentChanged(document)
+        }
         navigation.activeDocumentDidChange(to: documentId, in: self)
         syncDocumentDerivedState()
         notifySessionStateChange()
@@ -1390,7 +1483,10 @@ public final class WorkbenchViewModel {
 
     public func closeTab(_ documentId: String) {
         guard let index = openDocumentIds.firstIndex(of: documentId) else { return }
-        projectXML.documentClosed(documentId, document: documents[documentId])
+        let closingDocument = documents[documentId]
+        projectXML.documentClosed(documentId, document: closingDocument)
+        companionDiagnostics.documentClosed(documentId, document: closingDocument)
+        spellingDiagnostics.documentClosed(documentId, document: closingDocument)
         openDocumentIds.remove(at: index)
         sessions.removeValue(forKey: documentId)
         if documents[documentId]?.editableText != nil { documents.removeValue(forKey: documentId) }
@@ -1863,12 +1959,45 @@ public final class WorkbenchViewModel {
         guard previous != nil else { return }
         // #47: renaming a document recomputes its language.
         var updated = document
+        if previous?.fileName != updated.fileName {
+            updated.languageOverride = nil
+        }
         updated.language = Self.resolvedLanguage(for: updated)
-        updated = normalizedForLanguagePlugins(updated)
+        let nameOrLocationChanged = previous?.fileName != updated.fileName
+            || previous?.fileURL != updated.fileURL
+        updated = normalizedForLanguagePlugins(updated, force: nameOrLocationChanged)
         documents[updated.id] = updated
         invalidateOutline(for: updated.id)
         projectXML.documentChanged(updated, replacing: previous)
+        companionDiagnostics.documentChanged(updated, replacing: previous)
+        spellingDiagnostics.documentChanged(updated, replacing: previous)
         syncDocumentDerivedState()
+    }
+
+    /// Explicitly overrides or clears a document's language (`#85`, `#86`).
+    ///
+    /// Tokens are recomputed in place without editing the buffer or its dirty
+    /// state; outlines and all local diagnostics are invalidated, and Roslyn
+    /// or companion providers are re-evaluated for the new language.
+    public func setDocumentLanguage(_ language: DocumentLanguage?, for documentId: String) {
+        guard var updated = documents[documentId] else { return }
+        let previous = updated
+        guard updated.languageOverride != language else { return }
+        updated.languageOverride = language
+        updated.language = Self.resolvedLanguage(for: updated)
+        let text = DocumentEditorText.resolvedText(for: updated).text
+        let effective = effectiveLanguage(for: updated)
+        let limit = SourceSyntaxTokenizer.maximumDocumentByteCount
+        updated.tokenizedLanguage = effective
+        updated.codeLines = text.utf8.count <= limit && (updated.baseline?.data.count ?? 0) <= limit
+            ? SourceSyntaxTokenizer.tokenize(text: text, documentLanguage: effective) : []
+        documents[documentId] = updated
+        invalidateOutline(for: documentId)
+        projectXML.documentChanged(updated, replacing: previous)
+        companionDiagnostics.documentChanged(updated, replacing: previous)
+        spellingDiagnostics.documentChanged(updated, replacing: previous)
+        languageWorkspace?.refresh()
+        syncPropertiesInspector()
     }
 
     // MARK: - Workspace session restoration (#23)
@@ -2013,6 +2142,8 @@ public final class WorkbenchViewModel {
                 openDocumentIds.append(document.id)
             }
             projectXML.documentChanged(document)
+            companionDiagnostics.documentChanged(document)
+            spellingDiagnostics.documentChanged(document)
             if item.isActive { activeID = document.id }
         }
         if let activeID, openDocumentIds.contains(activeID) {
@@ -2685,6 +2816,8 @@ public final class WorkbenchViewModel {
 
     package func clearDocumentState() {
         projectXML.reset()
+        companionDiagnostics.reset()
+        spellingDiagnostics.reset()
         navigation.reset()
         referencesController.dismiss()
         codeLensController.dismiss()

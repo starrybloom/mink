@@ -14,6 +14,10 @@ final class LanguageWorkspace {
     /// Synced documents keyed by canonical path identity so reports that spell
     /// a path through a symlink still match the open document's revision.
     private var versions: [String: (path: String, revision: Int, wire: Int)] = [:]
+    /// Test hooks for deterministic companion provider status without touching
+    /// the process `PATH`. Production uses the FFI probes directly.
+    package var companionBinaryProbe: ((String) -> Bool)?
+    package var companionStatusResolver: ((String, Bool, Bool, Bool) -> CompanionProviderStatus)?
     private var versionKeyCache: [String: String] = [:]
     private var nextVersion = 1
     private var status = LanguageStatus()
@@ -61,17 +65,75 @@ final class LanguageWorkspace {
         }
         if active.documentLanguage == .csharp, active.fileURL != nil, allowed, listener != nil {
             model.languageStatus = status
+        } else if active.documentLanguage != .csharp {
+            model.languageStatus = companionStatus(
+                for: active,
+                trusted: trusted,
+                plugins: plugins
+            )
         } else {
             var reason = "No language service is available for this document."
-            if active.documentLanguage == .csharp {
-                if !enabled { reason = "The C# plugin is disabled." }
-                else if !trusted { reason = "Trust this workspace to use Roslyn." }
-                else { reason = "Save this document to enable Roslyn." }
-            } else if let plugin = active.documentLanguage.languagePlugin,
-                      !plugins.isEnabled(plugin) {
+            if !enabled { reason = "The C# plugin is disabled." }
+            else if !trusted { reason = "Trust this workspace to use Roslyn." }
+            else { reason = "Save this document to enable Roslyn." }
+            model.languageStatus = LanguageStatus(state: "local", detail: reason, language: active.documentLanguage.displayName)
+        }
+    }
+
+    /// Resolves the active companion document's provider status without ever
+    /// touching Roslyn. Passive, disabled, untrusted and local-only languages
+    /// keep the existing local-highlighting fallback.
+    private func companionStatus(
+        for document: WorkbenchDocument,
+        trusted: Bool,
+        plugins: LanguagePluginPreferencesStore
+    ) -> LanguageStatus {
+        let languageID = document.documentLanguage.lspLanguageIdentifier
+        let language = document.documentLanguage
+        let pluginEnabled = language.languagePlugin.map { plugins.isEnabled($0) } ?? true
+        let binaryAvailable = companionBinaryProbe?(languageID)
+            ?? MinkPlugins.companionBinaryAvailable(language: languageID)
+        let provider = companionStatusResolver?(languageID, pluginEnabled, trusted, binaryAvailable)
+            ?? MinkPlugins.companionProviderStatus(
+                language: languageID,
+                enabled: pluginEnabled,
+                trusted: trusted,
+                binaryAvailable: binaryAvailable
+            )
+        let projectName = ((project ?? root) as NSString).lastPathComponent
+        switch provider.state {
+        case .unavailable:
+            return LanguageStatus(
+                state: "local",
+                detail: provider.reason,
+                project: projectName,
+                language: language.displayName,
+                providerName: provider.providerName,
+                activeCapabilities: provider.activeCapabilities,
+                unavailableCapabilities: provider.unavailableCapabilities,
+                isCompanionUnavailable: true
+            )
+        case .active:
+            return LanguageStatus(
+                state: "ready",
+                detail: provider.reason,
+                project: projectName,
+                language: language.displayName,
+                providerName: provider.providerName,
+                activeCapabilities: provider.activeCapabilities,
+                unavailableCapabilities: [],
+                isCompanionUnavailable: false
+            )
+        case .disabled, .untrusted, .localOnly:
+            var reason = "No language service is available for this document."
+            if let plugin = language.languagePlugin, !plugins.isEnabled(plugin) {
                 reason = "The \(plugin.displayName) plugin is disabled."
             }
-            model.languageStatus = LanguageStatus(state: "local", detail: reason, language: active.documentLanguage.displayName)
+            return LanguageStatus(
+                state: "local",
+                detail: reason,
+                language: language.displayName
+            )
         }
     }
 
