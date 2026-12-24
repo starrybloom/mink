@@ -14,6 +14,18 @@ serde_json = "1"
 roxmltree = "0.21"
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 uniffi = "0.33.0"
+html-languageservice = { version = "0.12.1", features = ["full"] }
+lsp-types = "0.97.0"
+lsp-textdocument = "0.5.0"
+biome_css_parser = "0.7.3"
+biome_css_syntax = "0.7.3"
+biome_css_formatter = "0.7.3"
+biome_css_analyze = "0.7.3"
+biome_analyze = "0.7.3"
+biome_formatter = "0.7.3"
+biome_rowan = "0.7.3"
+biome_diagnostics = "0.7.3"
+biome_languages = { version = "0.7.3", features = ["lang_css"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -101,3 +113,11 @@ path = "../../../test/backend/lsp/engine/engine_test.rs"
 [[test]]
 name = "lsp_sql"
 path = "../../../test/backend/lsp/sql/sql_test.rs"
+
+[[test]]
+name = "html_service"
+path = "../../../test/backend/lsp/html/html_service_test.rs"
+
+[[test]]
+name = "css_service"
+path = "../../../test/backend/lsp/css/css_service_test.rs"
