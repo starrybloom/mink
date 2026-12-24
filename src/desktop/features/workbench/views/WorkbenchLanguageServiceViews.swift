@@ -21,6 +21,8 @@ extension LanguageStatus {
         guard isActive else { return .hidden }
 
         let languageName = languageDisplayName
+        let trimmedProvider = providerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let serviceName = (trimmedProvider.isEmpty || trimmedProvider == "Roslyn") ? "Roslyn" : trimmedProvider
         let rawProject = project.trimmingCharacters(in: .whitespacesAndNewlines)
         let projectBase = Self.baseProjectName(rawProject)
         let projectDisplay = rawProject.isEmpty ? "project" : rawProject
@@ -35,14 +37,14 @@ extension LanguageStatus {
         switch state {
         case "ready":
             let target = projectBase.isEmpty ? "this workspace" : projectBase
-            let defaultBody = "Roslyn provides completion, navigation and diagnostics for \(documentName) in \(target)."
+            let defaultBody = "\(serviceName) provides completion, navigation and diagnostics for \(documentName) in \(target)."
             let body = (trimmedDetail.isEmpty || detailIsPath) ? defaultBody : trimmedDetail
             return LanguageServicePresentation(
                 isVisible: true,
-                statusText: "\(languageName)  ·  Roslyn",
+                statusText: "\(languageName)  ·  \(serviceName)",
                 icon: .circleCheck,
                 tint: .pass,
-                popoverTitle: "Roslyn is ready",
+                popoverTitle: "\(serviceName) is ready",
                 popoverBody: body,
                 contextText: "\(languageName) language service",
                 action: WorkbenchLanguageServiceAction(
@@ -66,11 +68,11 @@ extension LanguageStatus {
             )
             let defaultBody: String
             if loadingTarget.isEmpty {
-                defaultBody = "Roslyn is loading the project. You can keep typing while it loads."
+                defaultBody = "\(serviceName) is loading the project. You can keep typing while it loads."
             } else if targetIsSolution {
-                defaultBody = "Roslyn is loading the project in \(loadingTarget). You can keep typing while it loads."
+                defaultBody = "\(serviceName) is loading the project in \(loadingTarget). You can keep typing while it loads."
             } else {
-                defaultBody = "Roslyn is loading \(loadingTarget). You can keep typing while it loads."
+                defaultBody = "\(serviceName) is loading \(loadingTarget). You can keep typing while it loads."
             }
             let body = (trimmedDetail.isEmpty || detailIsPath) ? defaultBody : trimmedDetail
             return LanguageServicePresentation(
@@ -98,10 +100,10 @@ extension LanguageStatus {
             }
             return LanguageServicePresentation(
                 isVisible: true,
-                statusText: "\(languageName)  ·  Restarting Roslyn",
+                statusText: "\(languageName)  ·  Restarting \(serviceName)",
                 icon: .refreshCw,
                 tint: .warn,
-                popoverTitle: "Roslyn stopped unexpectedly",
+                popoverTitle: "\(serviceName) stopped unexpectedly",
                 popoverBody: "Restart \(currentAttempt) of 3 \(countdown). Closing this workspace cancels pending restarts.",
                 contextText: "Local highlighting only",
                 action: WorkbenchLanguageServiceAction(
@@ -114,10 +116,10 @@ extension LanguageStatus {
             let defaultBody = "All 3 automatic restarts in the last minute failed. You can keep editing and retry manually."
             return LanguageServicePresentation(
                 isVisible: true,
-                statusText: "\(languageName)  ·  Roslyn stopped",
+                statusText: "\(languageName)  ·  \(serviceName) stopped",
                 icon: .triangleAlert,
                 tint: .fail,
-                popoverTitle: "Roslyn couldn’t restart",
+                popoverTitle: "\(serviceName) couldn’t restart",
                 popoverBody: defaultBody,
                 contextText: "Local highlighting only",
                 action: WorkbenchLanguageServiceAction(
@@ -129,9 +131,9 @@ extension LanguageStatus {
         case "loadFailed":
             let defaultBody: String
             if rawProject.isEmpty {
-                defaultBody = "Roslyn couldn’t load the project. Retry after fixing the issue. Your edits will be kept."
+                defaultBody = "\(serviceName) couldn’t load the project. Retry after fixing the issue. Your edits will be kept."
             } else {
-                defaultBody = "Roslyn couldn’t load \(projectDisplay). Retry after fixing the issue. Your edits will be kept."
+                defaultBody = "\(serviceName) couldn’t load \(projectDisplay). Retry after fixing the issue. Your edits will be kept."
             }
             return LanguageServicePresentation(
                 isVisible: true,

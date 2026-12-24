@@ -9,7 +9,7 @@ import SwiftUI
 /// breakdown for companion/spelling diagnostics (`KLmme`/`q6JsB`, `yGZmv`/`kGBBt`).
 public enum WorkbenchIssuesBySourceSummary {
     public static let companionSources: Set<String> = [
-        "TypeScript", "YAML", "JSON", "HTML", "CSS", "Spelling",
+        "TypeScript", "YAML", "JSON", "HTML", "CSS", "SQL", "Spelling",
     ]
 
     public static func hasCompanionOrSpellingSources(in issues: [WorkbenchDiagnostic]) -> Bool {
@@ -45,7 +45,7 @@ public enum WorkbenchIssuesBySourceSummary {
             }
             counts[issue.source, default: 0] += 1
         }
-        let known = ["Roslyn", "Build", "XML", "TypeScript", "YAML", "JSON", "HTML", "CSS", "Spelling"]
+        let known = ["Roslyn", "Build", "XML", "TypeScript", "YAML", "JSON", "HTML", "CSS", "SQL", "Spelling"]
         let ordered = known.filter { (counts[$0] ?? 0) > 0 }
             + sources.filter { !known.contains($0) }
         return ordered

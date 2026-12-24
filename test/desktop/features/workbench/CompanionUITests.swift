@@ -440,6 +440,52 @@ extension DesktopAppKitTestSuite {
             )
         }
 
+        @Test("WorkbenchIssuesBySourceSummary recognizes SQL as a companion source, orders it cleanly, and formats counts")
+        func issuesSummaryIncludesSQLCompanionSource() {
+            #expect(WorkbenchIssuesBySourceSummary.companionSources.contains("SQL"))
+
+            let sqlOnly = [
+                WorkbenchDiagnostic(
+                    code: "SQL001",
+                    message: "Syntax error near FROM.",
+                    fileName: "schema.sql",
+                    line: 14,
+                    severity: .error,
+                    source: "SQL"
+                ),
+                WorkbenchDiagnostic(
+                    code: "SQL002",
+                    message: "Unindexed filter column.",
+                    fileName: "schema.sql",
+                    line: 22,
+                    severity: .info,
+                    source: "SQL"
+                ),
+            ]
+            #expect(WorkbenchIssuesBySourceSummary.hasCompanionOrSpellingSources(in: sqlOnly))
+            #expect(
+                WorkbenchIssuesBySourceSummary.spellingAwareSummaryText(for: sqlOnly)
+                    == "2 diagnostics   ·   1 error   ·   1 info"
+            )
+
+            let mixed = [
+                WorkbenchDiagnostic(code: "SPELL", message: "Typo", fileName: "schema.sql", line: 1, severity: .info, source: "Spelling"),
+                WorkbenchDiagnostic(code: "EXT01", message: "Custom", fileName: "schema.sql", line: 2, severity: .warning, source: "CustomLinter"),
+                WorkbenchDiagnostic(code: "SQL001", message: "Syntax error", fileName: "schema.sql", line: 3, severity: .error, source: "SQL"),
+                WorkbenchDiagnostic(code: "CSS001", message: "Unknown property", fileName: "styles.css", line: 4, severity: .warning, source: "CSS"),
+                WorkbenchDiagnostic(code: "CS0103", message: "Missing symbol", fileName: "Order.cs", line: 5, severity: .error, source: "Roslyn"),
+            ]
+            #expect(WorkbenchIssuesBySourceSummary.hasCompanionOrSpellingSources(in: mixed))
+            #expect(
+                WorkbenchIssuesBySourceSummary.visibleText(for: mixed)
+                    == "1 from Roslyn   ·   1 from CSS   ·   1 from SQL   ·   1 from Spelling   ·   1 from CustomLinter"
+            )
+            #expect(
+                WorkbenchIssuesBySourceSummary.spellingAwareSummaryText(for: mixed)
+                    == "5 diagnostics   ·   2 errors   ·   2 warnings   ·   1 spelling"
+            )
+        }
+
         // MARK: - 8. WorkbenchView Companion Provider Unavailable Wiring (`HWwz2`/`HBbQJ`)
 
         @Test("WorkbenchView renders CompanionProviderUnavailablePopoverView when companion provider is unavailable")

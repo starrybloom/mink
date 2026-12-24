@@ -267,6 +267,194 @@ struct LanguageServiceViewsTests {
         #expect(detailed.popoverBody == "Roslyn couldn’t resolve the .NET SDK for Harbor.sln. Retry after installing the SDK. Your edits will be kept.")
     }
 
+    @Test("Non-C# companion providers show their provider name across ready, loading, restarting, failed, and loadFailed states")
+    func companionProviderPresentations() {
+        let readyCases: [(language: String, provider: String, file: String, project: String, expectedTarget: String)] = [
+            ("HTML", "Built-in", "index.html", "Harbor.Web", "Harbor.Web"),
+            ("CSS", "Biome", "styles.css", "", "this workspace"),
+            ("TypeScript", "tsgo", "InvoiceForm.tsx", "Harbor.Web", "Harbor.Web"),
+            ("SQL", "PostgreSQL", "schema.sql", "Harbor.Db", "Harbor.Db"),
+        ]
+
+        for entry in readyCases {
+            let presentation = LanguageStatus(
+                state: "ready",
+                project: entry.project,
+                language: entry.language,
+                providerName: entry.provider
+            ).presentation(at: fixedNow, fileName: entry.file)
+
+            #expect(presentation.isVisible)
+            #expect(presentation.statusText == "\(entry.language)  ·  \(entry.provider)")
+            #expect(presentation.icon == .circleCheck)
+            #expect(presentation.tint == .pass)
+            #expect(presentation.popoverTitle == "\(entry.provider) is ready")
+            #expect(
+                presentation.popoverBody
+                    == "\(entry.provider) provides completion, navigation and diagnostics for \(entry.file) in \(entry.expectedTarget)."
+            )
+            #expect(presentation.contextText == "\(entry.language) language service")
+            #expect(presentation.action == WorkbenchLanguageServiceAction(
+                title: "Open Extensions",
+                kind: .openExtensions,
+                icon: .settings
+            ))
+        }
+
+        // Loading states (with project, without project, and with solution path detail).
+        let tsLoading = LanguageStatus(
+            state: "loading",
+            project: "tsconfig.json",
+            language: "TypeScript",
+            providerName: "tsgo"
+        ).presentation(at: fixedNow, fileName: "InvoiceForm.tsx")
+        #expect(tsLoading.statusText == "TypeScript  ·  Loading tsconfig.json…")
+        #expect(tsLoading.popoverTitle == "Loading tsconfig.json…")
+        #expect(tsLoading.popoverBody == "tsgo is loading tsconfig.json. You can keep typing while it loads.")
+        #expect(tsLoading.action == nil)
+
+        let sqlLoadingEmptyProject = LanguageStatus(
+            state: "loading",
+            language: "SQL",
+            providerName: "PostgreSQL"
+        ).presentation(at: fixedNow, fileName: "schema.sql")
+        #expect(sqlLoadingEmptyProject.statusText == "SQL  ·  Loading…")
+        #expect(sqlLoadingEmptyProject.popoverTitle == "Loading project…")
+        #expect(sqlLoadingEmptyProject.popoverBody == "PostgreSQL is loading the project. You can keep typing while it loads.")
+
+        let cssLoadingSolutionPath = LanguageStatus(
+            state: "loading",
+            detail: "/workspace/Harbor.sln",
+            project: "styles.css",
+            language: "CSS",
+            providerName: "Biome"
+        ).presentation(at: fixedNow, fileName: "styles.css")
+        #expect(cssLoadingSolutionPath.popoverBody == "Biome is loading the project in Harbor.sln. You can keep typing while it loads.")
+
+        // Restarting state.
+        let tsRestarting = LanguageStatus(
+            state: "restarting",
+            attempt: 2,
+            retryAt: fixedNow.addingTimeInterval(4),
+            project: "Harbor.Web",
+            language: "TypeScript",
+            providerName: "tsgo"
+        ).presentation(at: fixedNow, fileName: "InvoiceForm.tsx")
+        #expect(tsRestarting.statusText == "TypeScript  ·  Restarting tsgo")
+        #expect(tsRestarting.icon == .refreshCw)
+        #expect(tsRestarting.tint == .warn)
+        #expect(tsRestarting.popoverTitle == "tsgo stopped unexpectedly")
+        #expect(tsRestarting.popoverBody == "Restart 2 of 3 starts in 4 seconds. Closing this workspace cancels pending restarts.")
+        #expect(tsRestarting.contextText == "Local highlighting only")
+        #expect(tsRestarting.action?.title == "Retry now")
+        #expect(tsRestarting.action?.kind == .retry)
+
+        // Failed state.
+        let sqlFailed = LanguageStatus(
+            state: "failed",
+            attempt: 3,
+            language: "SQL",
+            providerName: "sqls"
+        ).presentation(at: fixedNow, fileName: "schema.sql")
+        #expect(sqlFailed.statusText == "SQL  ·  sqls stopped")
+        #expect(sqlFailed.icon == .triangleAlert)
+        #expect(sqlFailed.tint == .fail)
+        #expect(sqlFailed.popoverTitle == "sqls couldn’t restart")
+        #expect(sqlFailed.popoverBody == "All 3 automatic restarts in the last minute failed. You can keep editing and retry manually.")
+        #expect(sqlFailed.contextText == "Local highlighting only")
+        #expect(sqlFailed.action?.title == "Retry")
+        #expect(sqlFailed.action?.kind == .retry)
+
+        // Load failed states (with project and without project).
+        let cssLoadFailed = LanguageStatus(
+            state: "loadFailed",
+            project: "biome.json",
+            language: "CSS",
+            providerName: "Biome"
+        ).presentation(at: fixedNow, fileName: "styles.css")
+        #expect(cssLoadFailed.statusText == "CSS  ·  Project load failed")
+        #expect(cssLoadFailed.popoverTitle == "Couldn’t load biome.json")
+        #expect(cssLoadFailed.popoverBody == "Biome couldn’t load biome.json. Retry after fixing the issue. Your edits will be kept.")
+        #expect(cssLoadFailed.action?.kind == .retry)
+
+        let sqlLoadFailedNoProject = LanguageStatus(
+            state: "loadFailed",
+            language: "SQL",
+            providerName: "SQL"
+        ).presentation(at: fixedNow, fileName: "schema.sql")
+        #expect(sqlLoadFailedNoProject.statusText == "SQL  ·  Project load failed")
+        #expect(sqlLoadFailedNoProject.popoverTitle == "Couldn’t load project")
+        #expect(sqlLoadFailedNoProject.popoverBody == "SQL couldn’t load the project. Retry after fixing the issue. Your edits will be kept.")
+    }
+
+    @Test("C# presentation stays character-for-character identical when providerName is empty or Roslyn")
+    func csharpPresentationInvarianceAcrossProviderNames() {
+        let states: [LanguageStatus] = [
+            LanguageStatus(state: "ready", project: "Harbor.Api.csproj", language: "C#"),
+            LanguageStatus(state: "loading", project: "Harbor.Api.csproj", language: "C#"),
+            LanguageStatus(state: "loading", project: "", language: "C#"),
+            LanguageStatus(state: "loading", detail: "/workspace/Harbor.sln", project: "Harbor.Api.csproj", language: "C#"),
+            LanguageStatus(state: "restarting", attempt: 2, retryAt: fixedNow.addingTimeInterval(5), project: "Harbor.Api.csproj", language: "C#"),
+            LanguageStatus(state: "failed", attempt: 3, language: "C#"),
+            LanguageStatus(state: "loadFailed", project: "Harbor.Api.csproj", language: "C#"),
+            LanguageStatus(state: "loadFailed", project: "", language: "C#"),
+            LanguageStatus(state: "local", language: "C#"),
+        ]
+
+        for base in states {
+            var withEmpty = base
+            withEmpty.providerName = ""
+            var withRoslyn = base
+            withRoslyn.providerName = "Roslyn"
+            var withWhitespace = base
+            withWhitespace.providerName = "   "
+
+            let emptyPresentation = withEmpty.presentation(at: fixedNow, fileName: "Order.cs")
+            let roslynPresentation = withRoslyn.presentation(at: fixedNow, fileName: "Order.cs")
+            let whitespacePresentation = withWhitespace.presentation(at: fixedNow, fileName: "Order.cs")
+
+            #expect(emptyPresentation == roslynPresentation)
+            #expect(whitespacePresentation == roslynPresentation)
+        }
+
+        let readyRoslyn = LanguageStatus(
+            state: "ready",
+            project: "Harbor.Api.csproj",
+            language: "C#",
+            providerName: "Roslyn"
+        ).presentation(at: fixedNow, fileName: "Order.cs")
+        #expect(readyRoslyn.statusText == "C#  ·  Roslyn")
+        #expect(readyRoslyn.popoverTitle == "Roslyn is ready")
+        #expect(readyRoslyn.popoverBody == "Roslyn provides completion, navigation and diagnostics for Order.cs in Harbor.Api.")
+
+        let restartingRoslyn = LanguageStatus(
+            state: "restarting",
+            attempt: 1,
+            retryAt: fixedNow.addingTimeInterval(3),
+            language: "C#",
+            providerName: "Roslyn"
+        ).presentation(at: fixedNow, fileName: "Order.cs")
+        #expect(restartingRoslyn.statusText == "C#  ·  Restarting Roslyn")
+        #expect(restartingRoslyn.popoverTitle == "Roslyn stopped unexpectedly")
+
+        let failedRoslyn = LanguageStatus(
+            state: "failed",
+            attempt: 3,
+            language: "C#",
+            providerName: "Roslyn"
+        ).presentation(at: fixedNow, fileName: "Order.cs")
+        #expect(failedRoslyn.statusText == "C#  ·  Roslyn stopped")
+        #expect(failedRoslyn.popoverTitle == "Roslyn couldn’t restart")
+
+        let loadFailedRoslyn = LanguageStatus(
+            state: "loadFailed",
+            project: "Harbor.Api.csproj",
+            language: "C#",
+            providerName: "Roslyn"
+        ).presentation(at: fixedNow, fileName: "Order.cs")
+        #expect(loadFailedRoslyn.popoverBody == "Roslyn couldn’t load Harbor.Api.csproj. Retry after fixing the issue. Your edits will be kept.")
+    }
+
     // MARK: - Layout and actions
 
     @Test("Popover geometry matches the Pencil reference for action and loading states")
