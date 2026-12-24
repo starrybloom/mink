@@ -1659,4 +1659,32 @@ struct BuildRunControllerTests {
         #expect(availability.canStop)
         #expect(!availability.canRun)
     }
+
+    @Test("Target picker and launch profile popovers are mutually exclusive and close on navigation or library switch")
+    func popoversAreMutuallyExclusiveAndDismiss() async {
+        let backend = makeSampleBackend()
+        let controller = BuildRunController(workspacePath: "/work", backend: backend)
+        defer { controller.close() }
+        await controller.loadTargets()
+
+        var openedPath: String?
+        controller.openFileHandler = { openedPath = $0 }
+
+        controller.toggleTargetPicker()
+        #expect(controller.isTargetPickerOpen)
+        #expect(!controller.isLaunchProfilePopoverOpen)
+
+        controller.toggleLaunchProfilePopover()
+        #expect(controller.isLaunchProfilePopoverOpen)
+        #expect(!controller.isTargetPickerOpen)
+
+        controller.openLaunchSettings()
+        #expect(!controller.isLaunchProfilePopoverOpen)
+        #expect(openedPath != nil)
+
+        controller.toggleLaunchProfilePopover()
+        #expect(controller.isLaunchProfilePopoverOpen)
+        controller.selectTarget(id: coreTargetID)
+        #expect(!controller.isLaunchProfilePopoverOpen)
+    }
 }

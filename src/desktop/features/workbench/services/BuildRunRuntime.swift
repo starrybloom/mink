@@ -219,7 +219,7 @@ public final class LiveBuildRunBackend: BuildRunBackend, @unchecked Sendable {
 
     public func unsubscribeEvents(_ token: AnyObject) {
         guard let token = token as? SubscriptionToken else { return }
-        lock.withLock { handlers.removeValue(forKey: token.id) }
+        _ = lock.withLock { handlers.removeValue(forKey: token.id) }
     }
 
     private func receive(_ event: BackendEvent) {

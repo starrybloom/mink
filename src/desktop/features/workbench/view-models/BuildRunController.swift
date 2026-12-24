@@ -277,10 +277,12 @@ public final class BuildRunController {
                     loadLaunchProfiles(for: target.path)
                 } else {
                     clearLaunchProfiles()
+                    isLaunchProfilePopoverOpen = false
                 }
             }
         } else {
             clearLaunchProfiles()
+            isLaunchProfilePopoverOpen = false
         }
     }
 
@@ -310,7 +312,9 @@ public final class BuildRunController {
     }
 
     public func toggleLaunchProfilePopover() {
-        isLaunchProfilePopoverOpen.toggle()
+        let next = !isLaunchProfilePopoverOpen
+        if next { isTargetPickerOpen = false }
+        isLaunchProfilePopoverOpen = next
     }
 
     public func dismissLaunchProfilePopover() {
@@ -318,7 +322,9 @@ public final class BuildRunController {
     }
 
     public func toggleTargetPicker() {
-        isTargetPickerOpen.toggle()
+        let next = !isTargetPickerOpen
+        if next { isLaunchProfilePopoverOpen = false }
+        isTargetPickerOpen = next
     }
 
     public func dismissTargetPicker() {
@@ -327,6 +333,7 @@ public final class BuildRunController {
 
     public func openLaunchSettings() {
         guard let path = launchProfilesReport?.settingsFilePath, !path.isEmpty else { return }
+        isLaunchProfilePopoverOpen = false
         openFileHandler?(path)
     }
 
