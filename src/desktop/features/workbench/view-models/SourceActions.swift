@@ -7,9 +7,11 @@ public enum SourceCommand { case quickActions, rename, format, formatSelection }
 extension WorkbenchViewModel {
     public var canUseSourceCommands: Bool {
         guard let document = activeDocument, document.editableText != nil,
-              effectiveLanguage(for: document) == .csharp,
               let path = document.fileURL?.path, let workspace = languageWorkspace else { return false }
-        return workspace.session != nil && workspace.version(for: path) != nil
+        let language = effectiveLanguage(for: document)
+        guard supportsLanguageIntelligence(for: language) else { return false }
+        return workspace.managedSession(for: language) != nil
+            && workspace.version(for: path, language: language) != nil
     }
 
     public func performSourceCommand(_ command: SourceCommand) {
@@ -63,11 +65,12 @@ final class SourceActions {
         let symbolRange: NSRange
         let selectionStart: LspPosition
         let position: LspPosition
-        let session: CSharpSession
+        let session: any ManagedLanguageSession
 
         static func == (lhs: Context, rhs: Context) -> Bool {
             lhs.id == rhs.id && lhs.path == rhs.path && lhs.version == rhs.version
-                && lhs.selection == rhs.selection && lhs.session === rhs.session
+                && lhs.selection == rhs.selection
+                && ObjectIdentifier(lhs.session as AnyObject) == ObjectIdentifier(rhs.session as AnyObject)
         }
 
         var renameScopeLabel: String {
@@ -79,8 +82,10 @@ final class SourceActions {
 
         @MainActor init?(_ model: WorkbenchViewModel) {
             guard model.canUseSourceCommands, let document = model.activeDocument,
-                  let path = document.fileURL?.path, let workspace = model.languageWorkspace,
-                  let session = workspace.session, let version = workspace.version(for: path) else { return nil }
+                  let path = document.fileURL?.path, let workspace = model.languageWorkspace else { return nil }
+            let language = model.effectiveLanguage(for: document)
+            guard let session = workspace.managedSession(for: language),
+                  let version = workspace.version(for: path, language: language) else { return nil }
             let editor = model.editorSession(for: document.id).textView
             let selection = editor.selectedRange()
             let text = editor.string
@@ -205,10 +210,14 @@ final class SourceActions {
         return (removed, added)
     }
 
+    private static let diagnosticSources: Set<String> = [
+        "roslyn", "html", "css", "typescript", "javascript", "sql",
+    ]
+
     static func diagnostics(_ issues: [WorkbenchDiagnostic], path: String, at caret: LspPosition) -> [LanguageDiagnostic] {
         let point = (caret.line + 1, caret.character + 1)
         return issues.compactMap { issue in
-            guard issue.source == "Roslyn",
+            guard diagnosticSources.contains(issue.source.lowercased()),
                   DiagnosticTargetIdentity.pathsMatch(issue.path, path),
                   (issue.line, issue.column) <= point, point <= (issue.endLine, issue.endColumn) else { return nil }
             return LanguageDiagnostic(code: issue.code, message: issue.message, severity: issue.severity.rawValue,
@@ -268,7 +277,7 @@ final class SourceActions {
         case .format, .formatSelection:
             let selection = current.selection
             guard command == .format || selection.length > 0 else {
-                panel = .message("Select C# code to format.")
+                panel = .message("Select code to format.")
                 return
             }
             let wholeFile = command == .format || (selection.location == 0 &&

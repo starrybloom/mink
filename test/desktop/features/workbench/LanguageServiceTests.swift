@@ -64,7 +64,7 @@ extension LanguageServiceTests {
         let tools = try #require(model.workspaceTools)
         _ = await tools.ensureTrustLoaded()
         #expect(model.openDocuments.isEmpty)
-        #expect(model.lspService is RoslynLspService)
+        #expect(model.lspService is MultiLanguageLspService)
         var document = WorkbenchDocument(id: "a", fileName: "Example.cs")
         document.fileURL = file
         document.baseline = try DocumentFile(data: Data(contentsOf: file))

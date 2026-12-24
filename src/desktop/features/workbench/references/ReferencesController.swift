@@ -302,7 +302,7 @@ public final class ReferencesController {
         searchId = nil
         nextOffset = nil
         lastModel = model
-        backendOverrideOrActive(for: model)
+        backendOverrideOrActive(for: model, query: query)
 
         self.query = query
         rows = []
@@ -733,12 +733,20 @@ public final class ReferencesController {
 
     // MARK: - Helpers
 
-    private func backendOverrideOrActive(for model: WorkbenchViewModel) {
+    private func backendOverrideOrActive(for model: WorkbenchViewModel, query: ReferenceQuery) {
         if let backendOverride {
             activeBackend = backendOverride
             return
         }
-        if let session = model.languageWorkspace?.session {
+        let document = model.openDocuments.first { document in
+            document.fileURL.map { DiagnosticTargetIdentity.pathsMatch($0.path, query.path) } ?? false
+        } ?? model.activeDocument
+        guard let document, model.supportsLanguageIntelligence(for: document) else {
+            activeBackend = nil
+            return
+        }
+        let language = model.effectiveLanguage(for: document)
+        if let session = model.languageWorkspace?.managedSession(for: language) {
             activeBackend = SessionReferenceSearchBackend(session: session)
         } else {
             activeBackend = nil
@@ -805,7 +813,7 @@ public final class ReferencesController {
 // MARK: - Roslyn/UniFFI backend adapter
 
 struct SessionReferenceSearchBackend: ReferenceSearchBackend {
-    let session: MinkLsp.CSharpSession
+    let session: any ManagedLanguageSession
 
     private final class Listener: MinkLsp.ReferenceListener {
         let deliver: @MainActor @Sendable (ReferenceBackendPage) -> Void

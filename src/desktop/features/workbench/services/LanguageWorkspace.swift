@@ -23,6 +23,37 @@ final class LanguageWorkspace {
     private var status = LanguageStatus()
     private var listener: LanguageEvents?
 
+    /// One lazily started companion session kept warm for the workspace visit.
+    private final class CompanionState {
+        let family: CompanionLanguageFamily
+        let events: CompanionLanguageEvents
+        var session: MinkLsp.LanguageServerSession?
+        var status: LanguageStatus
+        var versions: [String: (path: String, revision: Int, wire: Int)] = [:]
+        var nextVersion = 1
+
+        init(
+            family: CompanionLanguageFamily,
+            events: CompanionLanguageEvents,
+            session: MinkLsp.LanguageServerSession?,
+            status: LanguageStatus
+        ) {
+            self.family = family
+            self.events = events
+            self.session = session
+            self.status = status
+        }
+    }
+
+    @ObservationIgnored private var companions: [CompanionLanguageFamily: CompanionState] = [:]
+
+    private struct ServiceSignature: Equatable {
+        var roslyn: ObjectIdentifier?
+        var companions: [String: ObjectIdentifier]
+    }
+
+    @ObservationIgnored private var serviceSignature: ServiceSignature?
+
     init(model: WorkbenchViewModel, root: String, selectedPath: String?) {
         self.model = model
         self.root = root
@@ -41,7 +72,7 @@ final class LanguageWorkspace {
             $0.documentLanguage == .csharp && $0.fileURL != nil && $0.editableText != nil
         }
         if !allowed || (project == nil && documents.isEmpty) {
-            if listener != nil { stop() }
+            if listener != nil { stopRoslyn() }
         } else {
             if listener == nil { start() }
             let paths = Set(documents.compactMap { document in
@@ -59,6 +90,8 @@ final class LanguageWorkspace {
             if !closedKeys.isEmpty { model.codeLensController.workspaceDidChange() }
             for document in documents { sync(document) }
         }
+        refreshCompanions(model: model, trusted: trusted, plugins: plugins)
+        updateLspService()
         guard let active = model.activeDocument else {
             model.languageStatus = LanguageStatus()
             return
@@ -80,6 +113,185 @@ final class LanguageWorkspace {
         }
     }
 
+    // MARK: - Companion sessions
+
+    private func refreshCompanions(
+        model: WorkbenchViewModel,
+        trusted: Bool,
+        plugins: LanguagePluginPreferencesStore
+    ) {
+        var byFamily: [CompanionLanguageFamily: [WorkbenchDocument]] = [:]
+        for document in model.openDocuments where document.fileURL != nil && document.editableText != nil {
+            guard let family = CompanionLanguageFamily.family(for: document.documentLanguage) else { continue }
+            byFamily[family, default: []].append(document)
+        }
+
+        // Stop sessions whose workspace trust or plugin was withdrawn. Other
+        // families and Roslyn are never touched here.
+        for family in Array(companions.keys) {
+            let pluginEnabled = family.languagePlugin.map(plugins.isEnabled) ?? true
+            if !trusted || !pluginEnabled {
+                stopCompanion(family, clearDiagnostics: true)
+            }
+        }
+
+        for family in CompanionLanguageFamily.allCases {
+            let pluginEnabled = family.languagePlugin.map(plugins.isEnabled) ?? true
+            guard trusted, pluginEnabled else { continue }
+            let familyDocuments = byFamily[family] ?? []
+            if companions[family] == nil {
+                // Lazy start: only a saved, editable document opens a session.
+                guard let first = familyDocuments.first else { continue }
+                let languageID = first.documentLanguage.lspLanguageIdentifier
+                let provider = resolveProvider(
+                    family: family,
+                    languageID: languageID,
+                    trusted: trusted,
+                    plugins: plugins
+                )
+                guard provider.provider.state == .active else { continue }
+                startCompanion(family: family, document: first)
+            }
+            guard let state = companions[family] else { continue }
+            let desiredPaths = Set(familyDocuments.compactMap { document in
+                document.fileURL.map { versionKey(for: $0.path) }
+            })
+            let closedKeys = state.versions.keys.filter { !desiredPaths.contains($0) }
+            for key in closedKeys {
+                guard let entry = state.versions[key] else { continue }
+                do { try state.session?.closeDocument(path: entry.path) }
+                catch { markCompanionFailed(state, error: error) }
+                state.versions[key] = nil
+                versionKeyCache.removeValue(forKey: entry.path)
+                replaceCompanionDiagnostics(family: family, path: entry.path, with: [])
+            }
+            for document in familyDocuments { sync(document) }
+        }
+    }
+
+    private func startCompanion(family: CompanionLanguageFamily, document: WorkbenchDocument) {
+        let events = CompanionLanguageEvents(workspace: self, family: family)
+        let providerName = CompanionLspService.providerName(for: family)
+        let projectName = ((project ?? root) as NSString).lastPathComponent
+        let initialStatus = LanguageStatus(
+            state: "loading",
+            detail: "Starting \(providerName)…",
+            project: projectName,
+            language: family.displayLanguage.displayName,
+            providerName: providerName
+        )
+        let state = CompanionState(
+            family: family,
+            events: events,
+            session: nil,
+            status: initialStatus
+        )
+        companions[family] = state
+        do {
+            let session = try MinkLsp.LanguageServerSession.open(
+                language: family.sessionLanguage(for: document),
+                workspaceRoot: root,
+                filePath: document.fileURL?.path,
+                toolsDir: CompanionLspService.bundledCompanionToolsDirectory,
+                listener: events
+            )
+            state.session = session
+        } catch {
+            markCompanionFailed(state, error: error)
+        }
+    }
+
+    private func stopCompanion(
+        _ family: CompanionLanguageFamily,
+        clearDiagnostics: Bool
+    ) {
+        guard let state = companions.removeValue(forKey: family) else { return }
+        if let closing = state.session {
+            state.session = nil
+            // Dropping the last handle joins the worker/process.
+            Task.detached { withExtendedLifetime(closing) {} }
+        }
+        if clearDiagnostics {
+            replaceCompanionDiagnostics(family: family, path: nil, with: [])
+        }
+        if let model, let active = model.activeDocument,
+           CompanionLanguageFamily.family(for: active.documentLanguage) == family {
+            model.completionController.dismiss()
+            model.quickInfoController.dismiss()
+            sourceActions.dismiss()
+        }
+    }
+
+    private func markCompanionFailed(_ state: CompanionState, error: Error) {
+        state.status.state = "failed"
+        state.status.detail = String(describing: error)
+        state.status.isCompanionUnavailable = true
+        if let closing = state.session {
+            state.session = nil
+            Task.detached { withExtendedLifetime(closing) {} }
+        }
+        refreshActiveLanguageStatus(matching: state.family)
+    }
+
+    private func companionBinaryAvailable(
+        family: CompanionLanguageFamily,
+        languageID: String
+    ) -> Bool {
+        // Built-in in-process providers need no external binary.
+        if family.isInProcess { return true }
+        if let companionBinaryProbe { return companionBinaryProbe(languageID) }
+        let toolsDirectory = CompanionLspService.bundledCompanionToolsDirectory
+        let pluginProbe = MinkPlugins.companionBinaryAvailableIn(
+            language: languageID,
+            toolsDir: toolsDirectory
+        )
+        let lspProbe = MinkLsp.companionToolAvailable(
+            language: languageID,
+            workspaceRoot: root,
+            toolsDir: toolsDirectory
+        )
+        return pluginProbe && lspProbe
+    }
+
+    private func resolveProvider(
+        family: CompanionLanguageFamily?,
+        languageID: String,
+        trusted: Bool,
+        plugins: LanguagePluginPreferencesStore
+    ) -> (
+        provider: CompanionProviderStatus,
+        pluginEnabled: Bool,
+        binaryAvailable: Bool
+    ) {
+        let pluginEnabled: Bool
+        if let family {
+            pluginEnabled = family.languagePlugin.map(plugins.isEnabled) ?? true
+        } else {
+            pluginEnabled = DocumentLanguage.languagePlugin(forLSPIdentifier: languageID)
+                .map(plugins.isEnabled) ?? true
+        }
+        let binaryAvailable: Bool
+        if let family {
+            binaryAvailable = companionBinaryAvailable(family: family, languageID: languageID)
+        } else {
+            binaryAvailable = companionBinaryProbe?(languageID)
+                ?? MinkPlugins.companionBinaryAvailableIn(
+                    language: languageID,
+                    toolsDir: CompanionLspService.bundledCompanionToolsDirectory
+                )
+        }
+        let provider = companionStatusResolver?(languageID, pluginEnabled, trusted, binaryAvailable)
+            ?? MinkPlugins.companionProviderStatus(
+                language: languageID,
+                enabled: pluginEnabled,
+                trusted: trusted,
+                binaryAvailable: binaryAvailable
+            )
+        return (provider, pluginEnabled, binaryAvailable)
+    }
+
+    // MARK: - Companion status
+
     /// Resolves the active companion document's provider status without ever
     /// touching Roslyn. Passive, disabled, untrusted and local-only languages
     /// keep the existing local-highlighting fallback.
@@ -90,16 +302,15 @@ final class LanguageWorkspace {
     ) -> LanguageStatus {
         let languageID = document.documentLanguage.lspLanguageIdentifier
         let language = document.documentLanguage
-        let pluginEnabled = language.languagePlugin.map { plugins.isEnabled($0) } ?? true
-        let binaryAvailable = companionBinaryProbe?(languageID)
-            ?? MinkPlugins.companionBinaryAvailable(language: languageID)
-        let provider = companionStatusResolver?(languageID, pluginEnabled, trusted, binaryAvailable)
-            ?? MinkPlugins.companionProviderStatus(
-                language: languageID,
-                enabled: pluginEnabled,
-                trusted: trusted,
-                binaryAvailable: binaryAvailable
-            )
+        let family = CompanionLanguageFamily.family(for: language)
+        let resolved = resolveProvider(
+            family: family,
+            languageID: languageID,
+            trusted: trusted,
+            plugins: plugins
+        )
+        let provider = resolved.provider
+        let providerName = family.map { CompanionLspService.providerName(for: $0) } ?? provider.providerName
         let projectName = ((project ?? root) as NSString).lastPathComponent
         switch provider.state {
         case .unavailable:
@@ -108,25 +319,57 @@ final class LanguageWorkspace {
                 detail: provider.reason,
                 project: projectName,
                 language: language.displayName,
-                providerName: provider.providerName,
+                providerName: providerName,
                 activeCapabilities: provider.activeCapabilities,
                 unavailableCapabilities: provider.unavailableCapabilities,
                 isCompanionUnavailable: true
             )
         case .active:
+            if let family, let state = companions[family] {
+                let live = state.status.state
+                if live == "failed" || live == "loadFailed" {
+                    let detail = state.status.detail.isEmpty ? provider.reason : state.status.detail
+                    return LanguageStatus(
+                        state: "failed",
+                        detail: detail,
+                        project: projectName,
+                        language: language.displayName,
+                        providerName: providerName,
+                        activeCapabilities: ["Local syntax highlighting"],
+                        unavailableCapabilities: provider.unavailableCapabilities,
+                        isCompanionUnavailable: true
+                    )
+                }
+                if live == "loading" || live == "closed" {
+                    let detail = state.status.detail.isEmpty
+                        ? "Starting \(providerName)…"
+                        : state.status.detail
+                    return LanguageStatus(
+                        state: "loading",
+                        detail: detail,
+                        project: projectName,
+                        language: language.displayName,
+                        providerName: providerName,
+                        activeCapabilities: ["Local syntax highlighting"],
+                        unavailableCapabilities: provider.unavailableCapabilities,
+                        isCompanionUnavailable: false
+                    )
+                }
+            }
             return LanguageStatus(
                 state: "ready",
                 detail: provider.reason,
                 project: projectName,
                 language: language.displayName,
-                providerName: provider.providerName,
+                providerName: providerName,
                 activeCapabilities: provider.activeCapabilities,
                 unavailableCapabilities: [],
                 isCompanionUnavailable: false
             )
         case .disabled, .untrusted, .localOnly:
             var reason = "No language service is available for this document."
-            if let plugin = language.languagePlugin, !plugins.isEnabled(plugin) {
+            if let plugin = language.languagePlugin ?? family?.languagePlugin,
+               !plugins.isEnabled(plugin) {
                 reason = "The \(plugin.displayName) plugin is disabled."
             }
             return LanguageStatus(
@@ -136,6 +379,23 @@ final class LanguageWorkspace {
             )
         }
     }
+
+    private func refreshActiveLanguageStatus(matching family: CompanionLanguageFamily? = nil) {
+        guard let model, let active = model.activeDocument, active.documentLanguage != .csharp else {
+            return
+        }
+        if let family, CompanionLanguageFamily.family(for: active.documentLanguage) != family {
+            return
+        }
+        let trusted = model.workspaceTools?.isTrusted == true
+        model.languageStatus = companionStatus(
+            for: active,
+            trusted: trusted,
+            plugins: model.pluginPreferences
+        )
+    }
+
+    // MARK: - Roslyn lifecycle
 
     private func start() {
         let events = LanguageEvents(workspace: self)
@@ -147,7 +407,6 @@ final class LanguageWorkspace {
                 project: project, listener: events
             )
             self.session = session
-            model?.setLspService(RoslynLspService(session: session, workspaceManaged: true))
         } catch { fail(error) }
     }
 
@@ -157,7 +416,73 @@ final class LanguageWorkspace {
         model?.languageStatus = status
     }
 
+    private func stopRoslyn() {
+        model?.codeLensController.dismiss()
+        sourceActions.dismiss()
+        listener = nil
+        if let closing = session {
+            session = nil
+            // Dropping the last handle joins the worker.
+            Task.detached { withExtendedLifetime(closing) {} }
+        }
+        versions.removeAll()
+        replaceDiagnostics(path: nil, with: [])
+        status = LanguageStatus()
+    }
+
+    private func updateLspService(force: Bool = false) {
+        guard let model else { return }
+        let activeCompanions = companions.filter { $0.value.session != nil }
+        let signature = ServiceSignature(
+            roslyn: session.map { ObjectIdentifier($0) },
+            companions: Dictionary(
+                uniqueKeysWithValues: activeCompanions.compactMap { family, state in
+                    state.session.map { (family.rawValue, ObjectIdentifier($0)) }
+                }
+            )
+        )
+        guard force || signature != serviceSignature else { return }
+        serviceSignature = signature
+        if session == nil && activeCompanions.isEmpty {
+            model.setLspService(LocalLanguageService())
+            return
+        }
+        var services: [String: any LspService] = [:]
+        if let session {
+            services["csharp"] = RoslynLspService(session: session, workspaceManaged: true)
+        }
+        for (family, state) in activeCompanions {
+            guard let session = state.session else { continue }
+            let service = CompanionLspService(
+                session: session,
+                family: family,
+                workspaceManaged: true
+            )
+            for languageID in family.acceptedLanguageIDs {
+                services[languageID] = service
+            }
+        }
+        model.setLspService(MultiLanguageLspService(services: services))
+    }
+
+    // MARK: - Document sync
+
     func version(for path: String) -> Int? { versions[versionKey(for: path)]?.wire }
+
+    func version(for path: String, language: DocumentLanguage) -> Int? {
+        if language == .csharp { return version(for: path) }
+        guard let family = CompanionLanguageFamily.family(for: language),
+              let state = companions[family] else { return nil }
+        return state.versions[versionKey(for: path)]?.wire
+    }
+
+    /// Returns the live session for `language` — Roslyn for C# and the
+    /// family's `LanguageServerSession` for companion languages.
+    func managedSession(for language: DocumentLanguage) -> (any ManagedLanguageSession)? {
+        if language == .csharp { return session }
+        guard let family = CompanionLanguageFamily.family(for: language) else { return nil }
+        return companions[family]?.session
+    }
 
     private func versionKey(for path: String) -> String {
         if let cached = versionKeyCache[path] { return cached }
@@ -167,8 +492,33 @@ final class LanguageWorkspace {
     }
 
     func sync(_ document: WorkbenchDocument, force: Bool = false) {
-        guard let session, document.documentLanguage == .csharp,
-              let path = document.fileURL?.path, let text = document.editableText else { return }
+        guard let path = document.fileURL?.path, let text = document.editableText else { return }
+        if document.documentLanguage == .csharp {
+            syncCSharp(document, path: path, text: text, force: force)
+            return
+        }
+        guard let family = CompanionLanguageFamily.family(for: document.documentLanguage),
+              let state = companions[family], let session = state.session else { return }
+        let key = versionKey(for: path)
+        guard force || state.versions[key]?.revision != document.recoveryRevision else { return }
+        do {
+            try session.syncDocument(path: path, text: text, version: Int64(state.nextVersion))
+            state.versions[key] = (path: path, revision: document.recoveryRevision, wire: state.nextVersion)
+            state.nextVersion += 1
+            // The new revision supersedes any report for the previous text.
+            replaceCompanionDiagnostics(family: family, path: path, with: [])
+        } catch {
+            markCompanionFailed(state, error: error)
+        }
+    }
+
+    private func syncCSharp(
+        _ document: WorkbenchDocument,
+        path: String,
+        text: String,
+        force: Bool
+    ) {
+        guard let session else { return }
         let key = versionKey(for: path)
         guard force || versions[key]?.revision != document.recoveryRevision else { return }
         do {
@@ -184,20 +534,19 @@ final class LanguageWorkspace {
     }
 
     func stop() {
-        model?.codeLensController.dismiss()
-        sourceActions.dismiss()
-        listener = nil
-        model?.setLspService(LocalLanguageService())
-        if let closing = session {
-            session = nil
-            // Dropping the last handle joins the worker.
-            Task.detached { withExtendedLifetime(closing) {} }
+        stopRoslyn()
+        for family in Array(companions.keys) {
+            stopCompanion(family, clearDiagnostics: true)
         }
+        companions.removeAll()
         versions.removeAll()
         versionKeyCache.removeAll()
-        replaceDiagnostics(path: nil, with: [])
+        updateLspService(force: true)
+        sourceActions.dismiss()
         model?.languageStatus = LanguageStatus()
     }
+
+    // MARK: - Roslyn listener callbacks
 
     func receive(_ sender: LanguageEvents, state: String, detail: String, attempt: UInt32, delay: UInt32) {
         guard listener === sender else { return }
@@ -237,7 +586,85 @@ final class LanguageWorkspace {
         })
     }
 
+    // MARK: - Companion listener callbacks
+
+    func receiveCompanion(
+        _ sender: CompanionLanguageEvents,
+        family: CompanionLanguageFamily,
+        state: String,
+        detail: String,
+        attempt: UInt32,
+        delay: UInt32
+    ) {
+        guard let companion = companions[family], companion.events === sender else { return }
+        switch state {
+        case "ready":
+            companion.status.state = "ready"
+            companion.status.detail = detail
+        case "loading", "restarting":
+            companion.status.state = "loading"
+            companion.status.detail = detail
+        case "failed", "loadFailed":
+            companion.status.state = "failed"
+            companion.status.detail = detail
+            companion.status.isCompanionUnavailable = true
+        case "closed", "activity":
+            return
+        default:
+            companion.status.detail = detail
+        }
+        refreshActiveLanguageStatus(matching: family)
+    }
+
+    func receiveCompanion(
+        _ sender: CompanionLanguageEvents,
+        family: CompanionLanguageFamily,
+        path: String,
+        version: Int64,
+        items: [LanguageDiagnostic]
+    ) {
+        guard let companion = companions[family], companion.events === sender else { return }
+        let key = versionKey(for: path)
+        guard let entry = companion.versions[key] else { return }
+        if version != 0, entry.wire != Int(version) { return }
+        let reports = items.enumerated().map { index, item in
+            WorkbenchDiagnostic(
+                id: "lsp|\(family.rawValue)|\(path)|\(version)|\(index)",
+                code: item.code,
+                message: item.message,
+                fileName: (path as NSString).lastPathComponent,
+                line: Int(item.startLine) + 1,
+                severity: WorkbenchDiagnosticSeverity(rawValue: item.severity.lowercased()) ?? .info,
+                source: family.sourceName,
+                column: Int(item.startColumn) + 1,
+                endLine: Int(item.endLine) + 1,
+                endColumn: Int(item.endColumn) + 1,
+                path: path,
+                target: project
+            )
+        }
+        replaceCompanionDiagnostics(family: family, path: path, with: reports)
+    }
+
     func replaceDiagnostics(path: String?, with reports: [WorkbenchDiagnostic]) {
         model?.replaceDiagnosticReport(source: "Roslyn", path: path, with: reports)
+    }
+
+    func replaceCompanionDiagnostics(
+        family: CompanionLanguageFamily,
+        path: String?,
+        with reports: [WorkbenchDiagnostic]
+    ) {
+        model?.replaceDiagnosticReport(
+            source: family.sourceName,
+            path: path,
+            with: reports
+        )
+    }
+}
+
+private extension DocumentLanguage {
+    static func languagePlugin(forLSPIdentifier identifier: String) -> LanguagePluginID? {
+        LanguagePluginID.plugin(forLanguageIdentifier: identifier)
     }
 }

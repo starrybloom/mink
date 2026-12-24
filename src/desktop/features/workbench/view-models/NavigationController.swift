@@ -679,8 +679,7 @@ public final class NavigationController {
         in model: WorkbenchViewModel
     ) -> RequestContext? {
         guard let document = model.documents[documentId],
-              model.effectiveLanguage(for: document) == .csharp,
-              model.isLanguagePluginEnabled(.csharp),
+              model.supportsLanguageIntelligence(for: document),
               let path = document.fileURL?.path,
               document.editableText != nil else {
             return nil

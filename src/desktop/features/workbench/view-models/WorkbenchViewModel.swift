@@ -353,11 +353,15 @@ public final class WorkbenchViewModel {
                 documents[id] = normalizedForLanguagePlugins(document)
                 invalidateOutline(for: id)
             }
-        } else if !pluginPreferences.isEnabled(.csharp) {
-            completionController.dismiss()
-            quickInfoController.dismiss()
         }
-        if plugin == .csharp || activeDocument?.documentLanguage.languagePlugin == plugin {
+        if plugin == .csharp || plugin == .typescript {
+            if !pluginPreferences.isEnabled(plugin) {
+                completionController.dismiss()
+                quickInfoController.dismiss()
+                languageWorkspace?.sourceActions.dismiss()
+            }
+            languageWorkspace?.refresh()
+        } else if activeDocument?.documentLanguage.languagePlugin == plugin {
             languageWorkspace?.refresh()
         }
     }
@@ -410,6 +414,28 @@ public final class WorkbenchViewModel {
 
     public func isLanguagePluginEnabled(_ plugin: LanguagePluginID) -> Bool {
         return pluginPreferences.isEnabled(plugin)
+    }
+
+    /// Whether language intelligence (completion, Quick Info, navigation and
+    /// source commands) is supported for `language`, honoring the plugin
+    /// switches that gate C# and TypeScript/JavaScript.
+    public func supportsLanguageIntelligence(for language: DocumentLanguage) -> Bool {
+        switch language.lspLanguageIdentifier.lowercased() {
+        case "csharp", "c#", "cs":
+            return isLanguagePluginEnabled(.csharp)
+        case "typescript", "ts", "tsx", "typescriptreact",
+             "javascript", "js", "mjs", "cjs", "jsx", "javascriptreact":
+            return isLanguagePluginEnabled(.typescript)
+        case "html", "htm", "xhtml", "css", "scss", "less",
+             "sql", "pgsql", "psql":
+            return true
+        default:
+            return false
+        }
+    }
+
+    public func supportsLanguageIntelligence(for document: WorkbenchDocument) -> Bool {
+        supportsLanguageIntelligence(for: effectiveLanguage(for: document))
     }
 
     private func normalizedForLanguagePlugins(
@@ -1060,8 +1086,9 @@ public final class WorkbenchViewModel {
     }
 
     private func reviewVersion(for document: WorkbenchDocument) -> Int64 {
+        let language = effectiveLanguage(for: document)
         if let path = document.fileURL?.path,
-           let wireVersion = languageWorkspace?.version(for: path) {
+           let wireVersion = languageWorkspace?.version(for: path, language: language) {
             return Int64(wireVersion)
         }
         return Int64(document.recoveryRevision)
@@ -1305,10 +1332,11 @@ public final class WorkbenchViewModel {
     public func lspDocument(for documentId: String, text: String) -> LspDocument {
         let document = documents[documentId]
         let uri = document?.fileURL?.absoluteString ?? "untitled:\(documentId)"
-        let languageId = document.map { effectiveLanguage(for: $0).lspLanguageIdentifier }
-            ?? "csharp"
-        let version = document?.fileURL.flatMap { languageWorkspace?.version(for: $0.path) }
-            ?? document?.recoveryRevision ?? 0
+        let language = document.map { effectiveLanguage(for: $0) } ?? .csharp
+        let languageId = language.lspLanguageIdentifier
+        let version = document?.fileURL.flatMap {
+            languageWorkspace?.version(for: $0.path, language: language)
+        } ?? document?.recoveryRevision ?? 0
         return LspDocument(
             uri: uri,
             languageId: languageId,

@@ -732,6 +732,15 @@ final class NativeDocumentTextView: NSTextView {
 
     override var undoManager: UndoManager? { sessionUndoManager }
 
+    private static let formatSelectionLanguages: Set<String> = [
+        "csharp", "typescript", "typescriptreact", "javascript", "javascriptreact",
+        "html", "css", "scss", "less", "sql",
+    ]
+
+    private static func supportsFormatSelection(_ language: DocumentLanguage) -> Bool {
+        formatSelectionLanguages.contains(language.lspLanguageIdentifier.lowercased())
+    }
+
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()
         if became {
@@ -1212,7 +1221,7 @@ final class NativeDocumentTextView: NSTextView {
                     return true
                 }
             }
-            if language == .csharp, isEditable, selectedRange().length > 0 {
+            if Self.supportsFormatSelection(language), isEditable, selectedRange().length > 0 {
                 if key == "k" {
                     formatPrefix = (event.timestamp, selectedRange())
                     return true
@@ -2149,8 +2158,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     }
 
     private func assistanceLanguageEnabled(_ language: DocumentLanguage) -> Bool {
-        guard language == .csharp else { return false }
-        return configuredViewModel?.isLanguagePluginEnabled(.csharp) ?? true
+        configuredViewModel?.supportsLanguageIntelligence(for: language) ?? (language == .csharp)
     }
 
     private func lspDocument(for documentId: String, text: String) -> LspDocument {

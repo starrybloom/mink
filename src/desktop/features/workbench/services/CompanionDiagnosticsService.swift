@@ -14,9 +14,46 @@ final class CompanionDiagnosticsService {
     /// Larger documents are skipped to bound memory and CPU on typing pauses.
     static let maximumDocumentByteCount = 512 * 1024
 
+    /// True when the local JSON/JSONC/YAML validator (or a test provider)
+    /// owns this document rather than a live `LanguageServerSession`.
+    private func isLocallyValidated(
+        _ languageID: String,
+        document: WorkbenchDocument
+    ) -> Bool {
+        switch LspLanguageRouting.normalize(languageID) {
+        case "html", "css", "sql":
+            return false
+        default:
+            break
+        }
+        if providerEvaluator != nil {
+            if let model,
+               model.languageWorkspace?.managedSession(for: document.documentLanguage) != nil {
+                return false
+            }
+            return true
+        }
+        return !Self.liveSessionLanguages.contains(languageID.lowercased())
+    }
+
     /// Display source names produced by companion languages.
     private static let companionSourceNames: Set<String> = [
         "typescript", "javascript", "yaml", "json", "html", "css", "markdown", "razor",
+    ]
+
+    /// Language identifiers served by a live `LanguageServerSession`; the local
+    /// JSON/JSONC/YAML validator must never overwrite or clear their reports.
+    private static let liveSessionLanguages: Set<String> = [
+        "html", "htm", "xhtml",
+        "css", "scss", "less",
+        "typescript", "ts", "tsx", "typescriptreact",
+        "javascript", "js", "mjs", "cjs", "jsx", "javascriptreact",
+        "sql", "pgsql", "psql",
+    ]
+
+    /// Source names that can carry live `LanguageServerSession` diagnostics.
+    private static let liveSessionSourceNames: Set<String> = [
+        "html", "css", "typescript", "javascript", "sql",
     ]
 
     /// Typing pause before validating an edited or opened companion document.
@@ -57,12 +94,15 @@ final class CompanionDiagnosticsService {
         let source = MinkLsp.companionSourceName(language: languageID)
         let text = document.editableText
         let path = document.fileURL?.path
-        let previousSource = previous.flatMap {
-            MinkLsp.companionSourceName(language: $0.documentLanguage.lspLanguageIdentifier)
-        }
         let wasTracked = tracked[id] != nil || tokens[id] != nil || sourcesByDocument[id] != nil
+        // Only clear a previous document's source if this service tracked it;
+        // never clear live session diagnostics for untracked documents.
+        let previousSource = wasTracked ? previous.flatMap {
+            MinkLsp.companionSourceName(language: $0.documentLanguage.lspLanguageIdentifier)
+        } : nil
+        let trackable = source != nil && isLocallyValidated(languageID, document: document)
 
-        guard let source, let text, text.utf8.count <= Self.maximumDocumentByteCount else {
+        guard trackable, let source, let text, text.utf8.count <= Self.maximumDocumentByteCount else {
             guard wasTracked || previousSource != nil else { return }
             let prior = tracked.removeValue(forKey: id)
             let priorSources = sourcesByDocument.removeValue(forKey: id) ?? []
@@ -71,7 +111,6 @@ final class CompanionDiagnosticsService {
                 documentID: id,
                 paths: [prior?.path, previous?.fileURL?.path, path],
                 sources: priorSources.union(previousSource.map { [$0] } ?? []),
-                document: document,
                 in: model
             )
             return
@@ -176,12 +215,13 @@ final class CompanionDiagnosticsService {
         let documentSource = document.flatMap {
             MinkLsp.companionSourceName(language: $0.documentLanguage.lspLanguageIdentifier)
         }
-        guard wasTracked || documentSource != nil else { return }
+        // Live session documents are closed by LanguageWorkspace; only clear
+        // sources this local validator actually tracked.
+        guard wasTracked || !priorSources.isEmpty else { return }
         clearIssues(
             documentID: documentID,
             paths: [prior?.path, document?.fileURL?.path],
-            sources: priorSources.union(documentSource.map { [$0] } ?? []),
-            document: document,
+            sources: priorSources.union(wasTracked ? (documentSource.map { [$0] } ?? []) : []),
             in: model
         )
     }
@@ -271,17 +311,10 @@ final class CompanionDiagnosticsService {
         documentID: String,
         paths: [String?],
         sources: Set<String>,
-        document: WorkbenchDocument?,
         in model: WorkbenchViewModel
     ) {
         removeDocumentIssues(documentID: documentID, in: model)
-        var effectiveSources = sources
-        if let documentSource = document.flatMap({
-            MinkLsp.companionSourceName(language: $0.documentLanguage.lspLanguageIdentifier)
-        }) {
-            effectiveSources.insert(documentSource)
-        }
-        clearPathReports(paths: paths, sources: effectiveSources, in: model)
+        clearPathReports(paths: paths, sources: sources, in: model)
     }
 
     private func clearPathReports(
@@ -308,7 +341,9 @@ final class CompanionDiagnosticsService {
 
     private static func isCompanionIssue(_ issue: WorkbenchDiagnostic) -> Bool {
         if issue.id.hasPrefix("companion|") { return true }
-        return companionSourceNames.contains(issue.source.lowercased())
+        let source = issue.source.lowercased()
+        guard companionSourceNames.contains(source) else { return false }
+        return !liveSessionSourceNames.contains(source)
     }
 
     // MARK: - Task bookkeeping
