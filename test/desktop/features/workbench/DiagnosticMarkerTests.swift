@@ -657,6 +657,60 @@ struct DiagnosticMarkerTests {
         #expect(selected.map(\.id) == [diagnostic.id])
     }
 
+    @Test("Live companion and spelling sources mark the editor while Build stays excluded")
+    func includesCompanionAndSpellingSources() throws {
+        let path = "/tmp/InvoiceForm.tsx"
+        let liveSources = [
+            "Roslyn", "XML", "TypeScript", "JavaScript", "YAML", "JSON", "HTML",
+            "CSS", "Markdown", "Razor", "Spelling",
+        ]
+        let diagnostics = liveSources.enumerated().map { index, source in
+            WorkbenchDiagnostic(
+                id: "live-\(index)",
+                code: source == "Spelling" ? "SPELL" : "D\(index)",
+                message: "Problem from \(source)",
+                fileName: "InvoiceForm.tsx",
+                line: 1,
+                severity: source == "Spelling" ? .info : .error,
+                source: source,
+                column: 1,
+                endLine: 1,
+                endColumn: source == "Spelling" ? 8 : 2,
+                path: path
+            )
+        }
+        let build = WorkbenchDiagnostic(
+            id: "build-only",
+            code: "CS0001",
+            message: "Build output",
+            fileName: "InvoiceForm.tsx",
+            line: 1,
+            source: "Build",
+            column: 1,
+            endLine: 1,
+            endColumn: 2,
+            path: path
+        )
+
+        let selected = DocumentDiagnosticMarkers.relevantDiagnostics(
+            in: diagnostics + [build],
+            documentPath: path,
+            fileName: "InvoiceForm.tsx"
+        )
+        #expect(selected.map(\.source) == liveSources)
+        #expect(!selected.contains { $0.source.caseInsensitiveCompare("Build") == .orderedSame })
+
+        let spelling = try #require(diagnostics.first { $0.source == "Spelling" })
+        #expect(spelling.isSpelling)
+        #expect(!(diagnostics.first { $0.source == "Roslyn" }?.isSpelling ?? true))
+
+        let text = "recieve"
+        let markers = DocumentDiagnosticMarkers.markers(for: [spelling], in: text as NSString)
+        #expect(markers.count == 1)
+        #expect(markers.first?.isSpelling == true)
+        #expect(markers.first?.characterRange == NSRange(location: 0, length: 7))
+    }
+
     @Test("Reports from earlier revisions stay stale after a newer report resolves")
     func staleReportCannotReturnAfterNewerReport() {
         let v1 = roslynDiagnostic(id: "roslyn-/tmp/Order.cs-1-0", line: 1, column: 9, endColumn: 10)

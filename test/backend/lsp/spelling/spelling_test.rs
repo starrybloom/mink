@@ -423,3 +423,21 @@ fn exported_check_spelling_supports_uniffi_signature() {
     assert_eq!(diagnostics[0].word, "Recieve");
     assert_eq!(diagnostics[0].suggestion.as_deref(), Some("Receive"));
 }
+
+#[test]
+fn lsp_language_identifiers_scan_only_comments_and_strings() {
+    let tsx = "const recieve = 1; // seperate value\n";
+    let tsx_findings = check_spelling(tsx, "typescriptreact", &[]);
+    assert_eq!(tsx_findings.len(), 1);
+    assert_eq!(tsx_findings[0].word, "seperate");
+
+    let jsx = "const occurence = 2; // definately ok\n";
+    let jsx_findings = check_spelling(jsx, "javascriptreact", &[]);
+    assert_eq!(jsx_findings.len(), 1);
+    assert_eq!(jsx_findings[0].word, "definately");
+
+    let shell = "recieve_var=1\n# seperate comment\n";
+    let shell_findings = check_spelling(shell, "shellscript", &[]);
+    assert_eq!(shell_findings.len(), 1);
+    assert_eq!(shell_findings[0].word, "seperate");
+}

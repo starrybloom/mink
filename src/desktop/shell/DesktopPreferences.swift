@@ -16,6 +16,9 @@ public enum DesktopPreferenceDefaults {
     // #53: Display-only editor options default to the prior behavior.
     public static let defaultEditorSoftWrap: Bool = false
     public static let defaultEditorShowWhitespace: Bool = false
+    // #91: Offline spelling diagnostics are opt-in.
+    public static let defaultEditorSpellingEnabled: Bool = false
+    public static let defaultEditorSpellingCustomWords: [String] = []
 }
 
 /// Stable identifiers for preferences stored in the user's defaults domain.
@@ -29,6 +32,9 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
     // #53: visual-only editor display toggles.
     case editorSoftWrap
     case editorShowWhitespace
+    // #91: offline spelling diagnostics and custom dictionary.
+    case editorSpellingEnabled
+    case editorSpellingCustomWords
 
     public static let storageKeyPrefix = "mink.preferences."
 
@@ -48,6 +54,10 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
             return "Soft wrap"
         case .editorShowWhitespace:
             return "Show whitespace"
+        case .editorSpellingEnabled:
+            return "Spelling"
+        case .editorSpellingCustomWords:
+            return "Custom spelling words"
         }
     }
 
@@ -61,6 +71,10 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
             return DesktopPreferenceDefaults.defaultEditorSoftWrap ? "On" : "Off"
         case .editorShowWhitespace:
             return DesktopPreferenceDefaults.defaultEditorShowWhitespace ? "On" : "Off"
+        case .editorSpellingEnabled:
+            return DesktopPreferenceDefaults.defaultEditorSpellingEnabled ? "On" : "Off"
+        case .editorSpellingCustomWords:
+            return DesktopPreferenceDefaults.defaultEditorSpellingCustomWords.isEmpty ? "None" : "Words"
         }
     }
 
@@ -72,8 +86,10 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
         case .sidebarWidth:
             let range = DesktopPreferenceDefaults.sidebarWidthRange
             return "\(Int(range.lowerBound))–\(Int(range.upperBound)) pt"
-        case .editorSoftWrap, .editorShowWhitespace:
+        case .editorSoftWrap, .editorShowWhitespace, .editorSpellingEnabled:
             return "On or Off"
+        case .editorSpellingCustomWords:
+            return "A list of words"
         }
     }
 }
@@ -118,6 +134,7 @@ public enum DesktopPreferenceIssueReason: String, Equatable, Sendable {
     case outOfRange
     case notFinite
     case notABoolean
+    case notAStringList
 }
 
 /// A readable warning for one damaged saved preference.
@@ -155,6 +172,8 @@ public struct DesktopPreferenceIssue: Identifiable, Equatable, Sendable {
             return "The saved \(name) isn’t a finite number. Using the default of \(fallbackDescription)."
         case .notABoolean:
             return "The saved \(name) \(storedValueSummary) isn’t on or off. Using the default of \(fallbackDescription)."
+        case .notAStringList:
+            return "The saved \(name) \(storedValueSummary) isn’t a list of words. Using the default of \(fallbackDescription)."
         }
     }
 }
@@ -183,6 +202,9 @@ public final class DesktopPreferencesStore {
     // #53: Visual-only editor display options.
     public private(set) var editorSoftWrap: Bool
     public private(set) var editorShowWhitespace: Bool
+    // #91: Offline spelling diagnostics and custom dictionary.
+    public private(set) var editorSpellingEnabled: Bool
+    public private(set) var editorSpellingCustomWords: [String]
     public private(set) var issues: [DesktopPreferenceIssue]
     public private(set) var sources: [DesktopPreferenceID: DesktopPreferenceSource]
 
@@ -208,12 +230,23 @@ public final class DesktopPreferencesStore {
             defaultValue: DesktopPreferenceDefaults.defaultEditorShowWhitespace,
             defaults: defaults
         )
+        let spellingEnabled = Self.loadBoolean(
+            .editorSpellingEnabled,
+            defaultValue: DesktopPreferenceDefaults.defaultEditorSpellingEnabled,
+            defaults: defaults
+        )
+        let spellingCustomWords = Self.loadCustomWords(
+            .editorSpellingCustomWords,
+            defaults: defaults
+        )
 
         self.appZoomPercent = appZoom.value
         self.editorZoomPercent = editorZoom.value
         self.sidebarWidth = width.value
         self.editorSoftWrap = softWrap.value
         self.editorShowWhitespace = showWhitespace.value
+        self.editorSpellingEnabled = spellingEnabled.value
+        self.editorSpellingCustomWords = spellingCustomWords.value
 
         var loadedSources: [DesktopPreferenceID: DesktopPreferenceSource] = [:]
         var loadedIssues: [DesktopPreferenceIssue] = []
@@ -222,11 +255,15 @@ public final class DesktopPreferencesStore {
         loadedSources[.sidebarWidth] = width.source
         loadedSources[.editorSoftWrap] = softWrap.source
         loadedSources[.editorShowWhitespace] = showWhitespace.source
+        loadedSources[.editorSpellingEnabled] = spellingEnabled.source
+        loadedSources[.editorSpellingCustomWords] = spellingCustomWords.source
         if let issue = appZoom.issue { loadedIssues.append(issue) }
         if let issue = editorZoom.issue { loadedIssues.append(issue) }
         if let issue = width.issue { loadedIssues.append(issue) }
         if let issue = softWrap.issue { loadedIssues.append(issue) }
         if let issue = showWhitespace.issue { loadedIssues.append(issue) }
+        if let issue = spellingEnabled.issue { loadedIssues.append(issue) }
+        if let issue = spellingCustomWords.issue { loadedIssues.append(issue) }
         self.sources = loadedSources
         self.issues = loadedIssues
     }
@@ -274,6 +311,21 @@ public final class DesktopPreferencesStore {
         DesktopPreferenceResolution(
             value: editorShowWhitespace,
             source: source(for: .editorShowWhitespace)
+        )
+    }
+
+    // #91
+    public var editorSpellingEnabledResolution: DesktopPreferenceResolution<Bool> {
+        DesktopPreferenceResolution(
+            value: editorSpellingEnabled,
+            source: source(for: .editorSpellingEnabled)
+        )
+    }
+
+    public var editorSpellingCustomWordsResolution: DesktopPreferenceResolution<[String]> {
+        DesktopPreferenceResolution(
+            value: editorSpellingCustomWords,
+            source: source(for: .editorSpellingCustomWords)
         )
     }
 
@@ -335,6 +387,45 @@ public final class DesktopPreferencesStore {
         return true
     }
 
+    // #91
+    @discardableResult
+    public func setEditorSpellingEnabled(_ isOn: Bool) -> Bool {
+        defaults.set(isOn, forKey: DesktopPreferenceID.editorSpellingEnabled.storageKey)
+        editorSpellingEnabled = isOn
+        markExplicit(.editorSpellingEnabled)
+        return true
+    }
+
+    @discardableResult
+    public func setEditorSpellingCustomWords(_ words: [String]) -> Bool {
+        let normalized = Self.normalizedCustomWords(words)
+        defaults.set(normalized, forKey: DesktopPreferenceID.editorSpellingCustomWords.storageKey)
+        editorSpellingCustomWords = normalized
+        markExplicit(.editorSpellingCustomWords)
+        return true
+    }
+
+    /// Adds one word after trimming and case-folding. Duplicates and blank
+    /// entries leave the dictionary and its saved source untouched.
+    @discardableResult
+    public func addSpellingCustomWord(_ word: String) -> Bool {
+        let normalized = Self.normalizeCustomWord(word)
+        guard !normalized.isEmpty, !editorSpellingCustomWords.contains(normalized) else {
+            return false
+        }
+        return setEditorSpellingCustomWords(editorSpellingCustomWords + [normalized])
+    }
+
+    /// Removes one saved word; matching is trimmed and case-insensitive.
+    @discardableResult
+    public func removeSpellingCustomWord(_ word: String) -> Bool {
+        let normalized = Self.normalizeCustomWord(word)
+        guard !normalized.isEmpty else { return false }
+        let remaining = editorSpellingCustomWords.filter { $0 != normalized }
+        guard remaining.count != editorSpellingCustomWords.count else { return false }
+        return setEditorSpellingCustomWords(remaining)
+    }
+
     /// Removes one saved choice so the documented default applies again. Other
     /// preferences are left untouched.
     public func resetToDefault(_ id: DesktopPreferenceID) {
@@ -350,6 +441,10 @@ public final class DesktopPreferencesStore {
             editorSoftWrap = DesktopPreferenceDefaults.defaultEditorSoftWrap
         case .editorShowWhitespace:
             editorShowWhitespace = DesktopPreferenceDefaults.defaultEditorShowWhitespace
+        case .editorSpellingEnabled:
+            editorSpellingEnabled = DesktopPreferenceDefaults.defaultEditorSpellingEnabled
+        case .editorSpellingCustomWords:
+            editorSpellingCustomWords = DesktopPreferenceDefaults.defaultEditorSpellingCustomWords
         }
 
         var updatedSources = sources
@@ -387,6 +482,9 @@ public final class DesktopPreferencesStore {
         // #53
         viewModel.editorSoftWrap = editorSoftWrap
         viewModel.editorShowWhitespace = editorShowWhitespace
+        // #91
+        viewModel.setEditorSpellingEnabled(editorSpellingEnabled)
+        viewModel.setEditorSpellingCustomWords(editorSpellingCustomWords)
     }
 
     /// Applies one changed preference to the live workbench.
@@ -402,6 +500,10 @@ public final class DesktopPreferencesStore {
             viewModel.editorSoftWrap = editorSoftWrap
         case .editorShowWhitespace:
             viewModel.editorShowWhitespace = editorShowWhitespace
+        case .editorSpellingEnabled:
+            viewModel.setEditorSpellingEnabled(editorSpellingEnabled)
+        case .editorSpellingCustomWords:
+            viewModel.setEditorSpellingCustomWords(editorSpellingCustomWords)
         }
     }
 
@@ -434,7 +536,23 @@ public final class DesktopPreferencesStore {
            setEditorShowWhitespace(viewModel.editorShowWhitespace) {
             didRecord = true
         }
+        // #91
+        if viewModel.editorSpellingEnabled != editorSpellingEnabled,
+           setEditorSpellingEnabled(viewModel.editorSpellingEnabled) {
+            didRecord = true
+        }
+        let customWords = Self.normalizedCustomWords(viewModel.editorSpellingCustomWords)
+        if customWords != editorSpellingCustomWords,
+           setEditorSpellingCustomWords(customWords) {
+            didRecord = true
+        }
         return didRecord
+    }
+
+    /// Mirrors `record(from:)` under its descriptive sync name.
+    @discardableResult
+    public func syncFromWorkbench(from viewModel: WorkbenchViewModel) -> Bool {
+        record(from: viewModel)
     }
 
     // MARK: - Private
@@ -516,6 +634,41 @@ public final class DesktopPreferencesStore {
             fallbackDescription: id.defaultDescription
         )
         return (defaultValue, .invalidFallback, issue)
+    }
+
+    private static func loadCustomWords(
+        _ id: DesktopPreferenceID,
+        defaults: UserDefaults
+    ) -> (value: [String], source: DesktopPreferenceSource, issue: DesktopPreferenceIssue?) {
+        guard let raw = defaults.object(forKey: id.storageKey) else {
+            return (DesktopPreferenceDefaults.defaultEditorSpellingCustomWords, .absent, nil)
+        }
+        if let words = raw as? [String] {
+            return (normalizedCustomWords(words), .explicit, nil)
+        }
+        let issue = DesktopPreferenceIssue(
+            preference: id,
+            reason: .notAStringList,
+            storedValueSummary: storedValueDescription(raw),
+            fallbackDescription: id.defaultDescription
+        )
+        return (DesktopPreferenceDefaults.defaultEditorSpellingCustomWords, .invalidFallback, issue)
+    }
+
+    private static func normalizedCustomWords(_ words: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        result.reserveCapacity(words.count)
+        for word in words {
+            let normalized = normalizeCustomWord(word)
+            guard !normalized.isEmpty, seen.insert(normalized).inserted else { continue }
+            result.append(normalized)
+        }
+        return result
+    }
+
+    private static func normalizeCustomWord(_ word: String) -> String {
+        word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     private static func loadSidebarWidth(

@@ -14,6 +14,7 @@ struct WorkbenchDiagnosticMarker: Equatable, Sendable {
     var code: String { diagnostic.code }
     var message: String { diagnostic.message }
     var severity: WorkbenchDiagnosticSeverity { diagnostic.severity }
+    var isSpelling: Bool { diagnostic.isSpelling }
     /// Hover text for the underlined range.
     var tooltipText: String {
         let title = code.isEmpty ? severity.displayName : "\(severity.displayName) \(code)"
@@ -38,7 +39,9 @@ enum DocumentDiagnosticMarkers {
     ) -> [WorkbenchDiagnostic] {
         var matches: [String: Bool] = [:]
         return diagnostics.filter { diagnostic in
-            guard diagnostic.source == "XML" || diagnostic.source.caseInsensitiveCompare("Roslyn") == .orderedSame else {
+            // Every live editor, companion and spelling source can mark inline
+            // ranges; Build output stays confined to the Issues panel.
+            guard diagnostic.source.caseInsensitiveCompare("Build") != .orderedSame else {
                 return false
             }
             if let diagnosticPath = diagnostic.path,
@@ -176,6 +179,13 @@ enum DocumentDiagnosticMarkers {
             }
         }
         return nil
+    }
+}
+
+public extension WorkbenchDiagnostic {
+    /// True for offline spelling findings (`#91`).
+    var isSpelling: Bool {
+        source.caseInsensitiveCompare("Spelling") == .orderedSame || code == "SPELL"
     }
 }
 

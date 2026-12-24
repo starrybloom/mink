@@ -249,6 +249,117 @@ struct DesktopPreferencesTests {
         #expect(store.source(for: .editorZoomPercent) == .explicit)
     }
 
+    @Test("Spelling preferences default off and custom words normalize and persist")
+    func spellingPreferences() throws {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = DesktopPreferencesStore(defaults: defaults)
+        #expect(!store.editorSpellingEnabled)
+        #expect(store.editorSpellingCustomWords.isEmpty)
+        #expect(store.editorSpellingEnabledResolution == DesktopPreferenceResolution<Bool>(value: false, source: .absent))
+        #expect(store.editorSpellingCustomWordsResolution == DesktopPreferenceResolution<[String]>(value: [], source: .absent))
+        #expect(store.source(for: .editorSpellingEnabled) == .absent)
+        #expect(store.source(for: .editorSpellingCustomWords) == .absent)
+        #expect(DesktopPreferenceID.editorSpellingEnabled.storageKey == "mink.preferences.editorSpellingEnabled")
+        #expect(DesktopPreferenceID.editorSpellingCustomWords.storageKey == "mink.preferences.editorSpellingCustomWords")
+
+        #expect(store.setEditorSpellingEnabled(true))
+        #expect(store.editorSpellingEnabled)
+        #expect(store.source(for: .editorSpellingEnabled) == .explicit)
+        let storedEnabled = try #require(defaults.object(forKey: "mink.preferences.editorSpellingEnabled") as? NSNumber)
+        #expect(storedEnabled.boolValue)
+
+        #expect(store.setEditorSpellingCustomWords([
+            "  MinkZinvok ", "minkzinvok", "", "   ", "Harbor", "HARBOR", "Order",
+        ]))
+        #expect(store.editorSpellingCustomWords == ["minkzinvok", "harbor", "order"])
+        #expect(store.source(for: .editorSpellingCustomWords) == .explicit)
+        #expect(
+            defaults.stringArray(forKey: "mink.preferences.editorSpellingCustomWords")
+                == ["minkzinvok", "harbor", "order"]
+        )
+
+        let reloaded = DesktopPreferencesStore(defaults: defaults)
+        #expect(reloaded.editorSpellingEnabled)
+        #expect(reloaded.editorSpellingCustomWords == ["minkzinvok", "harbor", "order"])
+        #expect(reloaded.source(for: .editorSpellingEnabled) == .explicit)
+        #expect(reloaded.source(for: .editorSpellingCustomWords) == .explicit)
+
+        #expect(reloaded.addSpellingCustomWord("  TypeScript  "))
+        #expect(reloaded.editorSpellingCustomWords == ["minkzinvok", "harbor", "order", "typescript"])
+        #expect(!reloaded.addSpellingCustomWord("typescript"))
+        #expect(!reloaded.addSpellingCustomWord("   "))
+        #expect(reloaded.removeSpellingCustomWord(" HARBOR "))
+        #expect(reloaded.editorSpellingCustomWords == ["minkzinvok", "order", "typescript"])
+        #expect(!reloaded.removeSpellingCustomWord("missing"))
+
+        reloaded.resetToDefault(.editorSpellingEnabled)
+        reloaded.resetToDefault(.editorSpellingCustomWords)
+        #expect(!reloaded.editorSpellingEnabled)
+        #expect(reloaded.editorSpellingCustomWords.isEmpty)
+        #expect(reloaded.source(for: .editorSpellingEnabled) == .absent)
+        #expect(reloaded.source(for: .editorSpellingCustomWords) == .absent)
+        #expect(defaults.object(forKey: DesktopPreferenceID.editorSpellingEnabled.storageKey) == nil)
+        #expect(defaults.object(forKey: DesktopPreferenceID.editorSpellingCustomWords.storageKey) == nil)
+    }
+
+    @Test("Damaged custom spelling word lists fall back with a readable warning")
+    func damagedSpellingCustomWordsWarn() throws {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("not a list", forKey: DesktopPreferenceID.editorSpellingCustomWords.storageKey)
+        let store = DesktopPreferencesStore(defaults: defaults)
+        #expect(store.editorSpellingCustomWords.isEmpty)
+        #expect(store.source(for: .editorSpellingCustomWords) == .invalidFallback)
+        let issue = try #require(store.issue(for: .editorSpellingCustomWords))
+        #expect(issue.reason == .notAStringList)
+        #expect(issue.message.localizedCaseInsensitiveContains("custom spelling words"))
+        store.repairInvalidPreferences()
+        #expect(store.issue(for: .editorSpellingCustomWords) == nil)
+        #expect(defaults.object(forKey: DesktopPreferenceID.editorSpellingCustomWords.storageKey) == nil)
+    }
+
+    @Test("Spelling preferences apply to the workbench and record user changes")
+    func spellingPreferencesApplyAndRecord() {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = DesktopPreferencesStore(defaults: defaults)
+        let viewModel = WorkbenchViewModel()
+        #expect(!viewModel.editorSpellingEnabled)
+        #expect(viewModel.editorSpellingCustomWords.isEmpty)
+
+        store.setEditorSpellingEnabled(true)
+        store.setEditorSpellingCustomWords(["Harbor", " harbor ", "MinkZinvok"])
+        store.apply(to: viewModel)
+        #expect(viewModel.editorSpellingEnabled)
+        #expect(viewModel.editorSpellingCustomWords == ["harbor", "minkzinvok"])
+        #expect(!store.record(from: viewModel))
+
+        store.setEditorSpellingEnabled(false)
+        store.setEditorSpellingCustomWords(["Harbor"])
+        store.apply(.editorSpellingEnabled, to: viewModel)
+        store.apply(.editorSpellingCustomWords, to: viewModel)
+        #expect(!viewModel.editorSpellingEnabled)
+        #expect(viewModel.editorSpellingCustomWords == ["harbor"])
+
+        viewModel.setEditorSpellingEnabled(true)
+        viewModel.setEditorSpellingCustomWords(["  Custom  ", "custom", "Harbor"])
+        #expect(store.record(from: viewModel))
+        #expect(store.editorSpellingEnabled)
+        #expect(store.editorSpellingCustomWords == ["custom", "harbor"])
+
+        // Syncing from the workbench mirrors the same recording path.
+        let synced = DesktopPreferencesStore(defaults: defaults)
+        viewModel.setEditorSpellingEnabled(false)
+        viewModel.setEditorSpellingCustomWords([])
+        #expect(synced.syncFromWorkbench(from: viewModel))
+        #expect(!synced.editorSpellingEnabled)
+        #expect(synced.editorSpellingCustomWords.isEmpty)
+    }
+
     @Test("Preferences apply to the workbench and only user changes are recorded")
     func applyAndRecordToWorkbench() {
         let (defaults, suiteName) = makeIsolatedDefaults()
