@@ -51,7 +51,6 @@ public struct BuildRunLaunchProfileView: View {
                 pickerDialog
             }
         }
-        .fixedSize(horizontal: true, vertical: true)
         .onExitCommand {
             buildRun.dismissLaunchProfilePopover()
         }
@@ -108,8 +107,9 @@ public struct BuildRunLaunchProfileView: View {
                 ScrollView(.vertical) {
                     pickerMiddleContent
                 }
-                .frame(maxHeight: middleMaxHeight)
+                .frame(height: middleMaxHeight)
             }
+            .frame(maxHeight: middleMaxHeight)
 
             divider
                 .padding(.top, 6)

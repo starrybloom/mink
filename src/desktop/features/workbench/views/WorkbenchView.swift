@@ -846,7 +846,10 @@ public struct WorkbenchView: View {
                 }
 
                 if buildRun.isTargetPickerOpen {
-                    BuildRunTargetPickerView(buildRun: buildRun, maxHeight: maxPopoverHeight)
+                    BuildRunTargetPickerView(
+                        buildRun: buildRun,
+                        maxHeight: min(440, maxPopoverHeight)
+                    )
                         .offset(
                             x: min(max(8, pillX), max(8, width - 320 - 8)),
                             y: popoverTop
@@ -862,7 +865,10 @@ public struct WorkbenchView: View {
                         }
                         .frame(width: width, height: height)
                     } else {
-                        BuildRunLaunchProfileView(buildRun: buildRun, maxHeight: maxPopoverHeight)
+                        BuildRunLaunchProfileView(
+                            buildRun: buildRun,
+                            maxHeight: min(520, maxPopoverHeight)
+                        )
                             .offset(
                                 x: min(max(8, pillX + 44), max(8, width - 420 - 8)),
                                 y: popoverTop

@@ -2525,13 +2525,77 @@ struct BuildRunViewsTests {
 
         try viewsWithHost(
             BuildRunTargetPickerView(buildRun: controller, maxHeight: 360),
-            size: CGSize(width: 320, height: 360)
+            size: CGSize(width: 400, height: 900)
         ) { _, elements in
             let picker = try #require(elements.first { $0.identifier == "buildRun.targetPicker" })
             #expect(picker.frame.height <= 362)
             #expect(viewsIdentifiers(elements).contains("buildRun.targetPicker.restore"))
             #expect(viewsIdentifiers(elements).contains("buildRun.targetPicker.summary"))
         }
+    }
+
+    @Test("Launch profile popover bounds height inside a tall window while keeping footer pinned")
+    func launchProfileBoundsHeightInsideTallWindow() async throws {
+        let envEntries = (0..<12).map { idx in
+            BuildRunEnvEntry(key: "VAR_\(idx)", displayValue: "value_\(idx)", isMasked: false)
+        }
+        let profiles = (0..<12).map { idx in
+            viewsLunchProfile(
+                name: "Profile\(idx)",
+                isDefault: idx == 0,
+                args: ["--port", "\(5000 + idx)"],
+                rawArgs: "--port \(5000 + idx)",
+                argsDisplay: "--port \(5000 + idx)",
+                detail: "Project · http://localhost:\(5000 + idx)",
+                environment: envEntries,
+                maskedEnvCount: 0
+            )
+        }
+        let report = BuildRunLaunchProfilesReport(
+            projectPath: viewsApiID,
+            settingsFilePath: "/work/Harbor/src/Harbor.Api/Properties/launchSettings.json",
+            settingsFileExists: true,
+            profiles: profiles,
+            errors: [],
+            defaultProfileName: "Profile0"
+        )
+        let (controller, _) = await viewsMakeController(profiles: report)
+        defer { controller.close() }
+
+        try viewsWithHost(
+            BuildRunLaunchProfileView(buildRun: controller, maxHeight: 360),
+            size: CGSize(width: 500, height: 900)
+        ) { _, elements in
+            let profile = try #require(elements.first { $0.identifier == "buildRun.launchProfile" })
+            #expect(profile.frame.height <= 362)
+            let ids = viewsIdentifiers(elements)
+            #expect(ids.contains("buildRun.launchProfile.run"))
+            #expect(ids.contains("buildRun.launchProfile.cancel"))
+        }
+    }
+
+    @Test("Live build-run bottom panel preserves Terminal and Debug Console tab content")
+    func workbenchLiveCheckpointOutputPreservesDebugConsoleAndTerminalTabs() async throws {
+        let (viewModel, _, _) = await viewsMakeViewModel()
+        defer { viewModel.closeWorkspaceTools() }
+        viewModel.consoleLogs = SampleHarborWorkspace.consoleLogs
+        let expectedConsoleMessage = try #require(viewModel.consoleLogs.first?.message)
+        viewModel.bottomPanelVisible = true
+        viewModel.bottomPanelHeight = 248
+
+        viewModel.activeBottomPanelTab = .terminal
+        let terminalText = viewsJoinedText(viewsAudit(
+            WorkbenchView(viewModel: viewModel, usesLiveResponsiveLayout: true, usesCheckpointChrome: false),
+            size: CGSize(width: 1440, height: 900)
+        ))
+        #expect(terminalText.contains("Terminal ready"))
+
+        viewModel.activeBottomPanelTab = .debugConsole
+        let consoleText = viewsJoinedText(viewsAudit(
+            WorkbenchView(viewModel: viewModel, usesLiveResponsiveLayout: true, usesCheckpointChrome: false),
+            size: CGSize(width: 1440, height: 900)
+        ))
+        #expect(consoleText.contains(expectedConsoleMessage))
     }
 
     @Test("WorkbenchView uses Output tab style for live build-run workspaces")

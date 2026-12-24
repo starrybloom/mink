@@ -71,8 +71,9 @@ public struct BuildRunTargetPickerView: View {
                 ScrollView(.vertical) {
                     targetListContent
                 }
-                .frame(maxHeight: listMaxHeight)
+                .frame(height: listMaxHeight)
             }
+            .frame(maxHeight: listMaxHeight)
             divider
             restoreRow
             summaryRow

@@ -1066,20 +1066,56 @@ public struct WorkbenchBottomPanelView: View {
                     .offset(x: 0, y: 0)
                     .accessibilityHidden(true)
 
-                if isIssues {
+                switch activeTab {
+                case .issues:
                     adaptiveCheckpointIssuesContent(
                         width: width,
                         height: height,
                         metrics: metrics,
                         scale: scale
                     )
-                } else {
+                case .build:
                     adaptiveCheckpointBuildContent(
                         width: width,
                         height: height,
                         metrics: metrics,
                         scale: scale
                     )
+                case .debugConsole:
+                    if usesLiveLayout {
+                        adaptiveDebugConsoleBody(
+                            width: width,
+                            height: height,
+                            metrics: metrics,
+                            scale: scale
+                        )
+                    } else {
+                        adaptiveCheckpointBuildContent(
+                            width: width,
+                            height: height,
+                            metrics: metrics,
+                            scale: scale
+                        )
+                    }
+                case .terminal:
+                    if usesLiveLayout {
+                        adaptiveEmptyTabBody(
+                            icon: .chevronRight,
+                            title: "Terminal ready",
+                            subtitle: "Start a shell session in the workspace directory.",
+                            width: width,
+                            height: height,
+                            metrics: metrics,
+                            scale: scale
+                        )
+                    } else {
+                        adaptiveCheckpointBuildContent(
+                            width: width,
+                            height: height,
+                            metrics: metrics,
+                            scale: scale
+                        )
+                    }
                 }
 
                 if showsMenu {

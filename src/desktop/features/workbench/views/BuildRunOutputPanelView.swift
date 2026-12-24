@@ -85,15 +85,18 @@ public struct BuildRunOutputPanelView: View {
                 .accessibilityHidden(true)
 
             ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     sidebarHeader("CONCURRENT")
                         .padding(.top, 12 * s)
 
                     if buildRun.concurrentOperations.isEmpty {
                         sidebarEmptyLabel("No active operations")
                     } else {
-                        ForEach(buildRun.concurrentOperations) { operation in
-                            activeOperationRow(operation)
+                        ForEach(
+                            buildRun.concurrentOperations.map { (id: "active-\($0.id)", operation: $0) },
+                            id: \.id
+                        ) { entry in
+                            activeOperationRow(entry.operation)
                         }
                     }
 
@@ -103,8 +106,13 @@ public struct BuildRunOutputPanelView: View {
                     if buildRun.recentOperations.isEmpty {
                         sidebarEmptyLabel("No completed operations")
                     } else {
-                        ForEach(buildRun.recentOperations) { operation in
-                            recentOperationRow(operation)
+                        ForEach(
+                            buildRun.recentOperations.map {
+                                (id: "recent-\($0.id)-\($0.state.rawValue)", operation: $0)
+                            },
+                            id: \.id
+                        ) { entry in
+                            recentOperationRow(entry.operation)
                         }
                     }
                 }
