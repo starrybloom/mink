@@ -285,19 +285,28 @@ public struct WorkbenchToolbarView: View {
         let pillWidth: CGFloat
         let pillHeight: CGFloat
         let pillY: CGFloat
+        let projectTextWidth: CGFloat
+        let targetSegmentWidth: CGFloat
         let profileX: CGFloat?
+        let profileWidth: CGFloat
+        let profileTextWidth: CGFloat
         let destinationX: CGFloat?
+        let destinationWidth: CGFloat
+        let destinationTextWidth: CGFloat
         let segmentedX: CGFloat?
         let runX: CGFloat
+        let runClusterWidth: CGFloat
+        let statusTextWidth: CGFloat
+        let dividerX: CGFloat
+        let buildX: CGFloat
+        let primaryX: CGFloat
         let searchX: CGFloat
         let inspectorToggleX: CGFloat?
         let overflowX: CGFloat
-        let usesWideActions: Bool
     }
 
-    /// Computes the horizontal origin of the Section 42 toolbar pill so popovers
-    /// stay anchored directly beneath the Target and Launch Profile controls at
-    /// every window width.
+    /// Computes the horizontal origin of the default 680pt Section 42 toolbar
+    /// pill for callers without a live `BuildRunController`.
     public static func buildRunPillOriginX(
         width: CGFloat,
         isWindowToolbar: Bool = true,
@@ -314,13 +323,47 @@ public struct WorkbenchToolbarView: View {
         ).pillX
     }
 
-    private static func computeBuildRunPillMetrics(
+    /// Computes the exact live horizontal anchors for the Target Picker and
+    /// Launch Profile popovers based on the current measured toolbar segments.
+    public static func buildRunPopoverAnchors(
+        width: CGFloat,
+        buildRun: BuildRunController,
+        workspaceTitle: String,
+        branchName: String,
+        isWindowToolbar: Bool = true,
+        isFullScreen: Bool = false,
+        showsShellToggles: Bool = false,
+        leadingSafeInset: CGFloat = 0
+    ) -> (pillX: CGFloat, profileX: CGFloat) {
+        let selectedTarget = buildRun.selectedTarget
+        let projectName = selectedTarget?.name ?? "Select target"
+        let profileName = buildRun.selectedProfileName ?? "Profile"
+        let destinationName = buildRun.selection?.framework ?? "Local"
+        let statusLabel = buildRun.toolbarStatus.label
+        let layout = computeAdaptiveBuildRunLayout(
+            width: width,
+            toolbarHeight: MinkMetrics.toolbarHeight,
+            isWindowToolbar: isWindowToolbar,
+            isFullScreen: isFullScreen,
+            showsShellToggles: showsShellToggles,
+            leadingSafeInset: leadingSafeInset,
+            workspaceTitle: workspaceTitle,
+            branchName: branchName,
+            projectName: projectName,
+            profileName: profileName,
+            destinationName: destinationName,
+            statusLabel: statusLabel
+        )
+        return (layout.pillX, layout.profileX ?? (layout.pillX + 44))
+    }
+
+    private static func computeBuildRunBaseMetrics(
         width: CGFloat,
         isWindowToolbar: Bool,
         isFullScreen: Bool,
         showsShellToggles: Bool,
         leadingSafeInset: CGFloat
-    ) -> (baseX: CGFloat, titleX: CGFloat, pillX: CGFloat, pillWidth: CGFloat, trailingSearchX: CGFloat) {
+    ) -> (baseX: CGFloat, titleX: CGFloat, trailingSearchX: CGFloat) {
         let baseX: CGFloat
         if isWindowToolbar {
             baseX = isFullScreen ? 40 : 82
@@ -336,8 +379,25 @@ public struct WorkbenchToolbarView: View {
         }
         let titleX = baseX + 78
         let trailingSearchX = max(0, width - 80)
-        let maxPillRight = trailingSearchX - 24
-        let preferredMinX = titleX + 110
+        return (baseX, titleX, trailingSearchX)
+    }
+
+    private static func computeBuildRunPillMetrics(
+        width: CGFloat,
+        isWindowToolbar: Bool,
+        isFullScreen: Bool,
+        showsShellToggles: Bool,
+        leadingSafeInset: CGFloat
+    ) -> (baseX: CGFloat, titleX: CGFloat, pillX: CGFloat, pillWidth: CGFloat, trailingSearchX: CGFloat) {
+        let base = computeBuildRunBaseMetrics(
+            width: width,
+            isWindowToolbar: isWindowToolbar,
+            isFullScreen: isFullScreen,
+            showsShellToggles: showsShellToggles,
+            leadingSafeInset: leadingSafeInset
+        )
+        let maxPillRight = base.trailingSearchX - 24
+        let preferredMinX = base.titleX + 110
         let centered = max(0, floor((width - 680) / 2))
         let pillWidth: CGFloat
         let pillX: CGFloat
@@ -354,66 +414,162 @@ public struct WorkbenchToolbarView: View {
                 pillWidth = min(680, available)
                 pillX = preferredMinX
             } else {
-                let minX = titleX + 100
+                let minX = base.titleX + 100
                 let narrowAvailable = max(0, maxPillRight - minX)
                 let resolvedWidth = min(286, narrowAvailable)
                 pillWidth = resolvedWidth
                 pillX = max(0, maxPillRight - resolvedWidth)
             }
         }
-        return (baseX, titleX, pillX, pillWidth, trailingSearchX)
+        return (base.baseX, base.titleX, pillX, pillWidth, base.trailingSearchX)
     }
 
-    private func computeBuildRunLayout(width: CGFloat, buildRun: BuildRunController) -> BuildRunToolbarLayout {
+    private static func computeAdaptiveBuildRunLayout(
+        width: CGFloat,
+        toolbarHeight: CGFloat,
+        isWindowToolbar: Bool,
+        isFullScreen: Bool,
+        showsShellToggles: Bool,
+        leadingSafeInset: CGFloat,
+        workspaceTitle: String,
+        branchName: String,
+        projectName: String,
+        profileName: String,
+        destinationName: String,
+        statusLabel: String
+    ) -> BuildRunToolbarLayout {
         let exitFullScreenX: CGFloat? = isFullScreen ? (isWindowToolbar ? 17 : leadingSafeInset + 18) : nil
         // Unified window toolbars use the rails instead of sidebar/inspector toggles.
         let sidebarToggleX: CGFloat? = (showsShellToggles && !isWindowToolbar)
             ? (isFullScreen ? leadingSafeInset + 56 : leadingSafeInset + 14)
             : nil
-        let metrics = Self.computeBuildRunPillMetrics(
+        let base = computeBuildRunBaseMetrics(
             width: width,
             isWindowToolbar: isWindowToolbar,
             isFullScreen: isFullScreen,
             showsShellToggles: showsShellToggles,
             leadingSafeInset: leadingSafeInset
         )
-        let baseX = metrics.baseX
-        let titleX = metrics.titleX
-        let pillX = metrics.pillX
-        let pillWidth = metrics.pillWidth
-        let trailingSearchX = metrics.trailingSearchX
-        let pillHeight: CGFloat = toolbarHeight >= 52 ? 30 : 28
-        let pillY = floor((toolbarHeight - pillHeight) / 2)
-        let searchX = max(pillX + pillWidth + 24, trailingSearchX)
-        let runX = pillX + max(0, pillWidth - 168)
-        let profileX: CGFloat? = pillWidth >= 668 ? pillX + 124 : nil
-        let destinationX: CGFloat? = pillWidth >= 562
-            ? (profileX != nil ? pillX + 246 : pillX + 120)
-            : nil
-        let showsSegmented = pillWidth >= 452
-        let segmentedX: CGFloat? = showsSegmented ? runX - 16 - 144 : nil
+        let baseX = base.baseX
+        let titleX = base.titleX
+        let trailingSearchX = base.trailingSearchX
+        let maxPillRight = trailingSearchX - 24
         let inspectorX: CGFloat? = (showsShellToggles && !isWindowToolbar)
             ? max(baseX + 158, width - 81)
             : nil
         let overflowX = width - 40
+        let pillHeight: CGFloat = toolbarHeight >= 52 ? 30 : 28
+        let pillY = floor((toolbarHeight - pillHeight) / 2)
 
-        let status = buildRun.toolbarStatus
-        let usesWideActions: Bool
-        switch status {
-        case .restoring, .restoreFailed, .restoreCancelled,
-             .buildFailed, .buildCancelled, .runEnded, .launchFailed:
-            usesWideActions = true
-        case .ready, .library, .building, .running:
-            usesWideActions = false
+        let titleFont = WorkbenchNSFonts.ui14Semibold
+        let branchFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
+        let projectFont = WorkbenchNSFonts.ui13Medium
+        let profileFont = MinkTypography.nsFont(size: 11, weight: .medium, family: .ui)
+        let destFont = WorkbenchNSFonts.ui13Regular
+        let statusFont = WorkbenchNSFonts.ui12Medium
+
+        let measuredTitle = ceil(MinkTypography.measuredTextWidth(workspaceTitle, font: titleFont))
+        let measuredBranch = ceil(MinkTypography.measuredTextWidth(branchName, font: branchFont))
+        let titleReserve = max(110, min(220, max(measuredTitle, branchName.isEmpty ? 0 : measuredBranch + 36) + 16))
+        let minPillX = titleX + titleReserve
+        let maxAvailablePill = max(0, maxPillRight - minPillX)
+
+        var projectTextW = max(64, min(240, ceil(MinkTypography.measuredTextWidth(projectName, font: projectFont)) + 4))
+        var profileTextW = max(48, min(140, ceil(MinkTypography.measuredTextWidth(profileName, font: profileFont)) + 4))
+        var destTextW = max(44, min(140, ceil(MinkTypography.measuredTextWidth(destinationName, font: destFont)) + 4))
+        let statusTextW = max(48, ceil(MinkTypography.measuredTextWidth(statusLabel, font: statusFont)) + 6)
+        let dividerX = 10 + 14 + 6 + statusTextW + 8
+        let buildX = dividerX + 12
+        let primaryX = buildX + 34
+        let runClusterW = primaryX + 26
+        let segmentedW: CGFloat = 144
+
+        let targetW: (CGFloat) -> CGFloat = { 61 + $0 }
+        let profileW: (CGFloat) -> CGFloat = { 48 + $0 }
+        let destW: (CGFloat) -> CGFloat = { 52 + $0 }
+
+        var showsProfile = true
+        var showsDest = true
+        var showsSegmented = true
+
+        func totalPillWidth() -> CGFloat {
+            var total = targetW(projectTextW)
+            if showsProfile { total += profileW(profileTextW) + 6 }
+            if showsDest { total += destW(destTextW) + 6 }
+            if showsSegmented { total += segmentedW + 10 }
+            total += runClusterW
+            return total
         }
+
+        if totalPillWidth() > maxAvailablePill {
+            let minProject: CGFloat = 70
+            let minProfile: CGFloat = 52
+            let minDest: CGFloat = 48
+            var excess = totalPillWidth() - maxAvailablePill
+            let destShrink = min(excess, max(0, destTextW - minDest))
+            destTextW -= destShrink
+            excess -= destShrink
+            let profileShrink = min(excess, max(0, profileTextW - minProfile))
+            profileTextW -= profileShrink
+            excess -= profileShrink
+            let projectShrink = min(excess, max(0, projectTextW - minProject))
+            projectTextW -= projectShrink
+        }
+        if totalPillWidth() > maxAvailablePill {
+            showsProfile = false
+        }
+        if totalPillWidth() > maxAvailablePill {
+            showsDest = false
+        }
+        if totalPillWidth() > maxAvailablePill {
+            showsSegmented = false
+        }
+
+        let pillWidth = min(maxAvailablePill > 0 ? maxAvailablePill : totalPillWidth(), totalPillWidth())
+        let minAllowedPillX = width >= 1080 ? minPillX : titleX + 100
+        let centered = max(0, floor((width - pillWidth) / 2))
+        var pillX = max(centered, minAllowedPillX)
+        if pillX + pillWidth > maxPillRight {
+            pillX = max(0, maxPillRight - pillWidth)
+        }
+        let searchX = max(pillX + pillWidth + 24, trailingSearchX)
+
+        let rawTargetSegW = targetW(projectTextW)
+        let targetSegW = min(rawTargetSegW, max(72, pillWidth - runClusterW))
+        projectTextW = max(24, targetSegW - 61)
+        var cursor = pillX + targetSegW
+        let profileX: CGFloat?
+        let resolvedProfileW: CGFloat
+        if showsProfile {
+            resolvedProfileW = profileW(profileTextW)
+            profileX = cursor
+            cursor += resolvedProfileW + 6
+        } else {
+            resolvedProfileW = 0
+            profileX = nil
+        }
+        let destinationX: CGFloat?
+        let resolvedDestW: CGFloat
+        if showsDest {
+            resolvedDestW = destW(destTextW)
+            destinationX = cursor
+            cursor += resolvedDestW + 6
+        } else {
+            resolvedDestW = 0
+            destinationX = nil
+        }
+        let segmentedX: CGFloat?
+        if showsSegmented {
+            segmentedX = cursor
+            cursor += segmentedW + 10
+        } else {
+            segmentedX = nil
+        }
+        let runX = max(pillX + targetSegW, pillX + pillWidth - runClusterW)
 
         let branchTextX = titleX + 17
         let branchMaxWidth = max(24, pillX - branchTextX - 22)
-        let branchFont = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
-        let measuredBranchWidth = ceil(
-            (viewModel.branchName as NSString).size(withAttributes: [.font: branchFont]).width
-        )
-        let clampedBranchWidth = min(measuredBranchWidth, branchMaxWidth)
+        let clampedBranchWidth = min(measuredBranch, branchMaxWidth)
         let branchChevronX = branchTextX + clampedBranchWidth + 6
 
         return BuildRunToolbarLayout(
@@ -421,21 +577,55 @@ public struct WorkbenchToolbarView: View {
             sidebarToggleX: sidebarToggleX,
             baseX: baseX,
             titleX: titleX,
-            showsBranch: !viewModel.branchName.isEmpty,
+            showsBranch: !branchName.isEmpty,
             branchTextMaxWidth: branchMaxWidth,
             branchChevronX: branchChevronX,
             pillX: pillX,
             pillWidth: pillWidth,
             pillHeight: pillHeight,
             pillY: pillY,
+            projectTextWidth: projectTextW,
+            targetSegmentWidth: targetSegW,
             profileX: profileX,
+            profileWidth: resolvedProfileW,
+            profileTextWidth: profileTextW,
             destinationX: destinationX,
+            destinationWidth: resolvedDestW,
+            destinationTextWidth: destTextW,
             segmentedX: segmentedX,
             runX: runX,
+            runClusterWidth: runClusterW,
+            statusTextWidth: statusTextW,
+            dividerX: dividerX,
+            buildX: buildX,
+            primaryX: primaryX,
             searchX: searchX,
             inspectorToggleX: inspectorX,
-            overflowX: overflowX,
-            usesWideActions: usesWideActions
+            overflowX: overflowX
+        )
+    }
+
+    private func computeBuildRunLayout(
+        width: CGFloat,
+        buildRun: BuildRunController,
+        projectName: String,
+        profileName: String,
+        destinationName: String,
+        statusLabel: String
+    ) -> BuildRunToolbarLayout {
+        Self.computeAdaptiveBuildRunLayout(
+            width: width,
+            toolbarHeight: toolbarHeight,
+            isWindowToolbar: isWindowToolbar,
+            isFullScreen: isFullScreen,
+            showsShellToggles: showsShellToggles,
+            leadingSafeInset: leadingSafeInset,
+            workspaceTitle: viewModel.workspaceTitle,
+            branchName: viewModel.branchName,
+            projectName: projectName,
+            profileName: profileName,
+            destinationName: destinationName,
+            statusLabel: statusLabel
         )
     }
 
@@ -484,7 +674,6 @@ public struct WorkbenchToolbarView: View {
 
     @ViewBuilder
     private func buildRunToolbarContent(width: CGFloat, buildRun: BuildRunController) -> some View {
-        let layout = computeBuildRunLayout(width: width, buildRun: buildRun)
         let dy = (toolbarHeight - 52) / 2
         let status = buildRun.toolbarStatus
         let statusStyle = buildRunStatusStyle(status)
@@ -497,12 +686,18 @@ public struct WorkbenchToolbarView: View {
         let destinationName = selectedFramework
             ?? (viewModel.destinationName.isEmpty ? "Local" : viewModel.destinationName)
         let showsFramework = selectedFramework != nil
+        let layout = computeBuildRunLayout(
+            width: width,
+            buildRun: buildRun,
+            projectName: projectName,
+            profileName: profileName,
+            destinationName: destinationName,
+            statusLabel: statusStyle.label
+        )
         let locationPath = trimmedWorkspaceLocationPath
         let showsLocationPath = !locationPath.isEmpty
         let showsSecondaryTitleLine = layout.showsBranch || showsLocationPath
-        let titleMaxWidth = isWindowToolbar
-            ? min(max(24, layout.pillX - layout.titleX - 10), 180)
-            : max(24, layout.pillX - layout.titleX - 10)
+        let titleMaxWidth = max(24, layout.pillX - layout.titleX - 12)
 
         ZStack(alignment: .topLeading) {
             Rectangle()
@@ -638,14 +833,14 @@ public struct WorkbenchToolbarView: View {
                 y: layout.pillY + 7,
                 font: WorkbenchNSFonts.ui13Medium,
                 color: MinkPalette.ink.color,
-                width: 70,
+                width: layout.projectTextWidth,
                 alignment: .leading,
                 truncationMode: .tail,
                 accessibilityHidden: true
             )
             WorkbenchIcon(
                 .chevronRight,
-                x: layout.pillX + 110,
+                x: layout.pillX + 35 + layout.projectTextWidth + 6,
                 y: layout.pillY + 9,
                 width: 12,
                 height: 12,
@@ -656,7 +851,7 @@ public struct WorkbenchToolbarView: View {
                 ZStack(alignment: .topLeading) {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(MinkPalette.readyToolbarSegment.color)
-                        .frame(width: 116, height: 25)
+                        .frame(width: layout.profileWidth, height: 25)
                     WorkbenchIcon(
                         .slidersHorizontal,
                         x: 8,
@@ -671,21 +866,21 @@ public struct WorkbenchToolbarView: View {
                         y: 6,
                         font: MinkTypography.nsFont(size: 11, weight: .medium, family: .ui),
                         color: MinkPalette.ink.color,
-                        width: 70,
+                        width: layout.profileTextWidth,
                         alignment: .leading,
                         truncationMode: .tail,
                         accessibilityHidden: true
                     )
                     WorkbenchIcon(
                         .chevronsUpDown,
-                        x: 99,
+                        x: layout.profileWidth - 17,
                         y: 7,
                         width: 12,
                         height: 12,
                         tint: MinkPalette.readyToolbarSecondary.color
                     )
                 }
-                .frame(width: 116, height: 25, alignment: .topLeading)
+                .frame(width: layout.profileWidth, height: 25, alignment: .topLeading)
                 .opacity(isProfileEnabled ? 1 : 0.45)
                 .offset(x: profileX, y: layout.pillY + 3)
             }
@@ -705,14 +900,14 @@ public struct WorkbenchToolbarView: View {
                     y: layout.pillY + 7,
                     font: WorkbenchNSFonts.ui13Regular,
                     color: MinkPalette.ink.color,
-                    width: 52,
+                    width: layout.destinationTextWidth,
                     alignment: .leading,
                     truncationMode: .tail,
                     accessibilityHidden: true
                 )
                 WorkbenchIcon(
                     .chevronsUpDown,
-                    x: destinationX + 84,
+                    x: destinationX + 28 + layout.destinationTextWidth + 4,
                     y: layout.pillY + 8,
                     width: 14,
                     height: 14,
@@ -811,9 +1006,9 @@ public struct WorkbenchToolbarView: View {
         xOffset: CGFloat,
         yShift: CGFloat
     ) -> some View {
-        let buildX: CGFloat = layout.usesWideActions ? 124 : 104
-        let primaryX: CGFloat = layout.usesWideActions ? 150 : 140
-        let dividerX: CGFloat = layout.usesWideActions ? 116 : 90
+        let buildX: CGFloat = layout.buildX
+        let primaryX: CGFloat = layout.primaryX
+        let dividerX: CGFloat = layout.dividerX
         let hasTarget = buildRun.selectedTarget != nil
         let buildAvailable = hasTarget
         let runAvailable = buildRun.canRunSelectedTarget
@@ -834,7 +1029,7 @@ public struct WorkbenchToolbarView: View {
                 y: 18,
                 font: WorkbenchNSFonts.ui12Medium,
                 color: statusStyle.tint,
-                width: max(20, dividerX - 36),
+                width: layout.statusTextWidth,
                 alignment: .leading,
                 truncationMode: .tail,
                 accessibilityHidden: true
@@ -871,7 +1066,7 @@ public struct WorkbenchToolbarView: View {
                 )
             }
         }
-        .frame(width: 168, height: 52, alignment: .topLeading)
+        .frame(width: layout.runClusterWidth, height: 52, alignment: .topLeading)
         .offset(x: xOffset, y: yShift)
     }
 
@@ -888,8 +1083,8 @@ public struct WorkbenchToolbarView: View {
         showsFramework: Bool
     ) -> some View {
         let dy = (toolbarHeight - 52) / 2
-        let buildX: CGFloat = layout.usesWideActions ? 124 : 104
-        let primaryX: CGFloat = layout.usesWideActions ? 150 : 140
+        let buildX: CGFloat = layout.buildX
+        let primaryX: CGFloat = layout.primaryX
 
         if isWindowToolbar && isFullScreen {
             transparentButton(
@@ -936,13 +1131,13 @@ public struct WorkbenchToolbarView: View {
         }
 
         transparentButton(
-            id: "target", x: layout.pillX + 4, y: layout.pillY + 2, width: 112, height: 26,
+            id: "target", x: layout.pillX + 4, y: layout.pillY + 2, width: max(48, layout.targetSegmentWidth - 8), height: 26,
             label: "Target \(projectName)", identifier: "workbench.toolbar.target"
         ) { buildRun.toggleTargetPicker() }
 
         if let profileX = layout.profileX {
             transparentButton(
-                id: "profile", x: profileX, y: layout.pillY + 3, width: 116, height: 25,
+                id: "profile", x: profileX, y: layout.pillY + 3, width: layout.profileWidth, height: 25,
                 label: "Launch profile \(profileName)",
                 identifier: "workbench.toolbar.profile",
                 isEnabled: isProfileEnabled,
@@ -952,7 +1147,7 @@ public struct WorkbenchToolbarView: View {
 
         if let destinationX = layout.destinationX {
             transparentButton(
-                id: "framework", x: destinationX, y: layout.pillY + 2, width: 100, height: 26,
+                id: "framework", x: destinationX, y: layout.pillY + 2, width: layout.destinationWidth, height: 26,
                 label: showsFramework ? "Framework \(destinationName)" : "Destination \(destinationName)",
                 identifier: "workbench.toolbar.framework"
             ) { buildRun.toggleTargetPicker() }
@@ -980,7 +1175,7 @@ public struct WorkbenchToolbarView: View {
         WorkbenchToolbarHitButton(
             label: statusStyle.label,
             identifier: "workbench.toolbar.status",
-            width: 80,
+            width: max(48, layout.dividerX - 6),
             height: 26,
             onHoverChange: { _ in }
         ) {}

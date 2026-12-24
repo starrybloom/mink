@@ -65,6 +65,24 @@ public struct WorkbenchStatusStripView: View {
             .accessibilityIdentifier("workbench.status.ready")
     }
 
+    /// Returns the horizontal shift applied to Output/Properties/Zoom when a
+    /// live build/run outcome replaces the leading status slot.
+    public static func leadingStatusShift(
+        for buildRun: BuildRunController?,
+        availableWidth: CGFloat? = nil
+    ) -> CGFloat {
+        guard let buildRun, let cue = buildRunCuePresentation(for: buildRun) else {
+            return 0
+        }
+        let maxShift: CGFloat
+        if let availableWidth {
+            maxShift = max(0, availableWidth - 385 - 260)
+        } else {
+            maxShift = cue.width
+        }
+        return min(maxShift, max(0, cue.width - 86))
+    }
+
     // MARK: - Legacy 26pt status strip
 
     private var legacyBody: some View {
@@ -74,6 +92,7 @@ public struct WorkbenchStatusStripView: View {
             let document = viewModel.activeDocument
             let buildRun = viewModel.buildRun
             let buildRunCue = buildRun.flatMap(Self.buildRunCuePresentation(for:))
+            let shift = Self.leadingStatusShift(for: buildRun, availableWidth: width)
             let buildStatus = buildRun == nil ? legacyBuildStatus : nil
             let hasDocument = document != nil
             let zoomIcon: MinkIconName = hasDocument ? .lucideType : .lucideMonitor
@@ -88,12 +107,16 @@ public struct WorkbenchStatusStripView: View {
                     .frame(width: width, height: 1)
                     .offset(x: 0, y: 0)
 
-                runStatus
+                if let buildRunCue {
+                    buildRunStatusCue(cue: buildRunCue, width: 86 + shift, height: height)
+                } else {
+                    runStatus
+                }
 
                 // Output toggle
                 WorkbenchIcon(
                     .lucidePanelBottom,
-                    x: 98,
+                    x: 98 + shift,
                     y: 5,
                     width: 14,
                     height: 14,
@@ -101,7 +124,7 @@ public struct WorkbenchStatusStripView: View {
                 )
                 WorkbenchLabel(
                     text: "Output",
-                    x: 120,
+                    x: 120 + shift,
                     y: 5,
                     font: WorkbenchNSFonts.ui12Medium,
                     color: MinkPalette.sub.color
@@ -110,7 +133,7 @@ public struct WorkbenchStatusStripView: View {
                 // Properties toggle
                 WorkbenchIcon(
                     .panelRight,
-                    x: 186,
+                    x: 186 + shift,
                     y: 5,
                     width: 14,
                     height: 14,
@@ -118,7 +141,7 @@ public struct WorkbenchStatusStripView: View {
                 )
                 WorkbenchLabel(
                     text: "Properties",
-                    x: 208,
+                    x: 208 + shift,
                     y: 5,
                     font: WorkbenchNSFonts.ui12Medium,
                     color: MinkPalette.sub.color
@@ -128,10 +151,10 @@ public struct WorkbenchStatusStripView: View {
                 Rectangle()
                     .fill(MinkPalette.statusBar.color)
                     .frame(width: 84, height: 24)
-                    .offset(x: 289, y: 0)
+                    .offset(x: 289 + shift, y: 0)
                 WorkbenchIcon(
                     zoomIcon,
-                    x: 295,
+                    x: 295 + shift,
                     y: 5,
                     width: 14,
                     height: 14,
@@ -139,14 +162,14 @@ public struct WorkbenchStatusStripView: View {
                 )
                 WorkbenchLabel(
                     text: "\(viewModel.displayedZoomPercent)%",
-                    x: 315,
+                    x: 315 + shift,
                     y: 5,
                     font: WorkbenchNSFonts.ui12Medium,
                     color: MinkPalette.sub.color
                 )
                 WorkbenchIcon(
                     .chevronUp,
-                    x: 354,
+                    x: 354 + shift,
                     y: 6,
                     width: 13,
                     height: 13,
@@ -156,13 +179,9 @@ public struct WorkbenchStatusStripView: View {
                     Color.clear.frame(width: 84, height: 24)
                 }
                 .buttonStyle(.plain)
-                .offset(x: 289, y: 0)
+                .offset(x: 289 + shift, y: 0)
                 .accessibilityLabel("Zoom \(viewModel.displayedZoomPercent)%")
                 .accessibilityIdentifier("workbench.status.zoom")
-
-                if let buildRunCue {
-                    buildRunStatusCue(cue: buildRunCue, height: height, x: 398)
-                }
 
                 // Build result and diagnostics (only when a real build outcome exists)
                 if let buildStatus {
@@ -228,9 +247,9 @@ public struct WorkbenchStatusStripView: View {
                     let text = document.statusDocumentMetrics.joined(separator: String(repeating: " ", count: 7))
                     let metricsFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
                     let measuredWidth = ceil((text as NSString).size(withAttributes: [.font: metricsFont]).width)
-                    let cueReserve = buildRunCue.map { 398 + $0.width + 16 } ?? 385
+                    let minMetricsX = 289 + shift + 84 + 16
                     let metricsX: CGFloat = buildRunCue != nil
-                        ? max(cueReserve, width - 405)
+                        ? max(minMetricsX, width - measuredWidth - 12)
                         : (buildStatus == nil
                             ? max(385, width - measuredWidth - 12)
                             : max(385, width - 405))
@@ -277,7 +296,10 @@ public struct WorkbenchStatusStripView: View {
                 document: viewModel.activeDocument
             )
             let buildRunCue = buildRun.flatMap(Self.buildRunCuePresentation(for:))
-            let metricsAnchorX = buildRunCue.map { max(398 + $0.width + 16, resolvedAnchorX) } ?? resolvedAnchorX
+            let shift = Self.leadingStatusShift(for: buildRun, availableWidth: width)
+            let metricsAnchorX = buildRunCue != nil
+                ? max(289 + shift + 84 + 16, resolvedAnchorX)
+                : resolvedAnchorX
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -289,12 +311,16 @@ public struct WorkbenchStatusStripView: View {
                     .frame(width: width, height: 1)
                     .offset(x: 0, y: 0)
 
-                runStatus
+                if let buildRunCue {
+                    buildRunStatusCue(cue: buildRunCue, width: 86 + shift, height: height)
+                } else {
+                    runStatus
+                }
 
                 // Output toggle
                 WorkbenchIcon(
                     .lucidePanelBottom,
-                    x: 98,
+                    x: 98 + shift,
                     y: 5,
                     width: 14,
                     height: 14,
@@ -302,14 +328,14 @@ public struct WorkbenchStatusStripView: View {
                 )
                 WorkbenchLabel(
                     text: "Output",
-                    x: 120,
+                    x: 120 + shift,
                     y: 5,
                     font: WorkbenchNSFonts.ui12Medium,
                     color: MinkPalette.sub.color,
                     accessibilityHidden: true
                 )
                 checkpointButton(
-                    x: 94,
+                    x: 94 + shift,
                     y: 0,
                     width: 68,
                     height: height,
@@ -322,7 +348,7 @@ public struct WorkbenchStatusStripView: View {
                 // Properties toggle
                 WorkbenchIcon(
                     .panelRight,
-                    x: 186,
+                    x: 186 + shift,
                     y: 5,
                     width: 14,
                     height: 14,
@@ -330,14 +356,14 @@ public struct WorkbenchStatusStripView: View {
                 )
                 WorkbenchLabel(
                     text: "Properties",
-                    x: 208,
+                    x: 208 + shift,
                     y: 5,
                     font: WorkbenchNSFonts.ui12Medium,
                     color: MinkPalette.sub.color,
                     accessibilityHidden: true
                 )
                 checkpointButton(
-                    x: 182,
+                    x: 182 + shift,
                     y: 0,
                     width: 106,
                     height: height,
@@ -352,11 +378,11 @@ public struct WorkbenchStatusStripView: View {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(MinkPalette.selection.color)
                         .frame(width: 84, height: 24)
-                        .offset(x: 289, y: 0)
+                        .offset(x: 289 + shift, y: 0)
                 }
                 WorkbenchIcon(
                     zoomIcon,
-                    x: 295,
+                    x: 295 + shift,
                     y: 5,
                     width: 14,
                     height: 14,
@@ -364,7 +390,7 @@ public struct WorkbenchStatusStripView: View {
                 )
                 WorkbenchLabel(
                     text: "\(viewModel.displayedZoomPercent)%",
-                    x: 315,
+                    x: 315 + shift,
                     y: 5,
                     font: WorkbenchNSFonts.ui12Medium,
                     color: MinkPalette.sub.color,
@@ -372,14 +398,14 @@ public struct WorkbenchStatusStripView: View {
                 )
                 WorkbenchIcon(
                     zoomHighlighted ? .chevronDown : .chevronUp,
-                    x: 354,
+                    x: 354 + shift,
                     y: 6,
                     width: 13,
                     height: 13,
                     tint: MinkPalette.sub.color
                 )
                 checkpointButton(
-                    x: 289,
+                    x: 289 + shift,
                     y: 0,
                     width: 84,
                     height: 24,
@@ -389,10 +415,6 @@ public struct WorkbenchStatusStripView: View {
                     viewModel.toggleZoomPopover()
                 }
                 .accessibilityValue(zoomHighlighted ? "Expanded" : "Collapsed")
-
-                if let buildRunCue {
-                    buildRunStatusCue(cue: buildRunCue, height: height, x: 398)
-                }
 
                 // Document metrics derived from the active document and hidden
                 // when no document is selected (#777).
@@ -458,7 +480,7 @@ public struct WorkbenchStatusStripView: View {
                     )
                 }
 
-                if languagePresentation.isVisible, let languageServicePopoverPresented {
+                if buildRunCue == nil, languagePresentation.isVisible, let languageServicePopoverPresented {
                     checkpointButton(
                         x: 0, y: 0, width: 92, height: height,
                         label: "Language service details", identifier: "workbench.status.languageDetails"
@@ -676,7 +698,7 @@ public struct WorkbenchStatusStripView: View {
 
         let labelFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
         let labelWidth = ceil(MinkTypography.measuredTextWidth(label, font: labelFont))
-        let width = 21 + labelWidth + 12
+        let width = 14 + 21 + labelWidth + 10
         return BuildRunCuePresentation(
             label: label,
             icon: icon,
@@ -688,18 +710,18 @@ public struct WorkbenchStatusStripView: View {
 
     private func buildRunStatusCue(
         cue: BuildRunCuePresentation,
-        height: CGFloat,
-        x: CGFloat
+        width: CGFloat,
+        height: CGFloat
     ) -> some View {
         let labelFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
-        let labelWidth = max(0, cue.width - 33)
+        let labelWidth = max(0, width - 45)
         let iconY = max(0, (height - 14) / 2)
         let labelY = max(0, (height - 14) / 2 - 1)
 
         return ZStack(alignment: .topLeading) {
             WorkbenchIcon(
                 cue.icon,
-                x: 0,
+                x: 14,
                 y: iconY,
                 width: 14,
                 height: 14,
@@ -707,21 +729,21 @@ public struct WorkbenchStatusStripView: View {
             )
             WorkbenchLabel(
                 text: cue.label,
-                x: 21,
+                x: 35,
                 y: labelY,
                 font: labelFont,
                 color: MinkPalette.ink.color,
-                width: labelWidth + 4,
+                width: labelWidth,
                 truncationMode: .tail,
                 accessibilityHidden: true
             )
             checkpointButton(
                 x: 0,
                 y: 0,
-                width: cue.width,
+                width: width,
                 height: height,
                 label: cue.label,
-                identifier: "workbench.status.build"
+                identifier: "workbench.status.ready"
             ) {
                 viewModel.bottomPanelVisible = true
                 if cue.opensIssues {
@@ -733,10 +755,8 @@ public struct WorkbenchStatusStripView: View {
             }
             .accessibilityValue("Build outcome")
         }
-        .frame(width: cue.width, height: height, alignment: .topLeading)
-        .offset(x: x, y: 0)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("workbench.status.buildRun")
+        .frame(width: width, height: height, alignment: .topLeading)
+        .offset(x: 0, y: 0)
     }
 
     private func checkpointButton(

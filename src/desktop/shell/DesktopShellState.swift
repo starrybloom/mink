@@ -1888,7 +1888,8 @@ public final class DesktopShellState {
             selectedPath: path,
             storageDir: workspaceToolsStorageDirectory,
             provider: workspaceToolsProvider,
-            workspaceName: name
+            workspaceName: name,
+            autoRestoreOnOpen: true
         )
         if let buildRun = workbenchViewModel.buildRun {
             wireBuildRunHooks(buildRun)

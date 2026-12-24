@@ -681,18 +681,19 @@ struct BuildRunControllerTests {
     // MARK: #93
 
     @Test("Simultaneous build and run keep separate transcripts, truncation notices, and final outcomes")
-    func simultaneousOperationsKeepSeparateTranscripts() async {
+    func simultaneousOperationsKeepSeparateTranscripts() async throws {
         let backend = makeSampleBackend()
         let controller = BuildRunController(workspacePath: "/work", backend: backend)
         defer { controller.close() }
         await controller.loadTargets()
 
-        controller.requestBuild()
         controller.requestRun()
+        try await completeControllerRunPrerequisites(in: controller, backend: backend)
+        controller.requestBuild()
 
-        #expect(controller.operations.count == 2)
-        let buildID = try! #require(controller.operations.first(where: { $0.kind == .build })?.id)
-        let runID = try! #require(controller.operations.first(where: { $0.kind == .run })?.id)
+        let buildID = try #require(controller.activeBuildOperation?.id)
+        let runID = try #require(controller.activeRunOperation?.id)
+        controller.selectTranscript(id: runID)
         #expect(controller.selectedTranscriptOperationID == runID)
 
         let notice = "Earlier output omitted — transcript exceeded the 4,096-line cap. Recent output and final outcome are kept."
@@ -1491,6 +1492,7 @@ struct BuildRunControllerTests {
         )
 
         controller.requestRun()
+        try! await completeControllerRunPrerequisites(in: controller, backend: backend)
         #expect(backend.runCalls.count == 1)
         #expect(backend.runCalls[0].profileName == "Development")
         #expect(controller.operations.contains { $0.id == 7 && $0.state == .launchFailed })
@@ -1500,6 +1502,7 @@ struct BuildRunControllerTests {
         #expect(controller.transcriptsByOperationID[7]?.finalOutcome == "Launch failed")
 
         controller.requestRun()
+        try! await completeControllerRunPrerequisites(in: controller, backend: backend)
         #expect(backend.runCalls.count == 2)
         let active = try! #require(controller.activeRunOperation)
         #expect(active.state == .running)
@@ -1654,6 +1657,7 @@ struct BuildRunControllerTests {
 
         buildRun.selectLaunchProfile("Development")
         model.run()
+        try await completeControllerRunPrerequisites(in: buildRun, backend: backend)
         #expect(buildRun.activeRunOperation != nil)
         availability = ShellCommandAvailability.make(surface: .workbench, workbench: model)
         #expect(availability.canStop)
@@ -1686,5 +1690,223 @@ struct BuildRunControllerTests {
         #expect(controller.isLaunchProfilePopoverOpen)
         controller.selectTarget(id: coreTargetID)
         #expect(!controller.isLaunchProfilePopoverOpen)
+    }
+
+    // MARK: Auto-restore & Run pipeline (#95, #96, #99)
+
+    @Test("Auto-restore runs once for trusted solutions and waits for trust when untrusted")
+    func autoRestoreOnOpenRespectsTrustAndRunsOnce() async throws {
+        // Trusted workspace auto-restores solution immediately on loadTargets.
+        let trustedBackend = makeSampleBackend()
+        let trustedProvider = FakeBuildRunToolsProvider(backend: trustedBackend, trusted: true)
+        let trustedTools = WorkspaceToolsController(
+            workspacePath: "/work",
+            selectedPath: solutionTargetID,
+            workspaceName: "Harbor",
+            storageDirectory: "/tmp/mink-buildrun-autorestore-trusted",
+            provider: trustedProvider,
+            probesAutomatically: false
+        )
+        defer { trustedTools.close() }
+        let trustedController = BuildRunController(
+            workspacePath: "/work",
+            backend: trustedBackend,
+            workspaceTools: trustedTools,
+            autoRestoreOnOpen: true
+        )
+        defer { trustedController.close() }
+
+        await trustedController.loadTargets()
+        #expect(trustedBackend.restoreCalls.count == 1)
+        #expect(trustedBackend.restoreCalls[0].targetPath == solutionTargetID)
+        #expect(trustedBackend.restoreCalls[0].framework == nil)
+        #expect(trustedBackend.buildCalls.isEmpty)
+
+        // Calling workspaceTrustDidChange again never restores twice.
+        trustedController.workspaceTrustDidChange()
+        #expect(trustedBackend.restoreCalls.count == 1)
+
+        // Untrusted workspace does not restore or auto-pop trust prompt; waits until granted.
+        let untrustedBackend = makeSampleBackend()
+        let untrustedProvider = FakeBuildRunToolsProvider(backend: untrustedBackend, trusted: false)
+        let untrustedTools = WorkspaceToolsController(
+            workspacePath: "/work",
+            selectedPath: solutionTargetID,
+            workspaceName: "Harbor",
+            storageDirectory: "/tmp/mink-buildrun-autorestore-untrusted",
+            provider: untrustedProvider,
+            probesAutomatically: false
+        )
+        defer { untrustedTools.close() }
+        let untrustedController = BuildRunController(
+            workspacePath: "/work",
+            backend: untrustedBackend,
+            workspaceTools: untrustedTools,
+            autoRestoreOnOpen: true
+        )
+        defer { untrustedController.close() }
+        untrustedTools.onTrustChange = { [weak untrustedController] in
+            untrustedController?.workspaceTrustDidChange()
+        }
+
+        await untrustedController.loadTargets()
+        #expect(untrustedBackend.restoreCalls.isEmpty)
+        #expect(untrustedTools.pendingTrustRequest == nil)
+
+        untrustedTools.requestWorkspaceTrust()
+        await untrustedTools.grantPendingTrust()
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            untrustedBackend.restoreCalls.count == 1
+        })
+        #expect(untrustedBackend.restoreCalls[0].targetPath == solutionTargetID)
+    }
+
+    @Test("requestRun ensures restore and build sequentially, skips restore once restored, and aborts on failure")
+    func requestRunPipelineEnsuresRestoreAndBuild() async throws {
+        let backend = makeSampleBackend()
+        let controller = BuildRunController(workspacePath: "/work", backend: backend)
+        defer { controller.close() }
+        await controller.loadTargets()
+
+        // First run triggers Restore -> Build -> Run in order.
+        controller.requestRun()
+        #expect(controller.isPreparingRun)
+        #expect(!controller.canRunSelectedTarget)
+        #expect(backend.restoreCalls.count == 1)
+        #expect(backend.buildCalls.isEmpty)
+        #expect(backend.runCalls.isEmpty)
+
+        let restoreID = try #require(controller.activeRestoreOperation?.id)
+        backend.emitOperationChanged(sampleOperation(
+            id: restoreID, kind: .restore, state: .succeeded, configuration: nil, summary: "Restore succeeded."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            backend.buildCalls.count == 1
+        })
+        #expect(backend.runCalls.isEmpty)
+
+        let buildID = try #require(controller.activeBuildOperation?.id)
+        backend.emitOperationChanged(sampleOperation(
+            id: buildID, kind: .build, state: .succeeded, summary: "Build succeeded."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            backend.runCalls.count == 1
+        })
+        #expect(!controller.isPreparingRun)
+        let runID = try #require(controller.activeRunOperation?.id)
+        backend.emitOperationChanged(sampleOperation(
+            id: runID, kind: .run, state: .exited, exitCode: 0, summary: "Exited."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            controller.activeRunOperation == nil
+        })
+
+        // Second run skips standalone restore because target is already restored, runs Build -> Run.
+        controller.requestRun()
+        #expect(backend.restoreCalls.count == 1)
+        #expect(backend.buildCalls.count == 2)
+        #expect(backend.runCalls.count == 1)
+        let secondBuildID = try #require(controller.activeBuildOperation?.id)
+        backend.emitOperationChanged(sampleOperation(
+            id: secondBuildID, kind: .build, state: .failed, summary: "Build failed."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            controller.activeBuildOperation == nil && !controller.isPreparingRun
+        })
+        // Failed build aborts Run.
+        #expect(backend.runCalls.count == 1)
+
+        // Failed restore aborts Build and Run.
+        let failBackend = makeSampleBackend()
+        let failController = BuildRunController(workspacePath: "/work", backend: failBackend)
+        defer { failController.close() }
+        await failController.loadTargets()
+        failController.requestRun()
+        let failRestoreID = try #require(failBackend.listOperations().first?.id)
+        failBackend.emitOperationChanged(sampleOperation(
+            id: failRestoreID, kind: .restore, state: .failed, configuration: nil, summary: "Restore failed."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            failController.activeRestoreOperation == nil && !failController.isPreparingRun
+        })
+        #expect(failBackend.buildCalls.isEmpty)
+        #expect(failBackend.runCalls.isEmpty)
+    }
+
+    @Test("requestRun attaches to an in-flight automatic solution restore instead of starting a second restore")
+    func requestRunAttachesToInFlightAutoRestore() async throws {
+        let backend = makeSampleBackend()
+        let controller = BuildRunController(
+            workspacePath: "/work",
+            backend: backend,
+            autoRestoreOnOpen: true
+        )
+        defer { controller.close() }
+        await controller.loadTargets()
+        #expect(backend.restoreCalls.count == 1)
+        let autoRestoreID = try #require(controller.activeRestoreOperation?.id)
+
+        controller.requestRun()
+        #expect(backend.restoreCalls.count == 1)
+        #expect(backend.buildCalls.isEmpty)
+        #expect(controller.isPreparingRun)
+
+        backend.emitOperationChanged(sampleOperation(
+            id: autoRestoreID,
+            kind: .restore,
+            state: .succeeded,
+            targetName: "Harbor.sln",
+            targetPath: solutionTargetID,
+            configuration: nil,
+            framework: nil,
+            summary: "Restore succeeded."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            backend.buildCalls.count == 1
+        })
+        let buildID = try #require(controller.activeBuildOperation?.id)
+        backend.emitOperationChanged(sampleOperation(
+            id: buildID, kind: .build, state: .succeeded, summary: "Build succeeded."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            backend.runCalls.count == 1
+        })
+    }
+}
+
+@MainActor
+private func completeControllerRunPrerequisites(
+    in controller: BuildRunController,
+    backend: FakeBuildRunBackend
+) async throws {
+    if let restore = controller.activeRestoreOperation {
+        backend.emitOperationChanged(sampleOperation(
+            id: restore.id,
+            kind: .restore,
+            state: .succeeded,
+            targetName: restore.capturedTargetName,
+            targetPath: restore.capturedTargetPath,
+            configuration: nil,
+            framework: restore.capturedFramework,
+            summary: "Restore succeeded."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            controller.activeRestoreOperation == nil
+        })
+    }
+    if let build = controller.activeBuildOperation {
+        backend.emitOperationChanged(sampleOperation(
+            id: build.id,
+            kind: .build,
+            state: .succeeded,
+            targetName: build.capturedTargetName,
+            targetPath: build.capturedTargetPath,
+            configuration: build.capturedConfiguration,
+            framework: build.capturedFramework,
+            summary: "Build succeeded."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            controller.activeBuildOperation == nil
+        })
     }
 }

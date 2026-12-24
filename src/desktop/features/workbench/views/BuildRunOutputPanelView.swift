@@ -38,7 +38,26 @@ public struct BuildRunOutputPanelView: View {
     private var s: CGFloat { max(0.5, scale) }
     private var bodyTop: CGFloat { min(max(0, topInset), height) }
     private var bodyHeight: CGFloat { max(0, height - bodyTop) }
-    private var sidebarWidth: CGFloat { min(Self.sidebarWidth * s, width) }
+    private var sidebarWidth: CGFloat {
+        let baseWidth = Self.sidebarWidth * s
+        let maxAdaptive = min(320 * s, width * 0.36)
+        guard maxAdaptive > baseWidth else { return min(baseWidth, width) }
+        let titleFont = MinkTypography.nsFont(size: 12 * s, weight: .medium, family: .ui)
+        let detailFont = MinkTypography.nsFont(size: 11 * s, weight: .regular, family: .ui)
+        var widest = baseWidth
+        for operation in buildRun.concurrentOperations {
+            let t = ceil(MinkTypography.measuredTextWidth(activeOperationTitle(operation), font: titleFont))
+            let d = ceil(MinkTypography.measuredTextWidth(activeOperationDetail(operation), font: detailFont))
+            widest = max(widest, max(t, d) + 52 * s)
+        }
+        for operation in buildRun.recentOperations {
+            let title = "\(operation.kind.title) · \(operation.capturedProfileName ?? operation.capturedTargetName)"
+            let t = ceil(MinkTypography.measuredTextWidth(title, font: titleFont))
+            let d = ceil(MinkTypography.measuredTextWidth(recentOperationDetail(operation), font: detailFont))
+            widest = max(widest, max(t, d) + 52 * s)
+        }
+        return min(max(baseWidth, ceil(widest)), maxAdaptive)
+    }
     private var rightWidth: CGFloat { max(0, width - sidebarWidth) }
     private var selectedOperation: BuildRunOperation? { buildRun.selectedOperation }
     private var selectedTranscript: BuildRunTranscript? { buildRun.selectedTranscript }
@@ -190,24 +209,7 @@ public struct BuildRunOutputPanelView: View {
             tint = MinkPalette.fail.color
         }
         let title = "\(operation.kind.title) · \(operation.capturedProfileName ?? operation.capturedTargetName)"
-        let duration = Self.durationLabel(ms: operation.elapsedMs)
-        let detail: String
-        switch (operation.kind, operation.state) {
-        case (.build, .succeeded):
-            let parts = [
-                operation.capturedConfiguration?.title,
-                operation.capturedFramework,
-                duration,
-            ].compactMap { value -> String? in
-                guard let value, !value.isEmpty else { return nil }
-                return value
-            }
-            detail = parts.joined(separator: " · ")
-        case (.restore, .succeeded):
-            detail = "\(duration) · completed"
-        default:
-            detail = "\(duration) · \(operation.state.title.lowercased())"
-        }
+        let detail = recentOperationDetail(operation)
         return operationRow(
             operation: operation,
             selected: selected,
@@ -218,6 +220,26 @@ public struct BuildRunOutputPanelView: View {
             titleWeight: .regular
         )
         .id("recent-\(operation.id)-\(operation.state.rawValue)")
+    }
+
+    private func recentOperationDetail(_ operation: BuildRunOperation) -> String {
+        let duration = Self.durationLabel(ms: operation.elapsedMs)
+        switch (operation.kind, operation.state) {
+        case (.build, .succeeded):
+            let parts = [
+                operation.capturedConfiguration?.title,
+                operation.capturedFramework,
+                duration,
+            ].compactMap { value -> String? in
+                guard let value, !value.isEmpty else { return nil }
+                return value
+            }
+            return parts.joined(separator: " · ")
+        case (.restore, .succeeded):
+            return "\(duration) · completed"
+        default:
+            return "\(duration) · \(operation.state.title.lowercased())"
+        }
     }
 
     private func activeOperationTitle(_ operation: BuildRunOperation) -> String {
@@ -300,6 +322,9 @@ public struct BuildRunOutputPanelView: View {
     private var headerAndOutcome: some View {
         ZStack(alignment: .topLeading) {
             if let operation = selectedOperation {
+                let spec = outcomeSpec(for: operation)
+                let outcomeFont = MinkTypography.nsFont(size: 12 * s, weight: .medium, family: .ui)
+                let outcomeWidth = 15 * s + 5 * s + ceil(MinkTypography.measuredTextWidth(spec.label, font: outcomeFont)) + 8 * s
                 MinkCrispText(
                     transcriptTitle(for: operation),
                     size: 13 * s,
@@ -308,7 +333,7 @@ public struct BuildRunOutputPanelView: View {
                     lineLimit: 1,
                     truncationMode: .tail
                 )
-                .frame(width: max(0, rightWidth - 206 * s), alignment: .leading)
+                .frame(width: max(0, rightWidth - 40 * s - outcomeWidth - 12 * s), alignment: .leading)
                 .offset(x: sidebarWidth + 20 * s, y: bodyTop + 10 * s)
                 .accessibilityIdentifier("buildRun.output.title")
 
@@ -517,7 +542,7 @@ public struct BuildRunOutputPanelView: View {
         } else {
             streamTint = MinkPalette.sub.color
         }
-        return HStack(alignment: .firstTextBaseline, spacing: 8 * s) {
+        return HStack(alignment: .top, spacing: 8 * s) {
             MinkCrispText(
                 streamTag,
                 size: 11 * s,
@@ -536,7 +561,7 @@ public struct BuildRunOutputPanelView: View {
                 family: .monospaced,
                 color: tint,
                 horizontalAlignment: .leading,
-                lineLimit: 1,
+                lineLimit: nil,
                 truncationMode: .tail,
                 accessibilityHidden: true
             )

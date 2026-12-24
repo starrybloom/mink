@@ -315,4 +315,60 @@ struct BuildRunLiveIntegrationTests {
         #expect(controller.toolbarStatus == .runEnded)
         #expect(controller.canRunSelectedTarget)
     }
+
+    @Test("Opening a trusted solution auto-restores and Run ensures restore, build, and run on a fresh project")
+    func liveAutoRestoreAndRunPipeline() async throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace.root) }
+        try write("""
+        using System;
+        class Program {
+          static int Main() {
+            Console.WriteLine("pipeline-ran-ok");
+            return 0;
+          }
+        }
+        """, to: workspace.program)
+        let storage = workspace.root.appendingPathComponent("storage", isDirectory: true).path
+
+        let provider = LiveWorkspaceToolsProvider()
+        let tools = WorkspaceToolsController(
+            workspacePath: workspace.root.path,
+            selectedPath: workspace.solution.path,
+            workspaceName: "Harbor",
+            storageDirectory: storage,
+            provider: provider,
+            probesAutomatically: false
+        )
+        defer { tools.close() }
+        // Grant trust before loading targets to mirror reopening a trusted solution.
+        tools.requestWorkspaceTrust()
+        await tools.grantPendingTrust()
+        #expect(tools.isTrusted)
+
+        let backend = try #require(tools.makeBuildRunBackend())
+        let controller = BuildRunController(
+            workspacePath: workspace.root.path,
+            backend: backend,
+            workspaceTools: tools,
+            autoRestoreOnOpen: true
+        )
+        defer { controller.close() }
+
+        await controller.loadTargets()
+        let restoreOp = try #require(await waitForOperation(.restore, in: controller))
+        #expect(restoreOp.state == .succeeded, "\(restoreOp.summaryMessage)")
+        #expect(!FileManager.default.fileExists(
+            atPath: workspace.root.appendingPathComponent("Harbor.App/bin").path
+        ))
+
+        controller.requestRun()
+        let runOp = try #require(await waitForOperation(.run, in: controller, timeout: .seconds(120)))
+        #expect(runOp.state == .exited, "\(runOp.summaryMessage)")
+        #expect(runOp.exitCode == 0)
+        let buildOps = controller.operations.filter { $0.kind == .build }
+        #expect(buildOps.contains { $0.state == .succeeded })
+        let runTranscript = try #require(controller.transcriptsByOperationID[runOp.id])
+        #expect(runTranscript.lines.contains { $0.text.contains("pipeline-ran-ok") })
+    }
 }

@@ -7,10 +7,62 @@ import SwiftUI
 public struct BuildRunTargetPickerView: View {
     @Bindable private var buildRun: BuildRunController
     public let maxHeight: CGFloat
+    public let maxWidth: CGFloat
 
-    public init(buildRun: BuildRunController, maxHeight: CGFloat = 440) {
+    public init(buildRun: BuildRunController, maxHeight: CGFloat = 440, maxWidth: CGFloat = 480) {
         self.buildRun = buildRun
         self.maxHeight = maxHeight
+        self.maxWidth = maxWidth
+    }
+
+    /// Computes a content-adaptive picker width so runnable application names,
+    /// badges, restore labels, and the combination summary render without
+    /// premature truncation.
+    public static func preferredWidth(for buildRun: BuildRunController, maxWidth: CGFloat = 480) -> CGFloat {
+        let rowFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
+        let badgeFont = MinkTypography.nsFont(size: 10, weight: .regular, family: .ui)
+        let summaryFont = MinkTypography.nsFont(size: 11, weight: .medium, family: .ui)
+        let runnable = buildRun.targets.filter { $0.kind == .project && $0.isRunnable && !$0.isTestProject }
+        let solutions = buildRun.targets.filter { $0.kind == .solution }
+
+        var widest: CGFloat = 320
+        if !runnable.isEmpty {
+            let badgeWidth = ceil(MinkTypography.measuredTextWidth("Runnable", font: badgeFont))
+            for target in runnable {
+                let nameWidth = ceil(MinkTypography.measuredTextWidth(target.name, font: rowFont))
+                widest = max(widest, 8 + 13 + 8 + nameWidth + 16 + 11 + 8 + badgeWidth + 16)
+            }
+        } else {
+            let badgeWidth = ceil(MinkTypography.measuredTextWidth("Solution · Build all", font: badgeFont))
+            for target in solutions {
+                let nameWidth = ceil(MinkTypography.measuredTextWidth(target.name, font: rowFont))
+                widest = max(widest, 8 + 13 + 8 + nameWidth + 16 + badgeWidth + 16)
+            }
+        }
+
+        let restoreText = buildRun.selectedTarget.map { "Restore \($0.name)" } ?? "Restore Dependencies"
+        widest = max(widest, 10 + 13 + 8 + ceil(MinkTypography.measuredTextWidth(restoreText, font: rowFont)) + 20)
+
+        let configTitle = (buildRun.selection?.configuration ?? .debug).title
+        let summary: String
+        if let target = buildRun.selectedTarget {
+            let fw = buildRun.selection?.framework
+            switch target.kind {
+            case .solution:
+                summary = "Build \(target.name) · \(configTitle)"
+            case .project:
+                let verb = target.isRunnable ? "Run" : "Build"
+                if let fw, !fw.isEmpty {
+                    summary = "\(verb) \(target.name) · \(fw) · \(configTitle)"
+                } else {
+                    summary = "\(verb) \(target.name) · \(configTitle)"
+                }
+            }
+        } else {
+            summary = "Select a target"
+        }
+        widest = max(widest, 12 + 11 + 7 + ceil(MinkTypography.measuredTextWidth(summary, font: summaryFont)) + 18 + 12 + 12)
+        return min(max(320, maxWidth), max(320, ceil(widest)))
     }
 
     private var configuration: BuildConfiguration {
@@ -34,7 +86,7 @@ public struct BuildRunTargetPickerView: View {
     }
 
     private var runnableProjects: [BuildRunTarget] {
-        buildRun.targets.filter { $0.kind == .project && $0.isRunnable }
+        buildRun.targets.filter { $0.kind == .project && $0.isRunnable && !$0.isTestProject }
     }
 
     private var libraries: [BuildRunTarget] {
@@ -65,6 +117,7 @@ public struct BuildRunTargetPickerView: View {
 
     public var body: some View {
         let listMaxHeight = max(100, maxHeight - 82)
+        let pickerWidth = Self.preferredWidth(for: buildRun, maxWidth: maxWidth)
         VStack(alignment: .leading, spacing: 0) {
             ViewThatFits(in: .vertical) {
                 targetListContent
@@ -79,7 +132,7 @@ public struct BuildRunTargetPickerView: View {
             summaryRow
         }
         .padding(.vertical, 6)
-        .frame(width: 320, alignment: .topLeading)
+        .frame(width: pickerWidth, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(MinkPalette.rail.color)
@@ -98,23 +151,28 @@ public struct BuildRunTargetPickerView: View {
 
     private var targetListContent: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(solutions) { target in
-                targetRow(target, detail: "Solution · Build all", isRunnableRow: false)
-            }
-            ForEach(runnableProjects) { target in
-                runnableRow(target)
-                if isSelected(target) {
-                    frameworkRows(for: target)
+            if !runnableProjects.isEmpty {
+                ForEach(runnableProjects) { target in
+                    runnableRow(target)
+                    if isSelected(target) {
+                        frameworkRows(for: target)
+                    }
                 }
-            }
-            if (!solutions.isEmpty || !runnableProjects.isEmpty) && !libraries.isEmpty {
-                divider
-            }
-            ForEach(libraries) { target in
-                libraryRow(target)
-                if isSelected(target) {
-                    frameworkRows(for: target)
+            } else if !solutions.isEmpty {
+                ForEach(solutions) { target in
+                    targetRow(target, detail: "Solution · Build all", isRunnableRow: false)
                 }
+            } else {
+                MinkCrispText(
+                    "No runnable applications",
+                    size: 12,
+                    weight: .regular,
+                    color: MinkPalette.sub.color,
+                    lineLimit: 1
+                )
+                .padding(.horizontal, 12)
+                .frame(height: 30, alignment: .leading)
+                .accessibilityIdentifier("buildRun.targetPicker.empty")
             }
         }
     }
@@ -406,10 +464,62 @@ public struct BuildRunTargetPickerView: View {
 public struct FrameworkResetNoticeBanner: View {
     @Bindable private var buildRun: BuildRunController
     public let maxHeight: CGFloat
+    public let maxWidth: CGFloat
 
-    public init(buildRun: BuildRunController, maxHeight: CGFloat = 440) {
+    public init(buildRun: BuildRunController, maxHeight: CGFloat = 440, maxWidth: CGFloat = 480) {
         self.buildRun = buildRun
         self.maxHeight = maxHeight
+        self.maxWidth = maxWidth
+    }
+
+    /// Computes a content-adaptive picker width so runnable application names,
+    /// badges, restore labels, and the combination summary render without
+    /// premature truncation.
+    public static func preferredWidth(for buildRun: BuildRunController, maxWidth: CGFloat = 480) -> CGFloat {
+        let rowFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
+        let badgeFont = MinkTypography.nsFont(size: 10, weight: .regular, family: .ui)
+        let summaryFont = MinkTypography.nsFont(size: 11, weight: .medium, family: .ui)
+        let runnable = buildRun.targets.filter { $0.kind == .project && $0.isRunnable && !$0.isTestProject }
+        let solutions = buildRun.targets.filter { $0.kind == .solution }
+
+        var widest: CGFloat = 320
+        if !runnable.isEmpty {
+            let badgeWidth = ceil(MinkTypography.measuredTextWidth("Runnable", font: badgeFont))
+            for target in runnable {
+                let nameWidth = ceil(MinkTypography.measuredTextWidth(target.name, font: rowFont))
+                widest = max(widest, 8 + 13 + 8 + nameWidth + 16 + 11 + 8 + badgeWidth + 16)
+            }
+        } else {
+            let badgeWidth = ceil(MinkTypography.measuredTextWidth("Solution · Build all", font: badgeFont))
+            for target in solutions {
+                let nameWidth = ceil(MinkTypography.measuredTextWidth(target.name, font: rowFont))
+                widest = max(widest, 8 + 13 + 8 + nameWidth + 16 + badgeWidth + 16)
+            }
+        }
+
+        let restoreText = buildRun.selectedTarget.map { "Restore \($0.name)" } ?? "Restore Dependencies"
+        widest = max(widest, 10 + 13 + 8 + ceil(MinkTypography.measuredTextWidth(restoreText, font: rowFont)) + 20)
+
+        let configTitle = (buildRun.selection?.configuration ?? .debug).title
+        let summary: String
+        if let target = buildRun.selectedTarget {
+            let fw = buildRun.selection?.framework
+            switch target.kind {
+            case .solution:
+                summary = "Build \(target.name) · \(configTitle)"
+            case .project:
+                let verb = target.isRunnable ? "Run" : "Build"
+                if let fw, !fw.isEmpty {
+                    summary = "\(verb) \(target.name) · \(fw) · \(configTitle)"
+                } else {
+                    summary = "\(verb) \(target.name) · \(configTitle)"
+                }
+            }
+        } else {
+            summary = "Select a target"
+        }
+        widest = max(widest, 12 + 11 + 7 + ceil(MinkTypography.measuredTextWidth(summary, font: summaryFont)) + 18 + 12 + 12)
+        return min(max(320, maxWidth), max(320, ceil(widest)))
     }
 
     public var body: some View {

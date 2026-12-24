@@ -2675,7 +2675,8 @@ public final class WorkbenchViewModel {
         selectedPath: String,
         storageDir: String,
         provider: (any WorkspaceToolsProviding)?,
-        workspaceName: String
+        workspaceName: String,
+        autoRestoreOnOpen: Bool = false
     ) {
         closeWorkspaceTools()
         guard let provider, !path.isEmpty else { return }
@@ -2719,7 +2720,8 @@ public final class WorkbenchViewModel {
             let run = BuildRunController(
                 workspacePath: path,
                 backend: backend,
-                workspaceTools: controller
+                workspaceTools: controller,
+                autoRestoreOnOpen: autoRestoreOnOpen
             )
             run.onBuildProblemsUpdated = { [weak self] update in
                 guard let self else { return }

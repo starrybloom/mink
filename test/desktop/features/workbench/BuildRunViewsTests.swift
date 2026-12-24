@@ -380,11 +380,35 @@ struct BuildRunViewsTests {
 
     // MARK: #92 Target picker
 
-    @Test("Target picker renders grouped targets, frameworks, restore, and combination summary in both appearances")
+    @Test("Target picker shows only runnable applications with adaptive width and hides libraries and test projects")
     func targetPickerDarkAndLight() async throws {
-        let (controller, backend) = await viewsMakeController()
+        let testTarget = BuildRunTarget(
+            id: "/work/Harbor.Tests.csproj",
+            name: "Harbor.Tests",
+            path: "/work/Harbor.Tests.csproj",
+            kind: .project,
+            frameworks: ["net9.0"],
+            isRunnable: false,
+            outputType: "Exe",
+            sdk: "MSTest.Sdk",
+            assemblyName: "Harbor.Tests",
+            isTestProject: true,
+            memberProjectPaths: [],
+            unavailableReason: "Test project · run from Test Explorer"
+        )
+        let backend = FakeBuildRunBackend(
+            workspacePath: "/work",
+            targets: viewsTargets() + [testTarget],
+            defaultSelection: BuildRunTargetSelection(
+                targetID: viewsApiID,
+                configuration: .debug,
+                framework: "net9.0"
+            )
+        )
+        let controller = BuildRunController(workspacePath: "/work", backend: backend)
+        await controller.loadTargets()
         defer { controller.close() }
-        let size = CGSize(width: 320, height: 320)
+        let size = CGSize(width: 480, height: 320)
 
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = viewsAudit(
@@ -395,45 +419,23 @@ struct BuildRunViewsTests {
             let ids = viewsIdentifiers(elements)
             let text = viewsJoinedText(elements)
             #expect(ids.contains("buildRun.targetPicker"))
-            #expect(ids.contains("buildRun.targetPicker.target.Harbor.sln"))
             #expect(ids.contains("buildRun.targetPicker.target.Harbor.Api"))
-            #expect(ids.contains("buildRun.targetPicker.target.Harbor.Core"))
+            #expect(!ids.contains("buildRun.targetPicker.target.Harbor.sln"))
+            #expect(!ids.contains("buildRun.targetPicker.target.Harbor.Core"))
+            #expect(!ids.contains("buildRun.targetPicker.target.Harbor.Tests"))
             #expect(ids.contains("buildRun.targetPicker.framework.net9.0"))
             #expect(ids.contains("buildRun.targetPicker.framework.net8.0"))
             #expect(ids.contains("buildRun.targetPicker.restore"))
             #expect(ids.contains("buildRun.targetPicker.summary"))
-            #expect(text.contains("Harbor.sln"))
-            #expect(text.contains("Solution · Build all"))
             #expect(text.contains("Harbor.Api"))
             #expect(text.contains("Runnable"))
-            #expect(text.contains("Harbor.Core"))
-            #expect(text.contains("Library · not runnable"))
+            #expect(!text.contains("Library · not runnable"))
+            #expect(!text.contains("Test project"))
             #expect(text.contains("Restore Harbor.Api"))
             #expect(text.contains("Run Harbor.Api · net9.0 · Debug"))
         }
 
-        // Selecting a library target updates the summary and still shows frameworks.
-        viewsWithHost(BuildRunTargetPickerView(buildRun: controller), size: size) { helper, _ in
-            #expect(viewsPress("buildRun.targetPicker.target.Harbor.Core", in: helper))
-        }
-        #expect(controller.selectedTarget?.id == viewsCoreID)
-        #expect(controller.selection?.framework == "net9.0")
-        let coreElements = viewsAudit(BuildRunTargetPickerView(buildRun: controller), size: size)
-        let coreText = viewsJoinedText(coreElements)
-        #expect(coreText.contains("Build Harbor.Core · net9.0 · Debug"))
-        #expect(coreText.contains("Restore Harbor.Core"))
-        #expect(!coreText.contains("Run Harbor.Core"))
-        #expect(viewsIdentifiers(coreElements).contains("buildRun.targetPicker.framework.net9.0"))
-
-        // Selecting a solution target omits the framework from the summary.
-        controller.selectTarget(id: viewsSolutionID)
-        let solutionText = viewsJoinedText(
-            viewsAudit(BuildRunTargetPickerView(buildRun: controller), size: size)
-        )
-        #expect(solutionText.contains("Build Harbor.sln · Debug"))
-
         // Framework click selects the framework; Restore starts an explicit restore and dismisses the picker.
-        controller.selectTarget(id: viewsApiID)
         controller.toggleTargetPicker()
         viewsWithHost(BuildRunTargetPickerView(buildRun: controller), size: size) { helper, _ in
             #expect(viewsPress("buildRun.targetPicker.framework.net8.0", in: helper))
@@ -446,6 +448,55 @@ struct BuildRunViewsTests {
         #expect(backend.restoreCalls.count == 1)
         #expect(backend.buildCalls.isEmpty)
         #expect(controller.isTargetPickerOpen == false)
+    }
+
+    @Test("Target picker falls back to solutions when no runnable applications exist and widens for long names")
+    func targetPickerFallbackAndAdaptiveWidth() async throws {
+        let longApp = BuildRunTarget(
+            id: "/work/VeryLongApplicationServiceHost.csproj",
+            name: "VeryLongApplicationServiceHost",
+            path: "/work/VeryLongApplicationServiceHost.csproj",
+            kind: .project,
+            frameworks: ["net11.0"],
+            isRunnable: true,
+            outputType: "Exe",
+            sdk: "Microsoft.NET.Sdk.Web",
+            assemblyName: "VeryLongApplicationServiceHost"
+        )
+        let longBackend = FakeBuildRunBackend(
+            workspacePath: "/work",
+            targets: [longApp],
+            defaultSelection: BuildRunTargetSelection(
+                targetID: longApp.id,
+                configuration: .release,
+                framework: "net11.0"
+            )
+        )
+        let longController = BuildRunController(workspacePath: "/work", backend: longBackend)
+        await longController.loadTargets()
+        defer { longController.close() }
+        #expect(BuildRunTargetPickerView.preferredWidth(for: longController) > 320)
+
+        let solutionOnly = [viewsTargets()[1], viewsTargets()[2]]
+        let fallbackBackend = FakeBuildRunBackend(
+            workspacePath: "/work",
+            targets: solutionOnly,
+            defaultSelection: BuildRunTargetSelection(
+                targetID: viewsSolutionID,
+                configuration: .debug,
+                framework: nil
+            )
+        )
+        let fallbackController = BuildRunController(workspacePath: "/work", backend: fallbackBackend)
+        await fallbackController.loadTargets()
+        defer { fallbackController.close() }
+        let elements = viewsAudit(
+            BuildRunTargetPickerView(buildRun: fallbackController),
+            size: CGSize(width: 480, height: 320)
+        )
+        let ids = viewsIdentifiers(elements)
+        #expect(ids.contains("buildRun.targetPicker.target.Harbor.sln"))
+        #expect(!ids.contains("buildRun.targetPicker.target.Harbor.Core"))
     }
 
     // MARK: #92 Framework reset notice
@@ -733,6 +784,7 @@ struct BuildRunViewsTests {
         viewsWithHost(BuildRunLaunchProfileView(buildRun: controller), size: size) { helper, _ in
             #expect(viewsPress("buildRun.launchProfile.run", in: helper))
         }
+        try await completeViewsRunPrerequisites(in: controller, backend: backend)
         #expect(backend.runCalls.count == 1)
         #expect(controller.isLaunchProfilePopoverOpen == false)
     }
@@ -847,9 +899,8 @@ struct BuildRunViewsTests {
             controller.activeRestoreOperation == nil
         })
 
-        // Concurrent build and run.
-        controller.requestBuild()
-        let buildID = try #require(controller.activeBuildOperation?.id)
+        // Concurrent build and run: start run (completing prerequisite build),
+        // then start an overlapping build while the run session is active.
         let runOperation = viewsOperation(
             id: 7,
             kind: .run,
@@ -874,8 +925,12 @@ struct BuildRunViewsTests {
             for: .run
         )
         controller.requestRun()
+        try await completeViewsRunPrerequisites(in: controller, backend: backend)
         let runID = try #require(controller.activeRunOperation?.id)
         #expect(runID == 7)
+        controller.requestBuild()
+        let buildID = try #require(controller.activeBuildOperation?.id)
+        controller.selectTranscript(id: runID)
 
         backend.emitOutput(operationID: buildID, seq: 1, text: "Build started 6/10/2025 10:42:16 AM.")
         backend.emitOutput(operationID: runID, seq: 1, text: "info: Microsoft.Hosting.Lifetime[14]")
@@ -1292,6 +1347,7 @@ struct BuildRunViewsTests {
             for: .run
         )
         controller.requestRun()
+        try await completeViewsRunPrerequisites(in: controller, backend: backend)
         backend.emitOutput(operationID: 7, seq: 1, text: "info: Microsoft.Hosting.Lifetime[14]")
         backend.emitOutput(operationID: 7, seq: 2, text: "      Now listening on: http://localhost:5080")
         #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
@@ -1361,6 +1417,7 @@ struct BuildRunViewsTests {
         ) { helper, _ in
             #expect(viewsPress("buildRun.output.footerAction", in: helper))
         }
+        try await completeViewsRunPrerequisites(in: controller, backend: backend)
         #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
             backend.runCalls.count == 2
         })
@@ -1389,6 +1446,7 @@ struct BuildRunViewsTests {
             for: .run
         )
         failedController.requestRun()
+        try await completeViewsRunPrerequisites(in: failedController, backend: failedBackend)
         let failedElements = viewsAudit(
             BuildRunOutputPanelView(
                 viewModel: failedViewModel,
@@ -1417,6 +1475,7 @@ struct BuildRunViewsTests {
         ) { helper, _ in
             #expect(viewsPress("buildRun.output.footerAction", in: helper))
         }
+        try await completeViewsRunPrerequisites(in: failedController, backend: failedBackend)
         #expect(failedBackend.runCalls.count == 2)
     }
 
@@ -1734,6 +1793,7 @@ struct BuildRunViewsTests {
                     for: .run
                 )
                 controller.requestRun()
+                try await completeViewsRunPrerequisites(in: controller, backend: backend)
                 let elements = viewsAudit(
                     WorkbenchToolbarView(viewModel: viewModel),
                     size: size,
@@ -1773,6 +1833,7 @@ struct BuildRunViewsTests {
                     for: .run
                 )
                 controller.requestRun()
+                try await completeViewsRunPrerequisites(in: controller, backend: backend)
                 backend.emitOperationChanged(viewsOperation(
                     id: 7,
                     kind: .run,
@@ -1824,6 +1885,7 @@ struct BuildRunViewsTests {
                     for: .run
                 )
                 controller.requestRun()
+                try await completeViewsRunPrerequisites(in: controller, backend: backend)
                 let elements = viewsAudit(
                     WorkbenchToolbarView(viewModel: viewModel),
                     size: size,
@@ -1960,6 +2022,7 @@ struct BuildRunViewsTests {
         viewsWithHost(WorkbenchToolbarView(viewModel: viewModel), size: size) { helper, _ in
             #expect(viewsPress("workbench.toolbar.run", in: helper))
         }
+        try! await completeViewsRunPrerequisites(in: controller, backend: backend)
         #expect(backend.runCalls.count == 1)
         #expect(controller.activeRunOperation != nil)
 
@@ -2148,7 +2211,7 @@ struct BuildRunViewsTests {
 
     // MARK: Status strip & Workbench integration
 
-    @Test("Status strip shows the compact build outcome cue and opens Output or Issues on click")
+    @Test("Status strip reuses the single leading status slot and shifts Output clear of long outcomes")
     func statusStripBuildOutcomeCue() async throws {
         let (viewModel, controller, backend) = await viewsMakeViewModel()
         defer { viewModel.closeWorkspaceTools() }
@@ -2166,16 +2229,16 @@ struct BuildRunViewsTests {
             size: CGSize(width: 960, height: MinkMetrics.checkpointStatusStripHeight)
         )
         let readyIds = viewsIdentifiers(readyElements)
-        // Idle workspaces must not duplicate the leading Ready status indicator.
+        #expect(readyIds.contains("workbench.status.ready"))
         #expect(!readyIds.contains("workbench.status.buildRun"))
         #expect(!readyIds.contains("workbench.status.build"))
         _ = controllerReady
 
-        // Build failed outcome opens Issues.
+        // Build failed outcome reuses workbench.status.ready, shifts Output, and opens Issues.
         controller.requestBuild()
         let buildID = try #require(controller.activeBuildOperation?.id)
         backend.emitOperationChanged(viewsOperation(
-            id: buildID, kind: .build, state: .failed, summary: "Build failed."
+            id: buildID, kind: .build, state: .failed, errorCount: 2, warningCount: 295, summary: "Build failed."
         ))
         #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
             controller.activeBuildOperation == nil
@@ -2184,16 +2247,20 @@ struct BuildRunViewsTests {
             let elements = viewsAudit(
                 WorkbenchStatusStripView(
                     viewModel: viewModel,
-                    style: .legacy,
-                    height: MinkMetrics.statusStripHeight
+                    style: .checkpoint,
+                    height: MinkMetrics.checkpointStatusStripHeight
                 ),
-                size: CGSize(width: 1200, height: MinkMetrics.statusStripHeight),
+                size: CGSize(width: 1200, height: MinkMetrics.checkpointStatusStripHeight),
                 appearance: appearance
             )
             let ids = viewsIdentifiers(elements)
-            #expect(ids.contains("workbench.status.buildRun"))
-            let cue = try #require(elements.first { $0.identifier == "workbench.status.build" })
-            #expect((cue.label ?? cue.value ?? "").contains("Build failed"))
+            #expect(ids.contains("workbench.status.ready"))
+            #expect(!ids.contains("workbench.status.buildRun"))
+            #expect(!ids.contains("workbench.status.build"))
+            let statusEl = try #require(elements.first { $0.identifier == "workbench.status.ready" })
+            #expect((statusEl.label ?? statusEl.value ?? "").contains("Build failed · 2 errors, 295 warnings"))
+            let outputEl = try #require(elements.first { $0.identifier == "workbench.status.output" })
+            #expect(outputEl.frame.minX >= statusEl.frame.maxX - 1)
         }
         viewsWithHost(
             WorkbenchStatusStripView(
@@ -2203,12 +2270,12 @@ struct BuildRunViewsTests {
             ),
             size: CGSize(width: 1200, height: MinkMetrics.checkpointStatusStripHeight)
         ) { helper, _ in
-            #expect(viewsPress("workbench.status.build", in: helper))
+            #expect(viewsPress("workbench.status.ready", in: helper))
         }
         #expect(viewModel.bottomPanelVisible)
         #expect(viewModel.activeBottomPanelTab == .issues)
 
-        // Running outcome opens Output.
+        // Running outcome opens Output via the same single leading status control.
         viewModel.bottomPanelVisible = false
         viewModel.activeBottomPanelTab = .debugConsole
         let (runViewModel, runController, runBackend) = await viewsMakeViewModel()
@@ -2232,7 +2299,7 @@ struct BuildRunViewsTests {
             for: .run
         )
         runController.requestRun()
-        _ = runController
+        try await completeViewsRunPrerequisites(in: runController, backend: runBackend)
         viewsWithHost(
             WorkbenchStatusStripView(
                 viewModel: runViewModel,
@@ -2241,7 +2308,7 @@ struct BuildRunViewsTests {
             ),
             size: CGSize(width: 1200, height: MinkMetrics.checkpointStatusStripHeight)
         ) { helper, _ in
-            #expect(viewsPress("workbench.status.build", in: helper))
+            #expect(viewsPress("workbench.status.ready", in: helper))
         }
         #expect(runViewModel.bottomPanelVisible)
         #expect(runViewModel.activeBottomPanelTab == .build)
@@ -2285,7 +2352,8 @@ struct BuildRunViewsTests {
             #expect(ids.contains("buildRun.output"))
             #expect(ids.contains("buildRun.output.sidebar"))
             #expect(ids.contains("buildRun.output.transcript"))
-            #expect(ids.contains("workbench.status.buildRun"))
+            #expect(ids.contains("workbench.status.ready"))
+            #expect(!ids.contains("workbench.status.buildRun"))
             #expect(text.contains("Framework reset to net9.0 — Harbor.Core does not target net8.0. Configuration remains Debug."))
             #expect(text.contains("Build · Harbor.Api · Debug · net9.0"))
 
@@ -2613,5 +2681,120 @@ struct BuildRunViewsTests {
         let text = viewsJoinedText(elements)
         #expect(text.contains("Output"))
         #expect(viewsIdentifiers(elements).contains("buildRun.output"))
+    }
+
+    @Test("Adaptive toolbar expands for long project, profile, framework, and status labels without overlapping Search")
+    func toolbarAdaptsToLongLabels() async throws {
+        let longTarget = BuildRunTarget(
+            id: "/work/Harbor.Commerce.Checkout.Api.csproj",
+            name: "Harbor.Commerce.Checkout.Api",
+            path: "/work/Harbor.Commerce.Checkout.Api.csproj",
+            kind: .project,
+            frameworks: ["net11.0"],
+            isRunnable: true,
+            outputType: "Exe",
+            sdk: "Microsoft.NET.Sdk.Web",
+            assemblyName: "Harbor.Commerce.Checkout.Api"
+        )
+        let backend = FakeBuildRunBackend(
+            workspacePath: "/work",
+            targets: [longTarget],
+            defaultSelection: BuildRunTargetSelection(
+                targetID: longTarget.id,
+                configuration: .release,
+                framework: "net11.0"
+            )
+        )
+        let profile = viewsLunchProfile(
+            name: "ContainerHttps",
+            isDefault: true,
+            args: [],
+            rawArgs: "",
+            argsDisplay: "",
+            detail: "Project"
+        )
+        backend.setProfiles(
+            BuildRunLaunchProfilesReport(
+                projectPath: longTarget.id,
+                settingsFilePath: "/work/launchSettings.json",
+                settingsFileExists: true,
+                profiles: [profile],
+                errors: [],
+                defaultProfileName: "ContainerHttps"
+            ),
+            for: longTarget.id
+        )
+        let provider = FakeBuildRunToolsProvider(path: "/work", storageDir: "/tmp/mink-long-toolbar", backend: backend)
+        let viewModel = WorkbenchViewModel()
+        viewModel.workspaceTitle = "CommercePlatform"
+        viewModel.branchName = "feature/checkout"
+        viewModel.configureWorkspaceTools(
+            path: "/work",
+            selectedPath: "/work",
+            storageDir: "/tmp/mink-long-toolbar",
+            provider: provider,
+            workspaceName: "CommercePlatform"
+        )
+        defer { viewModel.closeWorkspaceTools() }
+        await viewModel.waitForBuildRunTargets()
+        let controller = try #require(viewModel.buildRun)
+
+        try viewsWithHost(
+            WorkbenchToolbarView(viewModel: viewModel, isWindowToolbar: true, showsTrafficLights: true),
+            size: CGSize(width: 1680, height: 52)
+        ) { _, elements in
+            let target = try #require(elements.first { $0.identifier == "workbench.toolbar.target" })
+            let profileEl = try #require(elements.first { $0.identifier == "workbench.toolbar.profile" })
+            let run = try #require(elements.first { $0.identifier == "workbench.toolbar.run" })
+            let search = try #require(elements.first { $0.identifier == "workbench.toolbar.search" })
+            #expect(target.frame.width > 120)
+            #expect(target.frame.maxX <= profileEl.frame.minX + 1)
+            #expect(run.frame.maxX < search.frame.minX)
+
+            let anchors = WorkbenchToolbarView.buildRunPopoverAnchors(
+                width: 1680,
+                buildRun: controller,
+                workspaceTitle: viewModel.workspaceTitle,
+                branchName: viewModel.branchName
+            )
+            #expect(anchors.profileX > anchors.pillX + 120)
+        }
+    }
+}
+
+@MainActor
+private func completeViewsRunPrerequisites(
+    in controller: BuildRunController,
+    backend: FakeBuildRunBackend
+) async throws {
+    if let restore = controller.activeRestoreOperation {
+        backend.emitOperationChanged(viewsOperation(
+            id: restore.id,
+            kind: .restore,
+            state: .succeeded,
+            targetName: restore.capturedTargetName,
+            targetPath: restore.capturedTargetPath,
+            configuration: nil,
+            framework: restore.capturedFramework,
+            summary: "Restore succeeded."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            controller.activeRestoreOperation == nil
+        })
+    }
+    if let build = controller.activeBuildOperation {
+        backend.emitOperationChanged(viewsOperation(
+            id: build.id,
+            kind: .build,
+            state: .succeeded,
+            targetName: build.capturedTargetName,
+            targetPath: build.capturedTargetPath,
+            configuration: build.capturedConfiguration,
+            framework: build.capturedFramework,
+            summary: "Build succeeded."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            controller.activeBuildOperation == nil
+        })
     }
 }

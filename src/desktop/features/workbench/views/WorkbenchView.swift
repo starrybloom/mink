@@ -664,8 +664,12 @@ public struct WorkbenchView: View {
             }
 
             if viewModel.isZoomPopoverOpen {
+                let statusShift = WorkbenchStatusStripView.leadingStatusShift(
+                    for: viewModel.buildRun,
+                    availableWidth: width
+                )
                 WorkbenchZoomPopoverView(viewModel: viewModel, showsShadow: true)
-                    .offset(x: 183, y: contentBottom - 8 - MinkMetrics.zoomPopoverSize.height)
+                    .offset(x: 183 + statusShift, y: contentBottom - 8 - MinkMetrics.zoomPopoverSize.height)
             }
 
             if isLanguageServicePopoverOpen {
@@ -823,11 +827,19 @@ public struct WorkbenchView: View {
             }
 
             if let buildRun = viewModel.buildRun {
-                let pillX = WorkbenchToolbarView.buildRunPillOriginX(
+                let anchors = WorkbenchToolbarView.buildRunPopoverAnchors(
                     width: width,
+                    buildRun: buildRun,
+                    workspaceTitle: viewModel.workspaceTitle,
+                    branchName: viewModel.branchName,
                     isWindowToolbar: true,
                     isFullScreen: isFullScreen,
                     showsShellToggles: showsShellToggles
+                )
+                let pickerMaxWidth = max(320, min(480, width - 16))
+                let pickerWidth = BuildRunTargetPickerView.preferredWidth(
+                    for: buildRun,
+                    maxWidth: pickerMaxWidth
                 )
                 let isMalformed = buildRun.selectedProfile?.validationError != nil
                     || buildRun.malformedProfileError != nil
@@ -848,10 +860,11 @@ public struct WorkbenchView: View {
                 if buildRun.isTargetPickerOpen {
                     BuildRunTargetPickerView(
                         buildRun: buildRun,
-                        maxHeight: min(440, maxPopoverHeight)
+                        maxHeight: min(440, maxPopoverHeight),
+                        maxWidth: pickerMaxWidth
                     )
                         .offset(
-                            x: min(max(8, pillX), max(8, width - 320 - 8)),
+                            x: min(max(8, anchors.pillX), max(8, width - pickerWidth - 8)),
                             y: popoverTop
                         )
                 }
@@ -870,7 +883,7 @@ public struct WorkbenchView: View {
                             maxHeight: min(520, maxPopoverHeight)
                         )
                             .offset(
-                                x: min(max(8, pillX + 44), max(8, width - 420 - 8)),
+                                x: min(max(8, anchors.profileX), max(8, width - 420 - 8)),
                                 y: popoverTop
                             )
                     }

@@ -11,6 +11,7 @@ public final class BuildRunController {
     public static let maximumRetainedCompletedOperations = 32
 
     public let workspacePath: String
+    public let autoRestoreOnOpen: Bool
 
     @ObservationIgnored private let backend: any BuildRunBackend
     @ObservationIgnored private let workspaceTools: WorkspaceToolsController?
@@ -23,6 +24,23 @@ public final class BuildRunController {
     @ObservationIgnored private var removedBytesByOperationID: [UInt64: UInt64] = [:]
     @ObservationIgnored private var byteCapHitOperations: Set<UInt64> = []
     @ObservationIgnored private var lineCapHitOperations: Set<UInt64> = []
+    @ObservationIgnored private var hasTriggeredAutoRestore = false
+    @ObservationIgnored private var pendingAutoRestoreTarget: BuildRunTarget?
+    @ObservationIgnored private var restoredTargetPaths: Set<String> = []
+    @ObservationIgnored private var solutionRestored = false
+
+    private struct PendingRunPipeline {
+        enum Stage {
+            case waitingForRestore(UInt64)
+            case waitingForBuild(UInt64)
+        }
+        let targetPath: String
+        let targetName: String
+        let configuration: BuildConfiguration
+        let framework: String?
+        let profileName: String?
+        var stage: Stage
+    }
 
     // MARK: - Host hooks
 
@@ -62,13 +80,16 @@ public final class BuildRunController {
     public private(set) var lastClearedBuildRowsNotice: BuildRunClearedNotice?
     public private(set) var lastStartError: String?
     public private(set) var lastProfileError: BuildRunLaunchProfileError?
+    private var pendingRunPipeline: PendingRunPipeline?
 
     public init(
         workspacePath: String,
         backend: any BuildRunBackend,
-        workspaceTools: WorkspaceToolsController? = nil
+        workspaceTools: WorkspaceToolsController? = nil,
+        autoRestoreOnOpen: Bool = false
     ) {
         self.workspacePath = workspacePath
+        self.autoRestoreOnOpen = autoRestoreOnOpen
         self.backend = backend
         self.workspaceTools = workspaceTools
         self.targetsSnapshot = BuildRunTargetsSnapshot(
@@ -96,10 +117,15 @@ public final class BuildRunController {
         return report.profiles.first { $0.name == name }
     }
 
+    public var isPreparingRun: Bool {
+        pendingRunPipeline != nil
+    }
+
     public var canRunSelectedTarget: Bool {
         selectedTarget?.isRunnable == true
             && malformedProfileError == nil
             && activeRunOperation == nil
+            && pendingRunPipeline == nil
     }
 
     public var runUnavailableReason: String? {
@@ -193,6 +219,10 @@ public final class BuildRunController {
         targets = snapshot.targets
         frameworkResetNotice = nil
         pickerChangedDuringActiveBuild = false
+        hasTriggeredAutoRestore = false
+        pendingAutoRestoreTarget = nil
+        restoredTargetPaths = []
+        solutionRestored = false
         selection = snapshot.defaultSelection
         if let selection,
            let target = targets.first(where: {
@@ -206,6 +236,35 @@ public final class BuildRunController {
         } else {
             clearLaunchProfiles()
         }
+
+        guard autoRestoreOnOpen else { return }
+        let restoreTarget = targets.first(where: { $0.kind == .solution }) ?? selectedTarget
+        guard let restoreTarget else { return }
+        if let tools = workspaceTools {
+            await tools.ensureTrustLoaded()
+            guard !isClosed, !hasTriggeredAutoRestore, activeRestoreOperation == nil else { return }
+            if tools.isTrusted {
+                hasTriggeredAutoRestore = true
+                launchAutomaticRestore(target: restoreTarget)
+            } else {
+                pendingAutoRestoreTarget = restoreTarget
+            }
+        } else {
+            guard !isClosed, !hasTriggeredAutoRestore, activeRestoreOperation == nil else { return }
+            hasTriggeredAutoRestore = true
+            launchAutomaticRestore(target: restoreTarget)
+        }
+    }
+
+    private func launchAutomaticRestore(target: BuildRunTarget) {
+        guard !isClosed else { return }
+        let framework = target.kind == .solution ? nil : selection?.framework
+        let result = backend.startRestore(
+            targetPath: target.path,
+            targetName: target.name,
+            framework: framework
+        )
+        handleStartResult(result, action: .restore, openOutputPanel: false)
     }
 
     public func selectTarget(id: String) {
@@ -425,16 +484,28 @@ public final class BuildRunController {
         }
     }
 
-    /// Called when workspace trust changes so a queued guarded action can resume.
+    /// Called when workspace trust changes so a queued guarded action or
+    /// deferred automatic restore can resume.
     public func workspaceTrustDidChange() {
         guard !isClosed else { return }
-        guard let action = pendingActionAfterTrust else { return }
         guard let tools = workspaceTools, tools.isTrusted else {
             pendingActionAfterTrust = nil
+            pendingAutoRestoreTarget = nil
+            pendingRunPipeline = nil
             return
         }
-        pendingActionAfterTrust = nil
-        prepareLaunch(action)
+        if let action = pendingActionAfterTrust {
+            pendingActionAfterTrust = nil
+            pendingAutoRestoreTarget = nil
+            if action == .restore {
+                hasTriggeredAutoRestore = true
+            }
+            prepareLaunch(action)
+        } else if !hasTriggeredAutoRestore, let target = pendingAutoRestoreTarget {
+            pendingAutoRestoreTarget = nil
+            hasTriggeredAutoRestore = true
+            launchAutomaticRestore(target: target)
+        }
     }
 
     public func cancelPendingActionAfterTrust() {
@@ -537,41 +608,126 @@ public final class BuildRunController {
 
     private func launch(_ action: BuildRunGuardedAction) {
         guard !isClosed, let selection, let target = selectedTarget else { return }
-        let result: BuildRunStartResult
         switch action {
         case .restore:
-            result = backend.startRestore(
+            let result = backend.startRestore(
                 targetPath: target.path,
                 targetName: target.name,
                 framework: selection.framework
             )
+            handleStartResult(result, action: .restore)
         case .build:
             let framework = target.kind == .solution ? nil : selection.framework
-            result = backend.startBuild(
+            let result = backend.startBuild(
                 targetPath: target.path,
                 targetName: target.name,
                 targetKind: target.kind,
                 configuration: selection.configuration,
                 framework: framework
             )
+            handleStartResult(result, action: .build)
         case .run:
-            guard target.isRunnable else { return }
+            guard target.isRunnable, activeRunOperation == nil, pendingRunPipeline == nil else { return }
             if let error = malformedProfileError {
                 lastProfileError = error
                 isLaunchProfilePopoverOpen = true
                 return
             }
-            result = backend.startRun(
-                projectPath: target.path,
+            var pipeline = PendingRunPipeline(
+                targetPath: target.path,
+                targetName: target.name,
                 configuration: selection.configuration,
                 framework: selection.framework,
-                profileName: selectedProfileName
+                profileName: selectedProfileName,
+                stage: .waitingForRestore(0)
             )
+            let canonicalTarget = DiagnosticTargetIdentity.canonicalPath(target.path)
+            if let activeRestore = activeRestoreOperation {
+                pipeline.stage = .waitingForRestore(activeRestore.id)
+                pendingRunPipeline = pipeline
+                selectedTranscriptOperationID = activeRestore.id
+                onShowOutputRequested?()
+                return
+            }
+            if solutionRestored || restoredTargetPaths.contains(canonicalTarget) {
+                startBuildStageForPendingRun(pipeline)
+                return
+            }
+            let restoreResult = backend.startRestore(
+                targetPath: target.path,
+                targetName: target.name,
+                framework: selection.framework
+            )
+            handleStartResult(restoreResult, action: .restore)
+            guard restoreResult.started else { return }
+            if restoreResult.operation?.state == .succeeded {
+                restoredTargetPaths.insert(canonicalTarget)
+                startBuildStageForPendingRun(pipeline)
+            } else if restoreResult.operation?.state.isTerminal != true {
+                pipeline.stage = .waitingForRestore(restoreResult.operationID)
+                pendingRunPipeline = pipeline
+            }
         }
-        handleStartResult(result, action: action)
     }
 
-    private func handleStartResult(_ result: BuildRunStartResult, action: BuildRunGuardedAction) {
+    private func startBuildStageForPendingRun(_ pipeline: PendingRunPipeline) {
+        guard !isClosed else { return }
+        if let activeBuild = activeBuildOperation,
+           DiagnosticTargetIdentity.pathsMatch(activeBuild.capturedTargetPath, pipeline.targetPath),
+           activeBuild.capturedConfiguration == pipeline.configuration,
+           activeBuild.capturedFramework == pipeline.framework {
+            var updated = pipeline
+            updated.stage = .waitingForBuild(activeBuild.id)
+            pendingRunPipeline = updated
+            selectedTranscriptOperationID = activeBuild.id
+            onShowOutputRequested?()
+            return
+        }
+        let buildResult = backend.startBuild(
+            targetPath: pipeline.targetPath,
+            targetName: pipeline.targetName,
+            targetKind: .project,
+            configuration: pipeline.configuration,
+            framework: pipeline.framework
+        )
+        handleStartResult(buildResult, action: .build)
+        guard buildResult.started else {
+            pendingRunPipeline = nil
+            return
+        }
+        if buildResult.operation?.state == .succeeded {
+            startRunStageForPendingRun(pipeline)
+        } else if buildResult.operation?.state.isTerminal != true {
+            var updated = pipeline
+            updated.stage = .waitingForBuild(buildResult.operationID)
+            pendingRunPipeline = updated
+        } else {
+            pendingRunPipeline = nil
+        }
+    }
+
+    private func startRunStageForPendingRun(_ pipeline: PendingRunPipeline) {
+        pendingRunPipeline = nil
+        guard !isClosed else { return }
+        if let error = malformedProfileError {
+            lastProfileError = error
+            isLaunchProfilePopoverOpen = true
+            return
+        }
+        let result = backend.startRun(
+            projectPath: pipeline.targetPath,
+            configuration: pipeline.configuration,
+            framework: pipeline.framework,
+            profileName: pipeline.profileName
+        )
+        handleStartResult(result, action: .run)
+    }
+
+    private func handleStartResult(
+        _ result: BuildRunStartResult,
+        action: BuildRunGuardedAction,
+        openOutputPanel: Bool = true
+    ) {
         guard !isClosed else { return }
         if let profileError = result.profileError {
             malformedProfileError = profileError
@@ -602,7 +758,9 @@ public final class BuildRunController {
         case .run:
             break
         }
-        onShowOutputRequested?()
+        if openOutputPanel {
+            onShowOutputRequested?()
+        }
     }
 
     public func cancelOperation(id: UInt64) {
@@ -611,6 +769,12 @@ public final class BuildRunController {
               operations[index].state == .running,
               !operations[index].isCancelRequested else { return }
         operations[index].isCancelRequested = true
+        if let pipeline = pendingRunPipeline {
+            switch pipeline.stage {
+            case .waitingForRestore(let opID), .waitingForBuild(let opID):
+                if opID == id { pendingRunPipeline = nil }
+            }
+        }
         let backend = self.backend
         Task.detached(priority: .userInitiated) {
             backend.cancelOperation(id: id)
@@ -730,6 +894,31 @@ public final class BuildRunController {
         }
         if activeBuildOperation == nil && activeRestoreOperation == nil {
             pickerChangedDuringActiveBuild = false
+        }
+        if incoming.state == .succeeded && (incoming.kind == .restore || incoming.kind == .build) {
+            restoredTargetPaths.insert(DiagnosticTargetIdentity.canonicalPath(incoming.capturedTargetPath))
+            if targets.contains(where: {
+                $0.kind == .solution
+                    && DiagnosticTargetIdentity.pathsMatch($0.path, incoming.capturedTargetPath)
+            }) {
+                solutionRestored = true
+            }
+        }
+        if incoming.state.isTerminal, let pipeline = pendingRunPipeline {
+            switch pipeline.stage {
+            case .waitingForRestore(let waitingID) where waitingID == incoming.id:
+                pendingRunPipeline = nil
+                if incoming.state == .succeeded {
+                    startBuildStageForPendingRun(pipeline)
+                }
+            case .waitingForBuild(let waitingID) where waitingID == incoming.id:
+                pendingRunPipeline = nil
+                if incoming.state == .succeeded {
+                    startRunStageForPendingRun(pipeline)
+                }
+            default:
+                break
+            }
         }
         trimOperationsIfNeeded()
     }
@@ -887,6 +1076,8 @@ public final class BuildRunController {
             self.eventToken = nil
         }
         pendingActionAfterTrust = nil
+        pendingAutoRestoreTarget = nil
+        pendingRunPipeline = nil
         saveGuardState = nil
         isLaunchProfilePopoverOpen = false
         isTargetPickerOpen = false
