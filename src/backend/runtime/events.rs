@@ -2,6 +2,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use crate::dotnet::diagnostics::ParsedBuildDiagnostic;
+use crate::dotnet::transcript::OutputStreamKind;
+
 /// Payload for [`Event::WorkspaceOpened`].
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct WorkspaceOpened {
@@ -63,6 +66,73 @@ pub struct CustomEvent {
     pub payload: String,
 }
 
+/// Kind of .NET operation tracked by the runner.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum DotnetOperationKind {
+    Restore,
+    Build,
+    Run,
+}
+
+/// Lifecycle state of a .NET operation.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum DotnetOperationState {
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Exited,
+    Stopped,
+    LaunchFailed,
+}
+
+/// Immutable snapshot of a .NET restore, build, or run operation.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DotnetOperationSnapshot {
+    pub workspace_path: String,
+    pub operation_id: u64,
+    pub kind: DotnetOperationKind,
+    pub state: DotnetOperationState,
+    pub captured_target_name: String,
+    pub captured_target_path: String,
+    pub captured_configuration: Option<String>,
+    pub captured_framework: Option<String>,
+    pub captured_profile_name: Option<String>,
+    pub session_tag: Option<String>,
+    pub pid: Option<u32>,
+    pub exit_code: Option<i32>,
+    pub elapsed_ms: u64,
+    pub error_count: u32,
+    pub warning_count: u32,
+    pub summary_message: String,
+}
+
+/// A transcript line appended to one operation's output.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DotnetOutputAppended {
+    pub workspace_path: String,
+    pub operation_id: u64,
+    pub seq: u64,
+    pub stream: OutputStreamKind,
+    pub line: String,
+    pub is_truncated: bool,
+    pub omitted_lines: u64,
+    pub truncation_notice: Option<String>,
+}
+
+/// Structured build problems parsed from one build operation.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DotnetBuildProblemsUpdated {
+    pub workspace_path: String,
+    pub operation_id: u64,
+    pub target_path: String,
+    pub target_display: String,
+    pub framework: Option<String>,
+    pub is_final: bool,
+    pub cleared_previous_count: u32,
+    pub diagnostics: Vec<ParsedBuildDiagnostic>,
+}
+
 impl CustomEvent {
     pub fn new(name: impl Into<String>, payload: impl Into<String>) -> Self {
         Self {
@@ -82,6 +152,9 @@ pub enum Event {
     LspDiagnosticsUpdated(LspDiagnosticsUpdated),
     PluginEvent(PluginEvent),
     Custom(CustomEvent),
+    DotnetOperationChanged(DotnetOperationSnapshot),
+    DotnetOutputAppended(DotnetOutputAppended),
+    DotnetBuildProblemsUpdated(DotnetBuildProblemsUpdated),
 }
 
 /// Converts a typed payload into an [`Event`] for dispatching.
@@ -134,6 +207,24 @@ impl IntoEvent for PluginEvent {
 impl IntoEvent for CustomEvent {
     fn into_event(self) -> Event {
         Event::Custom(self)
+    }
+}
+
+impl IntoEvent for DotnetOperationSnapshot {
+    fn into_event(self) -> Event {
+        Event::DotnetOperationChanged(self)
+    }
+}
+
+impl IntoEvent for DotnetOutputAppended {
+    fn into_event(self) -> Event {
+        Event::DotnetOutputAppended(self)
+    }
+}
+
+impl IntoEvent for DotnetBuildProblemsUpdated {
+    fn into_event(self) -> Event {
+        Event::DotnetBuildProblemsUpdated(self)
     }
 }
 

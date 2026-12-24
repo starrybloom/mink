@@ -7,6 +7,12 @@ use mink_plugins::{
     CompanionProviderState, builtin_plugin_count, companion_binary_available,
     companion_binary_available_in, companion_capabilities, companion_provider_status,
 };
+use mink_runtime::dotnet::targets::{DotnetConfiguration, DotnetTargetKind};
+use mink_runtime::dotnet::unsaved::DirtyDocumentInput;
+use mink_runtime::dotnet::{
+    dotnet_discover_targets, dotnet_inspect_launch_profiles, dotnet_parse_build_diagnostic,
+    dotnet_resolve_unsaved_inputs, dotnet_select_target,
+};
 use mink_runtime::runtime_init;
 
 #[test]
@@ -185,4 +191,76 @@ fn uni_ffi_api_covers_companion_languages_and_spelling() {
     assert_eq!(spelling[0].start_column, 1);
     assert_eq!(spelling[0].end_line, 1);
     assert_eq!(spelling[0].end_column, 8);
+}
+
+#[test]
+fn uni_ffi_api_exposes_offline_dotnet_discovery_readers_and_parser() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "mink-ffi-dotnet-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let app_dir = root.join("App");
+    std::fs::create_dir_all(app_dir.join("Properties")).unwrap();
+    let project = app_dir.join("App.csproj");
+    std::fs::write(
+        &project,
+        r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app_dir.join("Properties/launchSettings.json"),
+        r#"{"profiles":{"App":{"commandName":"Project"}}}"#,
+    )
+    .unwrap();
+
+    let workspace = root.to_string_lossy().into_owned();
+    let project_path = project.to_string_lossy().into_owned();
+    let targets = dotnet_discover_targets(workspace.clone());
+    assert_eq!(targets.targets.len(), 1);
+    assert_eq!(targets.targets[0].kind, DotnetTargetKind::Project);
+    assert!(targets.targets[0].is_runnable);
+
+    let selection = dotnet_select_target(
+        targets,
+        None,
+        project_path.clone(),
+        DotnetConfiguration::Debug,
+        None,
+    );
+    assert!(selection.is_valid);
+    assert_eq!(selection.selection.framework.as_deref(), Some("net9.0"));
+
+    let profiles = dotnet_inspect_launch_profiles(project_path.clone(), Some(workspace.clone()));
+    assert!(profiles.profiles.iter().any(|profile| profile.name == "App"));
+
+    let resolution = dotnet_resolve_unsaved_inputs(
+        workspace.clone(),
+        vec![DirtyDocumentInput {
+            id: "doc-1".into(),
+            path: Some(project_path.clone()),
+            display_name: "App.csproj".into(),
+            relative_detail: String::new(),
+            is_untitled: false,
+        }],
+    );
+    assert!(resolution.requires_confirmation);
+    assert_eq!(resolution.affected_files.len(), 1);
+
+    let diagnostic = dotnet_parse_build_diagnostic(
+        "Program.cs(3,9): error CS0103: Missing name".into(),
+        workspace,
+        Some(project_path),
+        Some("net9.0".into()),
+    )
+    .expect("parsed diagnostic");
+    assert_eq!(diagnostic.severity, "error");
+    assert_eq!(diagnostic.code, "CS0103");
+    assert_eq!(diagnostic.framework.as_deref(), Some("net9.0"));
+    assert_eq!(diagnostic.project_name, "App");
+    assert_eq!(diagnostic.target_display, "App · net9.0");
+
+    let _ = std::fs::remove_dir_all(&root);
 }

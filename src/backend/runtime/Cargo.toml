@@ -9,6 +9,8 @@ path = "lib.rs"
 
 [dependencies]
 libc = "0.2"
+roxmltree = "0.21"
+serde_json = "1"
 uniffi = "0.33.0"
 
 [[test]]
@@ -22,3 +24,27 @@ path = "../../../test/backend/runtime/events/events_test.rs"
 [[test]]
 name = "runtime_tools"
 path = "../../../test/backend/runtime/tools/tools_test.rs"
+
+[[test]]
+name = "dotnet_targets"
+path = "../../../test/backend/runtime/dotnet/targets_test.rs"
+
+[[test]]
+name = "dotnet_profiles"
+path = "../../../test/backend/runtime/dotnet/profiles_test.rs"
+
+[[test]]
+name = "dotnet_unsaved"
+path = "../../../test/backend/runtime/dotnet/unsaved_test.rs"
+
+[[test]]
+name = "dotnet_transcript"
+path = "../../../test/backend/runtime/dotnet/transcript_test.rs"
+
+[[test]]
+name = "dotnet_diagnostics"
+path = "../../../test/backend/runtime/dotnet/diagnostics_test.rs"
+
+[[test]]
+name = "dotnet_runner"
+path = "../../../test/backend/runtime/dotnet/runner_test.rs"

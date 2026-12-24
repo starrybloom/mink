@@ -21,6 +21,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use crate::capability::ToolStatus;
 use crate::capability::{INSTALL, dotnet, probe_sdk};
+use crate::dotnet::profiles::{self, DotnetLaunchProfilesReport};
+use crate::dotnet::runner::{
+    self, DotnetBuildRequest, DotnetOperationStartResult, DotnetRestoreRequest, DotnetRunRequest,
+};
+use crate::dotnet::targets::{
+    self, DotnetConfiguration, DotnetTargetSelection, DotnetTargetSelectionResult,
+    DotnetWorkspaceTargets,
+};
+use crate::dotnet::transcript::OperationTranscriptSnapshot;
+use crate::dotnet::unsaved::{self, DirtyDocumentInput, UnsavedResolution};
+use crate::events::DotnetOperationSnapshot;
 
 mod trust;
 pub use trust::{TrustedWorkspace, revoke_workspace_trust, trusted_workspaces};
@@ -43,7 +54,7 @@ pub trait ToolListener: Send + Sync {
     fn on_tool_event(&self, id: u64, kind: String, message: String);
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -62,12 +73,21 @@ pub struct WorkspaceTools {
 type Sessions = HashMap<(PathBuf, PathBuf), Vec<Weak<Mutex<Inner>>>>;
 static SESSIONS: LazyLock<Mutex<Sessions>> = LazyLock::new(Mutex::default);
 
-struct Inner {
+pub(crate) struct Inner {
     probe: Option<Arc<Mutex<Option<Child>>>>,
-    trusted: bool,
-    closed: bool,
-    next_id: u64,
+    pub(crate) trusted: bool,
+    pub(crate) closed: bool,
+    pub(crate) next_id: u64,
     ops: BTreeMap<u64, Arc<Operation>>,
+    pub(crate) dotnet: runner::DotnetState,
+}
+
+impl Inner {
+    pub(crate) fn allocate_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -112,6 +132,7 @@ impl WorkspaceTools {
             probe: None,
             next_id: 1,
             ops: BTreeMap::new(),
+            dotnet: runner::DotnetState::new(),
         }));
         sessions
             .entry((storage_dir.clone(), scope.clone()))
@@ -157,7 +178,7 @@ impl WorkspaceTools {
     /// Stops all owned processes and ignores late output. The trust decision
     /// is left untouched; reopening the workspace reads the persisted value.
     pub fn close(&self) {
-        let (ops, claimed) = {
+        let (ops, claimed, dotnet_ops, dotnet_claimed) = {
             let mut inner = lock(&self.inner);
             if inner.closed {
                 return;
@@ -172,9 +193,18 @@ impl WorkspaceTools {
                     claimed.push(Arc::clone(op));
                 }
             }
+            let dotnet_ops: Vec<Arc<runner::DotnetOperation>> =
+                inner.dotnet.operations.values().cloned().collect();
+            let mut dotnet_claimed = Vec::new();
+            for op in &dotnet_ops {
+                if op.claim_terminal() {
+                    dotnet_claimed.push(Arc::clone(op));
+                }
+            }
             // Workers finish their own cleanup; nothing new can enter.
             inner.ops.clear();
-            (ops, claimed)
+            inner.dotnet.operations.clear();
+            (ops, claimed, dotnet_ops, dotnet_claimed)
         };
 
         for op in &ops {
@@ -182,6 +212,12 @@ impl WorkspaceTools {
         }
         for op in claimed {
             op.emit_cancelled(" because the workspace was closed");
+        }
+        for op in &dotnet_ops {
+            op.terminate_now();
+        }
+        for op in dotnet_claimed {
+            op.finish_interrupted(" because the workspace was closed");
         }
     }
 
@@ -227,8 +263,7 @@ impl WorkspaceTools {
                     ),
                 }
             } else {
-                let id = inner.next_id;
-                inner.next_id = id + 1;
+                let id = inner.allocate_id();
                 // Spawn while holding the state lock so a concurrent revoke
                 // either rejects this launch completely or cancels it.
                 match self.spawn_operation_locked(&mut inner, id, &action, Arc::clone(&listener)) {
@@ -269,9 +304,91 @@ impl WorkspaceTools {
         inner.probe = Some(slot.clone());
         probe_sdk(&self.workspace, &slot, || drop(inner))
     }
+
+    /// Discovers .NET solutions and projects offline in this workspace.
+    pub fn discover_targets(&self) -> DotnetWorkspaceTargets {
+        let path = self.target.as_deref().unwrap_or(&self.workspace);
+        targets::discover_dotnet_targets(path)
+    }
+
+    /// Selects a target/configuration/framework combination and resets an
+    /// unsupported framework cleanly.
+    pub fn select_target(
+        &self,
+        current: Option<DotnetTargetSelection>,
+        target_id: String,
+        configuration: DotnetConfiguration,
+        framework: Option<String>,
+    ) -> DotnetTargetSelectionResult {
+        let targets = self.discover_targets();
+        targets::select_target_combination(
+            &targets,
+            current.as_ref(),
+            &target_id,
+            configuration,
+            framework.as_deref(),
+        )
+    }
+
+    /// Reads and validates launch profiles without launching anything.
+    pub fn inspect_launch_profiles(&self, project_path: String) -> DotnetLaunchProfilesReport {
+        profiles::inspect_launch_profiles(Path::new(&project_path), Some(&self.workspace))
+    }
+
+    /// Resolves which dirty documents would be read from disk by a build/run.
+    pub fn resolve_unsaved_inputs(
+        &self,
+        dirty_documents: Vec<DirtyDocumentInput>,
+    ) -> UnsavedResolution {
+        let root = self.workspace.to_string_lossy().into_owned();
+        unsaved::resolve_unsaved_inputs(&root, &dirty_documents)
+    }
+
+    /// Starts an explicit restore for the chosen target. Never starts a build.
+    pub fn start_restore(&self, request: DotnetRestoreRequest) -> DotnetOperationStartResult {
+        runner::start_restore(self, request)
+    }
+
+    /// Starts a build with the captured target selection.
+    pub fn start_build(&self, request: DotnetBuildRequest) -> DotnetOperationStartResult {
+        runner::start_build(self, request)
+    }
+
+    /// Starts a non-debug run session for a runnable project.
+    pub fn start_run(&self, request: DotnetRunRequest) -> DotnetOperationStartResult {
+        runner::start_run(self, request)
+    }
+
+    /// Cancels an operation and its process group.
+    pub fn cancel_operation(&self, id: u64) {
+        runner::cancel_or_stop_operation(self, id);
+    }
+
+    /// Stops a run session gracefully (or cancels a restore/build).
+    pub fn stop_operation(&self, id: u64) {
+        runner::cancel_or_stop_operation(self, id);
+    }
+
+    /// Returns a bounded transcript snapshot for an operation.
+    pub fn get_operation_transcript(&self, id: u64) -> Option<OperationTranscriptSnapshot> {
+        runner::get_operation_transcript(self, id)
+    }
+
+    /// Lists active restore, build, and run operations.
+    pub fn list_operations(&self) -> Vec<DotnetOperationSnapshot> {
+        runner::list_operations(self)
+    }
 }
 
 impl WorkspaceTools {
+    pub(crate) fn workspace_dir(&self) -> &Path {
+        &self.workspace
+    }
+
+    pub(crate) fn inner_arc(&self) -> &Arc<Mutex<Inner>> {
+        &self.inner
+    }
+
     fn visits<'a>(
         &self,
         sessions: &'a Sessions,
@@ -285,13 +402,13 @@ impl WorkspaceTools {
         self.target.as_deref().unwrap_or(&self.workspace)
     }
 
-    fn valid_workspace(&self) -> bool {
+    pub(crate) fn valid_workspace(&self) -> bool {
         self.workspace.is_dir()
             && self.target.as_ref().is_none_or(|target| target.is_file())
             && fs::canonicalize(self.trust_scope()).is_ok_and(|path| path == self.trust_scope())
     }
 
-    fn restricted_message(&self, action: Option<&str>) -> String {
+    pub(crate) fn restricted_message(&self, action: Option<&str>) -> String {
         match action {
             Some(action) => format!(
                 "Workspace {} is restricted. Grant trust for this workspace before running '{action}'.",
@@ -304,7 +421,7 @@ impl WorkspaceTools {
         }
     }
 
-    fn closed_message(&self, action: Option<&str>) -> String {
+    pub(crate) fn closed_message(&self, action: Option<&str>) -> String {
         match action {
             Some(action) => format!(
                 "Workspace {} is closed. Reopen it before running '{action}'.",

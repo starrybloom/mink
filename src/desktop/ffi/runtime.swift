@@ -512,6 +512,22 @@ fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
+    typealias FfiType = Int32
+    typealias SwiftType = Int32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int32, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
     typealias FfiType = UInt64
     typealias SwiftType = UInt64
@@ -1046,6 +1062,11 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func cancel(id: UInt64) 
     
     /**
+     * Cancels an operation and its process group.
+     */
+    func cancelOperation(id: UInt64) 
+    
+    /**
      * Checks .NET SDK availability only for a trusted, open workspace.
      * Restricted or closed workspaces return `state = "blocked"` without
      * launching or probing anything.
@@ -1059,10 +1080,25 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func close() 
     
     /**
+     * Discovers .NET solutions and projects offline in this workspace.
+     */
+    func discoverTargets()  -> DotnetWorkspaceTargets
+    
+    /**
+     * Returns a bounded transcript snapshot for an operation.
+     */
+    func getOperationTranscript(id: UInt64)  -> OperationTranscriptSnapshot?
+    
+    /**
      * Persists explicit trust for this canonical workspace. Returns `false`
      * if the decision could not be persisted or the workspace is closed.
      */
     func grant()  -> Bool
+    
+    /**
+     * Reads and validates launch profiles without launching anything.
+     */
+    func inspectLaunchProfiles(projectPath: String)  -> DotnetLaunchProfilesReport
     
     /**
      * Whether this canonical workspace is currently trusted. New workspaces
@@ -1071,10 +1107,26 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func isTrusted()  -> Bool
     
     /**
+     * Lists active restore, build, and run operations.
+     */
+    func listOperations()  -> [DotnetOperationSnapshot]
+    
+    /**
+     * Resolves which dirty documents would be read from disk by a build/run.
+     */
+    func resolveUnsavedInputs(dirtyDocuments: [DirtyDocumentInput])  -> UnsavedResolution
+    
+    /**
      * Revokes trust immediately, stops all active operations owned by this
      * workspace and returns the names of interrupted operations.
      */
     func revoke()  -> Revocation
+    
+    /**
+     * Selects a target/configuration/framework combination and resets an
+     * unsupported framework cleanly.
+     */
+    func selectTarget(current: DotnetTargetSelection?, targetId: String, configuration: DotnetConfiguration, framework: String?)  -> DotnetTargetSelectionResult
     
     /**
      * Starts a .NET build or compiler check in this workspace once trusted.
@@ -1082,6 +1134,26 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
      * closed, or the action is unsupported.
      */
     func start(action: String, listener: ToolListener)  -> UInt64
+    
+    /**
+     * Starts a build with the captured target selection.
+     */
+    func startBuild(request: DotnetBuildRequest)  -> DotnetOperationStartResult
+    
+    /**
+     * Starts an explicit restore for the chosen target. Never starts a build.
+     */
+    func startRestore(request: DotnetRestoreRequest)  -> DotnetOperationStartResult
+    
+    /**
+     * Starts a non-debug run session for a runnable project.
+     */
+    func startRun(request: DotnetRunRequest)  -> DotnetOperationStartResult
+    
+    /**
+     * Stops a run session gracefully (or cancels a restore/build).
+     */
+    func stopOperation(id: UInt64) 
     
 }
 /**
@@ -1163,6 +1235,18 @@ open func cancel(id: UInt64)  {try! rustCall() {
 }
     
     /**
+     * Cancels an operation and its process group.
+     */
+open func cancelOperation(id: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_cancel_operation(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(id),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Checks .NET SDK availability only for a trusted, open workspace.
      * Restricted or closed workspaces return `state = "blocked"` without
      * launching or probing anything.
@@ -1189,6 +1273,31 @@ open func close()  {try! rustCall() {
 }
     
     /**
+     * Discovers .NET solutions and projects offline in this workspace.
+     */
+open func discoverTargets() -> DotnetWorkspaceTargets  {
+    return try!  FfiConverterTypeDotnetWorkspaceTargets_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_discover_targets(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns a bounded transcript snapshot for an operation.
+     */
+open func getOperationTranscript(id: UInt64) -> OperationTranscriptSnapshot?  {
+    return try!  FfiConverterOptionTypeOperationTranscriptSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_get_operation_transcript(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Persists explicit trust for this canonical workspace. Returns `false`
      * if the decision could not be persisted or the workspace is closed.
      */
@@ -1197,6 +1306,19 @@ open func grant() -> Bool  {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_grant(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Reads and validates launch profiles without launching anything.
+     */
+open func inspectLaunchProfiles(projectPath: String) -> DotnetLaunchProfilesReport  {
+    return try!  FfiConverterTypeDotnetLaunchProfilesReport_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_inspect_launch_profiles(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(projectPath),uniffiCallStatus
     )
 })
 }
@@ -1215,6 +1337,31 @@ open func isTrusted() -> Bool  {
 }
     
     /**
+     * Lists active restore, build, and run operations.
+     */
+open func listOperations() -> [DotnetOperationSnapshot]  {
+    return try!  FfiConverterSequenceTypeDotnetOperationSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_list_operations(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Resolves which dirty documents would be read from disk by a build/run.
+     */
+open func resolveUnsavedInputs(dirtyDocuments: [DirtyDocumentInput]) -> UnsavedResolution  {
+    return try!  FfiConverterTypeUnsavedResolution_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_resolve_unsaved_inputs(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeDirtyDocumentInput.lower(dirtyDocuments),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Revokes trust immediately, stops all active operations owned by this
      * workspace and returns the names of interrupted operations.
      */
@@ -1223,6 +1370,23 @@ open func revoke() -> Revocation  {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_revoke(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Selects a target/configuration/framework combination and resets an
+     * unsupported framework cleanly.
+     */
+open func selectTarget(current: DotnetTargetSelection?, targetId: String, configuration: DotnetConfiguration, framework: String?) -> DotnetTargetSelectionResult  {
+    return try!  FfiConverterTypeDotnetTargetSelectionResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_select_target(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeDotnetTargetSelection.lower(current),
+        FfiConverterString.lower(targetId),
+        FfiConverterTypeDotnetConfiguration_lower(configuration),
+        FfiConverterOptionString.lower(framework),uniffiCallStatus
     )
 })
 }
@@ -1241,6 +1405,57 @@ open func start(action: String, listener: ToolListener) -> UInt64  {
         FfiConverterTypeToolListener_lower(listener),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Starts a build with the captured target selection.
+     */
+open func startBuild(request: DotnetBuildRequest) -> DotnetOperationStartResult  {
+    return try!  FfiConverterTypeDotnetOperationStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_start_build(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDotnetBuildRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Starts an explicit restore for the chosen target. Never starts a build.
+     */
+open func startRestore(request: DotnetRestoreRequest) -> DotnetOperationStartResult  {
+    return try!  FfiConverterTypeDotnetOperationStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_start_restore(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDotnetRestoreRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Starts a non-debug run session for a runnable project.
+     */
+open func startRun(request: DotnetRunRequest) -> DotnetOperationStartResult  {
+    return try!  FfiConverterTypeDotnetOperationStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_start_run(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDotnetRunRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Stops a run session gracefully (or cancels a restore/build).
+     */
+open func stopOperation(id: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_stop_operation(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(id),uniffiCallStatus
+    )
+}
 }
     
 
@@ -1289,6 +1504,75 @@ public func FfiConverterTypeWorkspaceTools_lift(_ handle: UInt64) throws -> Work
 }
 
 
+
+
+/**
+ * Replacement result for one target/framework diagnostics bucket.
+ */
+public struct BuildDiagnosticsUpdate: Equatable, Hashable {
+    public var targetKey: String
+    public var targetDisplay: String
+    public var framework: String?
+    public var clearedPreviousCount: UInt32
+    public var diagnostics: [ParsedBuildDiagnostic]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(targetKey: String, targetDisplay: String, framework: String?, clearedPreviousCount: UInt32, diagnostics: [ParsedBuildDiagnostic]) {
+        self.targetKey = targetKey
+        self.targetDisplay = targetDisplay
+        self.framework = framework
+        self.clearedPreviousCount = clearedPreviousCount
+        self.diagnostics = diagnostics
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BuildDiagnosticsUpdate: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBuildDiagnosticsUpdate: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BuildDiagnosticsUpdate {
+        return
+            try BuildDiagnosticsUpdate(
+                targetKey: FfiConverterString.read(from: &buf), 
+                targetDisplay: FfiConverterString.read(from: &buf), 
+                framework: FfiConverterOptionString.read(from: &buf), 
+                clearedPreviousCount: FfiConverterUInt32.read(from: &buf), 
+                diagnostics: FfiConverterSequenceTypeParsedBuildDiagnostic.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BuildDiagnosticsUpdate, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.targetKey, into: &buf)
+        FfiConverterString.write(value.targetDisplay, into: &buf)
+        FfiConverterOptionString.write(value.framework, into: &buf)
+        FfiConverterUInt32.write(value.clearedPreviousCount, into: &buf)
+        FfiConverterSequenceTypeParsedBuildDiagnostic.write(value.diagnostics, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBuildDiagnosticsUpdate_lift(_ buf: RustBuffer) throws -> BuildDiagnosticsUpdate {
+    return try FfiConverterTypeBuildDiagnosticsUpdate.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBuildDiagnosticsUpdate_lower(_ value: BuildDiagnosticsUpdate) -> RustBuffer {
+    return FfiConverterTypeBuildDiagnosticsUpdate.lower(value)
+}
 
 
 /**
@@ -1345,6 +1629,973 @@ public func FfiConverterTypeCustomEvent_lift(_ buf: RustBuffer) throws -> Custom
 #endif
 @Sendable public func FfiConverterTypeCustomEvent_lower(_ value: CustomEvent) -> RustBuffer {
     return FfiConverterTypeCustomEvent.lower(value)
+}
+
+
+public struct DirtyDocumentInput: Equatable, Hashable {
+    public var id: String
+    public var path: String?
+    public var displayName: String
+    public var relativeDetail: String
+    public var isUntitled: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, path: String?, displayName: String, relativeDetail: String, isUntitled: Bool) {
+        self.id = id
+        self.path = path
+        self.displayName = displayName
+        self.relativeDetail = relativeDetail
+        self.isUntitled = isUntitled
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DirtyDocumentInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDirtyDocumentInput: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DirtyDocumentInput {
+        return
+            try DirtyDocumentInput(
+                id: FfiConverterString.read(from: &buf), 
+                path: FfiConverterOptionString.read(from: &buf), 
+                displayName: FfiConverterString.read(from: &buf), 
+                relativeDetail: FfiConverterString.read(from: &buf), 
+                isUntitled: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DirtyDocumentInput, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterOptionString.write(value.path, into: &buf)
+        FfiConverterString.write(value.displayName, into: &buf)
+        FfiConverterString.write(value.relativeDetail, into: &buf)
+        FfiConverterBool.write(value.isUntitled, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDirtyDocumentInput_lift(_ buf: RustBuffer) throws -> DirtyDocumentInput {
+    return try FfiConverterTypeDirtyDocumentInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDirtyDocumentInput_lower(_ value: DirtyDocumentInput) -> RustBuffer {
+    return FfiConverterTypeDirtyDocumentInput.lower(value)
+}
+
+
+/**
+ * Structured build problems parsed from one build operation.
+ */
+public struct DotnetBuildProblemsUpdated: Equatable, Hashable {
+    public var workspacePath: String
+    public var operationId: UInt64
+    public var targetPath: String
+    public var targetDisplay: String
+    public var framework: String?
+    public var isFinal: Bool
+    public var clearedPreviousCount: UInt32
+    public var diagnostics: [ParsedBuildDiagnostic]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(workspacePath: String, operationId: UInt64, targetPath: String, targetDisplay: String, framework: String?, isFinal: Bool, clearedPreviousCount: UInt32, diagnostics: [ParsedBuildDiagnostic]) {
+        self.workspacePath = workspacePath
+        self.operationId = operationId
+        self.targetPath = targetPath
+        self.targetDisplay = targetDisplay
+        self.framework = framework
+        self.isFinal = isFinal
+        self.clearedPreviousCount = clearedPreviousCount
+        self.diagnostics = diagnostics
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetBuildProblemsUpdated: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetBuildProblemsUpdated: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetBuildProblemsUpdated {
+        return
+            try DotnetBuildProblemsUpdated(
+                workspacePath: FfiConverterString.read(from: &buf), 
+                operationId: FfiConverterUInt64.read(from: &buf), 
+                targetPath: FfiConverterString.read(from: &buf), 
+                targetDisplay: FfiConverterString.read(from: &buf), 
+                framework: FfiConverterOptionString.read(from: &buf), 
+                isFinal: FfiConverterBool.read(from: &buf), 
+                clearedPreviousCount: FfiConverterUInt32.read(from: &buf), 
+                diagnostics: FfiConverterSequenceTypeParsedBuildDiagnostic.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetBuildProblemsUpdated, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.workspacePath, into: &buf)
+        FfiConverterUInt64.write(value.operationId, into: &buf)
+        FfiConverterString.write(value.targetPath, into: &buf)
+        FfiConverterString.write(value.targetDisplay, into: &buf)
+        FfiConverterOptionString.write(value.framework, into: &buf)
+        FfiConverterBool.write(value.isFinal, into: &buf)
+        FfiConverterUInt32.write(value.clearedPreviousCount, into: &buf)
+        FfiConverterSequenceTypeParsedBuildDiagnostic.write(value.diagnostics, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetBuildProblemsUpdated_lift(_ buf: RustBuffer) throws -> DotnetBuildProblemsUpdated {
+    return try FfiConverterTypeDotnetBuildProblemsUpdated.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetBuildProblemsUpdated_lower(_ value: DotnetBuildProblemsUpdated) -> RustBuffer {
+    return FfiConverterTypeDotnetBuildProblemsUpdated.lower(value)
+}
+
+
+/**
+ * Request to run `dotnet build` for a captured target selection.
+ */
+public struct DotnetBuildRequest: Equatable, Hashable {
+    public var targetPath: String
+    public var targetName: String
+    public var targetKind: DotnetTargetKind
+    public var configuration: DotnetConfiguration
+    public var framework: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(targetPath: String, targetName: String, targetKind: DotnetTargetKind, configuration: DotnetConfiguration, framework: String?) {
+        self.targetPath = targetPath
+        self.targetName = targetName
+        self.targetKind = targetKind
+        self.configuration = configuration
+        self.framework = framework
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetBuildRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetBuildRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetBuildRequest {
+        return
+            try DotnetBuildRequest(
+                targetPath: FfiConverterString.read(from: &buf), 
+                targetName: FfiConverterString.read(from: &buf), 
+                targetKind: FfiConverterTypeDotnetTargetKind.read(from: &buf), 
+                configuration: FfiConverterTypeDotnetConfiguration.read(from: &buf), 
+                framework: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetBuildRequest, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.targetPath, into: &buf)
+        FfiConverterString.write(value.targetName, into: &buf)
+        FfiConverterTypeDotnetTargetKind.write(value.targetKind, into: &buf)
+        FfiConverterTypeDotnetConfiguration.write(value.configuration, into: &buf)
+        FfiConverterOptionString.write(value.framework, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetBuildRequest_lift(_ buf: RustBuffer) throws -> DotnetBuildRequest {
+    return try FfiConverterTypeDotnetBuildRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetBuildRequest_lower(_ value: DotnetBuildRequest) -> RustBuffer {
+    return FfiConverterTypeDotnetBuildRequest.lower(value)
+}
+
+
+public struct DotnetLaunchProfilesReport: Equatable, Hashable {
+    public var projectPath: String
+    public var settingsFilePath: String
+    public var settingsFileExists: Bool
+    public var profiles: [LaunchProfileSummary]
+    public var errors: [LaunchProfileValidationError]
+    public var defaultProfileName: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(projectPath: String, settingsFilePath: String, settingsFileExists: Bool, profiles: [LaunchProfileSummary], errors: [LaunchProfileValidationError], defaultProfileName: String?) {
+        self.projectPath = projectPath
+        self.settingsFilePath = settingsFilePath
+        self.settingsFileExists = settingsFileExists
+        self.profiles = profiles
+        self.errors = errors
+        self.defaultProfileName = defaultProfileName
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetLaunchProfilesReport: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetLaunchProfilesReport: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetLaunchProfilesReport {
+        return
+            try DotnetLaunchProfilesReport(
+                projectPath: FfiConverterString.read(from: &buf), 
+                settingsFilePath: FfiConverterString.read(from: &buf), 
+                settingsFileExists: FfiConverterBool.read(from: &buf), 
+                profiles: FfiConverterSequenceTypeLaunchProfileSummary.read(from: &buf), 
+                errors: FfiConverterSequenceTypeLaunchProfileValidationError.read(from: &buf), 
+                defaultProfileName: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetLaunchProfilesReport, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.projectPath, into: &buf)
+        FfiConverterString.write(value.settingsFilePath, into: &buf)
+        FfiConverterBool.write(value.settingsFileExists, into: &buf)
+        FfiConverterSequenceTypeLaunchProfileSummary.write(value.profiles, into: &buf)
+        FfiConverterSequenceTypeLaunchProfileValidationError.write(value.errors, into: &buf)
+        FfiConverterOptionString.write(value.defaultProfileName, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetLaunchProfilesReport_lift(_ buf: RustBuffer) throws -> DotnetLaunchProfilesReport {
+    return try FfiConverterTypeDotnetLaunchProfilesReport.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetLaunchProfilesReport_lower(_ value: DotnetLaunchProfilesReport) -> RustBuffer {
+    return FfiConverterTypeDotnetLaunchProfilesReport.lower(value)
+}
+
+
+/**
+ * Immutable snapshot of a .NET restore, build, or run operation.
+ */
+public struct DotnetOperationSnapshot: Equatable, Hashable {
+    public var workspacePath: String
+    public var operationId: UInt64
+    public var kind: DotnetOperationKind
+    public var state: DotnetOperationState
+    public var capturedTargetName: String
+    public var capturedTargetPath: String
+    public var capturedConfiguration: String?
+    public var capturedFramework: String?
+    public var capturedProfileName: String?
+    public var sessionTag: String?
+    public var pid: UInt32?
+    public var exitCode: Int32?
+    public var elapsedMs: UInt64
+    public var errorCount: UInt32
+    public var warningCount: UInt32
+    public var summaryMessage: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(workspacePath: String, operationId: UInt64, kind: DotnetOperationKind, state: DotnetOperationState, capturedTargetName: String, capturedTargetPath: String, capturedConfiguration: String?, capturedFramework: String?, capturedProfileName: String?, sessionTag: String?, pid: UInt32?, exitCode: Int32?, elapsedMs: UInt64, errorCount: UInt32, warningCount: UInt32, summaryMessage: String) {
+        self.workspacePath = workspacePath
+        self.operationId = operationId
+        self.kind = kind
+        self.state = state
+        self.capturedTargetName = capturedTargetName
+        self.capturedTargetPath = capturedTargetPath
+        self.capturedConfiguration = capturedConfiguration
+        self.capturedFramework = capturedFramework
+        self.capturedProfileName = capturedProfileName
+        self.sessionTag = sessionTag
+        self.pid = pid
+        self.exitCode = exitCode
+        self.elapsedMs = elapsedMs
+        self.errorCount = errorCount
+        self.warningCount = warningCount
+        self.summaryMessage = summaryMessage
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetOperationSnapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetOperationSnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetOperationSnapshot {
+        return
+            try DotnetOperationSnapshot(
+                workspacePath: FfiConverterString.read(from: &buf), 
+                operationId: FfiConverterUInt64.read(from: &buf), 
+                kind: FfiConverterTypeDotnetOperationKind.read(from: &buf), 
+                state: FfiConverterTypeDotnetOperationState.read(from: &buf), 
+                capturedTargetName: FfiConverterString.read(from: &buf), 
+                capturedTargetPath: FfiConverterString.read(from: &buf), 
+                capturedConfiguration: FfiConverterOptionString.read(from: &buf), 
+                capturedFramework: FfiConverterOptionString.read(from: &buf), 
+                capturedProfileName: FfiConverterOptionString.read(from: &buf), 
+                sessionTag: FfiConverterOptionString.read(from: &buf), 
+                pid: FfiConverterOptionUInt32.read(from: &buf), 
+                exitCode: FfiConverterOptionInt32.read(from: &buf), 
+                elapsedMs: FfiConverterUInt64.read(from: &buf), 
+                errorCount: FfiConverterUInt32.read(from: &buf), 
+                warningCount: FfiConverterUInt32.read(from: &buf), 
+                summaryMessage: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetOperationSnapshot, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.workspacePath, into: &buf)
+        FfiConverterUInt64.write(value.operationId, into: &buf)
+        FfiConverterTypeDotnetOperationKind.write(value.kind, into: &buf)
+        FfiConverterTypeDotnetOperationState.write(value.state, into: &buf)
+        FfiConverterString.write(value.capturedTargetName, into: &buf)
+        FfiConverterString.write(value.capturedTargetPath, into: &buf)
+        FfiConverterOptionString.write(value.capturedConfiguration, into: &buf)
+        FfiConverterOptionString.write(value.capturedFramework, into: &buf)
+        FfiConverterOptionString.write(value.capturedProfileName, into: &buf)
+        FfiConverterOptionString.write(value.sessionTag, into: &buf)
+        FfiConverterOptionUInt32.write(value.pid, into: &buf)
+        FfiConverterOptionInt32.write(value.exitCode, into: &buf)
+        FfiConverterUInt64.write(value.elapsedMs, into: &buf)
+        FfiConverterUInt32.write(value.errorCount, into: &buf)
+        FfiConverterUInt32.write(value.warningCount, into: &buf)
+        FfiConverterString.write(value.summaryMessage, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetOperationSnapshot_lift(_ buf: RustBuffer) throws -> DotnetOperationSnapshot {
+    return try FfiConverterTypeDotnetOperationSnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetOperationSnapshot_lower(_ value: DotnetOperationSnapshot) -> RustBuffer {
+    return FfiConverterTypeDotnetOperationSnapshot.lower(value)
+}
+
+
+/**
+ * Result of requesting a restore, build, or run start.
+ */
+public struct DotnetOperationStartResult: Equatable, Hashable {
+    public var started: Bool
+    /**
+     * `0` when rejected before a session existed; non-zero when a transcript
+     * was created, including launch failures.
+     */
+    public var operationId: UInt64
+    public var snapshot: DotnetOperationSnapshot?
+    public var rejectionReason: String?
+    public var profileError: LaunchProfileValidationError?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(started: Bool, 
+        /**
+         * `0` when rejected before a session existed; non-zero when a transcript
+         * was created, including launch failures.
+         */operationId: UInt64, snapshot: DotnetOperationSnapshot?, rejectionReason: String?, profileError: LaunchProfileValidationError?) {
+        self.started = started
+        self.operationId = operationId
+        self.snapshot = snapshot
+        self.rejectionReason = rejectionReason
+        self.profileError = profileError
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetOperationStartResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetOperationStartResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetOperationStartResult {
+        return
+            try DotnetOperationStartResult(
+                started: FfiConverterBool.read(from: &buf), 
+                operationId: FfiConverterUInt64.read(from: &buf), 
+                snapshot: FfiConverterOptionTypeDotnetOperationSnapshot.read(from: &buf), 
+                rejectionReason: FfiConverterOptionString.read(from: &buf), 
+                profileError: FfiConverterOptionTypeLaunchProfileValidationError.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetOperationStartResult, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.started, into: &buf)
+        FfiConverterUInt64.write(value.operationId, into: &buf)
+        FfiConverterOptionTypeDotnetOperationSnapshot.write(value.snapshot, into: &buf)
+        FfiConverterOptionString.write(value.rejectionReason, into: &buf)
+        FfiConverterOptionTypeLaunchProfileValidationError.write(value.profileError, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetOperationStartResult_lift(_ buf: RustBuffer) throws -> DotnetOperationStartResult {
+    return try FfiConverterTypeDotnetOperationStartResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetOperationStartResult_lower(_ value: DotnetOperationStartResult) -> RustBuffer {
+    return FfiConverterTypeDotnetOperationStartResult.lower(value)
+}
+
+
+/**
+ * A transcript line appended to one operation's output.
+ */
+public struct DotnetOutputAppended: Equatable, Hashable {
+    public var workspacePath: String
+    public var operationId: UInt64
+    public var seq: UInt64
+    public var stream: OutputStreamKind
+    public var line: String
+    public var isTruncated: Bool
+    public var omittedLines: UInt64
+    public var truncationNotice: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(workspacePath: String, operationId: UInt64, seq: UInt64, stream: OutputStreamKind, line: String, isTruncated: Bool, omittedLines: UInt64, truncationNotice: String?) {
+        self.workspacePath = workspacePath
+        self.operationId = operationId
+        self.seq = seq
+        self.stream = stream
+        self.line = line
+        self.isTruncated = isTruncated
+        self.omittedLines = omittedLines
+        self.truncationNotice = truncationNotice
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetOutputAppended: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetOutputAppended: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetOutputAppended {
+        return
+            try DotnetOutputAppended(
+                workspacePath: FfiConverterString.read(from: &buf), 
+                operationId: FfiConverterUInt64.read(from: &buf), 
+                seq: FfiConverterUInt64.read(from: &buf), 
+                stream: FfiConverterTypeOutputStreamKind.read(from: &buf), 
+                line: FfiConverterString.read(from: &buf), 
+                isTruncated: FfiConverterBool.read(from: &buf), 
+                omittedLines: FfiConverterUInt64.read(from: &buf), 
+                truncationNotice: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetOutputAppended, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.workspacePath, into: &buf)
+        FfiConverterUInt64.write(value.operationId, into: &buf)
+        FfiConverterUInt64.write(value.seq, into: &buf)
+        FfiConverterTypeOutputStreamKind.write(value.stream, into: &buf)
+        FfiConverterString.write(value.line, into: &buf)
+        FfiConverterBool.write(value.isTruncated, into: &buf)
+        FfiConverterUInt64.write(value.omittedLines, into: &buf)
+        FfiConverterOptionString.write(value.truncationNotice, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetOutputAppended_lift(_ buf: RustBuffer) throws -> DotnetOutputAppended {
+    return try FfiConverterTypeDotnetOutputAppended.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetOutputAppended_lower(_ value: DotnetOutputAppended) -> RustBuffer {
+    return FfiConverterTypeDotnetOutputAppended.lower(value)
+}
+
+
+/**
+ * Request to run `dotnet restore` for a chosen target.
+ */
+public struct DotnetRestoreRequest: Equatable, Hashable {
+    public var targetPath: String
+    public var targetName: String
+    public var framework: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(targetPath: String, targetName: String, framework: String?) {
+        self.targetPath = targetPath
+        self.targetName = targetName
+        self.framework = framework
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetRestoreRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetRestoreRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetRestoreRequest {
+        return
+            try DotnetRestoreRequest(
+                targetPath: FfiConverterString.read(from: &buf), 
+                targetName: FfiConverterString.read(from: &buf), 
+                framework: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetRestoreRequest, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.targetPath, into: &buf)
+        FfiConverterString.write(value.targetName, into: &buf)
+        FfiConverterOptionString.write(value.framework, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetRestoreRequest_lift(_ buf: RustBuffer) throws -> DotnetRestoreRequest {
+    return try FfiConverterTypeDotnetRestoreRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetRestoreRequest_lower(_ value: DotnetRestoreRequest) -> RustBuffer {
+    return FfiConverterTypeDotnetRestoreRequest.lower(value)
+}
+
+
+/**
+ * Request to start a non-debug run session for a project.
+ */
+public struct DotnetRunRequest: Equatable, Hashable {
+    public var projectPath: String
+    public var configuration: DotnetConfiguration
+    public var framework: String?
+    public var profileName: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(projectPath: String, configuration: DotnetConfiguration, framework: String?, profileName: String?) {
+        self.projectPath = projectPath
+        self.configuration = configuration
+        self.framework = framework
+        self.profileName = profileName
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetRunRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetRunRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetRunRequest {
+        return
+            try DotnetRunRequest(
+                projectPath: FfiConverterString.read(from: &buf), 
+                configuration: FfiConverterTypeDotnetConfiguration.read(from: &buf), 
+                framework: FfiConverterOptionString.read(from: &buf), 
+                profileName: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetRunRequest, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.projectPath, into: &buf)
+        FfiConverterTypeDotnetConfiguration.write(value.configuration, into: &buf)
+        FfiConverterOptionString.write(value.framework, into: &buf)
+        FfiConverterOptionString.write(value.profileName, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetRunRequest_lift(_ buf: RustBuffer) throws -> DotnetRunRequest {
+    return try FfiConverterTypeDotnetRunRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetRunRequest_lower(_ value: DotnetRunRequest) -> RustBuffer {
+    return FfiConverterTypeDotnetRunRequest.lower(value)
+}
+
+
+public struct DotnetTargetDescriptor: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var path: String
+    public var kind: DotnetTargetKind
+    public var frameworks: [String]
+    public var isRunnable: Bool
+    public var outputType: String?
+    public var sdk: String?
+    public var assemblyName: String
+    public var outputPath: String?
+    public var appendTargetFrameworkToOutputPath: Bool
+    public var isTestProject: Bool
+    public var memberProjectPaths: [String]
+    public var unavailableReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, path: String, kind: DotnetTargetKind, frameworks: [String], isRunnable: Bool, outputType: String?, sdk: String?, assemblyName: String, outputPath: String?, appendTargetFrameworkToOutputPath: Bool, isTestProject: Bool, memberProjectPaths: [String], unavailableReason: String?) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.kind = kind
+        self.frameworks = frameworks
+        self.isRunnable = isRunnable
+        self.outputType = outputType
+        self.sdk = sdk
+        self.assemblyName = assemblyName
+        self.outputPath = outputPath
+        self.appendTargetFrameworkToOutputPath = appendTargetFrameworkToOutputPath
+        self.isTestProject = isTestProject
+        self.memberProjectPaths = memberProjectPaths
+        self.unavailableReason = unavailableReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetTargetDescriptor: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetTargetDescriptor: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetTargetDescriptor {
+        return
+            try DotnetTargetDescriptor(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeDotnetTargetKind.read(from: &buf), 
+                frameworks: FfiConverterSequenceString.read(from: &buf), 
+                isRunnable: FfiConverterBool.read(from: &buf), 
+                outputType: FfiConverterOptionString.read(from: &buf), 
+                sdk: FfiConverterOptionString.read(from: &buf), 
+                assemblyName: FfiConverterString.read(from: &buf), 
+                outputPath: FfiConverterOptionString.read(from: &buf), 
+                appendTargetFrameworkToOutputPath: FfiConverterBool.read(from: &buf), 
+                isTestProject: FfiConverterBool.read(from: &buf), 
+                memberProjectPaths: FfiConverterSequenceString.read(from: &buf), 
+                unavailableReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetTargetDescriptor, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterTypeDotnetTargetKind.write(value.kind, into: &buf)
+        FfiConverterSequenceString.write(value.frameworks, into: &buf)
+        FfiConverterBool.write(value.isRunnable, into: &buf)
+        FfiConverterOptionString.write(value.outputType, into: &buf)
+        FfiConverterOptionString.write(value.sdk, into: &buf)
+        FfiConverterString.write(value.assemblyName, into: &buf)
+        FfiConverterOptionString.write(value.outputPath, into: &buf)
+        FfiConverterBool.write(value.appendTargetFrameworkToOutputPath, into: &buf)
+        FfiConverterBool.write(value.isTestProject, into: &buf)
+        FfiConverterSequenceString.write(value.memberProjectPaths, into: &buf)
+        FfiConverterOptionString.write(value.unavailableReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetTargetDescriptor_lift(_ buf: RustBuffer) throws -> DotnetTargetDescriptor {
+    return try FfiConverterTypeDotnetTargetDescriptor.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetTargetDescriptor_lower(_ value: DotnetTargetDescriptor) -> RustBuffer {
+    return FfiConverterTypeDotnetTargetDescriptor.lower(value)
+}
+
+
+public struct DotnetTargetSelection: Equatable, Hashable {
+    public var targetId: String
+    public var configuration: DotnetConfiguration
+    public var framework: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(targetId: String, configuration: DotnetConfiguration, framework: String?) {
+        self.targetId = targetId
+        self.configuration = configuration
+        self.framework = framework
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetTargetSelection: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetTargetSelection: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetTargetSelection {
+        return
+            try DotnetTargetSelection(
+                targetId: FfiConverterString.read(from: &buf), 
+                configuration: FfiConverterTypeDotnetConfiguration.read(from: &buf), 
+                framework: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetTargetSelection, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.targetId, into: &buf)
+        FfiConverterTypeDotnetConfiguration.write(value.configuration, into: &buf)
+        FfiConverterOptionString.write(value.framework, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetTargetSelection_lift(_ buf: RustBuffer) throws -> DotnetTargetSelection {
+    return try FfiConverterTypeDotnetTargetSelection.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetTargetSelection_lower(_ value: DotnetTargetSelection) -> RustBuffer {
+    return FfiConverterTypeDotnetTargetSelection.lower(value)
+}
+
+
+public struct DotnetTargetSelectionResult: Equatable, Hashable {
+    public var selection: DotnetTargetSelection
+    public var target: DotnetTargetDescriptor?
+    public var isValid: Bool
+    public var frameworkResetNotice: String?
+    public var preservedConfiguration: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(selection: DotnetTargetSelection, target: DotnetTargetDescriptor?, isValid: Bool, frameworkResetNotice: String?, preservedConfiguration: Bool) {
+        self.selection = selection
+        self.target = target
+        self.isValid = isValid
+        self.frameworkResetNotice = frameworkResetNotice
+        self.preservedConfiguration = preservedConfiguration
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetTargetSelectionResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetTargetSelectionResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetTargetSelectionResult {
+        return
+            try DotnetTargetSelectionResult(
+                selection: FfiConverterTypeDotnetTargetSelection.read(from: &buf), 
+                target: FfiConverterOptionTypeDotnetTargetDescriptor.read(from: &buf), 
+                isValid: FfiConverterBool.read(from: &buf), 
+                frameworkResetNotice: FfiConverterOptionString.read(from: &buf), 
+                preservedConfiguration: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetTargetSelectionResult, into buf: inout [UInt8]) {
+        FfiConverterTypeDotnetTargetSelection.write(value.selection, into: &buf)
+        FfiConverterOptionTypeDotnetTargetDescriptor.write(value.target, into: &buf)
+        FfiConverterBool.write(value.isValid, into: &buf)
+        FfiConverterOptionString.write(value.frameworkResetNotice, into: &buf)
+        FfiConverterBool.write(value.preservedConfiguration, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetTargetSelectionResult_lift(_ buf: RustBuffer) throws -> DotnetTargetSelectionResult {
+    return try FfiConverterTypeDotnetTargetSelectionResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetTargetSelectionResult_lower(_ value: DotnetTargetSelectionResult) -> RustBuffer {
+    return FfiConverterTypeDotnetTargetSelectionResult.lower(value)
+}
+
+
+public struct DotnetWorkspaceTargets: Equatable, Hashable {
+    public var workspacePath: String
+    public var targets: [DotnetTargetDescriptor]
+    public var defaultSelection: DotnetTargetSelection?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(workspacePath: String, targets: [DotnetTargetDescriptor], defaultSelection: DotnetTargetSelection?) {
+        self.workspacePath = workspacePath
+        self.targets = targets
+        self.defaultSelection = defaultSelection
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DotnetWorkspaceTargets: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetWorkspaceTargets: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetWorkspaceTargets {
+        return
+            try DotnetWorkspaceTargets(
+                workspacePath: FfiConverterString.read(from: &buf), 
+                targets: FfiConverterSequenceTypeDotnetTargetDescriptor.read(from: &buf), 
+                defaultSelection: FfiConverterOptionTypeDotnetTargetSelection.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DotnetWorkspaceTargets, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.workspacePath, into: &buf)
+        FfiConverterSequenceTypeDotnetTargetDescriptor.write(value.targets, into: &buf)
+        FfiConverterOptionTypeDotnetTargetSelection.write(value.defaultSelection, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetWorkspaceTargets_lift(_ buf: RustBuffer) throws -> DotnetWorkspaceTargets {
+    return try FfiConverterTypeDotnetWorkspaceTargets.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetWorkspaceTargets_lower(_ value: DotnetWorkspaceTargets) -> RustBuffer {
+    return FfiConverterTypeDotnetWorkspaceTargets.lower(value)
 }
 
 
@@ -1463,6 +2714,232 @@ public func FfiConverterTypeGitCommitCreated_lift(_ buf: RustBuffer) throws -> G
 #endif
 @Sendable public func FfiConverterTypeGitCommitCreated_lower(_ value: GitCommitCreated) -> RustBuffer {
     return FfiConverterTypeGitCommitCreated.lower(value)
+}
+
+
+public struct LaunchEnvSummary: Equatable, Hashable {
+    public var key: String
+    public var displayValue: String
+    public var isMasked: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, displayValue: String, isMasked: Bool) {
+        self.key = key
+        self.displayValue = displayValue
+        self.isMasked = isMasked
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LaunchEnvSummary: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLaunchEnvSummary: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LaunchEnvSummary {
+        return
+            try LaunchEnvSummary(
+                key: FfiConverterString.read(from: &buf), 
+                displayValue: FfiConverterString.read(from: &buf), 
+                isMasked: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LaunchEnvSummary, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.displayValue, into: &buf)
+        FfiConverterBool.write(value.isMasked, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLaunchEnvSummary_lift(_ buf: RustBuffer) throws -> LaunchEnvSummary {
+    return try FfiConverterTypeLaunchEnvSummary.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLaunchEnvSummary_lower(_ value: LaunchEnvSummary) -> RustBuffer {
+    return FfiConverterTypeLaunchEnvSummary.lower(value)
+}
+
+
+public struct LaunchProfileSummary: Equatable, Hashable {
+    public var name: String
+    public var commandName: String
+    public var isDefault: Bool
+    public var detail: String
+    public var workingDirectory: String
+    public var workingDirectoryDisplay: String
+    public var rawCommandLineArgs: String
+    public var args: [String]
+    public var argsDisplay: String
+    public var applicationUrl: String?
+    public var executablePath: String?
+    public var environment: [LaunchEnvSummary]
+    public var maskedEnvCount: UInt32
+    public var validationError: LaunchProfileValidationError?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, commandName: String, isDefault: Bool, detail: String, workingDirectory: String, workingDirectoryDisplay: String, rawCommandLineArgs: String, args: [String], argsDisplay: String, applicationUrl: String?, executablePath: String?, environment: [LaunchEnvSummary], maskedEnvCount: UInt32, validationError: LaunchProfileValidationError?) {
+        self.name = name
+        self.commandName = commandName
+        self.isDefault = isDefault
+        self.detail = detail
+        self.workingDirectory = workingDirectory
+        self.workingDirectoryDisplay = workingDirectoryDisplay
+        self.rawCommandLineArgs = rawCommandLineArgs
+        self.args = args
+        self.argsDisplay = argsDisplay
+        self.applicationUrl = applicationUrl
+        self.executablePath = executablePath
+        self.environment = environment
+        self.maskedEnvCount = maskedEnvCount
+        self.validationError = validationError
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LaunchProfileSummary: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLaunchProfileSummary: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LaunchProfileSummary {
+        return
+            try LaunchProfileSummary(
+                name: FfiConverterString.read(from: &buf), 
+                commandName: FfiConverterString.read(from: &buf), 
+                isDefault: FfiConverterBool.read(from: &buf), 
+                detail: FfiConverterString.read(from: &buf), 
+                workingDirectory: FfiConverterString.read(from: &buf), 
+                workingDirectoryDisplay: FfiConverterString.read(from: &buf), 
+                rawCommandLineArgs: FfiConverterString.read(from: &buf), 
+                args: FfiConverterSequenceString.read(from: &buf), 
+                argsDisplay: FfiConverterString.read(from: &buf), 
+                applicationUrl: FfiConverterOptionString.read(from: &buf), 
+                executablePath: FfiConverterOptionString.read(from: &buf), 
+                environment: FfiConverterSequenceTypeLaunchEnvSummary.read(from: &buf), 
+                maskedEnvCount: FfiConverterUInt32.read(from: &buf), 
+                validationError: FfiConverterOptionTypeLaunchProfileValidationError.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LaunchProfileSummary, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.commandName, into: &buf)
+        FfiConverterBool.write(value.isDefault, into: &buf)
+        FfiConverterString.write(value.detail, into: &buf)
+        FfiConverterString.write(value.workingDirectory, into: &buf)
+        FfiConverterString.write(value.workingDirectoryDisplay, into: &buf)
+        FfiConverterString.write(value.rawCommandLineArgs, into: &buf)
+        FfiConverterSequenceString.write(value.args, into: &buf)
+        FfiConverterString.write(value.argsDisplay, into: &buf)
+        FfiConverterOptionString.write(value.applicationUrl, into: &buf)
+        FfiConverterOptionString.write(value.executablePath, into: &buf)
+        FfiConverterSequenceTypeLaunchEnvSummary.write(value.environment, into: &buf)
+        FfiConverterUInt32.write(value.maskedEnvCount, into: &buf)
+        FfiConverterOptionTypeLaunchProfileValidationError.write(value.validationError, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLaunchProfileSummary_lift(_ buf: RustBuffer) throws -> LaunchProfileSummary {
+    return try FfiConverterTypeLaunchProfileSummary.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLaunchProfileSummary_lower(_ value: LaunchProfileSummary) -> RustBuffer {
+    return FfiConverterTypeLaunchProfileSummary.lower(value)
+}
+
+
+public struct LaunchProfileValidationError: Equatable, Hashable {
+    public var profileName: String?
+    public var fieldPath: String
+    public var invalidValue: String
+    public var expected: String
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(profileName: String?, fieldPath: String, invalidValue: String, expected: String, message: String) {
+        self.profileName = profileName
+        self.fieldPath = fieldPath
+        self.invalidValue = invalidValue
+        self.expected = expected
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LaunchProfileValidationError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLaunchProfileValidationError: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LaunchProfileValidationError {
+        return
+            try LaunchProfileValidationError(
+                profileName: FfiConverterOptionString.read(from: &buf), 
+                fieldPath: FfiConverterString.read(from: &buf), 
+                invalidValue: FfiConverterString.read(from: &buf), 
+                expected: FfiConverterString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LaunchProfileValidationError, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.profileName, into: &buf)
+        FfiConverterString.write(value.fieldPath, into: &buf)
+        FfiConverterString.write(value.invalidValue, into: &buf)
+        FfiConverterString.write(value.expected, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLaunchProfileValidationError_lift(_ buf: RustBuffer) throws -> LaunchProfileValidationError {
+    return try FfiConverterTypeLaunchProfileValidationError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLaunchProfileValidationError_lower(_ value: LaunchProfileValidationError) -> RustBuffer {
+    return FfiConverterTypeLaunchProfileValidationError.lower(value)
 }
 
 
@@ -1585,6 +3062,192 @@ public func FfiConverterTypeLspServerStateChanged_lift(_ buf: RustBuffer) throws
 #endif
 @Sendable public func FfiConverterTypeLspServerStateChanged_lower(_ value: LspServerStateChanged) -> RustBuffer {
     return FfiConverterTypeLspServerStateChanged.lower(value)
+}
+
+
+/**
+ * Immutable snapshot of an operation transcript for the foreign boundary.
+ */
+public struct OperationTranscriptSnapshot: Equatable, Hashable {
+    public var operationId: UInt64
+    public var lines: [TranscriptLine]
+    public var totalLinesSeen: UInt64
+    public var omittedLines: UInt64
+    public var omittedBytes: UInt64
+    public var isTruncated: Bool
+    public var truncationNotice: String?
+    public var finalOutcome: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(operationId: UInt64, lines: [TranscriptLine], totalLinesSeen: UInt64, omittedLines: UInt64, omittedBytes: UInt64, isTruncated: Bool, truncationNotice: String?, finalOutcome: String?) {
+        self.operationId = operationId
+        self.lines = lines
+        self.totalLinesSeen = totalLinesSeen
+        self.omittedLines = omittedLines
+        self.omittedBytes = omittedBytes
+        self.isTruncated = isTruncated
+        self.truncationNotice = truncationNotice
+        self.finalOutcome = finalOutcome
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension OperationTranscriptSnapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOperationTranscriptSnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OperationTranscriptSnapshot {
+        return
+            try OperationTranscriptSnapshot(
+                operationId: FfiConverterUInt64.read(from: &buf), 
+                lines: FfiConverterSequenceTypeTranscriptLine.read(from: &buf), 
+                totalLinesSeen: FfiConverterUInt64.read(from: &buf), 
+                omittedLines: FfiConverterUInt64.read(from: &buf), 
+                omittedBytes: FfiConverterUInt64.read(from: &buf), 
+                isTruncated: FfiConverterBool.read(from: &buf), 
+                truncationNotice: FfiConverterOptionString.read(from: &buf), 
+                finalOutcome: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: OperationTranscriptSnapshot, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.operationId, into: &buf)
+        FfiConverterSequenceTypeTranscriptLine.write(value.lines, into: &buf)
+        FfiConverterUInt64.write(value.totalLinesSeen, into: &buf)
+        FfiConverterUInt64.write(value.omittedLines, into: &buf)
+        FfiConverterUInt64.write(value.omittedBytes, into: &buf)
+        FfiConverterBool.write(value.isTruncated, into: &buf)
+        FfiConverterOptionString.write(value.truncationNotice, into: &buf)
+        FfiConverterOptionString.write(value.finalOutcome, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOperationTranscriptSnapshot_lift(_ buf: RustBuffer) throws -> OperationTranscriptSnapshot {
+    return try FfiConverterTypeOperationTranscriptSnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeOperationTranscriptSnapshot_lower(_ value: OperationTranscriptSnapshot) -> RustBuffer {
+    return FfiConverterTypeOperationTranscriptSnapshot.lower(value)
+}
+
+
+/**
+ * Canonical build diagnostic parsed from MSBuild/compiler output.
+ */
+public struct ParsedBuildDiagnostic: Equatable, Hashable {
+    public var id: String
+    public var severity: String
+    public var code: String
+    public var message: String
+    public var filePath: String
+    public var fileName: String
+    public var line: UInt32
+    public var column: UInt32
+    public var endLine: UInt32
+    public var endColumn: UInt32
+    public var projectName: String
+    public var projectPath: String?
+    public var framework: String?
+    public var targetDisplay: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, severity: String, code: String, message: String, filePath: String, fileName: String, line: UInt32, column: UInt32, endLine: UInt32, endColumn: UInt32, projectName: String, projectPath: String?, framework: String?, targetDisplay: String) {
+        self.id = id
+        self.severity = severity
+        self.code = code
+        self.message = message
+        self.filePath = filePath
+        self.fileName = fileName
+        self.line = line
+        self.column = column
+        self.endLine = endLine
+        self.endColumn = endColumn
+        self.projectName = projectName
+        self.projectPath = projectPath
+        self.framework = framework
+        self.targetDisplay = targetDisplay
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ParsedBuildDiagnostic: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeParsedBuildDiagnostic: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ParsedBuildDiagnostic {
+        return
+            try ParsedBuildDiagnostic(
+                id: FfiConverterString.read(from: &buf), 
+                severity: FfiConverterString.read(from: &buf), 
+                code: FfiConverterString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                filePath: FfiConverterString.read(from: &buf), 
+                fileName: FfiConverterString.read(from: &buf), 
+                line: FfiConverterUInt32.read(from: &buf), 
+                column: FfiConverterUInt32.read(from: &buf), 
+                endLine: FfiConverterUInt32.read(from: &buf), 
+                endColumn: FfiConverterUInt32.read(from: &buf), 
+                projectName: FfiConverterString.read(from: &buf), 
+                projectPath: FfiConverterOptionString.read(from: &buf), 
+                framework: FfiConverterOptionString.read(from: &buf), 
+                targetDisplay: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ParsedBuildDiagnostic, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.severity, into: &buf)
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterString.write(value.filePath, into: &buf)
+        FfiConverterString.write(value.fileName, into: &buf)
+        FfiConverterUInt32.write(value.line, into: &buf)
+        FfiConverterUInt32.write(value.column, into: &buf)
+        FfiConverterUInt32.write(value.endLine, into: &buf)
+        FfiConverterUInt32.write(value.endColumn, into: &buf)
+        FfiConverterString.write(value.projectName, into: &buf)
+        FfiConverterOptionString.write(value.projectPath, into: &buf)
+        FfiConverterOptionString.write(value.framework, into: &buf)
+        FfiConverterString.write(value.targetDisplay, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeParsedBuildDiagnostic_lift(_ buf: RustBuffer) throws -> ParsedBuildDiagnostic {
+    return try FfiConverterTypeParsedBuildDiagnostic.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeParsedBuildDiagnostic_lower(_ value: ParsedBuildDiagnostic) -> RustBuffer {
+    return FfiConverterTypeParsedBuildDiagnostic.lower(value)
 }
 
 
@@ -1772,6 +3435,67 @@ public func FfiConverterTypeToolStatus_lift(_ buf: RustBuffer) throws -> ToolSta
 }
 
 
+/**
+ * One sequenced line in an operation transcript.
+ */
+public struct TranscriptLine: Equatable, Hashable {
+    public var seq: UInt64
+    public var stream: OutputStreamKind
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(seq: UInt64, stream: OutputStreamKind, text: String) {
+        self.seq = seq
+        self.stream = stream
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TranscriptLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTranscriptLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TranscriptLine {
+        return
+            try TranscriptLine(
+                seq: FfiConverterUInt64.read(from: &buf), 
+                stream: FfiConverterTypeOutputStreamKind.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TranscriptLine, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.seq, into: &buf)
+        FfiConverterTypeOutputStreamKind.write(value.stream, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTranscriptLine_lift(_ buf: RustBuffer) throws -> TranscriptLine {
+    return try FfiConverterTypeTranscriptLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTranscriptLine_lower(_ value: TranscriptLine) -> RustBuffer {
+    return FfiConverterTypeTranscriptLine.lower(value)
+}
+
+
 public struct TrustedWorkspace: Equatable, Hashable {
     public var path: String
     public var isProject: Bool
@@ -1823,6 +3547,134 @@ public func FfiConverterTypeTrustedWorkspace_lift(_ buf: RustBuffer) throws -> T
 #endif
 @Sendable public func FfiConverterTypeTrustedWorkspace_lower(_ value: TrustedWorkspace) -> RustBuffer {
     return FfiConverterTypeTrustedWorkspace.lower(value)
+}
+
+
+public struct UnsavedAffectedFile: Equatable, Hashable {
+    public var id: String
+    public var path: String
+    public var displayName: String
+    public var relativeDetail: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, path: String, displayName: String, relativeDetail: String) {
+        self.id = id
+        self.path = path
+        self.displayName = displayName
+        self.relativeDetail = relativeDetail
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension UnsavedAffectedFile: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeUnsavedAffectedFile: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UnsavedAffectedFile {
+        return
+            try UnsavedAffectedFile(
+                id: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                displayName: FfiConverterString.read(from: &buf), 
+                relativeDetail: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: UnsavedAffectedFile, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.displayName, into: &buf)
+        FfiConverterString.write(value.relativeDetail, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUnsavedAffectedFile_lift(_ buf: RustBuffer) throws -> UnsavedAffectedFile {
+    return try FfiConverterTypeUnsavedAffectedFile.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeUnsavedAffectedFile_lower(_ value: UnsavedAffectedFile) -> RustBuffer {
+    return FfiConverterTypeUnsavedAffectedFile.lower(value)
+}
+
+
+public struct UnsavedResolution: Equatable, Hashable {
+    public var requiresConfirmation: Bool
+    public var affectedFiles: [UnsavedAffectedFile]
+    public var ignoredExternalCount: UInt32
+    public var ignoredUntitledCount: UInt32
+    public var summaryMessage: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(requiresConfirmation: Bool, affectedFiles: [UnsavedAffectedFile], ignoredExternalCount: UInt32, ignoredUntitledCount: UInt32, summaryMessage: String) {
+        self.requiresConfirmation = requiresConfirmation
+        self.affectedFiles = affectedFiles
+        self.ignoredExternalCount = ignoredExternalCount
+        self.ignoredUntitledCount = ignoredUntitledCount
+        self.summaryMessage = summaryMessage
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension UnsavedResolution: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeUnsavedResolution: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UnsavedResolution {
+        return
+            try UnsavedResolution(
+                requiresConfirmation: FfiConverterBool.read(from: &buf), 
+                affectedFiles: FfiConverterSequenceTypeUnsavedAffectedFile.read(from: &buf), 
+                ignoredExternalCount: FfiConverterUInt32.read(from: &buf), 
+                ignoredUntitledCount: FfiConverterUInt32.read(from: &buf), 
+                summaryMessage: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: UnsavedResolution, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.requiresConfirmation, into: &buf)
+        FfiConverterSequenceTypeUnsavedAffectedFile.write(value.affectedFiles, into: &buf)
+        FfiConverterUInt32.write(value.ignoredExternalCount, into: &buf)
+        FfiConverterUInt32.write(value.ignoredUntitledCount, into: &buf)
+        FfiConverterString.write(value.summaryMessage, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUnsavedResolution_lift(_ buf: RustBuffer) throws -> UnsavedResolution {
+    return try FfiConverterTypeUnsavedResolution.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeUnsavedResolution_lower(_ value: UnsavedResolution) -> RustBuffer {
+    return FfiConverterTypeUnsavedResolution.lower(value)
 }
 
 
@@ -1879,6 +3731,318 @@ public func FfiConverterTypeWorkspaceOpened_lift(_ buf: RustBuffer) throws -> Wo
 }
 
 
+
+public enum DotnetConfiguration: Equatable, Hashable {
+    
+    case debug
+    case release
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DotnetConfiguration: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetConfiguration: FfiConverterRustBuffer {
+    typealias SwiftType = DotnetConfiguration
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetConfiguration {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .debug
+        
+        case 2: return .release
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DotnetConfiguration, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .debug:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .release:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetConfiguration_lift(_ buf: RustBuffer) throws -> DotnetConfiguration {
+    return try FfiConverterTypeDotnetConfiguration.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetConfiguration_lower(_ value: DotnetConfiguration) -> RustBuffer {
+    return FfiConverterTypeDotnetConfiguration.lower(value)
+}
+
+
+
+/**
+ * Kind of .NET operation tracked by the runner.
+ */
+
+public enum DotnetOperationKind: Equatable, Hashable {
+    
+    case restore
+    case build
+    case run
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DotnetOperationKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetOperationKind: FfiConverterRustBuffer {
+    typealias SwiftType = DotnetOperationKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetOperationKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .restore
+        
+        case 2: return .build
+        
+        case 3: return .run
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DotnetOperationKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .restore:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .build:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .run:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetOperationKind_lift(_ buf: RustBuffer) throws -> DotnetOperationKind {
+    return try FfiConverterTypeDotnetOperationKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetOperationKind_lower(_ value: DotnetOperationKind) -> RustBuffer {
+    return FfiConverterTypeDotnetOperationKind.lower(value)
+}
+
+
+
+/**
+ * Lifecycle state of a .NET operation.
+ */
+
+public enum DotnetOperationState: Equatable, Hashable {
+    
+    case running
+    case succeeded
+    case failed
+    case cancelled
+    case exited
+    case stopped
+    case launchFailed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DotnetOperationState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetOperationState: FfiConverterRustBuffer {
+    typealias SwiftType = DotnetOperationState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetOperationState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .running
+        
+        case 2: return .succeeded
+        
+        case 3: return .failed
+        
+        case 4: return .cancelled
+        
+        case 5: return .exited
+        
+        case 6: return .stopped
+        
+        case 7: return .launchFailed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DotnetOperationState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .running:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .succeeded:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .cancelled:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .exited:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .stopped:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .launchFailed:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetOperationState_lift(_ buf: RustBuffer) throws -> DotnetOperationState {
+    return try FfiConverterTypeDotnetOperationState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetOperationState_lower(_ value: DotnetOperationState) -> RustBuffer {
+    return FfiConverterTypeDotnetOperationState.lower(value)
+}
+
+
+
+
+public enum DotnetTargetKind: Equatable, Hashable {
+    
+    case solution
+    case project
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DotnetTargetKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDotnetTargetKind: FfiConverterRustBuffer {
+    typealias SwiftType = DotnetTargetKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DotnetTargetKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .solution
+        
+        case 2: return .project
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DotnetTargetKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .solution:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .project:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDotnetTargetKind_lift(_ buf: RustBuffer) throws -> DotnetTargetKind {
+    return try FfiConverterTypeDotnetTargetKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDotnetTargetKind_lower(_ value: DotnetTargetKind) -> RustBuffer {
+    return FfiConverterTypeDotnetTargetKind.lower(value)
+}
+
+
+
 /**
  * Typed event envelope transported across the Rust/Swift boundary.
  */
@@ -1898,6 +4062,12 @@ public enum Event: Equatable, Hashable {
     case pluginEvent(PluginEvent
     )
     case custom(CustomEvent
+    )
+    case dotnetOperationChanged(DotnetOperationSnapshot
+    )
+    case dotnetOutputAppended(DotnetOutputAppended
+    )
+    case dotnetBuildProblemsUpdated(DotnetBuildProblemsUpdated
     )
 
 
@@ -1941,6 +4111,15 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         case 7: return .custom(try FfiConverterTypeCustomEvent.read(from: &buf)
         )
         
+        case 8: return .dotnetOperationChanged(try FfiConverterTypeDotnetOperationSnapshot.read(from: &buf)
+        )
+        
+        case 9: return .dotnetOutputAppended(try FfiConverterTypeDotnetOutputAppended.read(from: &buf)
+        )
+        
+        case 10: return .dotnetBuildProblemsUpdated(try FfiConverterTypeDotnetBuildProblemsUpdated.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -1982,6 +4161,21 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         case let .custom(v1):
             writeInt(&buf, Int32(7))
             FfiConverterTypeCustomEvent.write(v1, into: &buf)
+            
+        
+        case let .dotnetOperationChanged(v1):
+            writeInt(&buf, Int32(8))
+            FfiConverterTypeDotnetOperationSnapshot.write(v1, into: &buf)
+            
+        
+        case let .dotnetOutputAppended(v1):
+            writeInt(&buf, Int32(9))
+            FfiConverterTypeDotnetOutputAppended.write(v1, into: &buf)
+            
+        
+        case let .dotnetBuildProblemsUpdated(v1):
+            writeInt(&buf, Int32(10))
+            FfiConverterTypeDotnetBuildProblemsUpdated.write(v1, into: &buf)
             
         }
     }
@@ -2089,6 +4283,291 @@ public func FfiConverterTypeLspServerState_lift(_ buf: RustBuffer) throws -> Lsp
 }
 
 
+
+/**
+ * Which child process stream produced a transcript line.
+ */
+
+public enum OutputStreamKind: Equatable, Hashable {
+    
+    case stdout
+    case stderr
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension OutputStreamKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOutputStreamKind: FfiConverterRustBuffer {
+    typealias SwiftType = OutputStreamKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OutputStreamKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .stdout
+        
+        case 2: return .stderr
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: OutputStreamKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .stdout:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .stderr:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOutputStreamKind_lift(_ buf: RustBuffer) throws -> OutputStreamKind {
+    return try FfiConverterTypeOutputStreamKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeOutputStreamKind_lower(_ value: OutputStreamKind) -> RustBuffer {
+    return FfiConverterTypeOutputStreamKind.lower(value)
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = UInt32?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt32.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt32.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionInt32: FfiConverterRustBuffer {
+    typealias SwiftType = Int32?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterInt32.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterInt32.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
+    typealias SwiftType = String?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterString.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeDotnetOperationSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = DotnetOperationSnapshot?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDotnetOperationSnapshot.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDotnetOperationSnapshot.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeDotnetTargetDescriptor: FfiConverterRustBuffer {
+    typealias SwiftType = DotnetTargetDescriptor?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDotnetTargetDescriptor.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDotnetTargetDescriptor.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeDotnetTargetSelection: FfiConverterRustBuffer {
+    typealias SwiftType = DotnetTargetSelection?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDotnetTargetSelection.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDotnetTargetSelection.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLaunchProfileValidationError: FfiConverterRustBuffer {
+    typealias SwiftType = LaunchProfileValidationError?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLaunchProfileValidationError.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLaunchProfileValidationError.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeOperationTranscriptSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = OperationTranscriptSnapshot?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeOperationTranscriptSnapshot.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeOperationTranscriptSnapshot.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeParsedBuildDiagnostic: FfiConverterRustBuffer {
+    typealias SwiftType = ParsedBuildDiagnostic?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeParsedBuildDiagnostic.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeParsedBuildDiagnostic.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -2117,6 +4596,206 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeDirtyDocumentInput: FfiConverterRustBuffer {
+    typealias SwiftType = [DirtyDocumentInput]
+
+    public static func write(_ value: [DirtyDocumentInput], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDirtyDocumentInput.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DirtyDocumentInput] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DirtyDocumentInput]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDirtyDocumentInput.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDotnetOperationSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = [DotnetOperationSnapshot]
+
+    public static func write(_ value: [DotnetOperationSnapshot], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDotnetOperationSnapshot.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DotnetOperationSnapshot] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DotnetOperationSnapshot]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDotnetOperationSnapshot.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDotnetTargetDescriptor: FfiConverterRustBuffer {
+    typealias SwiftType = [DotnetTargetDescriptor]
+
+    public static func write(_ value: [DotnetTargetDescriptor], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDotnetTargetDescriptor.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DotnetTargetDescriptor] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DotnetTargetDescriptor]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDotnetTargetDescriptor.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLaunchEnvSummary: FfiConverterRustBuffer {
+    typealias SwiftType = [LaunchEnvSummary]
+
+    public static func write(_ value: [LaunchEnvSummary], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLaunchEnvSummary.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LaunchEnvSummary] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LaunchEnvSummary]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLaunchEnvSummary.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLaunchProfileSummary: FfiConverterRustBuffer {
+    typealias SwiftType = [LaunchProfileSummary]
+
+    public static func write(_ value: [LaunchProfileSummary], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLaunchProfileSummary.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LaunchProfileSummary] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LaunchProfileSummary]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLaunchProfileSummary.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLaunchProfileValidationError: FfiConverterRustBuffer {
+    typealias SwiftType = [LaunchProfileValidationError]
+
+    public static func write(_ value: [LaunchProfileValidationError], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLaunchProfileValidationError.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LaunchProfileValidationError] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LaunchProfileValidationError]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLaunchProfileValidationError.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeParsedBuildDiagnostic: FfiConverterRustBuffer {
+    typealias SwiftType = [ParsedBuildDiagnostic]
+
+    public static func write(_ value: [ParsedBuildDiagnostic], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeParsedBuildDiagnostic.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ParsedBuildDiagnostic] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ParsedBuildDiagnostic]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeParsedBuildDiagnostic.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTranscriptLine: FfiConverterRustBuffer {
+    typealias SwiftType = [TranscriptLine]
+
+    public static func write(_ value: [TranscriptLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTranscriptLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TranscriptLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TranscriptLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTranscriptLine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeTrustedWorkspace: FfiConverterRustBuffer {
     typealias SwiftType = [TrustedWorkspace]
 
@@ -2134,6 +4813,31 @@ fileprivate struct FfiConverterSequenceTypeTrustedWorkspace: FfiConverterRustBuf
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeTrustedWorkspace.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeUnsavedAffectedFile: FfiConverterRustBuffer {
+    typealias SwiftType = [UnsavedAffectedFile]
+
+    public static func write(_ value: [UnsavedAffectedFile], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeUnsavedAffectedFile.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UnsavedAffectedFile] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UnsavedAffectedFile]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeUnsavedAffectedFile.read(from: &buf))
         }
         return seq
     }
@@ -2190,6 +4894,55 @@ public func unsubscribeEvents(subscriptionId: UInt64) -> Bool  {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_func_unsubscribe_events(
         FfiConverterUInt64.lower(subscriptionId),uniffiCallStatus
+    )
+})
+}
+public func dotnetDiscoverTargets(workspacePath: String) -> DotnetWorkspaceTargets  {
+    return try!  FfiConverterTypeDotnetWorkspaceTargets_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_func_dotnet_discover_targets(
+        FfiConverterString.lower(workspacePath),uniffiCallStatus
+    )
+})
+}
+public func dotnetInspectLaunchProfiles(projectPath: String, workspaceRoot: String?) -> DotnetLaunchProfilesReport  {
+    return try!  FfiConverterTypeDotnetLaunchProfilesReport_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_func_dotnet_inspect_launch_profiles(
+        FfiConverterString.lower(projectPath),
+        FfiConverterOptionString.lower(workspaceRoot),uniffiCallStatus
+    )
+})
+}
+public func dotnetParseBuildDiagnostic(line: String, workspaceRoot: String, defaultProjectPath: String?, defaultFramework: String?) -> ParsedBuildDiagnostic?  {
+    return try!  FfiConverterOptionTypeParsedBuildDiagnostic.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_func_dotnet_parse_build_diagnostic(
+        FfiConverterString.lower(line),
+        FfiConverterString.lower(workspaceRoot),
+        FfiConverterOptionString.lower(defaultProjectPath),
+        FfiConverterOptionString.lower(defaultFramework),uniffiCallStatus
+    )
+})
+}
+public func dotnetResolveUnsavedInputs(workspaceRoot: String, dirtyDocuments: [DirtyDocumentInput]) -> UnsavedResolution  {
+    return try!  FfiConverterTypeUnsavedResolution_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_func_dotnet_resolve_unsaved_inputs(
+        FfiConverterString.lower(workspaceRoot),
+        FfiConverterSequenceTypeDirtyDocumentInput.lower(dirtyDocuments),uniffiCallStatus
+    )
+})
+}
+public func dotnetSelectTarget(targets: DotnetWorkspaceTargets, current: DotnetTargetSelection?, targetId: String, configuration: DotnetConfiguration, framework: String?) -> DotnetTargetSelectionResult  {
+    return try!  FfiConverterTypeDotnetTargetSelectionResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_func_dotnet_select_target(
+        FfiConverterTypeDotnetWorkspaceTargets_lower(targets),
+        FfiConverterOptionTypeDotnetTargetSelection.lower(current),
+        FfiConverterString.lower(targetId),
+        FfiConverterTypeDotnetConfiguration_lower(configuration),
+        FfiConverterOptionString.lower(framework),uniffiCallStatus
     )
 })
 }

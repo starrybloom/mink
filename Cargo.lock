@@ -1556,6 +1556,8 @@ name = "mink-runtime"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "roxmltree",
+ "serde_json",
  "uniffi",
 ]
 

@@ -38,7 +38,7 @@ pub fn revoke_workspace_trust(storage_dir: String, entry: TrustedWorkspace) -> b
 }
 
 pub(super) fn revoke(storage_dir: &Path, scope: &Path) -> Revocation {
-    let (result, claimed) = {
+    let (result, claimed, dotnet_claimed) = {
         let sessions = lock(&SESSIONS);
         let visits: Vec<_> = sessions
             .get(&(storage_dir.to_owned(), scope.to_owned()))
@@ -49,6 +49,7 @@ pub(super) fn revoke(storage_dir: &Path, scope: &Path) -> Revocation {
         let mut windows: Vec<_> = visits.iter().map(|visit| lock(visit)).collect();
         let mut interrupted = Vec::new();
         let mut claimed = Vec::new();
+        let mut dotnet_claimed = Vec::new();
         for inner in &mut windows {
             inner.trusted = false;
             stop_probe(inner);
@@ -58,6 +59,13 @@ pub(super) fn revoke(storage_dir: &Path, scope: &Path) -> Revocation {
                     claimed.push(Arc::clone(op));
                 }
             }
+            for op in inner.dotnet.operations.values() {
+                if op.claim_terminal() {
+                    interrupted.push(op.action_name().to_string());
+                    dotnet_claimed.push(Arc::clone(op));
+                }
+            }
+            inner.dotnet.operations.clear();
         }
         drop(windows);
         for op in &claimed {
@@ -70,6 +78,7 @@ pub(super) fn revoke(storage_dir: &Path, scope: &Path) -> Revocation {
                 persisted,
             },
             claimed,
+            dotnet_claimed,
         )
     };
 
@@ -78,6 +87,12 @@ pub(super) fn revoke(storage_dir: &Path, scope: &Path) -> Revocation {
     }
     for op in claimed {
         op.emit_cancelled(" because workspace trust was revoked");
+    }
+    for op in &dotnet_claimed {
+        op.terminate_for_interruption();
+    }
+    for op in dotnet_claimed {
+        op.finish_interrupted(" because workspace trust was revoked");
     }
     result
 }
