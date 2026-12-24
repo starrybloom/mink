@@ -696,6 +696,10 @@ public struct WorkbenchView: View {
                             onOpenExtensions: {
                                 WorkbenchLanguageServiceActions.postShowExtensions()
                                 isLanguageServicePopoverOpen = false
+                            },
+                            onTrustWorkspace: {
+                                isLanguageServicePopoverOpen = false
+                                viewModel.workspaceTools?.requestWorkspaceTrust()
                             }
                         )
                         .offset(

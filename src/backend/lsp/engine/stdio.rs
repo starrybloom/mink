@@ -267,6 +267,22 @@ impl StdioInner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn document_lsp_language_id(&self, path: &Path) -> &str {
+        match path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("tsx") => "typescriptreact",
+            Some("ts" | "mts" | "cts") => "typescript",
+            Some("jsx") => "javascriptreact",
+            Some("js" | "mjs" | "cjs") => "javascript",
+            Some("sql" | "pgsql" | "psql") => "sql",
+            _ => &self.lsp_language_id,
+        }
+    }
+
     fn stop_pull_queue(&self) {
         {
             let mut queue = self.lock_pull_queue();
@@ -1538,17 +1554,20 @@ impl LanguageBackend for StdioLspBackend {
                     params,
                 }
             }
-            None => Message::Notification {
-                method: LSP_METHOD_DID_OPEN.to_string(),
-                params: json!({
-                    "textDocument": {
-                        "uri": uri,
-                        "languageId": self.inner.lsp_language_id,
-                        "version": version,
-                        "text": text
-                    }
-                }),
-            },
+            None => {
+                let language_id = self.inner.document_lsp_language_id(path);
+                Message::Notification {
+                    method: LSP_METHOD_DID_OPEN.to_string(),
+                    params: json!({
+                        "textDocument": {
+                            "uri": uri,
+                            "languageId": language_id,
+                            "version": version,
+                            "text": text
+                        }
+                    }),
+                }
+            }
         };
         self.inner
             .write_message(&message)

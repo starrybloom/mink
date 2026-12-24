@@ -113,7 +113,12 @@ final class LanguageWorkspace {
             if !enabled { reason = "The C# plugin is disabled." }
             else if !trusted { reason = "Trust this workspace to use Roslyn." }
             else { reason = "Save this document to enable Roslyn." }
-            model.languageStatus = LanguageStatus(state: "local", detail: reason, language: activeLanguage.displayName)
+            model.languageStatus = LanguageStatus(
+                state: "local",
+                detail: reason,
+                language: activeLanguage.displayName,
+                requiresWorkspaceTrust: enabled && !trusted
+            )
         }
     }
 
@@ -131,12 +136,13 @@ final class LanguageWorkspace {
             byFamily[family, default: []].append(document)
         }
 
-        // Stop sessions whose workspace trust (for external servers) or plugin
-        // was withdrawn. Pure in-process providers (HTML/CSS) stay active
-        // without trust. Other families and Roslyn are never touched here.
+        // Stop sessions whose workspace trust (for trust-gated servers like
+        // SQL) or plugin was withdrawn. Built-in HTML/CSS and bundled native
+        // Go `tsgo` stay active without trust. Other families and Roslyn are
+        // never touched here.
         for family in Array(companions.keys) {
             let pluginEnabled = family.languagePlugin.map(plugins.isEnabled) ?? true
-            let trustSatisfied = family.isInProcess || trusted
+            let trustSatisfied = !family.requiresWorkspaceTrust || trusted
             if !trustSatisfied || !pluginEnabled {
                 stopCompanion(family, clearDiagnostics: true)
             }
@@ -144,7 +150,7 @@ final class LanguageWorkspace {
 
         for family in CompanionLanguageFamily.allCases {
             let pluginEnabled = family.languagePlugin.map(plugins.isEnabled) ?? true
-            let trustSatisfied = family.isInProcess || trusted
+            let trustSatisfied = !family.requiresWorkspaceTrust || trusted
             guard trustSatisfied, pluginEnabled else { continue }
             let familyDocuments = byFamily[family] ?? []
             if companions[family] == nil {
@@ -400,7 +406,8 @@ final class LanguageWorkspace {
                 state: "local",
                 detail: "Trust this workspace to use \(providerName).",
                 language: language.displayName,
-                isCompanionUnavailable: false
+                isCompanionUnavailable: false,
+                requiresWorkspaceTrust: true
             )
         case .disabled, .localOnly:
             var reason = "No language service is available for this document."

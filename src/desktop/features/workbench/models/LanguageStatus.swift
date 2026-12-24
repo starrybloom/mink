@@ -17,4 +17,7 @@ public struct LanguageStatus: Equatable, Sendable {
     /// True when a companion provider is missing while local highlighting
     /// remains active.
     public var isCompanionUnavailable: Bool = false
+    /// True when the provider is blocked solely because the current workspace
+    /// is not trusted.
+    public var requiresWorkspaceTrust: Bool = false
 }

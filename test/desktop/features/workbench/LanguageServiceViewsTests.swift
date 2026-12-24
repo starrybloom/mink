@@ -149,6 +149,39 @@ struct LanguageServiceViewsTests {
         ).presentation(at: fixedNow, fileName: "Order.cs")
         #expect(trustedReason.popoverBody == "Trust this workspace to use Roslyn.")
         #expect(trustedReason.contextText == "No active provider")
+        #expect(trustedReason.action == WorkbenchLanguageServiceAction(
+            title: "Open Extensions",
+            kind: .openExtensions,
+            icon: .settings
+        ))
+
+        let roslynUntrusted = LanguageStatus(
+            state: "local",
+            detail: "Trust this workspace to use Roslyn.",
+            language: "C#",
+            requiresWorkspaceTrust: true
+        ).presentation(at: fixedNow, fileName: "Order.cs")
+        #expect(roslynUntrusted.popoverBody == "Trust this workspace to use Roslyn.")
+        #expect(roslynUntrusted.contextText == "Restricted workspace")
+        #expect(roslynUntrusted.action == WorkbenchLanguageServiceAction(
+            title: "Trust Workspace…",
+            kind: .trustWorkspace,
+            icon: .lockKeyhole
+        ))
+
+        let sqlUntrusted = LanguageStatus(
+            state: "local",
+            detail: "Trust this workspace to use PostgreSQL.",
+            language: "SQL",
+            requiresWorkspaceTrust: true
+        ).presentation(at: fixedNow, fileName: "query.sql")
+        #expect(sqlUntrusted.popoverBody == "Trust this workspace to use PostgreSQL.")
+        #expect(sqlUntrusted.contextText == "Restricted workspace")
+        #expect(sqlUntrusted.action == WorkbenchLanguageServiceAction(
+            title: "Trust Workspace…",
+            kind: .trustWorkspace,
+            icon: .lockKeyhole
+        ))
     }
 
     @Test("Loading state shows the project and keeps typing available")
@@ -505,6 +538,16 @@ struct LanguageServiceViewsTests {
         let retried = Flag()
         WorkbenchLanguageServiceActions.perform(.retry, retry: { retried.set() })
         #expect(retried.isSet)
+
+        let trusted = Flag()
+        let trustRetry = Flag()
+        WorkbenchLanguageServiceActions.perform(
+            .trustWorkspace,
+            retry: { trustRetry.set() },
+            trustWorkspace: { trusted.set() }
+        )
+        #expect(trusted.isSet)
+        #expect(!trustRetry.isSet)
     }
 
     @Test("Active workspace operations temporarily supersede language activity")

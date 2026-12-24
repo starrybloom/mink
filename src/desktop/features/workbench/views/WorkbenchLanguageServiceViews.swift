@@ -151,6 +151,22 @@ extension LanguageStatus {
             )
         default:
             let defaultBody = "The \(languageName) extension is off. Enable it in Extensions for completion, navigation and diagnostics."
+            if requiresWorkspaceTrust {
+                return LanguageServicePresentation(
+                    isVisible: true,
+                    statusText: "\(languageName)  ·  Local highlighting only",
+                    icon: .code,
+                    tint: .neutral,
+                    popoverTitle: "Local highlighting only",
+                    popoverBody: trimmedDetail.isEmpty ? defaultBody : trimmedDetail,
+                    contextText: "Restricted workspace",
+                    action: WorkbenchLanguageServiceAction(
+                        title: "Trust Workspace…",
+                        kind: .trustWorkspace,
+                        icon: .lockKeyhole
+                    )
+                )
+            }
             return LanguageServicePresentation(
                 isVisible: true,
                 statusText: "\(languageName)  ·  Local highlighting only",
@@ -202,6 +218,7 @@ public enum WorkbenchLanguageServiceIcon: Equatable, Sendable {
     case rotateCw
     case triangleAlert
     case settings
+    case lockKeyhole
 }
 
 public enum WorkbenchLanguageServiceTint: Equatable, Sendable {
@@ -215,6 +232,7 @@ public enum WorkbenchLanguageServiceTint: Equatable, Sendable {
 public enum WorkbenchLanguageServiceActionKind: Equatable, Sendable {
     case openExtensions
     case retry
+    case trustWorkspace
 }
 
 public struct WorkbenchLanguageServiceAction: Equatable, Sendable {
@@ -283,12 +301,18 @@ public enum WorkbenchLanguageServiceActions {
         NotificationCenter.default.post(name: showExtensionsNotification, object: nil)
     }
 
-    public static func perform(_ kind: WorkbenchLanguageServiceActionKind, retry: @escaping () -> Void) {
+    public static func perform(
+        _ kind: WorkbenchLanguageServiceActionKind,
+        retry: @escaping () -> Void,
+        trustWorkspace: @escaping () -> Void = {}
+    ) {
         switch kind {
         case .openExtensions:
             postShowExtensions()
         case .retry:
             retry()
+        case .trustWorkspace:
+            trustWorkspace()
         }
     }
 }
@@ -423,6 +447,8 @@ struct WorkbenchLanguageServiceGlyph: View {
             catalogIcon(.triangleAlert, tint: tint)
         case .settings:
             catalogIcon(.settings, tint: tint)
+        case .lockKeyhole:
+            catalogIcon(.lockKeyhole, tint: tint)
         }
     }
 
@@ -460,6 +486,7 @@ public struct WorkbenchLanguageServicePopoverView: View {
     public let onRetry: () -> Void
     public let onDismiss: () -> Void
     public let onOpenExtensions: () -> Void
+    public let onTrustWorkspace: () -> Void
 
     public init(
         snapshot: LanguageStatus,
@@ -470,7 +497,8 @@ public struct WorkbenchLanguageServicePopoverView: View {
         onDismiss: @escaping () -> Void = {},
         onOpenExtensions: @escaping () -> Void = {
             WorkbenchLanguageServiceActions.postShowExtensions()
-        }
+        },
+        onTrustWorkspace: @escaping () -> Void = {}
     ) {
         var resolved = snapshot
         if let language, !language.isEmpty {
@@ -482,6 +510,7 @@ public struct WorkbenchLanguageServicePopoverView: View {
         self.onRetry = onRetry
         self.onDismiss = onDismiss
         self.onOpenExtensions = onOpenExtensions
+        self.onTrustWorkspace = onTrustWorkspace
     }
 
     public var body: some View {
@@ -852,6 +881,8 @@ public struct WorkbenchLanguageServicePopoverView: View {
                         onOpenExtensions()
                     case .retry:
                         onRetry()
+                    case .trustWorkspace:
+                        onTrustWorkspace()
                     }
                 } label: {
                     Color.clear

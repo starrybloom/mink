@@ -67,6 +67,12 @@ public enum CompanionLanguageFamily: String, CaseIterable, Sendable {
         self == .html || self == .css
     }
 
+    /// External servers that execute workspace config/code (SQL) require
+    /// workspace trust; built-in HTML/CSS and bundled native Go `tsgo` do not.
+    var requiresWorkspaceTrust: Bool {
+        self == .sql
+    }
+
     /// Normalized language identifiers routed to this family.
     var acceptedLanguageIDs: Set<String> {
         switch self {

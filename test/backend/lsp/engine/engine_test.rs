@@ -1470,3 +1470,50 @@ fn from_backend_wraps_in_process_backend_and_filters_sync_versions() {
     let error = block_on(session.hover(path.to_owned(), 0, 0)).expect_err("closed");
     assert!(matches!(error, LspError::InvalidDocument { .. }), "{error:?}");
 }
+
+#[test]
+fn did_open_uses_per_file_language_id_for_typescript_family() {
+    let workspace = TempDir::new("ts-family-lang-id");
+    let log = workspace.path.join("lsp.log");
+    let recorder = Recorder::new();
+    let backend = open_launch(
+        &workspace.path,
+        "full",
+        &log,
+        Duration::from_secs(5),
+        recorder.clone(),
+    );
+    let session = LanguageServerSession::from_backend(
+        backend as Arc<dyn LanguageBackend>,
+        workspace.path.clone(),
+    );
+    recorder.wait_for_state("ready");
+
+    let cases = [
+        ("app.ts", "typescript"),
+        ("Button.tsx", "typescriptreact"),
+        ("util.js", "javascript"),
+        ("Card.jsx", "javascriptreact"),
+    ];
+    for (file, _) in cases {
+        let path = workspace.path.join(file);
+        session
+            .sync_document(path.to_string_lossy().into_owned(), "export const x = 1;\n".to_owned(), 1)
+            .expect("sync document");
+    }
+
+    let text = wait_for_log(&log, "Card.jsx", Duration::from_secs(5));
+    for (file, expected_language_id) in cases {
+        let needle = format!("\"languageId\":\"{expected_language_id}\"");
+        assert!(
+            text.lines().any(|line| {
+                line.contains("\"method\":\"didOpen-language\"")
+                    && line.contains(file)
+                    && line.contains(&needle)
+            }),
+            "expected {file} to open with {expected_language_id}; log:\n{text}"
+        );
+    }
+
+    drop(session);
+}

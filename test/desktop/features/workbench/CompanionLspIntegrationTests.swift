@@ -292,7 +292,7 @@ struct CompanionLspIntegrationTests {
 
     // MARK: - Trust, plugin isolation and teardown
 
-    @Test("Untrusted workspaces run in-process HTML and CSS while blocking external servers")
+    @Test("Untrusted workspaces run in-process HTML/CSS and bundled tsgo while blocking SQL and Roslyn")
     func untrustedWorkspaceAllowsInProcessOnly() async throws {
         let root = try makeCompanionRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -324,16 +324,33 @@ struct CompanionLspIntegrationTests {
         #expect(model.languageStatus.state == "ready")
 
         let tsURL = root.appendingPathComponent("app.ts")
+        let tsSource = "const value: number = 'x';\nconst chain = \"abc\"\n  .trim()\n  .toUpperCase()\n  .\n"
         model.presentDocument(try makeSavedDocument(
             id: "app.ts", fileName: "app.ts", path: tsURL,
-            text: "const value: number = 'x';\n"
+            text: tsSource
         ))
-        #expect(model.languageWorkspace?.managedSession(for: .typescript) == nil)
         #expect(model.languageWorkspace?.session == nil)
-        #expect(!model.issues.contains { $0.source == "TypeScript" || $0.source == "SQL" })
-        #expect(model.languageStatus.state == "local")
-        #expect(model.languageStatus.detail == "Trust this workspace to use tsgo.")
-        #expect(!model.languageStatus.isCompanionUnavailable)
+        #expect(!model.languageStatus.requiresWorkspaceTrust)
+        if CompanionLspService.bundledCompanionToolsDirectory != nil {
+            #expect(model.languageWorkspace?.managedSession(for: .typescript) != nil)
+            let tsDiagnosed = await waitForCondition(timeout: .seconds(15)) {
+                model.issues.contains {
+                    $0.source == "TypeScript"
+                        && $0.path == tsURL.path
+                        && ($0.code == "2322" || $0.message.localizedCaseInsensitiveContains("not assignable"))
+                }
+            }
+            #expect(tsDiagnosed, "Expected bundled tsgo diagnostics in untrusted folder; issues: \(model.issues)")
+            let tsDoc = model.lspDocument(for: "app.ts", text: tsSource)
+            let completion = try await model.lspService.completion(
+                at: 4, character: 3, in: tsDoc, reason: .memberAccess
+            )
+            let labels = Set(completion.items.map(\.label))
+            #expect(labels.contains("slice") || labels.contains("length"), "Expected multiline chain completions, got: \(labels.prefix(20))")
+        } else {
+            #expect(model.languageWorkspace?.managedSession(for: .typescript) == nil)
+            #expect(model.languageStatus.state == "local")
+        }
 
         let sqlURL = root.appendingPathComponent("query.sql")
         model.presentDocument(try makeSavedDocument(
@@ -341,7 +358,9 @@ struct CompanionLspIntegrationTests {
             text: "SELECT * FROM\n"
         ))
         #expect(model.languageWorkspace?.managedSession(for: .sql) == nil)
+        #expect(!model.issues.contains { $0.source == "SQL" })
         #expect(model.languageStatus.state == "local")
+        #expect(model.languageStatus.requiresWorkspaceTrust)
         #expect(model.languageStatus.detail.hasPrefix("Trust this workspace to use "))
         #expect(!model.languageStatus.isCompanionUnavailable)
     }
@@ -419,7 +438,7 @@ struct CompanionLspIntegrationTests {
         #expect(ObjectIdentifier(htmlFinal as AnyObject) == htmlID)
     }
 
-    @Test("Revoking trust keeps in-process HTML/CSS active and revokes external companion servers")
+    @Test("Revoking trust keeps HTML/CSS and bundled tsgo active and revokes SQL")
     func trustRevocationStopsExternalCompanionServers() async throws {
         let root = try makeCompanionRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -428,11 +447,15 @@ struct CompanionLspIntegrationTests {
         plugins.setEnabled(true, for: .typescript)
         let model = await makeTrustedModel(root: root, plugins: plugins)
         defer { model.closeWorkspaceTools() }
-        model.languageWorkspace?.companionBinaryProbe = { _ in false }
+        let hasBundledTools = CompanionLspService.bundledCompanionToolsDirectory != nil
+        model.languageWorkspace?.companionBinaryProbe = { languageID in
+            languageID == "sql" ? false : hasBundledTools
+        }
 
         let htmlURL = root.appendingPathComponent("index.html")
         let cssURL = root.appendingPathComponent("app.css")
         let tsURL = root.appendingPathComponent("app.ts")
+        let sqlURL = root.appendingPathComponent("query.sql")
         model.presentDocument(try makeSavedDocument(
             id: "index", fileName: "index.html", path: htmlURL,
             text: "<div><p>open</div>\n"
@@ -446,12 +469,20 @@ struct CompanionLspIntegrationTests {
                 && model.issues.contains { $0.source == "CSS" && $0.path == cssURL.path }
         }
         try #require(reported)
+        if hasBundledTools {
+            model.presentDocument(try makeSavedDocument(
+                id: "app.ts", fileName: "app.ts", path: tsURL,
+                text: "const value: number = 'x';\n"
+            ))
+            #expect(model.languageWorkspace?.managedSession(for: .typescript) != nil)
+        }
         model.presentDocument(try makeSavedDocument(
-            id: "app.ts", fileName: "app.ts", path: tsURL,
-            text: "const value: number = 'x';\n"
+            id: "query.sql", fileName: "query.sql", path: sqlURL,
+            text: "SELECT * FROM\n"
         ))
         let unavailable = await waitForCondition {
-            model.languageStatus.isCompanionUnavailable && model.languageStatus.providerName == "tsgo"
+            model.languageStatus.isCompanionUnavailable
+                && ["SQL", "PostgreSQL", "sqls"].contains(model.languageStatus.providerName)
         }
         try #require(unavailable)
         let workspace = try #require(model.languageWorkspace)
@@ -459,11 +490,15 @@ struct CompanionLspIntegrationTests {
         await model.workspaceTools?.revokeTrust()
         #expect(workspace.managedSession(for: .html) != nil)
         #expect(workspace.managedSession(for: .css) != nil)
-        #expect(workspace.managedSession(for: .typescript) == nil)
+        if hasBundledTools {
+            #expect(workspace.managedSession(for: .typescript) != nil)
+        }
+        #expect(workspace.managedSession(for: .sql) == nil)
         #expect(model.issues.contains { $0.source == "HTML" && $0.path == htmlURL.path })
         #expect(model.issues.contains { $0.source == "CSS" && $0.path == cssURL.path })
         #expect(model.languageStatus.state == "local")
-        #expect(model.languageStatus.detail == "Trust this workspace to use tsgo.")
+        #expect(model.languageStatus.requiresWorkspaceTrust)
+        #expect(model.languageStatus.detail.hasPrefix("Trust this workspace to use "))
         #expect(!model.languageStatus.isCompanionUnavailable)
     }
 
@@ -875,7 +910,7 @@ struct CompanionLspIntegrationTests {
         #expect(await waitForCondition { quickInfo.isPresented && quickInfo.anchor?.symbol == "--brand" })
     }
 
-    @Test("Standalone HTML and CSS files start in-process LSP without enabling Roslyn or tsgo")
+    @Test("Standalone HTML and CSS files start in-process LSP without enabling Roslyn or SQL")
     func standaloneFilesEnableInProcessOnly() async throws {
         let root = try makeCompanionRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -886,10 +921,12 @@ struct CompanionLspIntegrationTests {
         let htmlURL = root.appendingPathComponent("standalone.html")
         let cssURL = root.appendingPathComponent("standalone.css")
         let tsURL = root.appendingPathComponent("standalone.ts")
+        let sqlURL = root.appendingPathComponent("standalone.sql")
         let csURL = root.appendingPathComponent("Standalone.cs")
         try Data("<div><p>open</div>\n".utf8).write(to: htmlURL)
         try Data(".a { padding: 0px; }\n".utf8).write(to: cssURL)
         try Data("const n: number = 'x';\n".utf8).write(to: tsURL)
+        try Data("SELECT * FROM\n".utf8).write(to: sqlURL)
         try Data("class Standalone {}\n".utf8).write(to: csURL)
 
         let model = WorkbenchViewModel(pluginPreferences: plugins)
@@ -918,12 +955,23 @@ struct CompanionLspIntegrationTests {
         #expect(cssReported, "Standalone CSS should emit live diagnostics")
 
         shell.openStandaloneDocument(at: tsURL)
-        #expect(model.languageWorkspace?.managedSession(for: .typescript) == nil)
+        if CompanionLspService.bundledCompanionToolsDirectory != nil {
+            #expect(model.languageWorkspace?.managedSession(for: .typescript) != nil)
+        } else {
+            #expect(model.languageWorkspace?.managedSession(for: .typescript) == nil)
+            #expect(model.languageStatus.state == "local")
+        }
+        #expect(!model.languageStatus.requiresWorkspaceTrust)
+
+        shell.openStandaloneDocument(at: sqlURL)
+        #expect(model.languageWorkspace?.managedSession(for: .sql) == nil)
         #expect(model.languageStatus.state == "local")
+        #expect(model.languageStatus.requiresWorkspaceTrust)
 
         shell.openStandaloneDocument(at: csURL)
         #expect(model.languageWorkspace?.session == nil)
         #expect(model.languageStatus.state == "local")
+        #expect(model.languageStatus.requiresWorkspaceTrust)
     }
 
     @Test(

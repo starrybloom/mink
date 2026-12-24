@@ -98,8 +98,23 @@ const PASSIVE_LANGUAGES: &[&str] = &[
 /// Languages served by built-in in-process providers (#816): no external
 /// binary is required and no external code is executed, so the provider is
 /// active whenever enabled (including untrusted workspaces and standalone
-/// files). External companion binaries still strictly require workspace trust.
+/// files).
 const IN_PROCESS_LANGUAGES: &[&str] = &["html", "css", "scss", "less"];
+
+/// Languages allowed without workspace trust: built-in in-process HTML/CSS
+/// providers (#816) and bundled native Go `tsgo` (#817), which never executes
+/// workspace code, npm scripts, or JS plugins. Other external companion
+/// binaries (such as SQL) still strictly require workspace trust.
+const TRUST_EXEMPT_LANGUAGES: &[&str] = &[
+    "html",
+    "css",
+    "scss",
+    "less",
+    "typescript",
+    "tsx",
+    "javascript",
+    "jsx",
+];
 
 fn provider_spec(normalized: &str) -> Option<ProviderSpec> {
     let (id, name, command, alternates): (&'static str, &'static str, Option<&'static str>, &'static [&'static str]) =
@@ -214,12 +229,13 @@ pub fn resolve_companion_provider(
     };
 
     let in_process = is_in_process_provider(&normalized);
+    let trust_exempt = TRUST_EXEMPT_LANGUAGES.contains(&normalized.as_str());
     let (state, reason) = if !enabled {
         (
             CompanionProviderState::Disabled,
             format!("{} provider is disabled", spec.name),
         )
-    } else if !in_process && !trusted {
+    } else if !trust_exempt && !trusted {
         (
             CompanionProviderState::Untrusted,
             "workspace is not trusted".to_owned(),

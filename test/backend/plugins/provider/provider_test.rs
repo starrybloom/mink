@@ -312,6 +312,22 @@ const COMPANION_LANGUAGES: &[(&str, &str, &str)] = &[
 /// Languages served by built-in in-process providers (#816).
 const IN_PROCESS_LANGUAGES: &[&str] = &["html", "css", "scss", "less"];
 
+/// Languages that run without workspace trust: built-in in-process HTML/CSS
+/// providers (#816) and bundled native Go `tsgo` (#817), which never executes
+/// workspace code, npm scripts, or JS plugins.
+const TRUST_EXEMPT_LANGUAGES: &[&str] = &[
+    "html",
+    "css",
+    "scss",
+    "less",
+    "typescript",
+    "ts",
+    "tsx",
+    "javascript",
+    "js",
+    "jsx",
+];
+
 const PASSIVE_LANGUAGES: &[&str] = &[
     "shell",
     "dockerfile",
@@ -424,11 +440,11 @@ fn disabled_and_untrusted_companions_keep_only_local_syntax() {
         assert!(disabled.reason.contains("disabled"), "{}", disabled.reason);
 
         let untrusted = resolve_companion_provider(input, true, false, true);
-        if IN_PROCESS_LANGUAGES.contains(&input) {
+        if TRUST_EXEMPT_LANGUAGES.contains(&input) {
             assert_eq!(
                 untrusted.state,
                 CompanionProviderState::Active,
-                "{input} is in-process and must stay active without trust"
+                "{input} is trust-exempt and must stay active without workspace trust"
             );
             assert_eq!(
                 untrusted.provider_id.as_deref(),
@@ -436,6 +452,15 @@ fn disabled_and_untrusted_companions_keep_only_local_syntax() {
                 "{input}"
             );
             assert!(untrusted.unavailable_capabilities.is_empty(), "{input}");
+
+            if !IN_PROCESS_LANGUAGES.contains(&input) {
+                let missing = resolve_companion_provider(input, true, false, false);
+                assert_eq!(
+                    missing.state,
+                    CompanionProviderState::Unavailable,
+                    "{input} should report unavailable when binary is missing without trust"
+                );
+            }
         } else {
             assert_eq!(
                 untrusted.state,

@@ -391,6 +391,7 @@ def handle_message(message):
     if method == "textDocument/didOpen":
         document = params.get("textDocument", {})
         uri = document.get("uri", "")
+        log({"method": "didOpen-language", "uri": uri, "languageId": document.get("languageId")})
         with docs_lock:
             docs[uri] = {
                 "text": document.get("text", ""),
