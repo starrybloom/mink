@@ -1,0 +1,1929 @@
+//! Generic stdio LSP backend (#815).
+//!
+//! Spawns an external language server, performs the `initialize` handshake,
+//! parses its capabilities dynamically, and translates the [`LanguageBackend`]
+//! surface onto LSP requests. Protocol framing and response parsers are reused
+//! from [`crate::csharp`]; only the transport coordinator is generic.
+//!
+//! Guarantees:
+//! * the background reader thread forwards `publishDiagnostics` and lifecycle
+//!   states (`loading`, `ready`, `failed`, `closed`) to the listener;
+//! * requests are correlated by id, cancelled by cancel key and superseded by
+//!   newer requests in the same workflow group;
+//! * missing optional server capabilities degrade to unsupported/empty results
+//!   without sending requests;
+//! * malformed frames and early server exits fail only this session;
+//! * `Drop` performs the LSP `shutdown` / `exit` handshake and reaps the child.
+
+use std::collections::HashMap;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::ServerSpec;
+use crate::csharp::capabilities::{
+    DEFAULT_REQUEST_TIMEOUT, LSP_METHOD_CANCEL_REQUEST, LSP_METHOD_CODE_ACTION,
+    LSP_METHOD_CODE_ACTION_RESOLVE, LSP_METHOD_COMPLETION, LSP_METHOD_COMPLETION_RESOLVE,
+    LSP_METHOD_DID_CHANGE, LSP_METHOD_DID_CLOSE, LSP_METHOD_DID_OPEN, LSP_METHOD_HOVER,
+    LSP_METHOD_PREPARE_RENAME, LSP_METHOD_REFERENCES, LSP_METHOD_RENAME,
+    LSP_METHOD_SIGNATURE_HELP, LanguageCapabilities,
+};
+use crate::csharp::code_actions::{
+    caret_code_action_params, classify_resolved_action, code_action_resolve_params,
+    parse_code_actions, position_in_range,
+};
+use crate::csharp::completion::{
+    CompletionItem, CompletionResult, CompletionReason, completion_params, parse_completion,
+};
+use crate::csharp::edits::{
+    DocumentProposal, DocumentSnapshots, EditProposal, LineIndex, ProposalError, RawDocumentEdit,
+    SyncedDocument, TextEdit, build_proposal, parse_workspace_edit,
+};
+use crate::csharp::hover::{hover_params, parse_hover};
+use crate::csharp::listener::{
+    LanguageDiagnostic, LanguageEvents, LanguageListener, STATE_FAILED, STATE_LOADING, STATE_READY,
+};
+use crate::csharp::navigation::{
+    MAX_PEEK_PREVIEWS, NavigationOperation, NavigationResult, NavigationStatus,
+    NavigationTarget, PeekPreview, PeekResult, RawLocation, ReferenceQuery, ReferenceSearchCache,
+    ReferenceSearchPage, ReferenceSearchStatus, ReferenceSearchValidation, SourceCache, build_page,
+    dedupe_locations, evaluate_staleness, identifier_at, inactive_page, method_for,
+    navigation_params, not_found_message, origin_from, parse_locations,
+    prepare_reference_search, supports_operation, validation_from,
+};
+use crate::csharp::protocol::{Message, read_message, write_message};
+use crate::csharp::rename::{parse_prepare_rename, prepare_rename_params, rename_params};
+use crate::csharp::requests::{
+    Diagnostic, Position, Range, compute_incremental_change, did_change_incremental_params,
+    did_change_params, did_close_params, file_uri, initialize_params, references_params, uri_path,
+};
+use crate::csharp::service::{HoverResult, LspError, QuickAction, ReviewChange};
+use crate::csharp::signature::{SignatureHelp, parse_signature_help};
+use crate::sql::{self, SqlBackendChoice};
+
+use super::backend::LanguageBackend;
+use super::resolver::ToolResolver;
+
+/// Default deadline for a single language-server request.
+pub const DEFAULT_STDIO_TIMEOUT: Duration = DEFAULT_REQUEST_TIMEOUT;
+/// Lifecycle state emitted after the server is stopped.
+pub const STATE_CLOSED: &str = "closed";
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
+
+/// Launch description for a stdio language server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StdioLaunch {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// Display source name for a language (for example `TypeScript`, `SQL`).
+pub fn source_name(language: &str) -> String {
+    let trimmed = language.trim().to_ascii_lowercase();
+    if sql::is_sql_language(&trimmed) {
+        return "SQL".to_string();
+    }
+    let normalized = {
+        let normalized = crate::companion::normalize_companion_language(&trimmed);
+        if normalized.is_empty() {
+            trimmed
+        } else {
+            normalized
+        }
+    };
+    if let Some(name) = crate::companion::companion_source_name(&normalized) {
+        return name;
+    }
+    match normalized.as_str() {
+        "csharp" => "C#".to_string(),
+        "" => "Language".to_string(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "Language".to_string(),
+            }
+        }
+    }
+}
+
+fn normalize_language_ids(language: &str) -> (String, String) {
+    let trimmed = language.trim().to_ascii_lowercase();
+    if sql::is_sql_language(&trimmed) {
+        return ("sql".to_string(), "sql".to_string());
+    }
+    let normalized = crate::companion::normalize_companion_language(&trimmed);
+    let language_id = if normalized.is_empty() {
+        trimmed
+    } else {
+        normalized
+    };
+    let lsp_id = if language_id.is_empty() {
+        String::new()
+    } else {
+        crate::companion::lsp_language_id(&language_id)
+    };
+    (language_id, lsp_id)
+}
+
+fn resolve_launch(
+    language: &str,
+    workspace_root: &Path,
+    tools_dir: Option<&Path>,
+) -> Result<StdioLaunch, String> {
+    let trimmed = language.trim().to_ascii_lowercase();
+    let resolver = ToolResolver::new();
+    let tools_hint = tools_dir.map_or_else(
+        || "~/.mink/tools".to_string(),
+        |dir| dir.display().to_string(),
+    );
+    if sql::is_sql_language(&trimmed) {
+        let has_postgres = resolver.available(
+            sql::POSTGRES_COMMAND,
+            sql::POSTGRES_COMMAND,
+            tools_dir,
+        );
+        let has_sqls = resolver.available(sql::SQLS_COMMAND, sql::SQLS_COMMAND, tools_dir);
+        let choice = sql::select_sql_backend_for_process(
+            None,
+            Some(workspace_root),
+            has_postgres,
+            has_sqls,
+        )
+            .ok_or_else(|| {
+                format!(
+                    "SQL language server is not installed; install `{}` or `{}`, or provision \
+                     them in {tools_hint}",
+                    sql::POSTGRES_COMMAND,
+                    sql::SQLS_COMMAND
+                )
+            })?;
+        let command = choice.command();
+        let program = resolver
+            .resolve(command, command, tools_dir)
+            .ok_or_else(|| format!("`{command}` is not installed"))?;
+        let args = match choice {
+            SqlBackendChoice::Postgres => sql::POSTGRES_SPEC
+                .args
+                .iter()
+                .map(|arg| (*arg).to_string())
+                .collect(),
+            SqlBackendChoice::Sqls => sql::sqls_args(Some(workspace_root)),
+        };
+        return Ok(StdioLaunch { program, args });
+    }
+    let normalized = {
+        let normalized = crate::companion::normalize_companion_language(&trimmed);
+        if normalized.is_empty() {
+            trimmed
+        } else {
+            normalized
+        }
+    };
+    if normalized == "csharp" {
+        return Err("C# is served by CSharpSession, not the generic stdio engine".to_string());
+    }
+    let spec: ServerSpec = crate::server_spec(&normalized)
+        .ok_or_else(|| format!("No language server is configured for language `{normalized}`"))?;
+    let tool = spec.command;
+    let program = resolver
+        .resolve(tool, tool, tools_dir)
+        .ok_or_else(|| format!("`{tool}` is not installed or not on PATH; provision it in {tools_hint}"))?;
+    Ok(StdioLaunch {
+        program,
+        args: spec.args.iter().map(|arg| (*arg).to_string()).collect(),
+    })
+}
+
+struct PendingRequest {
+    sender: mpsc::Sender<Result<Value, String>>,
+    cancel_key: Option<String>,
+}
+
+struct Transport {
+    writer: Option<ChildStdin>,
+    pending: HashMap<i64, PendingRequest>,
+    cancel_keys: HashMap<String, i64>,
+    next_id: i64,
+    closed: bool,
+}
+
+#[derive(Clone)]
+struct OpenDocument {
+    text: Arc<String>,
+    version: i64,
+}
+
+struct StdioInner {
+    language_id: String,
+    lsp_language_id: String,
+    source_name: String,
+    workspace_root: PathBuf,
+    timeout: Duration,
+    transport: Mutex<Transport>,
+    capabilities: RwLock<Option<LanguageCapabilities>>,
+    events: Arc<LanguageEvents>,
+    documents: Mutex<HashMap<PathBuf, OpenDocument>>,
+    reference_searches: Mutex<ReferenceSearchCache>,
+    child: Mutex<Option<Child>>,
+    reader: Mutex<Option<JoinHandle<()>>>,
+    shutdown_started: AtomicBool,
+    shutdown_requested: AtomicBool,
+    failed_reported: AtomicBool,
+    closed_reported: AtomicBool,
+}
+
+impl StdioInner {
+    fn lock_transport(&self) -> MutexGuard<'_, Transport> {
+        self.transport
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_documents(&self) -> MutexGuard<'_, HashMap<PathBuf, OpenDocument>> {
+        self.documents
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_searches(&self) -> MutexGuard<'_, ReferenceSearchCache> {
+        self.reference_searches
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn capabilities_snapshot(&self) -> Option<LanguageCapabilities> {
+        self.capabilities
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn open_documents_snapshot(&self) -> HashMap<PathBuf, (Arc<String>, i64)> {
+        self.lock_documents()
+            .iter()
+            .map(|(path, document)| {
+                (path.clone(), (Arc::clone(&document.text), document.version))
+            })
+            .collect()
+    }
+
+    fn document_state(&self, path: &Path) -> Result<(Arc<String>, i64), LspError> {
+        let documents = self.lock_documents();
+        let document = documents.get(path).ok_or_else(|| LspError::InvalidDocument {
+            message: format!(
+                "Document is not open in the {} language service: {}",
+                self.source_name,
+                path.display()
+            ),
+        })?;
+        Ok((Arc::clone(&document.text), document.version))
+    }
+
+    fn check_current(&self, path: &Path, version: i64) -> Result<(), LspError> {
+        let documents = self.lock_documents();
+        if let Some(document) = documents.get(path)
+            && document.version != version
+        {
+            return Err(LspError::RequestFailed {
+                message: format!(
+                    "Document changed before the response arrived (requested version {version}, \
+                     current version {})",
+                    document.version
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn report_failure(&self, detail: &str) {
+        if !self.failed_reported.swap(true, Ordering::AcqRel) {
+            self.events.status(STATE_FAILED, detail, 0, 0);
+        }
+    }
+
+    fn write_message(&self, message: &Message) -> Result<(), String> {
+        let mut transport = self.lock_transport();
+        if transport.closed {
+            return Err("language server is closed".to_string());
+        }
+        let Some(writer) = transport.writer.as_mut() else {
+            return Err("language server is closed".to_string());
+        };
+        write_message(writer, message).map_err(|error| format!("language server write failed: {error}"))
+    }
+
+    fn send_notification(&self, method: &str, params: Value) -> Result<(), String> {
+        self.write_message(&Message::Notification {
+            method: method.to_string(),
+            params,
+        })
+    }
+
+    fn send_request(
+        &self,
+        method: &str,
+        params: Value,
+        cancel_key: Option<String>,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let (sender, receiver) = mpsc::channel();
+        let id;
+        let mut superseded: Option<(i64, PendingRequest)> = None;
+        {
+            let mut transport = self.lock_transport();
+            if transport.closed {
+                return Err("language server is closed".to_string());
+            }
+            id = transport.next_id;
+            transport.next_id += 1;
+            if let Some(key) = &cancel_key
+                && let Some(old_id) = transport.cancel_keys.insert(key.clone(), id)
+                && let Some(old) = transport.pending.remove(&old_id)
+            {
+                superseded = Some((old_id, old));
+            }
+            transport.pending.insert(
+                id,
+                PendingRequest {
+                    sender,
+                    cancel_key: cancel_key.clone(),
+                },
+            );
+            let request = Message::Request {
+                id,
+                method: method.to_string(),
+                params,
+            };
+            let write_result = match transport.writer.as_mut() {
+                None => Err("language server is closed".to_string()),
+                Some(writer) => {
+                    let cancel_result = match &superseded {
+                        Some((old_id, _)) => write_message(
+                            writer,
+                            &Message::Notification {
+                                method: LSP_METHOD_CANCEL_REQUEST.to_string(),
+                                params: json!({ "id": old_id }),
+                            },
+                        )
+                        .map_err(|error| {
+                            format!("failed to cancel superseded {method}: {error}")
+                        }),
+                        None => Ok(()),
+                    };
+                    cancel_result.and_then(|()| {
+                        write_message(writer, &request)
+                            .map_err(|error| format!("failed to send {method}: {error}"))
+                    })
+                }
+            };
+            if let Err(error) = write_result {
+                transport.pending.remove(&id);
+                if let Some(key) = &cancel_key
+                    && transport.cancel_keys.get(key) == Some(&id)
+                {
+                    transport.cancel_keys.remove(key);
+                }
+                drop(transport);
+                if let Some((_, old)) = superseded {
+                    let _ = old
+                        .sender
+                        .send(Err(format!("{method} request was cancelled")));
+                }
+                return Err(error);
+            }
+        }
+        if let Some((_, old)) = superseded {
+            let _ = old
+                .sender
+                .send(Err(format!("{method} request was superseded by a newer request")));
+        }
+        match receiver.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => {
+                let message =
+                    format!("{method} request timed out after {} ms", timeout.as_millis());
+                self.cancel_pending(id, &message);
+                Err(message)
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(format!("{method} request was cancelled"))
+            }
+        }
+    }
+
+    fn cancel_pending(&self, id: i64, error: &str) {
+        let removed = {
+            let mut transport = self.lock_transport();
+            let removed = transport.pending.remove(&id);
+            if let Some(pending) = &removed
+                && let Some(key) = pending.cancel_key.clone()
+                && transport.cancel_keys.get(&key) == Some(&id)
+            {
+                transport.cancel_keys.remove(&key);
+            }
+            if removed.is_some()
+                && let Some(writer) = transport.writer.as_mut()
+            {
+                let _ = write_message(
+                    writer,
+                    &Message::Notification {
+                        method: LSP_METHOD_CANCEL_REQUEST.to_string(),
+                        params: json!({ "id": id }),
+                    },
+                );
+            }
+            removed
+        };
+        if let Some(pending) = removed {
+            let _ = pending.sender.send(Err(error.to_string()));
+        }
+    }
+
+    fn complete_pending(&self, id: i64, result: Result<Value, String>) {
+        let pending = {
+            let mut transport = self.lock_transport();
+            let pending = transport.pending.remove(&id);
+            if let Some(entry) = &pending
+                && let Some(key) = entry.cancel_key.clone()
+                && transport.cancel_keys.get(&key) == Some(&id)
+            {
+                transport.cancel_keys.remove(&key);
+            }
+            pending
+        };
+        if let Some(pending) = pending {
+            let _ = pending.sender.send(result);
+        }
+    }
+
+    fn mark_closed(&self, detail: &str) {
+        let pending: Vec<PendingRequest> = {
+            let mut transport = self.lock_transport();
+            transport.closed = true;
+            transport.writer.take();
+            transport.cancel_keys.clear();
+            let ids: Vec<i64> = transport.pending.keys().copied().collect();
+            ids.into_iter()
+                .filter_map(|id| transport.pending.remove(&id))
+                .collect()
+        };
+        for entry in pending {
+            let _ = entry.sender.send(Err(detail.to_string()));
+        }
+    }
+
+    fn abort(&self) {
+        self.shutdown_requested.store(true, Ordering::Release);
+        self.mark_closed("language server stopped");
+        let child = self.child.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(handle) = self.reader.lock().ok().and_then(|mut guard| guard.take()) {
+            let _ = handle.join();
+        }
+        self.events.deactivate();
+    }
+
+    fn shutdown_now(&self) {
+        if self.shutdown_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.shutdown_requested.store(true, Ordering::Release);
+        let alive = {
+            let transport = self.lock_transport();
+            !transport.closed && transport.writer.is_some()
+        };
+        if alive {
+            let _ = self.send_request("shutdown", Value::Null, None, SHUTDOWN_GRACE);
+            let _ = self.send_notification("exit", Value::Null);
+        }
+        self.mark_closed("language server closed");
+        let child = self.child.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(mut child) = child {
+            let deadline = Instant::now() + SHUTDOWN_GRACE;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(handle) = self.reader.lock().ok().and_then(|mut guard| guard.take()) {
+            let _ = handle.join();
+        }
+        if !self.closed_reported.swap(true, Ordering::AcqRel) {
+            self.events.status(STATE_CLOSED, "language server closed", 0, 0);
+        }
+        self.events.deactivate();
+    }
+
+    fn handle_message(&self, message: Message) {
+        match message {
+            Message::Response { id, result } => self.complete_pending(id, Ok(result)),
+            Message::Error {
+                id,
+                code,
+                message,
+                ..
+            } => self.complete_pending(
+                id,
+                Err(format!("language server error {code}: {message}")),
+            ),
+            Message::Notification { method, params } => {
+                if method == crate::csharp::capabilities::LSP_METHOD_PUBLISH_DIAGNOSTICS {
+                    self.handle_publish_diagnostics(&params);
+                }
+            }
+            Message::Request { id, method, params } => {
+                let response = self.server_request_response(id, &method, &params);
+                let _ = self.write_message(&response);
+            }
+        }
+    }
+
+    fn handle_publish_diagnostics(&self, params: &Value) {
+        let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+            return;
+        };
+        let path_buf = uri_path(uri);
+        let path = path_buf
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| uri.to_string());
+        let version = params
+            .get("version")
+            .and_then(Value::as_i64)
+            .or_else(|| {
+                path_buf.as_ref().and_then(|path| {
+                    self.lock_documents().get(path).map(|doc| doc.version)
+                })
+            })
+            .unwrap_or(0);
+        let items = params
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(parse_language_diagnostic).collect())
+            .unwrap_or_default();
+        self.events.diagnostics(path, version, items);
+    }
+
+    fn server_request_response(&self, id: i64, method: &str, params: &Value) -> Message {
+        let result = match method {
+            "window/workDoneProgress/create"
+            | "client/registerCapability"
+            | "client/unregisterCapability"
+            | "window/showMessageRequest" => Value::Null,
+            "workspace/configuration" => {
+                let count = params
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                Value::Array(vec![Value::Null; count])
+            }
+            "workspace/workspaceFolders" => {
+                let name = self
+                    .workspace_root
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "workspace".to_string());
+                json!([{ "uri": file_uri(&self.workspace_root), "name": name }])
+            }
+            "workspace/applyEdit" => json!({
+                "applied": false,
+                "failureReason": "Workspace edits require an explicit editor operation"
+            }),
+            _ => {
+                return Message::Error {
+                    id,
+                    code: -32601,
+                    message: format!("Unsupported server request: {method}"),
+                    data: None,
+                };
+            }
+        };
+        Message::Response { id, result }
+    }
+}
+
+fn parse_language_diagnostic(value: &Value) -> Option<LanguageDiagnostic> {
+    let range = Range::from_json(value.get("range")?)?;
+    let diagnostic = Diagnostic {
+        range,
+        severity: value
+            .get("severity")
+            .and_then(Value::as_u64)
+            .and_then(|severity| u32::try_from(severity).ok()),
+        code: value.get("code").cloned(),
+        source: value
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        message: value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        related_information: None,
+    };
+    Some(LanguageDiagnostic::from(&diagnostic))
+}
+
+fn to_lsp_diagnostic(diagnostic: &LanguageDiagnostic, caret: Position) -> Option<Diagnostic> {
+    let range = Range::new(
+        Position::new(diagnostic.start_line, diagnostic.start_column),
+        Position::new(diagnostic.end_line, diagnostic.end_column),
+    );
+    if !position_in_range(caret, range) {
+        return None;
+    }
+    let severity = match diagnostic.severity.as_str() {
+        "error" => 1,
+        "warning" => 2,
+        "info" => 3,
+        _ => 4,
+    };
+    Some(Diagnostic {
+        range,
+        severity: Some(severity),
+        code: (!diagnostic.code.is_empty()).then(|| Value::String(diagnostic.code.clone())),
+        source: None,
+        message: diagnostic.message.clone(),
+        related_information: None,
+    })
+}
+
+fn run_reader(inner: Arc<StdioInner>, stdout: ChildStdout) {
+    let mut reader = BufReader::with_capacity(64 * 1024, stdout);
+    loop {
+        match read_message(&mut reader) {
+            Ok(message) => inner.handle_message(message),
+            Err(error) => {
+                let detail = format!("{} language server stopped: {error}", inner.source_name);
+                inner.mark_closed(&detail);
+                if !inner.shutdown_requested.load(Ordering::Acquire) {
+                    inner.report_failure(&detail);
+                }
+                break;
+            }
+        }
+    }
+}
+
+fn start_inner(
+    language: &str,
+    workspace_root: PathBuf,
+    launch: StdioLaunch,
+    timeout: Duration,
+    listener: Arc<dyn LanguageListener>,
+) -> Result<Arc<StdioInner>, LspError> {
+    let (language_id, lsp_language_id) = normalize_language_ids(language);
+    let source = source_name(&language_id);
+    let events = Arc::new(LanguageEvents::new(Some(listener)));
+    events.status(
+        STATE_LOADING,
+        &format!("Starting {source} language server"),
+        0,
+        0,
+    );
+    let mut command = Command::new(&launch.program);
+    command
+        .args(&launch.args)
+        .current_dir(&workspace_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let message = format!(
+                "Could not start {source} language server ({}): {error}",
+                launch.program.display()
+            );
+            events.status(STATE_FAILED, &message, 0, 0);
+            events.deactivate();
+            return Err(LspError::Unavailable { message });
+        }
+    };
+    let Some(stdin) = child.stdin.take() else {
+        let message = format!("{source} language server stdin is unavailable");
+        events.status(STATE_FAILED, &message, 0, 0);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(LspError::Unavailable { message });
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let message = format!("{source} language server stdout is unavailable");
+        events.status(STATE_FAILED, &message, 0, 0);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(LspError::Unavailable { message });
+    };
+    let inner = Arc::new(StdioInner {
+        language_id: language_id.clone(),
+        lsp_language_id,
+        source_name: source.clone(),
+        workspace_root,
+        timeout,
+        transport: Mutex::new(Transport {
+            writer: Some(stdin),
+            pending: HashMap::new(),
+            cancel_keys: HashMap::new(),
+            next_id: 1,
+            closed: false,
+        }),
+        capabilities: RwLock::new(None),
+        events: Arc::clone(&events),
+        documents: Mutex::new(HashMap::new()),
+        reference_searches: Mutex::new(ReferenceSearchCache::new()),
+        child: Mutex::new(Some(child)),
+        reader: Mutex::new(None),
+        shutdown_started: AtomicBool::new(false),
+        shutdown_requested: AtomicBool::new(false),
+        failed_reported: AtomicBool::new(false),
+        closed_reported: AtomicBool::new(false),
+    });
+    let reader_inner = Arc::clone(&inner);
+    match thread::Builder::new()
+        .name(format!("mink-lsp-{language_id}-reader"))
+        .spawn(move || run_reader(reader_inner, stdout))
+    {
+        Ok(handle) => {
+            if let Ok(mut guard) = inner.reader.lock() {
+                *guard = Some(handle);
+            }
+        }
+        Err(error) => {
+            let message = format!("Could not start {source} language server reader: {error}");
+            inner.report_failure(&message);
+            inner.abort();
+            return Err(LspError::Unavailable { message });
+        }
+    }
+
+    let root_uri = file_uri(&inner.workspace_root);
+    let workspace_name = inner
+        .workspace_root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    let params = initialize_params(Some(&root_uri), workspace_name.as_deref());
+    // Server startup and indexing can take longer than a single caret request;
+    // keep a sensible floor so short request timeouts do not abort startup.
+    let initialize_timeout = timeout.max(Duration::from_secs(5));
+    let result = match inner.send_request("initialize", params, None, initialize_timeout) {
+        Ok(result) => result,
+        Err(error) => {
+            let message = format!("Could not initialize {source} language server: {error}");
+            inner.report_failure(&message);
+            inner.abort();
+            return Err(LspError::Unavailable { message });
+        }
+    };
+    let capabilities = match LanguageCapabilities::from_initialize(result, 1) {
+        Ok(capabilities) => capabilities,
+        Err(error) => {
+            let message = format!("Invalid {source} initialize result: {error}");
+            inner.report_failure(&message);
+            inner.abort();
+            return Err(LspError::Unavailable { message });
+        }
+    };
+    *inner
+        .capabilities
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(capabilities);
+    if let Err(error) = inner.send_notification("initialized", json!({})) {
+        let message = format!("Could not notify {source} language server: {error}");
+        inner.report_failure(&message);
+        inner.abort();
+        return Err(LspError::Unavailable { message });
+    }
+    inner
+        .events
+        .status(STATE_READY, &format!("{source} language server ready"), 0, 0);
+    Ok(inner)
+}
+
+fn empty_completion() -> CompletionResult {
+    CompletionResult {
+        items: Vec::new(),
+        is_incomplete: false,
+    }
+}
+
+fn request_failed(message: String) -> LspError {
+    LspError::RequestFailed { message }
+}
+
+fn default_cancel_key(method: &str, path: &Path) -> String {
+    format!("{method}|{}", path.display())
+}
+
+fn build_targets<F>(
+    cache: &mut SourceCache<'_, F>,
+    raw: Vec<RawLocation>,
+    workspace_root: &Path,
+) -> (Vec<NavigationTarget>, bool)
+where
+    F: Fn(&Path) -> Option<(Arc<String>, i64)>,
+{
+    let (raw, truncated) = dedupe_locations(raw);
+    let mut targets = Vec::with_capacity(raw.len());
+    for location in raw {
+        let path_string = location
+            .path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (preview, containing, project, project_path, document_version, is_open) =
+            if let Some(path) = &location.path {
+                let line = location.selection_range.start.line;
+                let preview = cache.preview_at(path, line);
+                let containing = cache.containing_type_at(
+                    path,
+                    line,
+                    location.selection_range.end.character,
+                );
+                let (project, project_path) = cache.project_for(path, Some(workspace_root));
+                let (version, open) = cache
+                    .document(path)
+                    .map_or((0, false), |document| (document.version, document.is_open));
+                (preview, containing, project, project_path, version, open)
+            } else {
+                (
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    0,
+                    false,
+                )
+            };
+        let identity = if path_string.is_empty() {
+            location.uri.clone()
+        } else {
+            path_string.clone()
+        };
+        let id = format!(
+            "{}#{}-{}:{}-{}",
+            identity,
+            location.selection_range.start.line,
+            location.selection_range.start.character,
+            location.selection_range.end.line,
+            location.selection_range.end.character
+        );
+        targets.push(NavigationTarget {
+            id,
+            uri: location.uri,
+            path: path_string,
+            range: location.range,
+            selection_range: location.selection_range,
+            origin_selection_range: location.origin_selection_range,
+            preview,
+            containing_type: containing,
+            project,
+            project_path,
+            document_version,
+            is_open,
+        });
+    }
+    (targets, truncated)
+}
+
+fn unsupported_navigation_message(source: &str, operation: NavigationOperation) -> String {
+    match operation {
+        NavigationOperation::Definition => {
+            format!("Go to definition is not supported by the {source} language server")
+        }
+        NavigationOperation::Implementation => {
+            format!("Find implementations is not supported by the {source} language server")
+        }
+        NavigationOperation::TypeDefinition => {
+            format!("Go to type definition is not supported by the {source} language server")
+        }
+    }
+}
+
+fn unsupported_reference_page(query: ReferenceQuery, source: &str) -> ReferenceSearchPage {
+    ReferenceSearchPage {
+        search_id: String::new(),
+        query,
+        status: ReferenceSearchStatus::Unsupported,
+        message: format!("Find references is not supported by the {source} language server"),
+        groups: Vec::new(),
+        rows_on_page: 0,
+        total_rows: 0,
+        total_groups: 0,
+        has_more: false,
+        next_offset: None,
+        truncated: false,
+    }
+}
+
+fn parse_text_edits(value: &Value) -> Result<Vec<TextEdit>, LspError> {
+    match value {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(_) => serde_json::from_value::<Vec<TextEdit>>(value.clone())
+            .map_err(|_| request_failed("Invalid formatting response".to_string())),
+        _ => Err(request_failed("Invalid formatting response".to_string())),
+    }
+}
+
+fn validate_rename_target(name: &str) -> Result<(), LspError> {
+    if name.trim().is_empty() {
+        return Err(request_failed(
+            "Invalid rename target: name must not be empty".to_string(),
+        ));
+    }
+    if name.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return Err(request_failed(
+            "Invalid rename target: name contains whitespace or control characters".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+struct ProposalSnapshot {
+    text: Arc<String>,
+    version: i64,
+}
+
+/// Snapshot store used to validate `WorkspaceEdit` results. Open documents
+/// come from the session; unopened workspace files are read lazily at version 0.
+struct ProposalStore {
+    documents: HashMap<PathBuf, ProposalSnapshot>,
+    workspace_root: PathBuf,
+}
+
+impl ProposalStore {
+    fn from_open(
+        open: HashMap<PathBuf, (Arc<String>, i64)>,
+        workspace_root: PathBuf,
+    ) -> Self {
+        Self {
+            documents: open
+                .into_iter()
+                .map(|(path, (text, version))| {
+                    (path, ProposalSnapshot { text, version })
+                })
+                .collect(),
+            workspace_root,
+        }
+    }
+
+    fn insert(&mut self, path: PathBuf, text: Arc<String>, version: i64) {
+        self.documents
+            .insert(path, ProposalSnapshot { text, version });
+    }
+
+    fn load_destinations<'a>(
+        &mut self,
+        uris: impl Iterator<Item = &'a str>,
+    ) -> Result<(), ProposalError> {
+        let workspace = self.workspace_root.canonicalize().ok();
+        let mut destinations: HashMap<PathBuf, String> = HashMap::new();
+        for uri in uris {
+            let unavailable = || ProposalError::DocumentNotSynced { uri: uri.to_string() };
+            let path = uri_path(uri).ok_or_else(unavailable)?;
+            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if let Some(previous) = destinations.insert(canonical.clone(), uri.to_string())
+                && previous != uri
+            {
+                return Err(unavailable());
+            }
+            if self.documents.contains_key(&path) {
+                continue;
+            }
+            if !workspace
+                .as_ref()
+                .is_some_and(|root| canonical.starts_with(root))
+                || !canonical.is_file()
+            {
+                return Err(unavailable());
+            }
+            let text = std::fs::read_to_string(&canonical).map_err(|_| unavailable())?;
+            self.documents.insert(
+                path,
+                ProposalSnapshot {
+                    text: Arc::new(text),
+                    version: 0,
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+impl DocumentSnapshots for ProposalStore {
+    fn synced_document(&self, uri: &str) -> Option<SyncedDocument<'_>> {
+        let path = uri_path(uri)?;
+        let document = self.documents.get(&path)?;
+        Some(SyncedDocument {
+            version: document.version,
+            text: document.text.as_str(),
+        })
+    }
+}
+
+fn review_changes(proposal: EditProposal) -> Vec<ReviewChange> {
+    proposal
+        .documents
+        .into_iter()
+        .map(|document| ReviewChange {
+            uri: document.uri,
+            version: document.version,
+            before: document.before,
+            after: document.after,
+        })
+        .collect()
+}
+
+/// Generic stdio language-server backend.
+pub struct StdioLspBackend {
+    inner: Arc<StdioInner>,
+}
+
+impl StdioLspBackend {
+    /// Open a session using the process environment for tool lookup.
+    pub fn open(
+        language: &str,
+        workspace_root: &Path,
+        tools_dir: Option<&Path>,
+        listener: Arc<dyn LanguageListener>,
+    ) -> Result<Arc<Self>, LspError> {
+        Self::open_with_timeout(
+            language,
+            workspace_root,
+            tools_dir,
+            DEFAULT_STDIO_TIMEOUT,
+            listener,
+        )
+    }
+
+    /// Open a session with an explicit request timeout (tests and callers with
+    /// a bounded deadline).
+    pub fn open_with_timeout(
+        language: &str,
+        workspace_root: &Path,
+        tools_dir: Option<&Path>,
+        timeout: Duration,
+        listener: Arc<dyn LanguageListener>,
+    ) -> Result<Arc<Self>, LspError> {
+        let launch = match resolve_launch(language, workspace_root, tools_dir) {
+            Ok(launch) => launch,
+            Err(message) => {
+                let source = source_name(language);
+                listener.status(
+                    STATE_LOADING.to_string(),
+                    format!("Starting {source} language server"),
+                    0,
+                    0,
+                );
+                listener.status(STATE_FAILED.to_string(), message.clone(), 0, 0);
+                return Err(LspError::Unavailable { message });
+            }
+        };
+        let inner = start_inner(
+            language,
+            workspace_root.to_path_buf(),
+            launch,
+            timeout,
+            listener,
+        )?;
+        Ok(Arc::new(Self { inner }))
+    }
+
+    /// Open a session from an explicit launch description.
+    pub fn open_with_launch(
+        language: &str,
+        workspace_root: &Path,
+        launch: StdioLaunch,
+        timeout: Duration,
+        listener: Arc<dyn LanguageListener>,
+    ) -> Result<Arc<Self>, LspError> {
+        let inner = start_inner(
+            language,
+            workspace_root.to_path_buf(),
+            launch,
+            timeout,
+            listener,
+        )?;
+        Ok(Arc::new(Self { inner }))
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        params: Value,
+        cancel_key: Option<String>,
+        timeout: Duration,
+    ) -> Result<Value, LspError> {
+        self.inner
+            .send_request(method, params, cancel_key, timeout)
+            .map_err(request_failed)
+    }
+
+    fn formatting_capability(&self, name: &str) -> bool {
+        let Some(capabilities) = self.inner.capabilities_snapshot() else {
+            return false;
+        };
+        match capabilities
+            .initialize
+            .get("capabilities")
+            .and_then(|caps| caps.get(name))
+        {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(enabled)) => *enabled,
+            Some(_) => true,
+        }
+    }
+
+    fn resolve_navigation(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        position: Position,
+        operation: NavigationOperation,
+        peek_context: Option<u32>,
+    ) -> Result<(NavigationResult, Vec<PeekPreview>), LspError> {
+        let origin = origin_from(path, text, version, position);
+        let capabilities = self.inner.capabilities_snapshot();
+        if !supports_operation(capabilities.as_ref(), operation) {
+            return Ok((
+                NavigationResult {
+                    operation,
+                    status: NavigationStatus::Unsupported,
+                    message: unsupported_navigation_message(&self.inner.source_name, operation),
+                    origin,
+                    targets: Vec::new(),
+                    truncated: false,
+                },
+                Vec::new(),
+            ));
+        }
+        let method = method_for(operation);
+        let params = navigation_params(&file_uri(path), position);
+        let value = self.request(
+            method,
+            params,
+            Some(default_cancel_key(method, path)),
+            self.inner.timeout,
+        )?;
+        self.inner.check_current(path, version)?;
+        let raw = parse_locations(&value);
+        let open = self.inner.open_documents_snapshot();
+        let open_cb = |candidate: &Path| {
+            open.get(candidate)
+                .map(|(text, version)| (Arc::clone(text), *version))
+        };
+        let mut cache = SourceCache::new(&open_cb);
+        let (targets, truncated) = build_targets(&mut cache, raw, &self.inner.workspace_root);
+        if targets.is_empty() {
+            return Ok((
+                NavigationResult {
+                    operation,
+                    status: NavigationStatus::NotFound,
+                    message: not_found_message(operation, &origin.name, position),
+                    origin,
+                    targets,
+                    truncated: false,
+                },
+                Vec::new(),
+            ));
+        }
+        let previews = match peek_context {
+            Some(context) => targets
+                .iter()
+                .take(MAX_PEEK_PREVIEWS)
+                .map(|target| cache.peek_preview(target, context))
+                .collect(),
+            None => Vec::new(),
+        };
+        Ok((
+            NavigationResult {
+                operation,
+                status: NavigationStatus::Found,
+                message: String::new(),
+                origin,
+                targets,
+                truncated,
+            },
+            previews,
+        ))
+    }
+
+    fn reference_page(&self, search_id: &str, offset: u32, page_size: u32) -> ReferenceSearchPage {
+        let snapshot = {
+            let cache = self.inner.lock_searches();
+            cache
+                .get(search_id)
+                .map(|search| search.page_snapshot(offset, page_size))
+        };
+        let Some(snapshot) = snapshot else {
+            return inactive_page(search_id);
+        };
+        let open = self.inner.open_documents_snapshot();
+        let states: HashMap<String, (i64, bool)> = snapshot
+            .documents
+            .iter()
+            .map(|document| {
+                let open_now = open
+                    .get(&document.path)
+                    .map(|(text, version)| (Arc::clone(text), *version));
+                (
+                    document.document_id.clone(),
+                    evaluate_staleness(document, open_now),
+                )
+            })
+            .collect();
+        build_page(search_id, snapshot, &states)
+    }
+
+    fn build_review(
+        &self,
+        mut store: ProposalStore,
+        raw: &[RawDocumentEdit],
+    ) -> Result<Vec<ReviewChange>, LspError> {
+        store.load_destinations(
+            raw.iter()
+                .filter(|document| !document.edits.is_empty())
+                .map(|document| document.uri.as_str()),
+        )?;
+        let proposal = build_proposal(raw, &store)?;
+        let open = self.inner.open_documents_snapshot();
+        for document in &proposal.documents {
+            let Some(path) = uri_path(&document.uri) else {
+                return Err(ProposalError::DocumentNotSynced {
+                    uri: document.uri.clone(),
+                }
+                .into());
+            };
+            if let Some((text, current_version)) = open.get(&path) {
+                if *current_version != document.version {
+                    return Err(ProposalError::VersionMismatch {
+                        uri: document.uri.clone(),
+                        proposed: document.version,
+                        current: *current_version,
+                    }
+                    .into());
+                }
+                if text.as_str() != document.before {
+                    return Err(ProposalError::ContentChanged {
+                        uri: document.uri.clone(),
+                        version: document.version,
+                    }
+                    .into());
+                }
+            }
+        }
+        Ok(review_changes(proposal))
+    }
+}
+
+impl Drop for StdioLspBackend {
+    fn drop(&mut self) {
+        self.inner.shutdown_now();
+    }
+}
+
+impl LanguageBackend for StdioLspBackend {
+    fn language_id(&self) -> &str {
+        &self.inner.language_id
+    }
+
+    fn sync_document(&self, path: &Path, text: &str, version: i64) -> Result<(), LspError> {
+        let uri = file_uri(path);
+        let incremental = self
+            .inner
+            .capabilities_snapshot()
+            .is_some_and(|capabilities| capabilities.incremental_sync);
+        let mut documents = self.inner.lock_documents();
+        let message = match documents.get(path) {
+            Some(document) => {
+                let params = if incremental {
+                    match compute_incremental_change(document.text.as_str(), text) {
+                        Some((range, replacement)) => {
+                            did_change_incremental_params(&uri, version, range, replacement)
+                        }
+                        None => did_change_params(&uri, version, text),
+                    }
+                } else {
+                    did_change_params(&uri, version, text)
+                };
+                Message::Notification {
+                    method: LSP_METHOD_DID_CHANGE.to_string(),
+                    params,
+                }
+            }
+            None => Message::Notification {
+                method: LSP_METHOD_DID_OPEN.to_string(),
+                params: json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": self.inner.lsp_language_id,
+                        "version": version,
+                        "text": text
+                    }
+                }),
+            },
+        };
+        self.inner
+            .write_message(&message)
+            .map_err(request_failed)?;
+        documents.insert(
+            path.to_path_buf(),
+            OpenDocument {
+                text: Arc::new(text.to_string()),
+                version,
+            },
+        );
+        Ok(())
+    }
+
+    fn close_document(&self, path: &Path) -> Result<(), LspError> {
+        let mut documents = self.inner.lock_documents();
+        let Some(_) = documents.get(path) else {
+            return Ok(());
+        };
+        let uri = file_uri(path);
+        let message = Message::Notification {
+            method: LSP_METHOD_DID_CLOSE.to_string(),
+            params: did_close_params(&uri),
+        };
+        self.inner
+            .write_message(&message)
+            .map_err(request_failed)?;
+        documents.remove(path);
+        Ok(())
+    }
+
+    fn completion(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        position: Position,
+        reason: CompletionReason,
+    ) -> Result<CompletionResult, LspError> {
+        let capabilities = self.inner.capabilities_snapshot();
+        if capabilities
+            .as_ref()
+            .is_some_and(|capabilities| !capabilities.supports_completion())
+        {
+            return Ok(empty_completion());
+        }
+        let params = completion_params(&file_uri(path), position, reason);
+        let value = self.request(
+            LSP_METHOD_COMPLETION,
+            params,
+            Some(format!("completion|{}", path.display())),
+            self.inner.timeout,
+        )?;
+        self.inner.check_current(path, version)?;
+        Ok(parse_completion(&value, text, position))
+    }
+
+    fn resolve_completion(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        data: &str,
+    ) -> Result<CompletionItem, LspError> {
+        let params: Value =
+            serde_json::from_str(data).map_err(|_| request_failed("Invalid completion".into()))?;
+        let result = self.request(
+            LSP_METHOD_COMPLETION_RESOLVE,
+            params,
+            Some(default_cancel_key(LSP_METHOD_COMPLETION_RESOLVE, path)),
+            self.inner.timeout,
+        )?;
+        self.inner.check_current(path, version)?;
+        let mut item = parse_completion(&Value::Array(vec![result]), text, Position::new(0, 0))
+            .items
+            .pop()
+            .ok_or_else(|| request_failed("Invalid resolved completion".into()))?;
+        item.resolve_data = None;
+        Ok(item)
+    }
+
+    fn signature_help(
+        &self,
+        path: &Path,
+        _text: &str,
+        version: i64,
+        position: Position,
+    ) -> Result<Option<SignatureHelp>, LspError> {
+        let capabilities = self.inner.capabilities_snapshot();
+        if capabilities
+            .as_ref()
+            .is_some_and(|capabilities| !capabilities.supports_signature_help())
+        {
+            return Ok(None);
+        }
+        let params = hover_params(&file_uri(path), position);
+        let value = self.request(
+            LSP_METHOD_SIGNATURE_HELP,
+            params,
+            Some(format!("signature|{}", path.display())),
+            self.inner.timeout,
+        )?;
+        self.inner.check_current(path, version)?;
+        Ok(parse_signature_help(&value))
+    }
+
+    fn hover(
+        &self,
+        path: &Path,
+        _text: &str,
+        version: i64,
+        position: Position,
+    ) -> Result<HoverResult, LspError> {
+        let capabilities = self.inner.capabilities_snapshot();
+        if capabilities
+            .as_ref()
+            .is_some_and(|capabilities| !capabilities.supports_hover())
+        {
+            return Ok(HoverResult {
+                contents: String::new(),
+                range: None,
+            });
+        }
+        let params = hover_params(&file_uri(path), position);
+        let value = self.request(
+            LSP_METHOD_HOVER,
+            params,
+            Some(format!("hover|{}", path.display())),
+            self.inner.timeout,
+        )?;
+        self.inner.check_current(path, version)?;
+        Ok(parse_hover(&value).into())
+    }
+
+    fn find_definition(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        position: Position,
+    ) -> Result<NavigationResult, LspError> {
+        self.resolve_navigation(
+            path,
+            text,
+            version,
+            position,
+            NavigationOperation::Definition,
+            None,
+        )
+        .map(|(result, _)| result)
+    }
+
+    fn find_implementations(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        position: Position,
+    ) -> Result<NavigationResult, LspError> {
+        self.resolve_navigation(
+            path,
+            text,
+            version,
+            position,
+            NavigationOperation::Implementation,
+            None,
+        )
+        .map(|(result, _)| result)
+    }
+
+    fn find_type_definition(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        position: Position,
+    ) -> Result<NavigationResult, LspError> {
+        self.resolve_navigation(
+            path,
+            text,
+            version,
+            position,
+            NavigationOperation::TypeDefinition,
+            None,
+        )
+        .map(|(result, _)| result)
+    }
+
+    fn peek_definition(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        position: Position,
+        context_lines: u32,
+    ) -> Result<PeekResult, LspError> {
+        let (navigation, previews) = self.resolve_navigation(
+            path,
+            text,
+            version,
+            position,
+            NavigationOperation::Definition,
+            Some(context_lines),
+        )?;
+        let truncated = navigation.truncated
+            || navigation.targets.len() > previews.len()
+            || previews.iter().any(|preview| preview.truncated);
+        Ok(PeekResult {
+            navigation,
+            previews,
+            truncated,
+        })
+    }
+
+    fn start_reference_search(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        position: Position,
+        include_declaration: bool,
+        page_size: u32,
+    ) -> Result<ReferenceSearchPage, LspError> {
+        let (symbol, range) = identifier_at(text, position);
+        let query = ReferenceQuery {
+            path: path.to_string_lossy().into_owned(),
+            document_version: version,
+            position,
+            symbol,
+            range,
+            include_declaration,
+            scope: "workspace".to_string(),
+        };
+        let capabilities = self.inner.capabilities_snapshot();
+        if capabilities
+            .as_ref()
+            .is_some_and(|capabilities| !capabilities.supports_references())
+        {
+            return Ok(unsupported_reference_page(query, &self.inner.source_name));
+        }
+        let mut params = references_params(position, include_declaration);
+        params["textDocument"] = json!({ "uri": file_uri(path) });
+        let value = self.request(
+            LSP_METHOD_REFERENCES,
+            params,
+            Some(format!("references|{}", path.display())),
+            self.inner.timeout,
+        )?;
+        self.inner.check_current(path, version)?;
+        let open = self.inner.open_documents_snapshot();
+        let open_cb = |candidate: &Path| {
+            open.get(candidate)
+                .map(|(text, version)| (Arc::clone(text), *version))
+        };
+        let mut cache = SourceCache::new(&open_cb);
+        let stored = prepare_reference_search(&value, query, &mut cache);
+        let search_id = self.inner.lock_searches().insert(stored);
+        Ok(self.reference_page(&search_id, 0, page_size))
+    }
+
+    fn next_reference_page(
+        &self,
+        search_id: &str,
+        offset: u32,
+        page_size: u32,
+    ) -> Result<ReferenceSearchPage, LspError> {
+        Ok(self.reference_page(search_id, offset, page_size))
+    }
+
+    fn cancel_reference_search(&self, search_id: &str) -> bool {
+        self.inner.lock_searches().cancel(search_id)
+    }
+
+    fn validate_reference_search(
+        &self,
+        search_id: &str,
+    ) -> Result<ReferenceSearchValidation, LspError> {
+        let documents = {
+            let cache = self.inner.lock_searches();
+            match cache.documents(search_id) {
+                Some((true, _)) => {
+                    return Err(request_failed("Reference search is cancelled".to_string()));
+                }
+                Some((false, documents)) => documents,
+                None => {
+                    return Err(request_failed(
+                        "Reference search is no longer active".to_string(),
+                    ));
+                }
+            }
+        };
+        let open = self.inner.open_documents_snapshot();
+        Ok(validation_from(search_id, &documents, |path| {
+            open.get(path)
+                .map(|(text, version)| (Arc::clone(text), *version))
+        }))
+    }
+
+    fn quick_actions(
+        &self,
+        path: &Path,
+        _text: &str,
+        version: i64,
+        position: Position,
+        diagnostics: &[LanguageDiagnostic],
+    ) -> Result<Vec<QuickAction>, LspError> {
+        let capabilities = self.inner.capabilities_snapshot();
+        if capabilities
+            .as_ref()
+            .is_some_and(|capabilities| !capabilities.supports_code_actions())
+        {
+            return Ok(Vec::new());
+        }
+        let lsp_diagnostics: Vec<Diagnostic> = diagnostics
+            .iter()
+            .filter_map(|diagnostic| to_lsp_diagnostic(diagnostic, position))
+            .collect();
+        let params = caret_code_action_params(&file_uri(path), position, &lsp_diagnostics);
+        let value = self.request(
+            LSP_METHOD_CODE_ACTION,
+            params,
+            Some(format!("code_actions|{}", path.display())),
+            self.inner.timeout,
+        )?;
+        let list = parse_code_actions(&value, path, version, position);
+        self.inner.check_current(path, version)?;
+        Ok(list
+            .actions
+            .into_iter()
+            .filter(|action| !action.is_disabled() && !action.is_command)
+            .filter_map(|action| {
+                let payload = action.resolve_data?;
+                Some(QuickAction {
+                    title: action.title,
+                    description: action.kind.unwrap_or_default(),
+                    payload,
+                })
+            })
+            .collect())
+    }
+
+    fn review_action(&self, path: &Path, payload: &str) -> Result<Vec<ReviewChange>, LspError> {
+        let (text, version) = self.inner.document_state(path)?;
+        let capabilities = self.inner.capabilities_snapshot();
+        if capabilities
+            .as_ref()
+            .is_some_and(|capabilities| !capabilities.supports_code_actions())
+        {
+            return Err(request_failed(format!(
+                "Code actions are not supported by the {} language server",
+                self.inner.source_name
+            )));
+        }
+        let action: Value = serde_json::from_str(payload).map_err(|error| {
+            request_failed(format!("Invalid code action payload: {error}"))
+        })?;
+        if !action.is_object() {
+            return Err(request_failed(
+                "Invalid code action payload: expected an object".to_string(),
+            ));
+        }
+        let resolved = if !action["edit"].is_null()
+            || !action["command"].is_null()
+            || !action["disabled"].is_null()
+        {
+            action.clone()
+        } else {
+            let params = code_action_resolve_params(&action);
+            self.request(
+                LSP_METHOD_CODE_ACTION_RESOLVE,
+                params,
+                Some(format!("code_action_resolve|{}", path.display())),
+                self.inner.timeout,
+            )?
+        };
+        self.inner.check_current(path, version)?;
+        let resolved = classify_resolved_action(&resolved)
+            .map_err(|error| request_failed(error.to_string()))?;
+        let mut store = ProposalStore::from_open(
+            self.inner.open_documents_snapshot(),
+            self.inner.workspace_root.clone(),
+        );
+        store.insert(path.to_path_buf(), text, version);
+        self.build_review(store, &resolved.edits)
+    }
+
+    fn rename_placeholder(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        position: Position,
+    ) -> Result<String, LspError> {
+        let capabilities = self.inner.capabilities_snapshot();
+        if capabilities
+            .as_ref()
+            .is_some_and(|capabilities| !capabilities.supports_rename())
+        {
+            return Err(request_failed(format!(
+                "Rename is not supported by the {} language server",
+                self.inner.source_name
+            )));
+        }
+        if capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.supports_prepare_rename())
+        {
+            let params = prepare_rename_params(&file_uri(path), position);
+            let value = self.request(
+                LSP_METHOD_PREPARE_RENAME,
+                params,
+                Some(format!("prepare_rename|{}", path.display())),
+                self.inner.timeout,
+            )?;
+            self.inner.check_current(path, version)?;
+            let prepared = parse_prepare_rename(&value)
+                .map_err(|error| request_failed(error.to_string()))?;
+            if !prepared.placeholder.is_empty() {
+                return Ok(prepared.placeholder);
+            }
+            let lines = LineIndex::new(text);
+            let start = lines.resolve(prepared.range.start).map_err(|error| {
+                request_failed(format!("Invalid rename placeholder range: {error}"))
+            })?;
+            let end = lines.resolve(prepared.range.end).map_err(|error| {
+                request_failed(format!("Invalid rename placeholder range: {error}"))
+            })?;
+            return Ok(text.get(start..end).unwrap_or_default().to_string());
+        }
+        let (name, _) = identifier_at(text, position);
+        if name.is_empty() {
+            return Err(request_failed(
+                "No renameable symbol at the requested position".to_string(),
+            ));
+        }
+        Ok(name)
+    }
+
+    fn review_rename(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        position: Position,
+        new_name: &str,
+    ) -> Result<Vec<ReviewChange>, LspError> {
+        validate_rename_target(new_name)?;
+        let capabilities = self.inner.capabilities_snapshot();
+        if capabilities
+            .as_ref()
+            .is_some_and(|capabilities| !capabilities.supports_rename())
+        {
+            return Err(request_failed(format!(
+                "Rename is not supported by the {} language server",
+                self.inner.source_name
+            )));
+        }
+        let params = rename_params(&file_uri(path), position, new_name);
+        let value = self.request(
+            LSP_METHOD_RENAME,
+            params,
+            Some(format!("rename|{}", path.display())),
+            self.inner.timeout,
+        )?;
+        self.inner.check_current(path, version)?;
+        let raw = parse_workspace_edit(&value)
+            .map_err(|error| request_failed(error.to_string()))?;
+        let mut store = ProposalStore::from_open(
+            self.inner.open_documents_snapshot(),
+            self.inner.workspace_root.clone(),
+        );
+        store.insert(path.to_path_buf(), Arc::new(text.to_owned()), version);
+        self.build_review(store, &raw)
+    }
+
+    fn review_format(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+    ) -> Result<Vec<ReviewChange>, LspError> {
+        if !self.formatting_capability("documentFormattingProvider") {
+            return Ok(Vec::new());
+        }
+        let params = json!({
+            "textDocument": { "uri": file_uri(path) },
+            "options": { "tabSize": 4, "insertSpaces": true }
+        });
+        let value = self.request(
+            "textDocument/formatting",
+            params,
+            Some(format!("format|{}", path.display())),
+            self.inner.timeout,
+        )?;
+        self.inner.check_current(path, version)?;
+        let edits = parse_text_edits(&value)?;
+        if edits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut store = ProposalStore::from_open(
+            self.inner.open_documents_snapshot(),
+            self.inner.workspace_root.clone(),
+        );
+        store.insert(path.to_path_buf(), Arc::new(text.to_owned()), version);
+        let raw = vec![RawDocumentEdit::new(file_uri(path), Some(version), edits)];
+        self.build_review(store, &raw)
+    }
+
+    fn review_format_selection(
+        &self,
+        path: &Path,
+        text: &str,
+        version: i64,
+        range: Range,
+    ) -> Result<Vec<ReviewChange>, LspError> {
+        let point = |position: Position| (position.line, position.character);
+        if point(range.start) >= point(range.end) {
+            return Ok(Vec::new());
+        }
+        if !self.formatting_capability("documentRangeFormattingProvider") {
+            return Ok(Vec::new());
+        }
+        let params = json!({
+            "textDocument": { "uri": file_uri(path) },
+            "range": range,
+            "options": { "tabSize": 4, "insertSpaces": true }
+        });
+        let value = self.request(
+            "textDocument/rangeFormatting",
+            params,
+            Some(format!("format_selection|{}", path.display())),
+            self.inner.timeout,
+        )?;
+        self.inner.check_current(path, version)?;
+        let mut edits = parse_text_edits(&value)?;
+        edits.retain(|edit| {
+            point(range.start) <= point(edit.range.start)
+                && point(edit.range.start) < point(range.end)
+                && point(edit.range.end) <= point(range.end)
+        });
+        if edits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut store = ProposalStore::from_open(
+            self.inner.open_documents_snapshot(),
+            self.inner.workspace_root.clone(),
+        );
+        store.insert(path.to_path_buf(), Arc::new(text.to_owned()), version);
+        let raw = vec![RawDocumentEdit::new(file_uri(path), Some(version), edits)];
+        self.build_review(store, &raw)
+    }
+
+    fn validate_review(&self, changes: Vec<ReviewChange>) -> Result<(), LspError> {
+        let proposal = EditProposal {
+            documents: changes
+                .into_iter()
+                .map(|change| DocumentProposal {
+                    uri: change.uri,
+                    version: change.version,
+                    edits: Vec::new(),
+                    before: change.before,
+                    after: change.after,
+                })
+                .collect(),
+        };
+        let mut store = ProposalStore::from_open(
+            self.inner.open_documents_snapshot(),
+            self.inner.workspace_root.clone(),
+        );
+        store.load_destinations(proposal.affected_uris())?;
+        proposal.revalidate(&store)?;
+        Ok(())
+    }
+
+    fn shutdown(&self) {
+        self.inner.shutdown_now();
+    }
+}

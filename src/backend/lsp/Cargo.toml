@@ -93,3 +93,11 @@ path = "../../../test/backend/lsp/companion/companion_test.rs"
 [[test]]
 name = "spelling"
 path = "../../../test/backend/lsp/spelling/spelling_test.rs"
+
+[[test]]
+name = "lsp_engine"
+path = "../../../test/backend/lsp/engine/engine_test.rs"
+
+[[test]]
+name = "lsp_sql"
+path = "../../../test/backend/lsp/sql/sql_test.rs"

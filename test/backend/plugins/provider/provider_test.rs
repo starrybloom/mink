@@ -1,6 +1,6 @@
 use mink_plugins::companion::{
     CompanionCapability, CompanionProviderState, CompanionProviderStatus, binary_available_in_dirs,
-    command_for_language, resolve_companion_provider,
+    command_for_language, is_in_process_provider, resolve_companion_provider,
 };
 use mink_plugins::plugin::{PluginAvailability, PluginDescriptor, builtin_descriptors};
 use mink_plugins::provider::{Resolution, reason, resolve_provider};
@@ -306,13 +306,16 @@ const COMPANION_LANGUAGES: &[(&str, &str, &str)] = &[
     ("razor", "razor", "Razor"),
     ("markdown", "markdown", "Markdown"),
     ("mdx", "mdx", "Markdown"),
+    ("sql", "sql", "SQL"),
 ];
+
+/// Languages served by built-in in-process providers (#816).
+const IN_PROCESS_LANGUAGES: &[&str] = &["html", "css", "scss", "less"];
 
 const PASSIVE_LANGUAGES: &[&str] = &[
     "shell",
     "dockerfile",
     "patch",
-    "sql",
     "graphql",
     "protobuf",
     "toml",
@@ -375,6 +378,12 @@ fn companion_languages_never_route_to_csharp_or_another_provider() {
 #[test]
 fn missing_companion_binary_reports_unavailable_with_local_fallback() {
     for &(input, provider_id, provider_name) in COMPANION_LANGUAGES {
+        if IN_PROCESS_LANGUAGES.contains(&input) {
+            // Built-in in-process providers never need an external binary.
+            let status = resolve_companion_provider(input, true, true, false);
+            assert_eq!(status.state, CompanionProviderState::Active, "{input}");
+            continue;
+        }
         let status = resolve_companion_provider(input, true, true, false);
         assert_eq!(status.state, CompanionProviderState::Unavailable, "{input}");
         assert_eq!(status.provider_id.as_deref(), Some(provider_id), "{input}");
@@ -523,25 +532,129 @@ fn companion_capabilities_reflect_status() {
 #[test]
 fn companion_binary_commands_match_server_specs() {
     for (language, command) in [
-        ("typescript", "typescript-language-server"),
-        ("tsx", "typescript-language-server"),
-        ("javascript", "typescript-language-server"),
-        ("jsx", "typescript-language-server"),
+        ("typescript", "tsgo"),
+        ("tsx", "tsgo"),
+        ("javascript", "tsgo"),
+        ("jsx", "tsgo"),
         ("yaml", "yaml-language-server"),
         ("json", "vscode-json-language-server"),
         ("jsonc", "vscode-json-language-server"),
-        ("html", "vscode-html-language-server"),
-        ("css", "vscode-css-language-server"),
-        ("scss", "vscode-css-language-server"),
-        ("less", "vscode-css-language-server"),
         ("razor", "rzls"),
         ("markdown", "marksman"),
         ("mdx", "marksman"),
+        ("sql", "postgres-language-server"),
     ] {
         assert_eq!(command_for_language(language), Some(command), "{language}");
     }
+    // In-process HTML/CSS providers have no external binary command.
+    for language in IN_PROCESS_LANGUAGES {
+        assert_eq!(command_for_language(language), None, "{language}");
+        assert!(is_in_process_provider(language), "{language}");
+    }
+    for language in [
+        "typescript",
+        "tsx",
+        "javascript",
+        "jsx",
+        "yaml",
+        "json",
+        "razor",
+        "markdown",
+        "sql",
+        "csharp",
+        "shell",
+        "graphql",
+    ] {
+        assert!(!is_in_process_provider(language), "{language}");
+    }
     assert_eq!(command_for_language("csharp"), None);
     assert_eq!(command_for_language("shell"), None);
+}
+
+#[test]
+fn in_process_providers_are_active_regardless_of_missing_binary() {
+    for language in IN_PROCESS_LANGUAGES {
+        let active = resolve_companion_provider(language, true, true, false);
+        assert_eq!(active.state, CompanionProviderState::Active, "{language}");
+        assert_eq!(
+            active.provider_id.as_deref(),
+            Some(*language),
+            "{language}"
+        );
+        assert!(active.unavailable_capabilities.is_empty(), "{language}");
+
+        let disabled = resolve_companion_provider(language, false, true, false);
+        assert_eq!(disabled.state, CompanionProviderState::Disabled, "{language}");
+        let untrusted = resolve_companion_provider(language, true, false, false);
+        assert_eq!(untrusted.state, CompanionProviderState::Untrusted, "{language}");
+    }
+}
+
+#[test]
+fn sql_provider_checks_both_postgres_and_sqls_binaries() {
+    static NEXT_TOOLS_ID: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "mink-plugin-sql-tools-{}-{}",
+        std::process::id(),
+        NEXT_TOOLS_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let postgres_dir = root.join("postgres");
+    let sqls_dir = root.join("sqls");
+    let empty_dir = root.join("empty");
+    std::fs::create_dir_all(&postgres_dir).unwrap();
+    std::fs::create_dir_all(&sqls_dir).unwrap();
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    std::fs::write(postgres_dir.join("postgres-language-server"), b"#!/bin/sh\n").unwrap();
+    std::fs::write(sqls_dir.join("sqls"), b"#!/bin/sh\n").unwrap();
+
+    assert!(binary_available_in_dirs(
+        "sql",
+        &[PathBuf::from(&postgres_dir)],
+        ""
+    ));
+    assert!(binary_available_in_dirs(
+        "sql",
+        &[PathBuf::from(&sqls_dir)],
+        ""
+    ));
+    assert!(!binary_available_in_dirs(
+        "sql",
+        &[PathBuf::from(&empty_dir)],
+        ""
+    ));
+    assert!(is_in_process_provider("html"));
+    assert!(!is_in_process_provider("sql"));
+
+    // Bundled-first tools lookup: nested <tools>/<tool>/<bin> and direct layouts.
+    let bundled = root.join("bundle");
+    std::fs::create_dir_all(bundled.join("sqls")).unwrap();
+    std::fs::write(bundled.join("sqls/sqls"), b"#!/bin/sh\n").unwrap();
+    use mink_plugins::companion_binary_available_in;
+    assert!(companion_binary_available_in(
+        "sql".to_owned(),
+        Some(bundled.to_string_lossy().into_owned())
+    ));
+    let tsgo_bundle = root.join("tsgo-bundle");
+    std::fs::create_dir_all(tsgo_bundle.join("tsgo")).unwrap();
+    std::fs::write(tsgo_bundle.join("tsgo/tsgo"), b"#!/bin/sh\n").unwrap();
+    assert!(companion_binary_available_in(
+        "typescript".to_owned(),
+        Some(tsgo_bundle.to_string_lossy().into_owned())
+    ));
+    let direct_bundle = root.join("direct-bundle");
+    std::fs::create_dir_all(&direct_bundle).unwrap();
+    std::fs::write(direct_bundle.join("postgres-language-server"), b"#!/bin/sh\n").unwrap();
+    assert!(companion_binary_available_in(
+        "sql".to_owned(),
+        Some(direct_bundle.to_string_lossy().into_owned())
+    ));
+    // In-process providers are always available; passive/unknown never are.
+    assert!(companion_binary_available_in("html".to_owned(), None));
+    assert!(!companion_binary_available_in("shell".to_owned(), None));
+    assert!(!companion_binary_available_in("cobol".to_owned(), None));
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

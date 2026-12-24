@@ -73,7 +73,11 @@ impl CompanionProviderStatus {
 struct ProviderSpec {
     id: &'static str,
     name: &'static str,
-    command: &'static str,
+    /// External server executable; `None` for built-in in-process providers.
+    command: Option<&'static str>,
+    /// Additional accepted executables (for example `sqls` alongside
+    /// `postgres-language-server` for SQL).
+    alternates: &'static [&'static str],
 }
 
 /// Languages that are intentionally local-only: no companion server is ever
@@ -82,7 +86,6 @@ const PASSIVE_LANGUAGES: &[&str] = &[
     "shell",
     "dockerfile",
     "patch",
-    "sql",
     "graphql",
     "protobuf",
     "toml",
@@ -92,32 +95,64 @@ const PASSIVE_LANGUAGES: &[&str] = &[
     "plaintext",
 ];
 
+/// Languages served by built-in in-process providers (#816): no external
+/// binary is required and the provider is active whenever enabled and trusted.
+const IN_PROCESS_LANGUAGES: &[&str] = &["html", "css", "scss", "less"];
+
 fn provider_spec(normalized: &str) -> Option<ProviderSpec> {
-    let (id, name, command) = match normalized {
-        "typescript" => ("typescript", "TypeScript", "typescript-language-server"),
-        "tsx" => ("tsx", "TypeScript", "typescript-language-server"),
-        "javascript" => ("javascript", "JavaScript", "typescript-language-server"),
-        "jsx" => ("jsx", "JavaScript", "typescript-language-server"),
-        "yaml" => ("yaml", "YAML", "yaml-language-server"),
-        "json" => ("json", "JSON", "vscode-json-language-server"),
-        "jsonc" => ("jsonc", "JSON", "vscode-json-language-server"),
-        "html" => ("html", "HTML", "vscode-html-language-server"),
-        "css" => ("css", "CSS", "vscode-css-language-server"),
-        "scss" => ("scss", "CSS", "vscode-css-language-server"),
-        "less" => ("less", "CSS", "vscode-css-language-server"),
-        "razor" => ("razor", "Razor", "rzls"),
-        "markdown" => ("markdown", "Markdown", "marksman"),
-        "mdx" => ("mdx", "Markdown", "marksman"),
-        _ => return None,
-    };
-    Some(ProviderSpec { id, name, command })
+    let (id, name, command, alternates): (&'static str, &'static str, Option<&'static str>, &'static [&'static str]) =
+        match normalized {
+            "typescript" => ("typescript", "TypeScript", Some("tsgo"), &[]),
+            "tsx" => ("tsx", "TypeScript", Some("tsgo"), &[]),
+            "javascript" => ("javascript", "JavaScript", Some("tsgo"), &[]),
+            "jsx" => ("jsx", "JavaScript", Some("tsgo"), &[]),
+            "yaml" => ("yaml", "YAML", Some("yaml-language-server"), &[]),
+            "json" => ("json", "JSON", Some("vscode-json-language-server"), &[]),
+            "jsonc" => ("jsonc", "JSON", Some("vscode-json-language-server"), &[]),
+            // Built-in in-process providers (#816).
+            "html" => ("html", "HTML", None, &[]),
+            "css" => ("css", "CSS", None, &[]),
+            "scss" => ("scss", "CSS", None, &[]),
+            "less" => ("less", "CSS", None, &[]),
+            "razor" => ("razor", "Razor", Some("rzls"), &[]),
+            "markdown" => ("markdown", "Markdown", Some("marksman"), &[]),
+            "mdx" => ("mdx", "Markdown", Some("marksman"), &[]),
+            "sql" => (
+                "sql",
+                "SQL",
+                Some("postgres-language-server"),
+                &["sqls"],
+            ),
+            _ => return None,
+        };
+    Some(ProviderSpec {
+        id,
+        name,
+        command,
+        alternates,
+    })
+}
+
+/// All external executables that can satisfy a companion language's server.
+fn candidate_commands(spec: &ProviderSpec) -> Vec<&'static str> {
+    spec.command
+        .into_iter()
+        .chain(spec.alternates.iter().copied())
+        .collect()
+}
+
+/// True when `language` is served by a built-in in-process provider instead of
+/// an external companion binary.
+pub fn is_in_process_provider(language: &str) -> bool {
+    let normalized = normalize_language_id(language);
+    IN_PROCESS_LANGUAGES.contains(&normalized.as_str())
 }
 
 /// The executable a companion language's server is launched from, if the
-/// language has one. Passive and unknown languages return `None`.
+/// language has one. Passive, in-process and unknown languages return `None`.
 pub fn command_for_language(language: &str) -> Option<&'static str> {
     let normalized = normalize_language_id(language);
-    provider_spec(&normalized).map(|spec| spec.command)
+    provider_spec(&normalized).and_then(|spec| spec.command)
 }
 
 /// True when `language` is explicitly served by local editor features only.
@@ -176,6 +211,7 @@ pub fn resolve_companion_provider(
         return local_only_status(normalized, reason);
     };
 
+    let in_process = is_in_process_provider(&normalized);
     let (state, reason) = if !enabled {
         (
             CompanionProviderState::Disabled,
@@ -186,11 +222,21 @@ pub fn resolve_companion_provider(
             CompanionProviderState::Untrusted,
             "workspace is not trusted".to_owned(),
         )
-    } else if !binary_available {
-        (
-            CompanionProviderState::Unavailable,
-            format!("`{}` is not installed or not on PATH", spec.command),
-        )
+    } else if !in_process && !binary_available {
+        let commands = candidate_commands(&spec);
+        let message = match commands.as_slice() {
+            [] => format!("{} provider is unavailable", spec.name),
+            [command] => format!("`{command}` is not installed or not on PATH"),
+            commands => format!(
+                "{} are not installed or not on PATH",
+                commands
+                    .iter()
+                    .map(|command| format!("`{command}`"))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            ),
+        };
+        (CompanionProviderState::Unavailable, message)
     } else {
         (
             CompanionProviderState::Active,
@@ -232,27 +278,92 @@ fn executable_name(name: &str, exe_suffix: &str) -> String {
 }
 
 /// Pure `PATH` probe used by [`binary_available_on_path`] and tests. Only
-/// inspects file existence; nothing is executed.
+/// inspects file existence; nothing is executed. In-process providers are
+/// always available; SQL accepts either of its two binaries.
 pub fn binary_available_in_dirs(language: &str, path_dirs: &[PathBuf], exe_suffix: &str) -> bool {
-    let Some(command) = command_for_language(language) else {
+    let normalized = normalize_language_id(language);
+    if is_in_process_provider(&normalized) {
+        return true;
+    }
+    let Some(spec) = provider_spec(&normalized) else {
         return false;
     };
-    let file = executable_name(command, exe_suffix);
-    path_dirs.iter().any(|dir| dir.join(&file).is_file())
+    let commands = candidate_commands(&spec);
+    commands.iter().any(|command| {
+        let file = executable_name(command, exe_suffix);
+        path_dirs.iter().any(|dir| dir.join(&file).is_file())
+    })
 }
 
-/// Checks whether a companion server binary is on the process `PATH` without
-/// spawning it. Passive, C# and unknown languages always return `false`.
-pub fn binary_available_on_path(language: &str) -> bool {
-    if command_for_language(language).is_none() {
-        return false;
-    }
-    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+fn path_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
         .map(|path| {
             std::env::split_paths(&path)
                 .filter(|dir| dir.is_absolute())
                 .collect()
         })
-        .unwrap_or_default();
-    binary_available_in_dirs(language, &path_dirs, std::env::consts::EXE_SUFFIX)
+        .unwrap_or_default()
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// Checks whether a companion server binary is on the process `PATH` without
+/// spawning it. Passive, C# and unknown languages always return `false`;
+/// in-process providers are always available.
+pub fn binary_available_on_path(language: &str) -> bool {
+    let normalized = normalize_language_id(language);
+    if is_in_process_provider(&normalized) {
+        return true;
+    }
+    if provider_spec(&normalized).and_then(|spec| spec.command).is_none() {
+        return false;
+    }
+    binary_available_in_dirs(&normalized, &path_dirs(), std::env::consts::EXE_SUFFIX)
+}
+
+/// Bundled-first availability probe matching the shared engine tool
+/// resolution order without spawning anything: `<tools_dir>/<tool>/<bin>`,
+/// `<tools_dir>/<bin>`, `~/.mink/tools/<tool>/<bin>`, then `PATH`.
+pub fn binary_available_in_tools(language: &str, tools_dir: Option<&std::path::Path>) -> bool {
+    let normalized = normalize_language_id(language);
+    if is_in_process_provider(&normalized) {
+        return true;
+    }
+    let Some(spec) = provider_spec(&normalized) else {
+        return false;
+    };
+    let commands = candidate_commands(&spec);
+    if commands.is_empty() {
+        return false;
+    }
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let path_dirs = path_dirs();
+    let home = home_dir();
+    for command in commands {
+        let file = executable_name(command, suffix);
+        if let Some(dir) = tools_dir {
+            if dir.join(command).join(&file).is_file() || dir.join(&file).is_file() {
+                return true;
+            }
+        }
+        if let Some(home) = &home
+            && home
+                .join(".mink")
+                .join("tools")
+                .join(command)
+                .join(&file)
+                .is_file()
+        {
+            return true;
+        }
+        if path_dirs.iter().any(|dir| dir.join(&file).is_file()) {
+            return true;
+        }
+    }
+    false
 }

@@ -8,7 +8,7 @@ pub mod provider;
 
 pub use companion::{
     CompanionCapability, CompanionProviderState, CompanionProviderStatus,
-    resolve_companion_provider,
+    is_in_process_provider, resolve_companion_provider,
 };
 pub use plugin::normalize_language_id;
 
@@ -59,8 +59,21 @@ pub fn companion_capabilities(
 }
 
 /// Checks whether a companion language server binary exists on `PATH` without
-/// spawning it. Passive, C# and unknown languages return `false`.
+/// spawning it. Passive, C# and unknown languages return `false`; built-in
+/// in-process providers and SQL (either binary) are handled accordingly.
 #[uniffi::export]
 pub fn companion_binary_available(language: String) -> bool {
     companion::binary_available_on_path(&language)
+}
+
+/// Bundled-first companion binary probe: `<tools_dir>/<tool>/<bin>`,
+/// `<tools_dir>/<bin>`, `~/.mink/tools/<tool>/<bin>`, then `PATH`. Never
+/// spawns a process.
+#[uniffi::export]
+pub fn companion_binary_available_in(language: String, tools_dir: Option<String>) -> bool {
+    let tools = tools_dir
+        .as_deref()
+        .map(std::path::Path::new)
+        .filter(|path| !path.as_os_str().is_empty());
+    companion::binary_available_in_tools(&language, tools)
 }

@@ -114,24 +114,37 @@ fn companion_server_specs_resolve_to_expected_commands() {
         ("css", "vscode-css-language-server"),
         ("scss", "vscode-css-language-server"),
         ("less", "vscode-css-language-server"),
-        ("typescript", "typescript-language-server"),
-        ("ts", "typescript-language-server"),
-        ("tsx", "typescript-language-server"),
-        ("javascript", "typescript-language-server"),
-        ("js", "typescript-language-server"),
-        ("jsx", "typescript-language-server"),
         ("razor", "rzls"),
     ] {
         let spec = server_spec(language).unwrap_or_else(|| panic!("spec for {language}"));
         assert_eq!(spec.command, command, "{language}");
         assert_eq!(spec.args, &["--stdio"], "{language}");
     }
+    // TypeScript/JavaScript run the native Go tsgo server (#817), never the
+    // npm typescript-language-server wrapper.
+    for language in [
+        "typescript",
+        "ts",
+        "tsx",
+        "javascript",
+        "js",
+        "jsx",
+    ] {
+        let spec = server_spec(language).unwrap_or_else(|| panic!("spec for {language}"));
+        assert_eq!(spec.command, "tsgo", "{language}");
+        assert_eq!(spec.args, &["--lsp", "--stdio"], "{language}");
+    }
+    // SQL routes through postgres-language-server or sqls (#818).
+    for language in ["sql", "pgsql", "psql"] {
+        let spec = server_spec(language).unwrap_or_else(|| panic!("spec for {language}"));
+        assert_eq!(spec.command, "postgres-language-server", "{language}");
+        assert_eq!(spec.args, &["lsp-proxy"], "{language}");
+    }
     let markdown = server_spec("markdown").expect("markdown spec");
     assert_eq!(markdown.command, "marksman");
     let mdx = server_spec("mdx").expect("mdx spec");
     assert_eq!(mdx.command, "marksman");
     assert!(server_spec("shell").is_none());
-    assert!(server_spec("sql").is_none());
     assert!(server_spec("xml").is_none());
 }
 
@@ -157,6 +170,9 @@ fn companion_source_names_group_languages_and_hide_passive_ones() {
         ("mdx", "Markdown"),
         ("razor", "Razor"),
         ("cshtml", "Razor"),
+        ("sql", "SQL"),
+        ("pgsql", "SQL"),
+        ("psql", "SQL"),
     ] {
         assert_eq!(
             companion_source_name(language.to_owned()).as_deref(),
@@ -168,7 +184,6 @@ fn companion_source_names_group_languages_and_hide_passive_ones() {
         "shell",
         "dockerfile",
         "patch",
-        "sql",
         "graphql",
         "protobuf",
         "toml",
@@ -648,10 +663,7 @@ fn session_open_change_publish_and_clean_drop() {
 
 #[test]
 fn router_reuses_sessions_and_restart_drops_only_its_own_provider() {
-    let servers = TempDir::with_fake_servers(
-        "router",
-        &["yaml-language-server", "typescript-language-server"],
-    );
+    let servers = TempDir::with_fake_servers("router", &["yaml-language-server", "tsgo"]);
     let mut router = CompanionDiagnosticsRouter::with_path_dirs(
         vec![servers.path.clone()],
         Duration::from_secs(5),

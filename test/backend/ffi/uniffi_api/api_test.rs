@@ -1,10 +1,11 @@
 use mink_git::{git_branch_is_valid, git_commit_summary};
 use mink_lsp::{
-    check_spelling, companion_source_name, lsp_server_command, validate_companion_document,
+    check_spelling, companion_source_name, companion_tool_available, lsp_server_command,
+    validate_companion_document,
 };
 use mink_plugins::{
     CompanionProviderState, builtin_plugin_count, companion_binary_available,
-    companion_capabilities, companion_provider_status,
+    companion_binary_available_in, companion_capabilities, companion_provider_status,
 };
 use mink_runtime::runtime_init;
 
@@ -22,11 +23,83 @@ fn uni_ffi_api_covers_every_domain() {
 
     assert_eq!(
         lsp_server_command("typescript".to_string()).as_deref(),
-        Some("typescript-language-server")
+        Some("tsgo")
+    );
+    assert_eq!(
+        lsp_server_command("sql".to_string()).as_deref(),
+        Some("postgres-language-server")
     );
     assert_eq!(lsp_server_command("cobol".to_string()), None);
 
     assert_eq!(builtin_plugin_count(), 4);
+}
+
+#[test]
+fn uni_ffi_api_exposes_tsgo_sql_and_bundled_tool_probes() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "mink-ffi-tools-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let tsgo = root.join("tsgo");
+    std::fs::create_dir_all(tsgo.join("tsgo")).unwrap();
+    std::fs::write(tsgo.join("tsgo/tsgo"), b"#!/bin/sh\n").unwrap();
+    let sqls = root.join("sqls");
+    std::fs::create_dir_all(sqls.join("sqls")).unwrap();
+    std::fs::write(sqls.join("sqls/sqls"), b"#!/bin/sh\n").unwrap();
+
+    assert!(!companion_tool_available(
+        "typescript".to_owned(),
+        None,
+        Some(empty.to_string_lossy().into_owned())
+    ));
+    assert!(companion_tool_available(
+        "typescript".to_owned(),
+        None,
+        Some(tsgo.to_string_lossy().into_owned())
+    ));
+    assert!(companion_tool_available(
+        "sql".to_owned(),
+        None,
+        Some(sqls.to_string_lossy().into_owned())
+    ));
+    assert!(companion_tool_available(
+        "html".to_owned(),
+        None,
+        None
+    ));
+    assert!(!companion_tool_available(
+        "shell".to_owned(),
+        None,
+        None
+    ));
+    assert!(companion_binary_available_in(
+        "typescript".to_owned(),
+        Some(tsgo.to_string_lossy().into_owned())
+    ));
+    assert!(companion_binary_available_in(
+        "sql".to_owned(),
+        Some(sqls.to_string_lossy().into_owned())
+    ));
+    assert!(companion_binary_available_in("html".to_owned(), None));
+
+    assert_eq!(
+        companion_source_name("sql".to_owned()).as_deref(),
+        Some("SQL")
+    );
+    assert_eq!(
+        companion_provider_status("html".to_owned(), true, true, false).state,
+        CompanionProviderState::Active
+    );
+    assert_eq!(
+        companion_provider_status("sql".to_owned(), true, true, true).state,
+        CompanionProviderState::Active
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
