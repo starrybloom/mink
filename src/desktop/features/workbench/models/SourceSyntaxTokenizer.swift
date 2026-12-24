@@ -16,10 +16,23 @@ public enum SourceSyntaxTokenizer {
         case swift
         case rust
         case json
+        case jsonc
         case yaml
+        case toml
         case markdown
         case typescript
+        case tsx
+        case javascript
+        case jsx
         case xml
+        case html
+        case css
+        case sql
+        case graphql
+        case protobuf
+        case shell
+        case dockerfile
+        case patch
         case plain
 
         /// Resolves a lexer from a file extension using the shared
@@ -47,14 +60,40 @@ public enum SourceSyntaxTokenizer {
                 self = .rust
             case .json:
                 self = .json
+            case .jsonc:
+                self = .jsonc
             case .yaml:
                 self = .yaml
+            case .toml:
+                self = .toml
             case .markdown:
                 self = .markdown
             case .typescript:
                 self = .typescript
+            case .tsx:
+                self = .tsx
+            case .javascript:
+                self = .javascript
+            case .jsx:
+                self = .jsx
             case .xml, .msbuild:
                 self = .xml
+            case .html:
+                self = .html
+            case .css:
+                self = .css
+            case .sql:
+                self = .sql
+            case .graphql:
+                self = .graphql
+            case .protobuf:
+                self = .protobuf
+            case .shell:
+                self = .shell
+            case .dockerfile:
+                self = .dockerfile
+            case .patch:
+                self = .patch
             case .solution, .plainText, .git, .editorConfig, .fsharp, .visualBasic:
                 self = .plain
             }
@@ -67,8 +106,39 @@ public enum SourceSyntaxTokenizer {
         public var inMarkdownFence: Bool = false
         public var inXMLComment: Bool = false
         public var inRazorComment: Bool = false
+        /// Fence character and run length for matching Markdown code fences.
+        public var markdownFenceChar: UInt8 = 0
+        public var markdownFenceLength: Int = 0
+        /// Embedded `<style>` / `<script>` state for HTML documents.
+        public var inHtmlStyle: Bool = false
+        public var inHtmlScript: Bool = false
+        /// Multiline JavaScript template literal state.
+        public var inTemplateString: Bool = false
+        /// Multiline block string state (TOML triple quotes, GraphQL `"""`).
+        public var inBlockString: Bool = false
+        public var blockStringQuote: UInt8 = 0
+        /// XML CDATA content spanning lines.
+        public var inCDATA: Bool = false
+        /// CSS declaration-block nesting for selector vs property decisions.
+        public var cssBraceDepth: Int = 0
+        /// JSX/TSX embedded markup and expression state.
+        public var jsxDepth: Int = 0
+        public var inJSXTag: Bool = false
+        public var inJSXClosingTag: Bool = false
+        public var jsxExpressionDepth: Int = 0
 
         public init() {}
+    }
+
+    /// One tokenized line plus any whole-line treatment (diff backgrounds).
+    struct LineTokenization: Sendable, Equatable {
+        let tokens: [SyntaxToken]
+        let highlightKind: CodeLine.LineHighlightKind
+
+        init(_ tokens: [SyntaxToken], highlightKind: CodeLine.LineHighlightKind = .none) {
+            self.tokens = tokens
+            self.highlightKind = highlightKind
+        }
     }
 
     /// A full tokenization result: the numbered lines plus the entry state of
@@ -156,8 +226,14 @@ public enum SourceSyntaxTokenizer {
 
         for index in 0..<count {
             let expanded = expandedLine(at: index, in: ns, lineStarts: starts)
-            let tokens = tokenizeLine(expanded, language: language, state: &state)
-            lines.append(CodeLine(number: index + 1, tokens: tokens))
+            let result = tokenizeLine(expanded, language: language, state: &state)
+            lines.append(
+                CodeLine(
+                    number: index + 1,
+                    tokens: result.tokens,
+                    highlightKind: result.highlightKind
+                )
+            )
             states.append(state)
         }
         return Tokenization(lines: lines, lineStates: states)
@@ -256,7 +332,8 @@ public enum SourceSyntaxTokenizer {
                             CodeLine(
                                 number: renumber,
                                 tokens: oldLine.tokens,
-                                isFoldable: oldLine.isFoldable
+                                isFoldable: oldLine.isFoldable,
+                                highlightKind: oldLine.highlightKind
                             )
                         )
                         states.append(previous.lineStates[oldLineIndex + 1])
@@ -267,8 +344,14 @@ public enum SourceSyntaxTokenizer {
                 }
             }
             let expanded = expandedLine(at: index, in: ns, lineStarts: starts)
-            let tokens = tokenizeLine(expanded, language: language, state: &state)
-            lines.append(CodeLine(number: index + 1, tokens: tokens))
+            let result = tokenizeLine(expanded, language: language, state: &state)
+            lines.append(
+                CodeLine(
+                    number: index + 1,
+                    tokens: result.tokens,
+                    highlightKind: result.highlightKind
+                )
+            )
             states.append(state)
             index += 1
             changedEnd = index
@@ -364,10 +447,10 @@ public enum SourceSyntaxTokenizer {
         _ expanded: String,
         language: Language,
         state: inout TokenizerState
-    ) -> [SyntaxToken] {
+    ) -> LineTokenization {
         switch language {
         case .csharp:
-            return tokenizeCLike(
+            return LineTokenization(tokenizeCLike(
                 expanded,
                 keywords: csharpKeywords,
                 flowKeywords: csharpFlowKeywords,
@@ -377,9 +460,9 @@ public enum SourceSyntaxTokenizer {
                 supportsVerbatimStrings: true,
                 supportsMacros: false,
                 blockCommentDepth: &state.blockCommentDepth
-            )
+            ))
         case .swift:
-            return tokenizeCLike(
+            return LineTokenization(tokenizeCLike(
                 expanded,
                 keywords: swiftKeywords,
                 flowKeywords: swiftFlowKeywords,
@@ -389,9 +472,9 @@ public enum SourceSyntaxTokenizer {
                 supportsVerbatimStrings: false,
                 supportsMacros: false,
                 blockCommentDepth: &state.blockCommentDepth
-            )
+            ))
         case .rust:
-            return tokenizeCLike(
+            return LineTokenization(tokenizeCLike(
                 expanded,
                 keywords: rustKeywords,
                 flowKeywords: rustFlowKeywords,
@@ -401,37 +484,47 @@ public enum SourceSyntaxTokenizer {
                 supportsVerbatimStrings: false,
                 supportsMacros: true,
                 blockCommentDepth: &state.blockCommentDepth
-            )
+            ))
         case .razor:
-            return tokenizeRazor(expanded, state: &state)
+            return LineTokenization(tokenizeRazor(expanded, state: &state))
         case .json:
-            return tokenizeJSON(expanded)
+            return LineTokenization(tokenizeJSON(expanded, allowComments: false, blockCommentDepth: &state.blockCommentDepth))
+        case .jsonc:
+            return LineTokenization(tokenizeJSON(expanded, allowComments: true, blockCommentDepth: &state.blockCommentDepth))
         case .yaml:
-            return tokenizeYAML(expanded)
+            return LineTokenization(tokenizeYAML(expanded))
+        case .toml:
+            return LineTokenization(tokenizeTOML(expanded, state: &state))
         case .markdown:
-            return tokenizeMarkdown(expanded, inFence: &state.inMarkdownFence)
-        case .typescript:
-            return tokenizeCLike(
-                expanded,
-                keywords: typescriptKeywords,
-                flowKeywords: typescriptFlowKeywords,
-                supportsNestedBlockComments: false,
-                supportsCharLiterals: true,
-                supportsAtAttributes: false,
-                supportsVerbatimStrings: false,
-                supportsMacros: false,
-                blockCommentDepth: &state.blockCommentDepth
-            )
+            return LineTokenization(tokenizeMarkdown(expanded, state: &state))
+        case .typescript, .tsx, .javascript, .jsx:
+            return LineTokenization(tokenizeScript(expanded, language: language, state: &state))
         case .xml:
-            return tokenizeXML(expanded, inComment: &state.inXMLComment)
+            return LineTokenization(tokenizeXML(expanded, state: &state))
+        case .html:
+            return LineTokenization(tokenizeHTML(expanded, state: &state))
+        case .css:
+            return LineTokenization(tokenizeCSS(expanded, state: &state))
+        case .sql:
+            return LineTokenization(tokenizeSQL(expanded, blockCommentDepth: &state.blockCommentDepth))
+        case .graphql:
+            return LineTokenization(tokenizeGraphQL(expanded, state: &state))
+        case .protobuf:
+            return LineTokenization(tokenizeProtobuf(expanded, blockCommentDepth: &state.blockCommentDepth))
+        case .shell:
+            return LineTokenization(tokenizeShell(expanded))
+        case .dockerfile:
+            return LineTokenization(tokenizeDockerfile(expanded))
+        case .patch:
+            return tokenizePatch(expanded)
         case .plain:
-            return expanded.isEmpty ? [] : [SyntaxToken(expanded, .plain)]
+            return LineTokenization(expanded.isEmpty ? [] : [SyntaxToken(expanded, .plain)])
         }
     }
 
     // MARK: - Token builder
 
-    private struct TokenBuilder {
+    struct TokenBuilder {
         private(set) var tokens: [SyntaxToken] = []
 
         mutating func append(_ text: String, _ kind: SyntaxToken.Kind) {
@@ -691,514 +784,6 @@ public enum SourceSyntaxTokenizer {
         return builder.tokens
     }
 
-    // MARK: - JSON
-
-    private static func tokenizeJSON(_ line: String) -> [SyntaxToken] {
-        guard !line.isEmpty else { return [] }
-        let chars = Array(line)
-        let count = chars.count
-        var index = 0
-        var builder = TokenBuilder()
-
-        while index < count {
-            let ch = chars[index]
-
-            if ch == "\"" {
-                let start = index
-                index += 1
-                while index < count {
-                    if chars[index] == "\\", index + 1 < count {
-                        index += 2
-                        continue
-                    }
-                    if chars[index] == "\"" {
-                        index += 1
-                        break
-                    }
-                    index += 1
-                }
-                var lookahead = index
-                while lookahead < count && (chars[lookahead] == " " || chars[lookahead] == "\t") {
-                    lookahead += 1
-                }
-                let isKey = lookahead < count && chars[lookahead] == ":"
-                builder.append(String(chars[start..<index]), isKey ? .symbol : .string)
-                continue
-            }
-
-            if isDigit(ch) || (ch == "-" && index + 1 < count && isDigit(chars[index + 1])) {
-                let start = index
-                index += 1
-                while index < count && (isDigit(chars[index]) || chars[index] == "."
-                    || chars[index] == "e" || chars[index] == "E"
-                    || chars[index] == "+" || chars[index] == "-") {
-                    index += 1
-                }
-                builder.append(String(chars[start..<index]), .number)
-                continue
-            }
-
-            if isIdentifierStart(ch) {
-                let start = index
-                index += 1
-                while index < count && isIdentifierPart(chars[index]) {
-                    index += 1
-                }
-                let word = String(chars[start..<index])
-                if word == "true" || word == "false" || word == "null" {
-                    builder.append(word, .keyword)
-                } else {
-                    builder.append(word, .plain)
-                }
-                continue
-            }
-
-            builder.append(String(ch), .plain)
-            index += 1
-        }
-
-        return builder.tokens
-    }
-
-    // MARK: - YAML
-
-    private static func tokenizeYAML(_ line: String) -> [SyntaxToken] {
-        guard !line.isEmpty else { return [] }
-        let chars = Array(line)
-        let count = chars.count
-        var index = 0
-        var builder = TokenBuilder()
-
-        // Leading whitespace
-        while index < count && chars[index] == " " {
-            builder.append(" ", .plain)
-            index += 1
-        }
-
-        if index < count && chars[index] == "#" {
-            builder.append(String(chars[index..<count]), .comment)
-            return builder.tokens
-        }
-
-        // Optional list dash prefix ("- ")
-        if index + 1 < count && chars[index] == "-" && chars[index + 1] == " " {
-            builder.append("- ", .plain)
-            index += 2
-        }
-
-        // Check for mapping key before ':'
-        if index < count, chars[index] != "\"", chars[index] != "'" {
-            var colonIndex: Int?
-            var probe = index
-            while probe < count {
-                if chars[probe] == "#" && (probe == 0 || chars[probe - 1] == " ") {
-                    break
-                }
-                if chars[probe] == ":" && (probe + 1 == count || chars[probe + 1] == " ") {
-                    colonIndex = probe
-                    break
-                }
-                probe += 1
-            }
-            if let colon = colonIndex, colon > index {
-                builder.append(String(chars[index..<colon]), .symbol)
-                builder.append(":", .plain)
-                index = colon + 1
-            }
-        }
-
-        // Tokenize remainder (values, strings, numbers, booleans, inline comments)
-        while index < count {
-            let ch = chars[index]
-
-            if ch == "#" && (index == 0 || chars[index - 1] == " ") {
-                builder.append(String(chars[index..<count]), .comment)
-                break
-            }
-
-            if ch == "\"" || ch == "'" {
-                let quote = ch
-                let start = index
-                index += 1
-                while index < count {
-                    if quote == "\"", chars[index] == "\\", index + 1 < count {
-                        index += 2
-                        continue
-                    }
-                    if chars[index] == quote {
-                        index += 1
-                        break
-                    }
-                    index += 1
-                }
-                builder.append(String(chars[start..<index]), .string)
-                continue
-            }
-
-            if isDigit(ch) || (ch == "-" && index + 1 < count && isDigit(chars[index + 1])) {
-                let start = index
-                index += 1
-                while index < count && (isDigit(chars[index]) || chars[index] == ".") {
-                    index += 1
-                }
-                if index == count || chars[index] == " " || chars[index] == "," || chars[index] == "]" {
-                    builder.append(String(chars[start..<index]), .number)
-                } else {
-                    builder.append(String(chars[start..<index]), .plain)
-                }
-                continue
-            }
-
-            if isIdentifierStart(ch) {
-                let start = index
-                index += 1
-                while index < count && isIdentifierPart(chars[index]) {
-                    index += 1
-                }
-                let word = String(chars[start..<index])
-                let lower = word.lowercased()
-                if lower == "true" || lower == "false" || lower == "null" || lower == "yes" || lower == "no" {
-                    builder.append(word, .keyword)
-                } else {
-                    builder.append(word, .plain)
-                }
-                continue
-            }
-
-            builder.append(String(ch), .plain)
-            index += 1
-        }
-
-        return builder.tokens
-    }
-
-    // MARK: - Markdown
-
-    private static func tokenizeMarkdown(_ line: String, inFence: inout Bool) -> [SyntaxToken] {
-        guard !line.isEmpty else { return [] }
-        let trimmed = line.drop(while: { $0 == " " })
-
-        if trimmed.hasPrefix("```") {
-            inFence.toggle()
-            return [SyntaxToken(line, .comment)]
-        }
-
-        if inFence {
-            return [SyntaxToken(line, .plain)]
-        }
-
-        if trimmed.hasPrefix("#") {
-            return [SyntaxToken(line, .keyword)]
-        }
-
-        if trimmed.hasPrefix(">") {
-            return [SyntaxToken(line, .comment)]
-        }
-
-        // Inline code spans (`...`)
-        let chars = Array(line)
-        let count = chars.count
-        var index = 0
-        var builder = TokenBuilder()
-
-        while index < count {
-            if chars[index] == "`" {
-                let start = index
-                index += 1
-                while index < count && chars[index] != "`" {
-                    index += 1
-                }
-                if index < count {
-                    index += 1
-                }
-                builder.append(String(chars[start..<index]), .string)
-            } else {
-                builder.append(String(chars[index]), .plain)
-                index += 1
-            }
-        }
-
-        return builder.tokens
-    }
-
-    // MARK: - Razor
-
-    /// Lightweight mixed HTML + Razor lexer: tags, attributes, lazy `@* *@`
-    /// comments, HTML comments and `@directive` / `@expression` transitions.
-    /// It runs locally without a language server and keeps only comment state
-    /// across lines so incremental edits converge on the same lines as XML.
-    private static func tokenizeRazor(
-        _ line: String,
-        state: inout TokenizerState
-    ) -> [SyntaxToken] {
-        guard !line.isEmpty else { return [] }
-        let chars = Array(line)
-        let count = chars.count
-        var index = 0
-        var builder = TokenBuilder()
-
-        while index < count {
-            if state.inRazorComment || state.inXMLComment {
-                let start = index
-                let end = state.inRazorComment ? Array("*@") : Array("-->")
-                while index < count {
-                    if chars[index...].starts(with: end) {
-                        index += end.count
-                        state.inRazorComment = false
-                        state.inXMLComment = false
-                        break
-                    }
-                    index += 1
-                }
-                builder.append(String(chars[start..<index]), .comment)
-                continue
-            }
-
-            let ch = chars[index]
-
-            // Razor comment `@* ... *@` (may span lines).
-            if ch == "@", index + 1 < count, chars[index + 1] == "*" {
-                let start = index
-                state.inRazorComment = true
-                index += 2
-                builder.append(String(chars[start..<index]), .comment)
-                continue
-            }
-
-            // HTML comment `<!-- ... -->`.
-            if ch == "<",
-               index + 3 < count,
-               chars[index + 1] == "!",
-               chars[index + 2] == "-",
-               chars[index + 3] == "-" {
-                let start = index
-                state.inXMLComment = true
-                index += 4
-                builder.append(String(chars[start..<index]), .comment)
-                continue
-            }
-
-            // `@directive` or `@Expression`.
-            if ch == "@" {
-                let start = index
-                index += 1
-                if index < count, isIdentifierStart(chars[index]) {
-                    while index < count, isIdentifierPart(chars[index]) {
-                        index += 1
-                    }
-                    builder.append(String(chars[start..<index]), .keyword)
-                } else {
-                    builder.append("@", .plain)
-                }
-                continue
-            }
-
-            // HTML tag.
-            if ch == "<",
-               index + 1 < count,
-               chars[index + 1] == "/"
-                   || chars[index + 1] == "!"
-                   || isIdentifierStart(chars[index + 1]) {
-                builder.append("<", .plain)
-                index += 1
-                if index < count, chars[index] == "/" {
-                    builder.append("/", .plain)
-                    index += 1
-                }
-                if index < count, isIdentifierStart(chars[index]) {
-                    let start = index
-                    while index < count, isXMLNamePart(chars[index]) {
-                        index += 1
-                    }
-                    builder.append(String(chars[start..<index]), .keyword)
-                }
-                while index < count, chars[index] != ">" {
-                    let c = chars[index]
-                    if c == "\"" || c == "'" {
-                        let quote = c
-                        let start = index
-                        index += 1
-                        while index < count {
-                            if chars[index] == quote {
-                                index += 1
-                                break
-                            }
-                            index += 1
-                        }
-                        builder.append(String(chars[start..<index]), .string)
-                    } else if c == "@" {
-                        let start = index
-                        index += 1
-                        if index < count, isIdentifierStart(chars[index]) {
-                            while index < count, isIdentifierPart(chars[index]) {
-                                index += 1
-                            }
-                        }
-                        builder.append(String(chars[start..<index]), .keyword)
-                    } else if isIdentifierStart(c) {
-                        let start = index
-                        while index < count, isXMLNamePart(chars[index]) {
-                            index += 1
-                        }
-                        builder.append(String(chars[start..<index]), .symbol)
-                    } else {
-                        builder.append(String(c), .plain)
-                        index += 1
-                    }
-                }
-                if index < count {
-                    builder.append(">", .plain)
-                    index += 1
-                }
-                continue
-            }
-
-            // Quoted attribute/text string.
-            if ch == "\"" || ch == "'" {
-                let quote = ch
-                let start = index
-                index += 1
-                while index < count {
-                    if chars[index] == "\\", index + 1 < count {
-                        index += 2
-                        continue
-                    }
-                    if chars[index] == quote {
-                        index += 1
-                        break
-                    }
-                    index += 1
-                }
-                builder.append(String(chars[start..<index]), .string)
-                continue
-            }
-
-            // Run of plain markup text until the next construct.
-            let start = index
-            index += 1
-            while index < count {
-                let next = chars[index]
-                if next == "@" || next == "<" || next == "\"" || next == "'" {
-                    break
-                }
-                index += 1
-            }
-            builder.append(String(chars[start..<index]), .plain)
-        }
-
-        return builder.tokens
-    }
-
-    // MARK: - XML (project and config files)
-
-    private static func tokenizeXML(_ line: String, inComment: inout Bool) -> [SyntaxToken] {
-        guard !line.isEmpty else { return [] }
-        let chars = Array(line)
-        let count = chars.count
-        var index = 0
-        var builder = TokenBuilder()
-
-        while index < count {
-            if inComment {
-                let start = index
-                while index < count {
-                    if chars[index] == "-",
-                       index + 2 < count,
-                       chars[index + 1] == "-",
-                       chars[index + 2] == ">" {
-                        index += 3
-                        inComment = false
-                        break
-                    }
-                    index += 1
-                }
-                builder.append(String(chars[start..<index]), .comment)
-                continue
-            }
-
-            // Comment start
-            if chars[index] == "<",
-               index + 3 < count,
-               chars[index + 1] == "!",
-               chars[index + 2] == "-",
-               chars[index + 3] == "-" {
-                let start = index
-                index += 4
-                inComment = true
-                while index < count {
-                    if chars[index] == "-",
-                       index + 2 < count,
-                       chars[index + 1] == "-",
-                       chars[index + 2] == ">" {
-                        index += 3
-                        inComment = false
-                        break
-                    }
-                    index += 1
-                }
-                builder.append(String(chars[start..<index]), .comment)
-                continue
-            }
-
-            // Tag or declaration
-            if chars[index] == "<" {
-                builder.append("<", .plain)
-                index += 1
-                if index < count && chars[index] == "/" {
-                    builder.append("/", .plain)
-                    index += 1
-                }
-                if index < count && isIdentifierStart(chars[index]) {
-                    let nameStart = index
-                    while index < count && isXMLNamePart(chars[index]) {
-                        index += 1
-                    }
-                    builder.append(String(chars[nameStart..<index]), .keyword)
-                }
-                while index < count && chars[index] != ">" {
-                    let ch = chars[index]
-                    if ch == "\"" || ch == "'" {
-                        let quote = ch
-                        let start = index
-                        index += 1
-                        while index < count {
-                            if chars[index] == quote {
-                                index += 1
-                                break
-                            }
-                            index += 1
-                        }
-                        builder.append(String(chars[start..<index]), .string)
-                    } else if isIdentifierStart(ch) {
-                        let start = index
-                        index += 1
-                        while index < count && isXMLNamePart(chars[index]) {
-                            index += 1
-                        }
-                        builder.append(String(chars[start..<index]), .symbol)
-                    } else {
-                        builder.append(String(ch), .plain)
-                        index += 1
-                    }
-                }
-                if index < count {
-                    builder.append(">", .plain)
-                    index += 1
-                }
-                continue
-            }
-
-            // Text content
-            let start = index
-            while index < count && chars[index] != "<" {
-                index += 1
-            }
-            builder.append(String(chars[start..<index]), .plain)
-        }
-
-        return builder.tokens
-    }
-
     // MARK: - Character & identifier helpers
 
     private static func isDigit(_ ch: Character) -> Bool {
@@ -1311,23 +896,5 @@ public enum SourceSyntaxTokenizer {
         "in", "isize", "let", "mod", "move", "mut", "pub", "ref", "Self",
         "self", "static", "str", "struct", "super", "trait", "true", "type",
         "u128", "u16", "u32", "u64", "u8", "unsafe", "use", "usize", "where",
-    ]
-
-    private static let typescriptFlowKeywords: Set<String> = [
-        "await", "break", "case", "catch", "continue", "default", "do",
-        "else", "finally", "for", "if", "return", "switch", "throw", "try",
-        "while", "yield",
-    ]
-
-    private static let typescriptKeywords: Set<String> = [
-        "abstract", "any", "as", "bigint", "boolean", "class", "const",
-        "constructor", "declare", "delete", "enum", "export", "extends",
-        "false", "from", "function", "get", "implements", "import", "in",
-        "infer", "instanceof", "interface", "is", "keyof", "let", "module",
-        "namespace", "never", "new", "null", "number", "object", "of",
-        "override", "private", "protected", "public", "readonly", "require",
-        "satisfies", "set", "static", "string", "super", "symbol", "this",
-        "true", "type", "typeof", "undefined", "unknown", "var", "void",
-        "with",
     ]
 }

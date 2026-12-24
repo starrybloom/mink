@@ -234,6 +234,13 @@ enum PeekSyntax {
         case .number: return MinkPalette.number.color
         case .string: return MinkPalette.string.color
         case .comment: return MinkPalette.comment.color
+        case .tag: return MinkPalette.keyword.color
+        case .attribute: return MinkPalette.symbol.color
+        case .punctuation: return MinkPalette.code.color
+        case .constant: return MinkPalette.number.color
+        case .diffAdded: return MinkPalette.string.color
+        case .diffRemoved: return MinkPalette.keyword.color
+        case .diffHeader: return MinkPalette.comment.color
         }
     }
 }

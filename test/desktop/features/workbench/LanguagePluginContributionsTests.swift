@@ -89,7 +89,7 @@ struct LanguagePluginContributionsTests {
         #expect(DocumentLanguage(fileName: "Counter.razor") == .razor)
         #expect(DocumentLanguage(fileName: "INDEX.CSHTML") == .razor)
         #expect(DocumentLanguage(fileName: "app.ts") == .typescript)
-        #expect(DocumentLanguage(fileName: "App.TSX") == .typescript)
+        #expect(DocumentLanguage(fileName: "App.TSX") == .tsx)
         #expect(DocumentLanguage.razor.displayName == "Razor")
         #expect(DocumentLanguage.typescript.displayName == "TypeScript")
         #expect(DocumentLanguage.razor.lspLanguageIdentifier == "razor")
@@ -219,7 +219,7 @@ struct LanguagePluginContributionsTests {
         #expect(vm.documents[markdownID]?.editableText == editedText)
         #expect(vm.documents[markdownID]?.isDirty == true)
         #expect(vm.documents[markdownID]?.codeLines.contains {
-            $0.tokens.contains { $0.kind == .keyword && $0.text.hasPrefix("#") }
+            $0.tokens.contains { $0.kind == .method && $0.text.hasPrefix("#") }
         } == true)
         #expect(vm.outline(for: csharpID).entries.map(\.name) == ["App"])
     }
@@ -275,7 +275,7 @@ struct LanguagePluginContributionsTests {
         #expect(vm.documents[razorID]?.language == "Razor")
         #expect(vm.effectiveLanguage(for: razor) == .razor)
         #expect(vm.documents[razorID]?.codeLines.contains {
-            $0.tokens.contains { $0.kind == .keyword && $0.text == "@page" }
+            $0.tokens.contains { $0.kind == .flow && $0.text == "@page" }
         } == true)
         let swiftLinesBefore = vm.documents[swiftID]?.codeLines
 
@@ -305,7 +305,7 @@ struct LanguagePluginContributionsTests {
         #expect(vm.effectiveLanguage(for: razor) == .razor)
         #expect(vm.documents[razorID]?.editableText == razorText)
         #expect(vm.documents[razorID]?.codeLines.contains {
-            $0.tokens.contains { $0.kind == .keyword && $0.text == "@page" }
+            $0.tokens.contains { $0.kind == .flow && $0.text == "@page" }
         } == true)
     }
 
@@ -343,8 +343,9 @@ struct LanguagePluginContributionsTests {
         )
         let textView = session.textView
         let keywordHex = MinkPalette.keyword.hex(for: .aqua)
+        let methodHex = MinkPalette.method.hex(for: .aqua)
         let codeHex = MinkPalette.code.hex(for: .aqua)
-        #expect(resolvedHex(try color(at: 0, in: textView)) == keywordHex)
+        #expect(resolvedHex(try color(at: 0, in: textView)) == methodHex)
 
         // Dirty edit plus a saved selection establish state that must survive.
         textView.setSelectedRange(NSRange(location: 11, length: 0))
@@ -408,7 +409,7 @@ struct LanguagePluginContributionsTests {
         #expect(textView.string == editedText)
         #expect(textView.selectedRange() == selection)
         #expect(session.undoManager.canUndo)
-        #expect(resolvedHex(try color(at: 0, in: textView)) == keywordHex)
+        #expect(resolvedHex(try color(at: 0, in: textView)) == methodHex)
     }
 
     // MARK: - C# plugin
@@ -489,11 +490,11 @@ struct LanguagePluginContributionsTests {
         let razorText = "@page \"/counter\"\n@* hidden\nstill hidden *@\n<div class=\"box\">@Model.Name</div>\n"
         let razor = SourceSyntaxTokenizer.tokenizeDocument(text: razorText, language: .razor)
         let razorTokens = razor.lines.flatMap(\.tokens)
-        #expect(razorTokens.contains { $0.kind == .keyword && $0.text == "@page" })
+        #expect(razorTokens.contains { $0.kind == .flow && $0.text == "@page" })
         #expect(razorTokens.contains { $0.kind == .string && $0.text == "\"/counter\"" })
         #expect(razor.lines[1].tokens.allSatisfy { $0.kind == .comment })
         #expect(razor.lines[2].tokens.contains { $0.kind == .comment })
-        #expect(razorTokens.contains { $0.kind == .keyword && $0.text == "div" })
+        #expect(razorTokens.contains { $0.kind == .tag && $0.text == "div" })
         #expect(razorTokens.contains { $0.kind == .string && $0.text == "\"box\"" })
 
         // Closing the Razor comment propagates to following lines.
@@ -536,7 +537,7 @@ struct LanguagePluginContributionsTests {
             pluginState: enabled
         )
         #expect(note.language == "Markdown")
-        #expect(note.codeLines.flatMap(\.tokens).contains { $0.kind == .keyword })
+        #expect(note.codeLines.flatMap(\.tokens).contains { $0.kind == .method })
 
         let disabledNote = try FileSystemWorkspaceLoader.loadDocumentSync(
             at: markdownURL,

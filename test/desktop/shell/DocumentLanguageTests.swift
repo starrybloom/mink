@@ -43,6 +43,138 @@ struct DocumentLanguageTests {
         #expect(DocumentLanguage(fileName: ".EDITORCONFIG") == .editorConfig)
     }
 
+    @Test("Companion language extensions resolve case-insensitively without changing existing formats")
+    func companionLanguageExtensions() {
+        // #84 XML, MSBuild and Razor families.
+        for name in [
+            "App.xml", "App.XAML", "Directory.Build.props", "Directory.targets",
+            "app.config", "icon.svg", "Strings.resx", "Package.nuspec", "Info.plist",
+        ] {
+            #expect(DocumentLanguage(fileName: name) == .xml, "\(name)")
+        }
+        for name in ["App.csproj", "App.FSPROJ", "App.vbproj", "App.proj"] {
+            #expect(DocumentLanguage(fileName: name) == .msbuild, "\(name)")
+        }
+        for name in ["Counter.razor", "Index.CSHTML"] {
+            #expect(DocumentLanguage(fileName: name) == .razor, "\(name)")
+        }
+        #expect(DocumentLanguage.xml.displayName == "XML")
+        #expect(DocumentLanguage.msbuild.displayName == "MSBuild")
+        #expect(DocumentLanguage.razor.displayName == "Razor")
+
+        // #85 JSON, JSONC, YAML and TOML families.
+        #expect(DocumentLanguage(fileName: "settings.json") == .json)
+        #expect(DocumentLanguage(fileName: "settings.jsonc") == .jsonc)
+        #expect(DocumentLanguage(fileName: "SETTINGS.JSONC") == .jsonc)
+        #expect(DocumentLanguage(fileName: "workflow.yaml") == .yaml)
+        #expect(DocumentLanguage(fileName: "Cargo.toml") == .toml)
+        #expect(DocumentLanguage(fileName: "CARGO.TOML") == .toml)
+        #expect(DocumentLanguage.jsonc.displayName == "JSONC")
+        #expect(DocumentLanguage.toml.displayName == "TOML")
+
+        // #86 HTML, CSS, JavaScript, JSX, TypeScript and TSX families.
+        for name in ["index.html", "page.HTM"] {
+            #expect(DocumentLanguage(fileName: name) == .html, "\(name)")
+        }
+        for name in ["site.css", "theme.scss", "mixins.less"] {
+            #expect(DocumentLanguage(fileName: name) == .css, "\(name)")
+        }
+        for name in ["app.js", "module.mjs", "legacy.cjs"] {
+            #expect(DocumentLanguage(fileName: name) == .javascript, "\(name)")
+        }
+        #expect(DocumentLanguage(fileName: "App.jsx") == .jsx)
+        for name in ["App.ts", "App.mts", "App.cts"] {
+            #expect(DocumentLanguage(fileName: name) == .typescript, "\(name)")
+        }
+        #expect(DocumentLanguage(fileName: "App.tsx") == .tsx)
+        #expect(DocumentLanguage(fileName: "APP.TSX") == .tsx)
+        #expect(DocumentLanguage.html.displayName == "HTML")
+        #expect(DocumentLanguage.css.displayName == "CSS")
+        #expect(DocumentLanguage.javascript.displayName == "JavaScript")
+        #expect(DocumentLanguage.jsx.displayName == "JSX")
+        #expect(DocumentLanguage.tsx.displayName == "TSX")
+
+        // #87 Markdown family.
+        for name in ["README.md", "guide.markdown", "page.mdx"] {
+            #expect(DocumentLanguage(fileName: name) == .markdown, "\(name)")
+        }
+
+        // #88 SQL, GraphQL and Protobuf families.
+        #expect(DocumentLanguage(fileName: "schema.sql") == .sql)
+        #expect(DocumentLanguage(fileName: "query.graphql") == .graphql)
+        #expect(DocumentLanguage(fileName: "query.gql") == .graphql)
+        #expect(DocumentLanguage(fileName: "invoice.proto") == .protobuf)
+        #expect(DocumentLanguage.sql.displayName == "SQL")
+        #expect(DocumentLanguage.graphql.displayName == "GraphQL")
+        #expect(DocumentLanguage.protobuf.displayName == "Protocol Buffers")
+
+        // #89 Shell, Dockerfile and Patch families.
+        for name in [
+            "build.sh", "run.BASH", "env.zsh", "init.ksh", ".bashrc", ".zshrc", ".profile",
+            ".BASHRC", ".PROFILE",
+        ] {
+            #expect(DocumentLanguage(fileName: name) == .shell, "\(name)")
+        }
+        for name in [
+            "Dockerfile", "DOCKERFILE", "Dockerfile.prod", "api.Dockerfile", "API.DOCKERFILE",
+        ] {
+            #expect(DocumentLanguage(fileName: name) == .dockerfile, "\(name)")
+        }
+        #expect(DocumentLanguage(fileName: "changes.patch") == .patch)
+        #expect(DocumentLanguage(fileName: "changes.diff") == .patch)
+        #expect(DocumentLanguage(fileName: "CHANGES.DIFF") == .patch)
+        #expect(DocumentLanguage.shell.displayName == "Shell")
+        #expect(DocumentLanguage.dockerfile.displayName == "Dockerfile")
+        #expect(DocumentLanguage.patch.displayName == "Patch")
+
+        // Existing plain-text resolutions stay intact.
+        #expect(DocumentLanguage(fileName: "Makefile") == .plainText)
+        #expect(DocumentLanguage(fileName: "Notes.txt") == .plainText)
+        #expect(DocumentLanguage(fileName: "README") == .plainText)
+    }
+
+    @Test("Language override takes precedence over file-name resolution")
+    func languageOverride() {
+        let document = WorkbenchDocument(
+            id: "override",
+            fileName: "Notes.txt",
+            iconKind: .fileText
+        )
+        #expect(document.languageOverride == nil)
+        #expect(document.documentLanguage == .plainText)
+
+        var overridden = document
+        overridden.languageOverride = .json
+        #expect(overridden.documentLanguage == .json)
+
+        let constructed = WorkbenchDocument(
+            id: "override-init",
+            fileName: "Notes.txt",
+            iconKind: .fileText,
+            languageOverride: .toml
+        )
+        #expect(constructed.documentLanguage == .toml)
+        #expect(constructed.language == "TOML")
+    }
+
+    @Test("LSP language identifiers cover companion languages")
+    func lspIdentifiers() {
+        #expect(DocumentLanguage.jsonc.lspLanguageIdentifier == "jsonc")
+        #expect(DocumentLanguage.toml.lspLanguageIdentifier == "toml")
+        #expect(DocumentLanguage.html.lspLanguageIdentifier == "html")
+        #expect(DocumentLanguage.css.lspLanguageIdentifier == "css")
+        #expect(DocumentLanguage.javascript.lspLanguageIdentifier == "javascript")
+        #expect(DocumentLanguage.jsx.lspLanguageIdentifier == "javascriptreact")
+        #expect(DocumentLanguage.typescript.lspLanguageIdentifier == "typescript")
+        #expect(DocumentLanguage.tsx.lspLanguageIdentifier == "typescriptreact")
+        #expect(DocumentLanguage.sql.lspLanguageIdentifier == "sql")
+        #expect(DocumentLanguage.graphql.lspLanguageIdentifier == "graphql")
+        #expect(DocumentLanguage.protobuf.lspLanguageIdentifier == "protobuf")
+        #expect(DocumentLanguage.shell.lspLanguageIdentifier == "shellscript")
+        #expect(DocumentLanguage.dockerfile.lspLanguageIdentifier == "dockerfile")
+        #expect(DocumentLanguage.patch.lspLanguageIdentifier == "diff")
+    }
+
     @Test("Unknown formats resolve to editable plain text")
     func unknownFormatsRemainPlainText() {
         let unknown = DocumentLanguage(fileName: "archive.unknown")
@@ -113,7 +245,7 @@ struct DocumentLanguageTests {
             fileName: "App.CSPROJ"
         )
         let xmlTokens = xmlLines.flatMap(\.tokens)
-        #expect(xmlTokens.contains { $0.kind == .keyword && $0.text == "Project" })
+        #expect(xmlTokens.contains { $0.kind == .tag && $0.text == "Project" })
         #expect(xmlTokens.contains { $0.kind == .string && $0.text == "\"Microsoft.NET.Sdk\"" })
         #expect(xmlTokens.contains { $0.kind == .comment && $0.text == "<!-- note -->" })
 

@@ -123,7 +123,7 @@ public enum LanguagePluginID: String, CaseIterable, Identifiable, Hashable, Send
         case .csharp: return .csharp
         case .razor: return .razor
         case .markdown: return .markdown
-        case .typescript: return .typescript
+        case .typescript, .tsx: return .typescript
         default: return nil
         }
     }

@@ -13,11 +13,24 @@ public enum DocumentLanguage: String, Sendable, Hashable, CaseIterable {
     case swift = "Swift"
     case rust = "Rust"
     case json = "JSON"
+    case jsonc = "JSONC"
     case yaml = "YAML"
+    case toml = "TOML"
     case markdown = "Markdown"
     case typescript = "TypeScript"
+    case tsx = "TSX"
+    case javascript = "JavaScript"
+    case jsx = "JSX"
     case xml = "XML"
     case msbuild = "MSBuild"
+    case html = "HTML"
+    case css = "CSS"
+    case sql = "SQL"
+    case graphql = "GraphQL"
+    case protobuf = "Protocol Buffers"
+    case shell = "Shell"
+    case dockerfile = "Dockerfile"
+    case patch = "Patch"
     case solution = "Solution"
     case plainText = "Plain Text"
     case git = "Git"
@@ -40,6 +53,16 @@ public enum DocumentLanguage: String, Sendable, Hashable, CaseIterable {
         }
         if baseName == ".editorconfig" {
             self = .editorConfig
+            return
+        }
+        if baseName == ".bashrc" || baseName == ".zshrc" || baseName == ".profile" {
+            self = .shell
+            return
+        }
+        if baseName == "dockerfile"
+            || baseName.hasPrefix("dockerfile.")
+            || baseName.hasSuffix(".dockerfile") {
+            self = .dockerfile
             return
         }
         let ext = (baseName as NSString).pathExtension
@@ -73,11 +96,24 @@ public enum DocumentLanguage: String, Sendable, Hashable, CaseIterable {
         case "swift": return .swift
         case "rs": return .rust
         case "json": return .json
+        case "jsonc": return .jsonc
         case "yml", "yaml": return .yaml
-        case "md", "markdown": return .markdown
-        case "ts", "tsx": return .typescript
-        case "xml", "props", "targets", "config": return .xml
-        case "csproj", "fsproj", "vbproj": return .msbuild
+        case "toml": return .toml
+        case "md", "markdown", "mdx": return .markdown
+        case "ts", "mts", "cts": return .typescript
+        case "tsx": return .tsx
+        case "js", "mjs", "cjs": return .javascript
+        case "jsx": return .jsx
+        case "xml", "xaml", "props", "targets", "config", "svg", "resx", "nuspec", "plist":
+            return .xml
+        case "csproj", "fsproj", "vbproj", "proj": return .msbuild
+        case "html", "htm": return .html
+        case "css", "scss", "less": return .css
+        case "sql": return .sql
+        case "graphql", "gql": return .graphql
+        case "proto": return .protobuf
+        case "sh", "bash", "zsh", "ksh", "bashrc", "zshrc", "profile": return .shell
+        case "patch", "diff": return .patch
         case "sln", "slnx": return .solution
         case "fs": return .fsharp
         case "vb": return .visualBasic
@@ -101,6 +137,13 @@ public struct SyntaxToken: Sendable, Equatable, Hashable {
         case number
         case string
         case comment
+        case tag
+        case attribute
+        case punctuation
+        case constant
+        case diffAdded
+        case diffRemoved
+        case diffHeader
     }
 
     public let text: String
@@ -120,17 +163,31 @@ public struct SyntaxToken: Sendable, Equatable, Hashable {
 
 /// One numbered source line with its syntax-colored tokens.
 public struct CodeLine: Identifiable, Sendable, Equatable, Hashable {
+    /// Whole-line background treatment used by diff-style companion languages.
+    public enum LineHighlightKind: String, Sendable, Hashable {
+        case none
+        case diffAdded
+        case diffRemoved
+    }
+
     public let number: Int
     public let tokens: [SyntaxToken]
     public let isFoldable: Bool
+    public let highlightKind: LineHighlightKind
 
     public var id: Int { number }
     public var text: String { tokens.map(\.text).joined() }
 
-    public init(number: Int, tokens: [SyntaxToken], isFoldable: Bool = false) {
+    public init(
+        number: Int,
+        tokens: [SyntaxToken],
+        isFoldable: Bool = false,
+        highlightKind: LineHighlightKind = .none
+    ) {
         self.number = number
         self.tokens = tokens
         self.isFoldable = isFoldable
+        self.highlightKind = highlightKind
     }
 }
 
@@ -241,6 +298,10 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
     public package(set) var editableText: String?
     public var fileName: String
     public var iconKind: WorkspaceTreeIconKind
+    /// Explicit language chosen for this document (for example from the
+    /// status bar language picker). When set it overrides file-name
+    /// resolution for tokenization and outline derivation.
+    public var languageOverride: DocumentLanguage? = nil
     public var breadcrumbs: [BreadcrumbSegment]
     package var tokenizedLanguage: DocumentLanguage?
     public var codeLines: [CodeLine] {
@@ -291,15 +352,16 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
         isDirty: Bool = false,
         isPinned: Bool = false,
         recoveryID: String = UUID().uuidString,
-        recoveryRevision: Int = 0
+        recoveryRevision: Int = 0,
+        languageOverride: DocumentLanguage? = nil
     ) {
-        let resolvedLanguage = language ?? Self.defaultLanguage(
-            for: fileName,
-            iconKind: iconKind
-        )
+        let resolvedLanguage = language ?? (
+            languageOverride ?? DocumentLanguage(fileName: fileName, iconKind: iconKind)
+        ).displayName
         self.id = id
         self.fileName = fileName
         self.iconKind = iconKind
+        self.languageOverride = languageOverride
         self.breadcrumbs = breadcrumbs
         self.codeLines = codeLines
         indentationStyle = Self.detectIndentation(codeLines)
@@ -330,7 +392,7 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
 
     /// Resolved language shared with the syntax tokenizer (`#47`).
     public var documentLanguage: DocumentLanguage {
-        DocumentLanguage(fileName: fileName, iconKind: iconKind)
+        languageOverride ?? DocumentLanguage(fileName: fileName, iconKind: iconKind)
     }
 
     public var lineCount: Int { codeLines.count }
@@ -454,13 +516,6 @@ public struct WorkbenchDocument: Identifiable, Sendable, Equatable {
     /// Complete document detail summary displayed by the status detail popover.
     public var statusDetailText: String {
         "\(encodingDetail) · \(lineEndingDetail)"
-    }
-
-    private static func defaultLanguage(
-        for fileName: String,
-        iconKind: WorkspaceTreeIconKind
-    ) -> String {
-        DocumentLanguage(fileName: fileName, iconKind: iconKind).displayName
     }
 
     private static func defaultSDKLabel(for fileName: String) -> String {

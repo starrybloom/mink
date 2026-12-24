@@ -68,6 +68,8 @@ public struct DocumentOutlineEntry: Identifiable, Equatable, Sendable, Hashable 
     /// Identity of the enclosing entry, when nested.
     public let parentID: String?
     public let children: [DocumentOutlineEntry]
+    /// Markdown heading depth (1...6), or `nil` for non-heading entries.
+    public let headingLevel: Int?
 
     public init(
         id: String,
@@ -76,7 +78,8 @@ public struct DocumentOutlineEntry: Identifiable, Equatable, Sendable, Hashable 
         line: Int,
         column: Int,
         parentID: String? = nil,
-        children: [DocumentOutlineEntry] = []
+        children: [DocumentOutlineEntry] = [],
+        headingLevel: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -85,6 +88,7 @@ public struct DocumentOutlineEntry: Identifiable, Equatable, Sendable, Hashable 
         self.column = column
         self.parentID = parentID
         self.children = children
+        self.headingLevel = headingLevel
     }
 
     public var hasChildren: Bool { !children.isEmpty }
@@ -120,6 +124,39 @@ public struct DocumentOutline: Equatable, Sendable {
     public static let empty = DocumentOutline()
 
     public var isEmpty: Bool { entries.isEmpty }
+
+    /// Number of Markdown headings in the outline.
+    public var markdownHeadingCount: Int {
+        var count = 0
+        func visit(_ entries: [DocumentOutlineEntry]) {
+            for entry in entries {
+                if entry.kind == .heading { count += 1 }
+                visit(entry.children)
+            }
+        }
+        visit(entries)
+        return count
+    }
+
+    /// Compact Markdown heading-level range label, e.g. `"H1–H3"`, `"H2"`, or
+    /// `nil` when the outline has no Markdown headings.
+    public var markdownLevelRangeLabel: String? {
+        var minimum: Int?
+        var maximum: Int?
+        func visit(_ entries: [DocumentOutlineEntry]) {
+            for entry in entries {
+                if entry.kind == .heading, let level = entry.headingLevel {
+                    minimum = min(minimum ?? level, level)
+                    maximum = max(maximum ?? level, level)
+                }
+                visit(entry.children)
+            }
+        }
+        visit(entries)
+        guard let minimum, let maximum else { return nil }
+        if minimum == maximum { return "H\(minimum)" }
+        return "H\(minimum)–H\(maximum)"
+    }
 
     /// Languages that have a source outline. No language service is required.
     public static func supports(_ language: DocumentLanguage) -> Bool {
@@ -264,6 +301,7 @@ private struct OutlineFlatEntry {
     let line: Int
     let column: Int
     let parentIndex: Int?
+    let headingLevel: Int?
 }
 
 /// Accumulates source-order declarations and builds the nested outline once.
@@ -279,7 +317,8 @@ private struct OutlineBuilder {
         line: Int,
         column: Int,
         parentIndex: Int?,
-        signature: DocumentOutlineEntry.Signature = .init()
+        signature: DocumentOutlineEntry.Signature = .init(),
+        headingLevel: Int? = nil
     ) -> Int {
         let parentPath = parentIndex.flatMap { index -> String? in
             flat.indices.contains(index) ? flat[index].path : nil
@@ -294,7 +333,8 @@ private struct OutlineBuilder {
                 kind: kind,
                 line: line,
                 column: column,
-                parentIndex: parentIndex
+                parentIndex: parentIndex,
+                headingLevel: headingLevel
             )
         )
         return flat.count - 1
@@ -328,7 +368,8 @@ private struct OutlineBuilder {
                 line: item.line,
                 column: item.column,
                 parentID: parentID,
-                children: nested
+                children: nested,
+                headingLevel: item.headingLevel
             )
             entry.signature = item.signature
             return entry
@@ -2246,6 +2287,12 @@ private enum SimpleOutlineParser {
 // MARK: - Markdown parser
 
 private enum MarkdownOutlineParser {
+    private struct ParagraphLine {
+        let name: String
+        let line: Int
+        let column: Int
+    }
+
     static func parse(_ text: String) -> DocumentOutline {
         if let result = text.utf8.withContiguousStorageIfAvailable({ parseBytes($0) }) {
             return result
@@ -2260,6 +2307,23 @@ private enum MarkdownOutlineParser {
         var inFence = false
         var fenceChar: UInt8 = 0
         var fenceLength = 0
+        var previousParagraph: ParagraphLine?
+
+        func addHeading(name: String, level: Int, line: Int, column: Int) {
+            while let top = headingStack.last, top.level >= level {
+                headingStack.removeLast()
+            }
+            let parentIndex = headingStack.last?.entryIndex
+            let entryIndex = builder.add(
+                name: name,
+                kind: .heading,
+                line: line,
+                column: column,
+                parentIndex: parentIndex,
+                headingLevel: level
+            )
+            headingStack.append((level, entryIndex))
+        }
 
         let count = bytes.count
         var lineNumber = 1
@@ -2272,110 +2336,252 @@ private enum MarkdownOutlineParser {
             }
 
             var index = lineStart
-            var leadingSpaces = 0
-            while index < lineEnd && bytes[index] == 0x20 {
-                leadingSpaces += 1
+            var indentColumns = 0
+            while index < lineEnd && (bytes[index] == 0x20 || bytes[index] == 0x09) {
+                indentColumns += bytes[index] == 0x09 ? 4 : 1
                 index += 1
             }
 
-            if leadingSpaces <= 3 {
-                if index < lineEnd && (bytes[index] == 0x60 || bytes[index] == 0x7E) {
-                    let character = bytes[index]
+            // Blank lines end paragraph context and never open/close fences.
+            if index == lineEnd {
+                previousParagraph = nil
+                lineStart = nextLineStart(bytes, lineEnd: lineEnd, count: count)
+                if lineEnd >= count { break }
+                lineNumber += 1
+                continue
+            }
+
+            if inFence {
+                if indentColumns <= 3,
+                   bytes[index] == fenceChar {
                     var run = 0
                     var cursor = index
-                    while cursor < lineEnd && bytes[cursor] == character {
+                    while cursor < lineEnd && bytes[cursor] == fenceChar {
                         run += 1
                         cursor += 1
                     }
-                    if run >= 3 {
-                        if !inFence {
-                            inFence = true
-                            fenceChar = character
-                            fenceLength = run
-                        } else if character == fenceChar && run >= fenceLength {
-                            inFence = false
+                    var trailingWhitespaceOnly = true
+                    while cursor < lineEnd {
+                        if bytes[cursor] != 0x20 && bytes[cursor] != 0x09 {
+                            trailingWhitespaceOnly = false
+                            break
                         }
-                        index = lineEnd
+                        cursor += 1
+                    }
+                    if run >= fenceLength && trailingWhitespaceOnly {
+                        inFence = false
+                        fenceChar = 0
+                        fenceLength = 0
                     }
                 }
+                previousParagraph = nil
+                lineStart = nextLineStart(bytes, lineEnd: lineEnd, count: count)
+                if lineEnd >= count { break }
+                lineNumber += 1
+                continue
+            }
 
-                if !inFence, index < lineEnd, bytes[index] == 0x23 {
-                    var level = 0
-                    var headingCursor = index
-                    while headingCursor < lineEnd && bytes[headingCursor] == 0x23 && level < 7 {
-                        level += 1
-                        headingCursor += 1
-                    }
-                    if level > 0 && level <= 6 {
-                        let followedBySpace = headingCursor >= lineEnd
-                            || bytes[headingCursor] == 0x20
-                            || bytes[headingCursor] == 0x09
-                        if followedBySpace {
-                            while headingCursor < lineEnd
-                                && (bytes[headingCursor] == 0x20 || bytes[headingCursor] == 0x09) {
-                                headingCursor += 1
-                            }
-                            let titleStart = headingCursor
-                            var titleEnd = lineEnd
-                            while titleEnd > titleStart
-                                && (bytes[titleEnd - 1] == 0x20
-                                    || bytes[titleEnd - 1] == 0x09
-                                    || bytes[titleEnd - 1] == 0x0D) {
-                                titleEnd -= 1
-                            }
-                            var hashEnd = titleEnd
-                            while hashEnd > titleStart && bytes[hashEnd - 1] == 0x23 {
-                                hashEnd -= 1
-                            }
-                            if hashEnd < titleEnd {
-                                if hashEnd == titleStart {
-                                    titleEnd = titleStart
-                                } else if bytes[hashEnd - 1] == 0x20 || bytes[hashEnd - 1] == 0x09 {
-                                    titleEnd = hashEnd
-                                    while titleEnd > titleStart
-                                        && (bytes[titleEnd - 1] == 0x20
-                                            || bytes[titleEnd - 1] == 0x09) {
-                                        titleEnd -= 1
-                                    }
+            // Four-space indented code blocks never contain Markdown headings.
+            if indentColumns >= 4 {
+                previousParagraph = nil
+                lineStart = nextLineStart(bytes, lineEnd: lineEnd, count: count)
+                if lineEnd >= count { break }
+                lineNumber += 1
+                continue
+            }
+
+            // Opening fence (backticks or tildes, length >= 3).
+            if bytes[index] == 0x60 || bytes[index] == 0x7E {
+                let character = bytes[index]
+                var run = 0
+                var cursor = index
+                while cursor < lineEnd && bytes[cursor] == character {
+                    run += 1
+                    cursor += 1
+                }
+                if run >= 3 {
+                    inFence = true
+                    fenceChar = character
+                    fenceLength = run
+                    previousParagraph = nil
+                    lineStart = nextLineStart(bytes, lineEnd: lineEnd, count: count)
+                    if lineEnd >= count { break }
+                    lineNumber += 1
+                    continue
+                }
+            }
+
+            // Setext underline directly under a non-empty paragraph line.
+            if let paragraph = previousParagraph {
+                if let level = setextLevel(bytes, index: index, lineEnd: lineEnd) {
+                    addHeading(
+                        name: paragraph.name,
+                        level: level,
+                        line: paragraph.line,
+                        column: paragraph.column
+                    )
+                    previousParagraph = nil
+                    lineStart = nextLineStart(bytes, lineEnd: lineEnd, count: count)
+                    if lineEnd >= count { break }
+                    lineNumber += 1
+                    continue
+                }
+            }
+
+            // Thematic break (`---`, `***`, `___`) is not paragraph text.
+            if isThematicBreak(bytes, index: index, lineEnd: lineEnd) {
+                previousParagraph = nil
+                lineStart = nextLineStart(bytes, lineEnd: lineEnd, count: count)
+                if lineEnd >= count { break }
+                lineNumber += 1
+                continue
+            }
+
+            // ATX heading (`#`...`######`).
+            if bytes[index] == 0x23 {
+                var level = 0
+                var headingCursor = index
+                while headingCursor < lineEnd && bytes[headingCursor] == 0x23 && level < 7 {
+                    level += 1
+                    headingCursor += 1
+                }
+                if level > 0 && level <= 6 {
+                    let followedBySpace = headingCursor >= lineEnd
+                        || bytes[headingCursor] == 0x20
+                        || bytes[headingCursor] == 0x09
+                    if followedBySpace {
+                        while headingCursor < lineEnd
+                            && (bytes[headingCursor] == 0x20 || bytes[headingCursor] == 0x09) {
+                            headingCursor += 1
+                        }
+                        let titleStart = headingCursor
+                        var titleEnd = lineEnd
+                        while titleEnd > titleStart
+                            && (bytes[titleEnd - 1] == 0x20
+                                || bytes[titleEnd - 1] == 0x09
+                                || bytes[titleEnd - 1] == 0x0D) {
+                            titleEnd -= 1
+                        }
+                        var hashEnd = titleEnd
+                        while hashEnd > titleStart && bytes[hashEnd - 1] == 0x23 {
+                            hashEnd -= 1
+                        }
+                        if hashEnd < titleEnd {
+                            if hashEnd == titleStart {
+                                titleEnd = titleStart
+                            } else if bytes[hashEnd - 1] == 0x20 || bytes[hashEnd - 1] == 0x09 {
+                                titleEnd = hashEnd
+                                while titleEnd > titleStart
+                                    && (bytes[titleEnd - 1] == 0x20
+                                        || bytes[titleEnd - 1] == 0x09) {
+                                    titleEnd -= 1
                                 }
-                            }
-                            if titleEnd > titleStart {
-                                let name = String(
-                                    decoding: bytes[titleStart..<titleEnd],
-                                    as: UTF8.self
-                                )
-                                let column = outlineScalarColumn(
-                                    bytes,
-                                    lineStart: lineStart,
-                                    offset: titleStart
-                                )
-                                while let top = headingStack.last, top.level >= level {
-                                    headingStack.removeLast()
-                                }
-                                let parentIndex = headingStack.last?.entryIndex
-                                let entryIndex = builder.add(
-                                    name: name,
-                                    kind: .heading,
-                                    line: lineNumber,
-                                    column: column,
-                                    parentIndex: parentIndex
-                                )
-                                headingStack.append((level, entryIndex))
                             }
                         }
+                        if titleEnd > titleStart {
+                            let name = String(
+                                decoding: bytes[titleStart..<titleEnd],
+                                as: UTF8.self
+                            )
+                            let column = outlineScalarColumn(
+                                bytes,
+                                lineStart: lineStart,
+                                offset: titleStart
+                            )
+                            addHeading(
+                                name: name,
+                                level: level,
+                                line: lineNumber,
+                                column: column
+                            )
+                        }
+                        previousParagraph = nil
+                        lineStart = nextLineStart(bytes, lineEnd: lineEnd, count: count)
+                        if lineEnd >= count { break }
+                        lineNumber += 1
+                        continue
                     }
                 }
             }
+
+            // Ordinary paragraph line: candidate title for a Setext underline.
+            var titleEnd = lineEnd
+            while titleEnd > index
+                && (bytes[titleEnd - 1] == 0x20
+                    || bytes[titleEnd - 1] == 0x09
+                    || bytes[titleEnd - 1] == 0x0D) {
+                titleEnd -= 1
+            }
+            previousParagraph = ParagraphLine(
+                name: String(decoding: bytes[index..<titleEnd], as: UTF8.self),
+                line: lineNumber,
+                column: outlineScalarColumn(bytes, lineStart: lineStart, offset: index)
+            )
 
             if lineEnd >= count { break }
-            if bytes[lineEnd] == 0x0D && lineEnd + 1 < count && bytes[lineEnd + 1] == 0x0A {
-                lineStart = lineEnd + 2
-            } else {
-                lineStart = lineEnd + 1
-            }
+            lineStart = nextLineStart(bytes, lineEnd: lineEnd, count: count)
             lineNumber += 1
         }
 
         return builder.build()
+    }
+
+    private static func nextLineStart(
+        _ bytes: UnsafeBufferPointer<UInt8>,
+        lineEnd: Int,
+        count: Int
+    ) -> Int {
+        if lineEnd >= count { return count + 1 }
+        if bytes[lineEnd] == 0x0D,
+           lineEnd + 1 < count,
+           bytes[lineEnd + 1] == 0x0A {
+            return lineEnd + 2
+        }
+        return lineEnd + 1
+    }
+
+    /// Returns 1 for `===` and 2 for `---` when the line is a valid Setext
+    /// underline, otherwise `nil`.
+    private static func setextLevel(
+        _ bytes: UnsafeBufferPointer<UInt8>,
+        index: Int,
+        lineEnd: Int
+    ) -> Int? {
+        guard index < lineEnd else { return nil }
+        let marker = bytes[index]
+        guard marker == 0x3D || marker == 0x2D else { return nil }
+        var cursor = index
+        while cursor < lineEnd && bytes[cursor] == marker {
+            cursor += 1
+        }
+        while cursor < lineEnd {
+            if bytes[cursor] != 0x20 && bytes[cursor] != 0x09 && bytes[cursor] != 0x0D {
+                return nil
+            }
+            cursor += 1
+        }
+        return marker == 0x3D ? 1 : 2
+    }
+
+    private static func isThematicBreak(
+        _ bytes: UnsafeBufferPointer<UInt8>,
+        index: Int,
+        lineEnd: Int
+    ) -> Bool {
+        guard index < lineEnd else { return false }
+        let marker = bytes[index]
+        guard marker == 0x2D || marker == 0x2A || marker == 0x5F else { return false }
+        var count = 0
+        var cursor = index
+        while cursor < lineEnd {
+            let byte = bytes[cursor]
+            if byte == marker {
+                count += 1
+            } else if byte != 0x20 && byte != 0x09 && byte != 0x0D {
+                return false
+            }
+            cursor += 1
+        }
+        return count >= 3
     }
 }

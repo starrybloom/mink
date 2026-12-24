@@ -547,6 +547,20 @@ final class NativeEditorSyntaxHighlighter: NSObject, NSTextStorageDelegate {
             return MinkPalette.string.dynamicNSColor
         case .comment:
             return MinkPalette.comment.dynamicNSColor
+        case .tag:
+            return MinkPalette.keyword.dynamicNSColor
+        case .attribute:
+            return MinkPalette.symbol.dynamicNSColor
+        case .punctuation:
+            return MinkPalette.code.dynamicNSColor
+        case .constant:
+            return MinkPalette.number.dynamicNSColor
+        case .diffAdded:
+            return MinkPalette.string.dynamicNSColor
+        case .diffRemoved:
+            return MinkPalette.keyword.dynamicNSColor
+        case .diffHeader:
+            return MinkPalette.comment.dynamicNSColor
         }
     }
 

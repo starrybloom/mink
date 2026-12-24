@@ -350,7 +350,7 @@ struct AppShellCoordinatorTests {
         #expect(guideDoc.language == "Markdown")
         #expect(guideDoc.breadcrumbs.map(\.title) == [root.lastPathComponent, "Docs", "Guide.md"])
         #expect(guideDoc.codeLines.count == 2)
-        #expect(guideDoc.codeLines[0].tokens.contains { $0.kind == .keyword && $0.text == "# Harbor Guide" })
+        #expect(guideDoc.codeLines[0].tokens.contains { $0.kind == .method && $0.text == "# Harbor Guide" })
         #expect(guideDoc.codeLines[1].tokens.contains { $0.kind == .string && $0.text == "`dotnet run`" })
 
         // Verify JSON and nested Swift documents
