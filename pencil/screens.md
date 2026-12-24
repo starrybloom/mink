@@ -144,6 +144,48 @@ CodeLens reference counts open References results; implementation counts open Ch
 
 Each pane owns its tabs, breadcrumbs, caret and scroll position. `Order.cs` opens as the active tab in the new group while `OrderService.cs` keeps its unsaved dot. [Workbench / Split workspace](./mink-desktop.pen#uo3dR) provides side-by-side and stacked layouts and reuses [Workbench / Split handle](./mink-desktop.pen#oehvY) for vertical and horizontal dividers. Drag states show the live width and ratio; panes resize around the divider without collapsing.
 
+## 41 · Companion languages
+
+[Milestone 15](https://github.com/starrybloom/mink/milestone/15) · [02 Workbench](./mink-desktop.pen#Z44v4) · [11 Components](./mink-desktop.pen#IfEtO)
+
+| Screen | Issues | Dark | Light |
+| --- | --- | --- | --- |
+| Companion language editors | #84–#89 | [Dark](./mink-desktop.pen#PFnjf) | [Light](./mink-desktop.pen#ccAkP) |
+| Markdown outline | #87 | [Dark](./mink-desktop.pen#m7B7V) | [Light](./mink-desktop.pen#XXpyV) |
+| Markdown outline · Collapsed | #87 | [Dark](./mink-desktop.pen#REu0s) | [Light](./mink-desktop.pen#t1EQBt) |
+| Companion diagnostics | #90 | [Dark](./mink-desktop.pen#KLmme) | [Light](./mink-desktop.pen#q6JsB) |
+| Companion provider unavailable | #90 | [Dark](./mink-desktop.pen#HWwz2) | [Light](./mink-desktop.pen#HBbQJ) |
+| Settings → Extensions · Companion languages | #90 | [Dark](./mink-desktop.pen#MZqA3) | [Light](./mink-desktop.pen#Halbt) |
+| Settings → Editor · Spelling diagnostics | #91 | [Dark](./mink-desktop.pen#Fb5HB) | [Light](./mink-desktop.pen#Nig0M) |
+| Spelling diagnostics | #91 | [Dark](./mink-desktop.pen#yGZmv) | [Light](./mink-desktop.pen#kGBBt) |
+
+Syntax samples use VS Code Dark Modern and Light Modern token colors while Mink chrome, surfaces and components keep their existing styling. [Source / Markdown](./mink-desktop.pen#kILi5), [Document / Markdown Outline](./mink-desktop.pen#CiGOr) and [Source / TypeScript](./mink-desktop.pen#nSS9w) are reused across appearances. Provider-less TypeScript files keep local highlighting active while the status strip explains unavailable semantic features. Spelling appears under Editor → Diagnostics, uses teal dotted underlines alongside compiler squiggles, and reports as Code `SPELL`, Source `Spelling`.
+
+## 42 · .NET build and run
+
+[Milestone 16](https://github.com/starrybloom/mink/milestone/16) · [07 Run & debug](./mink-desktop.pen#U2t1Ed) · [11 Components](./mink-desktop.pen#IfEtO)
+
+| Screen | Issues | Dark | Light |
+| --- | --- | --- | --- |
+| Target, configuration & framework picker | #92 | [Dark](./mink-desktop.pen#Glqau) | [Light](./mink-desktop.pen#PpeOa) |
+| Framework reset notice | #92 | [Dark](./mink-desktop.pen#x5Oes0) | [Light](./mink-desktop.pen#J5s7p) |
+| Output · Multi-operation transcript selector | #93 | [Dark](./mink-desktop.pen#i1CHVK) | [Light](./mink-desktop.pen#fgeCx) |
+| Output · Bounded transcript & truncation notice | #93 | [Dark](./mink-desktop.pen#M4qHm) | [Light](./mink-desktop.pen#Q0tW7t) |
+| Save changes before tool run | #94 | [Dark](./mink-desktop.pen#YjrDR) | [Light](./mink-desktop.pen#aO2wa) |
+| Pre-launch save failed | #94 | [Dark](./mink-desktop.pen#Q6x9c) | [Light](./mink-desktop.pen#E4ePQO) |
+| Explicit Restore · In progress | #95 | [Dark](./mink-desktop.pen#sASYs) | [Light](./mink-desktop.pen#WyuLm) |
+| Restore failed / cancelled | #95 | [Failed dark](./mink-desktop.pen#ZTKFr) / [Light](./mink-desktop.pen#eNMrd) · [Cancelled dark](./mink-desktop.pen#J0jNEX) / [Light](./mink-desktop.pen#g8vzN) |
+| Build in progress · Picker changed for next run | #96 | [Dark](./mink-desktop.pen#wEZai) | [Light](./mink-desktop.pen#VU1uw) |
+| Build failed / Build cancelled | #96 | [Failed dark](./mink-desktop.pen#s8Ka6G) / [Light](./mink-desktop.pen#gMDEc) · [Cancelled dark](./mink-desktop.pen#rp0nx) / [Light](./mink-desktop.pen#aaCNf) |
+| Issues · Build problems with target context | #97 | [Dark](./mink-desktop.pen#S4rFk) | [Light](./mink-desktop.pen#oyByR) |
+| Issues · Obsolete build rows cleared | #97 | [Dark](./mink-desktop.pen#jr9Mc) | [Light](./mink-desktop.pen#s0NYsL) |
+| Launch profile selector & settings inspector | #98 | [Dark](./mink-desktop.pen#R9zaU) | [Light](./mink-desktop.pen#Tjeel) |
+| Malformed launch profile error | #98 | [Dark](./mink-desktop.pen#YFWDV) | [Light](./mink-desktop.pen#Zmprc) |
+| Run without debugger · Active session & Stop | #99 | [Dark](./mink-desktop.pen#GLzyX) | [Light](./mink-desktop.pen#HksJw) |
+| Run session ended / Launch failed | #99 | [Ended dark](./mink-desktop.pen#i923B) / [Light](./mink-desktop.pen#gN4og) · [Launch failed dark](./mink-desktop.pen#m3jiYb) / [Light](./mink-desktop.pen#v1IcLY) |
+
+[Build / Toolbar](./mink-desktop.pen#m9d3CY) mirrors the existing top bar and extends its scheme strip with project, launch profile, host, configuration, status and action states; its variants keep the captured operation target separate from the next operation’s picker. [Build / Outcome](./mink-desktop.pen#jxWG7), [Build / Output panel](./mink-desktop.pen#U5HftC), [Build / Target picker](./mink-desktop.pen#wzErn), [Run / Launch profile](./mink-desktop.pen#o15Oz) and [Build / Save guard](./mink-desktop.pen#ZMDvQ) are reused across all new screens.
+
 ## Application shell checkpoint
 
 [Board 10 dark](../pencil/mink-desktop.pen#LR1a1) / [light](../pencil/mink-desktop.pen#GBIvz) shows the [shared workspace toolbar](./mink-desktop.pen#kBALD), [compact toolbar](../pencil/mink-desktop.pen#OW0Qa), [status strip](../pencil/mink-desktop.pen#ZJ0vq) and [Output](../pencil/mink-desktop.pen#vsawX). Sections 23–25 use live instances. These are visual state links, not a clickable prototype.
@@ -282,8 +324,8 @@ Launch artwork studies (not app states): [First Light](../pencil/mink-desktop.pe
 | Signature help and overloads | **Implemented without screen** | Highlight the active parameter and show the overload count. Cover cycling with ↑/↓, nested calls, returning to the outer call and Escape. Add both appearances to section 34. | [#70](https://github.com/starrybloom/mink/issues/70) · Milestone 12 |
 | Go to symbol, definition and references tree | [39 · Symbol navigation and references](#39--symbol-navigation-and-references) | Find definitions and usages, peek at destinations and return to the original location. | [#72–78](https://github.com/starrybloom/mink/milestone/13) · Symbol navigation and references |
 | Quick fixes, inline rename and direct formatting | [34 · Error](./mink-desktop.pen#g4PKI) / [Light](./mink-desktop.pen#RnFA4) · [Warning](./mink-desktop.pen#Z1SiOg) / [Light](./mink-desktop.pen#o5BbO) · [Info](./mink-desktop.pen#oGBEq) / [Light](./mink-desktop.pen#zrHvL) · [Quick actions](./mink-desktop.pen#MyGgn) / [Light](./mink-desktop.pen#EC1X8) · [Inline rename](./mink-desktop.pen#q2ADX) / [Light](./mink-desktop.pen#GGYXo) · Inline line actions and diagnostic previews follow the supplied Pencil screenshots. Inline rename reuses [Editor / Inline Rename](./mink-desktop.pen#wTaE3). **Implemented without screen** for inline multi-file review and formatter errors. Format Document and Format Selection (⌘K then ⌘F) apply directly with undo. Visual review pending. | Review proposed source changes, reject stale edits and keep formatting undoable. | [#79–83](https://github.com/starrybloom/mink/milestone/14) · Code actions, rename and formatting |
-| Companion file editors and diagnostics | Planned | Provide local syntax support and optional language tools beyond C# without sending files to unrelated providers. | [#84–91](https://github.com/starrybloom/mink/milestone/15) · Companion languages |
-| Build output, run configuration and launch status | [q0xswy](../pencil/mink-desktop.pen#q0xswy) | Select the intended project and framework, build explicitly and inspect each run’s output. | [#92–99](https://github.com/starrybloom/mink/milestone/16) · .NET build and run |
+| Companion file editors and diagnostics | [41 · Companion languages](#41--companion-languages) | Provide local syntax support and optional language tools beyond C# without sending files to unrelated providers. | [#84–91](https://github.com/starrybloom/mink/milestone/15) · Companion languages |
+| Build output, run configuration and launch status | [42 · .NET build and run](#42--net-build-and-run) | Select the intended project and framework, build explicitly and inspect each run’s output. | [#92–99](https://github.com/starrybloom/mink/milestone/16) · .NET build and run |
 | NuGet browser, package details and change preview | [khqBD](../pencil/mink-desktop.pen#khqBD) | Inspect dependencies offline and make deliberate, project-scoped package changes. | [#100–106](https://github.com/starrybloom/mink/milestone/17) · NuGet package management |
 | Test tree, inline run controls and results | [33 · Dark](./mink-desktop.pen#K0ECkV) / [Light](./mink-desktop.pen#q1JWzv) · Partial | [Tests inspector](./mink-desktop.pen#EXoCS) with 6,248 sample cases across three projects, inline runs and a selected failure. Discovery and in-progress runs remain planned. | [#107–115](https://github.com/starrybloom/mink/milestone/18) · Test Explorer and inline test runs |
 | Debug toolbar, breakpoint editor and session picker | [dZcUd](../pencil/mink-desktop.pen#dZcUd) | Launch or attach a debugger, control execution and inspect independent sessions. | [#116–126](https://github.com/starrybloom/mink/milestone/19) · .NET debugging and breakpoints |
