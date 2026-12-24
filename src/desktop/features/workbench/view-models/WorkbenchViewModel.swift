@@ -80,7 +80,13 @@ public final class WorkbenchViewModel {
             alternateInspectorWidth = previous
         }
     }
-    public var selectedLeftRailTab: ToolRailTab = .explorer
+    public var selectedLeftRailTab: ToolRailTab = .explorer {
+        didSet {
+            if selectedLeftRailTab == .nuGetManager {
+                nuGet?.loadOfflineWorkspace()
+            }
+        }
+    }
     public var hoveredRightRailTab: ToolRailTab?
     public var fileFilter: String = ""
     public var focusedRegion: WorkbenchRegionFocus = .editor
@@ -212,6 +218,9 @@ public final class WorkbenchViewModel {
     /// `nil` for fixture, demo and standalone sessions, and for providers that
     /// do not expose a real build/run backend.
     public private(set) var buildRun: BuildRunController?
+    /// Offline package sources, references, browse, update, and mutations
+    /// (#100–#106). `nil` when the provider does not expose a NuGet backend.
+    public private(set) var nuGet: NuGetController?
     /// Last notice that a clean rebuild cleared obsolete Build rows (#97).
     public private(set) var lastClearedBuildRowsNotice: BuildRunClearedNotice?
     @ObservationIgnored private var buildRunTargetsTask: Task<Void, Never>?
@@ -2653,6 +2662,27 @@ public final class WorkbenchViewModel {
         buildRun.requestRestore()
     }
 
+    /// Restores the selected .NET target (matching the NuGet-selected project
+    /// when applicable) and reveals the build output panel.
+    public func restorePackagesFromNuGet() {
+        guard let buildRun else { return }
+        guard windowMode != .standalone, windowMode != .emptyWorkspace else { return }
+        if let selectedProjectPath = nuGet?.selectedProjectPath,
+           let matchingTarget = buildRun.targets.first(where: {
+               DiagnosticTargetIdentity.pathsMatch($0.path, selectedProjectPath)
+           }) {
+            buildRun.selectTarget(id: matchingTarget.id)
+        }
+        buildRun.requestRestore()
+        bottomPanelVisible = true
+        activeBottomPanelTab = .build
+    }
+
+    /// Routes a NuGet-provided file path through the shell's file opener.
+    public func openNuGetFile(_ path: String) {
+        nuGet?.openFileHandler?(path)
+    }
+
     public func dismissBuildRowsClearedNotice() {
         buildRun?.dismissClearedBuildRowsNotice()
         lastClearedBuildRowsNotice = nil
@@ -2711,9 +2741,11 @@ public final class WorkbenchViewModel {
         controller.onTrustChange = { [weak self] in
             self?.languageWorkspace?.refresh()
             self?.buildRun?.workspaceTrustDidChange()
+            self?.nuGet?.workspaceTrustDidChange()
         }
         controller.onTrustPromptDismissed = { [weak self] in
             self?.buildRun?.cancelPendingActionAfterTrust()
+            self?.nuGet?.cancelPendingActionAfterTrust()
         }
         workspaceTools = controller
         if let backend = controller.makeBuildRunBackend() {
@@ -2739,9 +2771,29 @@ public final class WorkbenchViewModel {
                 self.activeBottomPanelTab = .issues
             }
             buildRun = run
-            buildRunTargetsTask = Task { @MainActor in
+            buildRunTargetsTask = Task { @MainActor [weak self] in
                 await run.loadTargets()
+                guard !Task.isCancelled else { return }
+                self?.syncNuGetProjects()
             }
+        }
+        if let backend = controller.makeNuGetBackend() {
+            nuGet = NuGetController(
+                workspacePath: path,
+                backend: backend,
+                workspaceTools: controller
+            )
+        }
+    }
+
+    private func syncNuGetProjects() {
+        guard let nuGet else { return }
+        let projects = (buildRun?.targets ?? [])
+            .filter { $0.kind == .project }
+            .map { NuGetProjectItem(name: $0.name, path: $0.path, frameworks: $0.frameworks) }
+        nuGet.setProjects(projects)
+        if selectedLeftRailTab == .nuGetManager {
+            nuGet.loadOfflineWorkspace()
         }
     }
 
@@ -2782,6 +2834,8 @@ public final class WorkbenchViewModel {
     public func closeWorkspaceTools() {
         buildRunTargetsTask?.cancel()
         buildRunTargetsTask = nil
+        nuGet?.close()
+        nuGet = nil
         buildRun?.close()
         buildRun = nil
         lastClearedBuildRowsNotice = nil

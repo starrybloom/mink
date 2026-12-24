@@ -1894,6 +1894,9 @@ public final class DesktopShellState {
         if let buildRun = workbenchViewModel.buildRun {
             wireBuildRunHooks(buildRun)
         }
+        if let nuGet = workbenchViewModel.nuGet {
+            wireNuGetHooks(nuGet)
+        }
         if workspaceToolsProvider != nil {
             workbenchViewModel.configureWorkspaceLsp(
                 workspaceRoot: root,
@@ -1930,6 +1933,40 @@ public final class DesktopShellState {
         }
         buildRun.openFileHandler = { [weak self] path in
             self?.openFileInWorkbench(path: path)
+        }
+    }
+
+    private func wireNuGetHooks(_ nuGet: NuGetController) {
+        nuGet.dirtyDocumentsProvider = { [weak self] in
+            guard let self else { return [] }
+            let root = self.workbenchViewModel.nuGet?.workspacePath
+                ?? self.workbenchViewModel.workspaceLocationPath
+            return self.workbenchViewModel.openDocuments
+                .filter(\.isDirty)
+                .map { document in
+                    BuildRunDirtyDocument(
+                        id: document.id,
+                        path: document.fileURL?.path,
+                        displayName: document.fileName,
+                        relativeDetail: Self.buildRunRelativeDetail(
+                            for: document,
+                            workspacePath: root
+                        ),
+                        isUntitled: document.fileURL == nil
+                    )
+                }
+        }
+        nuGet.saveDocumentHandler = { [weak self] path in
+            guard let self else {
+                return .failed(reason: "The window closed before saving.")
+            }
+            return await self.saveBuildRunDocument(path: path)
+        }
+        nuGet.openFileHandler = { [weak self] path in
+            guard let self else { return }
+            self.workbenchViewModel.selectedLeftRailTab = .explorer
+            self.workbenchViewModel.isSidebarVisible = true
+            self.openFileInWorkbench(path: path)
         }
     }
 

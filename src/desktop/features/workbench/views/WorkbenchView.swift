@@ -266,9 +266,16 @@ public struct WorkbenchView: View {
         let reservedInspector = viewModel.isInspectorVisible ? WorkbenchPropertiesModel.minimumWidth : 0
         let editorScale = usesLiveResponsiveLayout ? CGFloat(viewModel.editorZoomPercent) / 100 : 1
         let appScale = usesLiveResponsiveLayout ? CGFloat(viewModel.appZoomPercent) / 100 : 1
-        let sidebarWidth = viewModel.effectiveSidebarWidth(
-            forAvailableWidth: max(0, width - 2 * railWidth - 280 - reservedInspector)
-        )
+        let availableSidebarWidth = max(0, width - 2 * railWidth - 280 - reservedInspector)
+        let nuGetManagerController = viewModel.selectedLeftRailTab == .nuGetManager
+            ? viewModel.nuGet : nil
+        let sidebarWidth: CGFloat = {
+            guard viewModel.isSidebarVisible else { return 0 }
+            if nuGetManagerController != nil {
+                return min(NuGetSidebarView.width, availableSidebarWidth)
+            }
+            return viewModel.effectiveSidebarWidth(forAvailableWidth: availableSidebarWidth)
+        }()
         let centralX: CGFloat = railWidth + sidebarWidth
         let rightRailX = width - railWidth
         let centralWidth = max(0, rightRailX - centralX)
@@ -329,6 +336,10 @@ public struct WorkbenchView: View {
                             toolbarHeight: toolbarHeight,
                             rowHeight: usesLiveResponsiveLayout ? WorkbenchTreeRowView.liveRowHeight : WorkbenchTreeRowView.referenceRowHeight
                         )
+                    } else if let nuGet = nuGetManagerController {
+                        NuGetSidebarView(controller: nuGet)
+                            .workbenchRegion(.sidebar)
+                            .padding(.top, toolbarHeight - inset)
                     } else {
                         toolPanel(viewModel.selectedLeftRailTab)
                             .workbenchRegion(.sidebar)
@@ -405,7 +416,22 @@ public struct WorkbenchView: View {
                     .offset(x: centralX, y: toolbarHeight)
             }
 
-            if viewModel.hasOpenDocuments {
+            if let nuGet = nuGetManagerController {
+                let nuGetBottomHeight = (viewModel.bottomPanelVisible && effectivePanelHeight > 0)
+                    ? effectivePanelHeight
+                    : 0
+                NuGetManagerView(
+                    controller: nuGet,
+                    onRestorePackages: { viewModel.restorePackagesFromNuGet() },
+                    onOpenFile: { viewModel.openNuGetFile($0) }
+                )
+                .frame(width: editorColumnWidth, height: max(0, contentBottom - contentTop - nuGetBottomHeight))
+                .background(MinkPalette.canvas.color)
+                .workbenchRegion(.editor)
+                .offset(x: centralX, y: contentTop)
+            }
+
+            if nuGetManagerController == nil && viewModel.hasOpenDocuments {
                 if showsShellToggles || usesCheckpointChrome {
                     WorkbenchTabStripView(
                         viewModel: viewModel,
@@ -520,7 +546,7 @@ public struct WorkbenchView: View {
                         .workbenchRegion(.editor)
                         .offset(x: centralX, y: editorTop)
                 }
-            } else {
+            } else if nuGetManagerController == nil {
                 WorkbenchEmptyEditorView(
                     showsWorkspaceActions: showsWorkspaceActionsOnEmpty,
                     workspaceTitle: emptyWorkspaceSolutionTitle,
@@ -538,7 +564,8 @@ public struct WorkbenchView: View {
                     .offset(x: centralX, y: contentTop)
             }
 
-            if let buildRun = viewModel.buildRun, buildRun.frameworkResetNotice != nil {
+            if nuGetManagerController == nil,
+               let buildRun = viewModel.buildRun, buildRun.frameworkResetNotice != nil {
                 FrameworkResetNoticeBanner(buildRun: buildRun)
                     .frame(width: editorColumnWidth, height: 31)
                     .offset(
@@ -547,13 +574,16 @@ public struct WorkbenchView: View {
                     )
             }
 
-            if showsReferences {
+            if nuGetManagerController == nil && showsReferences {
                 ReferencesView(model: viewModel, controller: viewModel.referencesController)
                     .frame(width: editorColumnWidth, height: effectivePanelHeight)
                     .clipped()
                     .workbenchRegion(.bottomPanel)
                     .offset(x: centralX, y: editorTop + editorHeight)
             } else if viewModel.bottomPanelVisible && effectivePanelHeight > 0 {
+                let panelY = nuGetManagerController != nil
+                    ? max(contentTop, contentBottom - effectivePanelHeight)
+                    : editorTop + editorHeight
                 WorkbenchBottomPanelView(
                     viewModel: viewModel,
                     availableHeight: availableEditorAndPanelHeight,
@@ -562,8 +592,8 @@ public struct WorkbenchView: View {
                 )
                 .frame(width: editorColumnWidth, height: effectivePanelHeight)
                 .workbenchRegion(.bottomPanel)
-                .offset(x: centralX, y: editorTop + editorHeight)
-            } else if showsCollapsedStrip {
+                .offset(x: centralX, y: panelY)
+            } else if nuGetManagerController == nil && showsCollapsedStrip {
                 WorkbenchBottomPanelView(
                     viewModel: viewModel,
                     presentationMode: .collapsedStrip,
