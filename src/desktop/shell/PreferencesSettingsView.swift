@@ -3,36 +3,71 @@ import MinkFeatures
 import SwiftUI
 
 /// Native Settings window matching the Pencil Settings shell (`W5BvR` /
-/// `CJFee`, `LIX3u` / `J8DST`): a category sidebar, adaptive title bar and
-/// footer, the existing personal preferences in Editor, and the app-wide
-/// Language plugins screen in Extensions (#35, #60).
+/// `CJFee`, `LIX3u` / `J8DST`, `Fb5HB` / `Nig0M`, `MZqA3` / `Halbt`): a
+/// category sidebar, adaptive title bar and footer, Editor sub-tabs including
+/// Diagnostics/Spelling, and Extensions with Language plugins + Companion
+/// language grammars (#35, #60, #90, #91).
 @MainActor
 public struct PreferencesSettingsView: View {
+    public enum EditorSection: String, CaseIterable, Identifiable, Sendable {
+        case general
+        case fontAndColors
+        case formatting
+        case completion
+        case codeLens
+        case diagnostics
+
+        public var id: String { rawValue }
+
+        public var title: String {
+            switch self {
+            case .general: return "General"
+            case .fontAndColors: return "Font & Colors"
+            case .formatting: return "Formatting"
+            case .completion: return "Completion"
+            case .codeLens: return "CodeLens"
+            case .diagnostics: return "Diagnostics"
+            }
+        }
+    }
+
     public let preferences: DesktopPreferencesStore
     public let plugins: LanguagePluginPreferencesStore
+    public let companionGrammars: CompanionGrammarPreferencesStore
     public let navigation: SettingsNavigationModel
     public let showsTrafficLights: Bool
     public let availability: [LanguagePluginID: LanguagePluginAvailability]
     public let onRestartServer: (() -> Void)?
     public let onOpenSettingsJSON: (() -> Void)?
+    public let spellingEnabled: Binding<Bool>?
+    public let spellingCustomWords: Binding<[String]>?
 
+    @State private var selectedEditorSection: EditorSection
     @State private var showsResetConfirmation = false
     @State private var resetTarget: SettingsCategory?
 
     public init(
         preferences: DesktopPreferencesStore,
         plugins: LanguagePluginPreferencesStore = .shared,
+        companionGrammars: CompanionGrammarPreferencesStore = .shared,
         navigation: SettingsNavigationModel = SettingsNavigationModel(),
         showsTrafficLights: Bool = true,
         availability: [LanguagePluginID: LanguagePluginAvailability] = [:],
+        initialEditorSection: EditorSection = .general,
+        spellingEnabled: Binding<Bool>? = nil,
+        spellingCustomWords: Binding<[String]>? = nil,
         onRestartServer: (() -> Void)? = nil,
         onOpenSettingsJSON: (() -> Void)? = nil
     ) {
         self.preferences = preferences
         self.plugins = plugins
+        self.companionGrammars = companionGrammars
         self.navigation = navigation
         self.showsTrafficLights = showsTrafficLights
         self.availability = availability
+        self._selectedEditorSection = State(initialValue: initialEditorSection)
+        self.spellingEnabled = spellingEnabled
+        self.spellingCustomWords = spellingCustomWords
         self.onRestartServer = onRestartServer
         self.onOpenSettingsJSON = onOpenSettingsJSON
     }
@@ -340,16 +375,103 @@ public struct PreferencesSettingsView: View {
         case .extensions:
             ExtensionsSettingsView(
                 plugins: plugins,
+                companionGrammars: companionGrammars,
                 availability: availability,
                 restartRoslyn: onRestartServer
             )
         case .workspaceTrust:
             WorkspaceTrustSettingsView()
         case .editor:
-            EditorPreferencesContent(preferences: preferences)
+            editorSectionHost
         default:
             SettingsPlaceholderView(category: navigation.selectedCategory)
         }
+    }
+
+    private var resolvedSpellingEnabled: Binding<Bool> {
+        spellingEnabled ?? Binding(
+            get: { preferences.editorSpellingEnabled },
+            set: { _ = preferences.setEditorSpellingEnabled($0) }
+        )
+    }
+
+    private var resolvedSpellingCustomWords: Binding<[String]> {
+        spellingCustomWords ?? Binding(
+            get: { preferences.editorSpellingCustomWords },
+            set: { _ = preferences.setEditorSpellingCustomWords($0) }
+        )
+    }
+
+    private var editorSectionHost: some View {
+        let tabBarHeight: CGFloat = 45
+        let bodyHeight = SettingsMetrics.contentHeight - tabBarHeight
+        return VStack(spacing: 0) {
+            editorSubTabBar(height: tabBarHeight)
+            switch selectedEditorSection {
+            case .general:
+                EditorPreferencesContent(preferences: preferences, height: bodyHeight)
+            case .diagnostics:
+                EditorDiagnosticsSettingsContent(
+                    spellingEnabled: resolvedSpellingEnabled,
+                    customWords: resolvedSpellingCustomWords,
+                    height: bodyHeight
+                )
+            default:
+                EditorSectionPlaceholderView(section: selectedEditorSection, height: bodyHeight)
+            }
+        }
+        .frame(
+            width: SettingsMetrics.contentWidth,
+            height: SettingsMetrics.contentHeight,
+            alignment: .topLeading
+        )
+        .background(SettingsTheme.windowBackground.color)
+    }
+
+    private func editorSubTabBar(height: CGFloat) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            HStack(spacing: 32) {
+                ForEach(EditorSection.allCases) { section in
+                    let isSelected = selectedEditorSection == section
+                    Button {
+                        selectedEditorSection = section
+                    } label: {
+                        VStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            Text(section.title)
+                                .font(MinkTypography.font(
+                                    size: 13,
+                                    weight: isSelected ? .medium : .medium,
+                                    family: .ui
+                                ))
+                                .foregroundStyle(
+                                    (isSelected ? SettingsTheme.link : SettingsTheme.sub).color
+                                )
+                                .lineLimit(1)
+                                .fixedSize()
+                            Spacer(minLength: 0)
+                            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                                .fill(isSelected ? SettingsTheme.link.color : Color.clear)
+                                .frame(height: 2)
+                        }
+                        .frame(height: height)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(section.title)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier("settings.editor.section.\(section.rawValue)")
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 28)
+
+            Rectangle()
+                .fill(SettingsTheme.line.color)
+                .frame(width: SettingsMetrics.contentWidth, height: 1)
+                .accessibilityHidden(true)
+        }
+        .frame(width: SettingsMetrics.contentWidth, height: height, alignment: .bottomLeading)
     }
 
     private var footer: some View {
@@ -413,10 +535,13 @@ public struct PreferencesSettingsView: View {
         switch category {
         case .extensions:
             plugins.resetToDefaults()
+            companionGrammars.resetToDefaults()
         case .editor:
             for id in DesktopPreferenceID.allCases {
                 preferences.resetToDefault(id)
             }
+            resolvedSpellingEnabled.wrappedValue = true
+            resolvedSpellingCustomWords.wrappedValue = []
         default:
             break
         }
@@ -428,6 +553,7 @@ public struct PreferencesSettingsView: View {
 @MainActor
 private struct EditorPreferencesContent: View {
     let preferences: DesktopPreferencesStore
+    let height: CGFloat
 
     var body: some View {
         ScrollView {
@@ -443,7 +569,7 @@ private struct EditorPreferencesContent: View {
         }
         .frame(
             width: SettingsMetrics.contentWidth,
-            height: SettingsMetrics.contentHeight,
+            height: height,
             alignment: .topLeading
         )
         .background(SettingsTheme.windowBackground.color)
@@ -634,6 +760,330 @@ private struct EditorPreferencesContent: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(preferences.warningTitle). \(preferences.warningMessage ?? "")")
         .accessibilityIdentifier("settings.preferences.warning")
+    }
+}
+
+@MainActor
+private struct EditorDiagnosticsSettingsContent: View {
+    @Binding var spellingEnabled: Bool
+    @Binding var customWords: [String]
+    let height: CGFloat
+
+    @State private var showsEditWordsPopover = false
+    @State private var newWordDraft = ""
+
+    private let headingText = "Diagnostics"
+    private let descriptionText = "Choose which diagnostics appear in the editor and the Error List."
+    private let spellingDescription = "Underline misspelled words in comments, strings and Markdown."
+    private let appliesToValue = "Comments, string literals, Markdown and plain text"
+    private let dictionaryValue = "Built-in · Offline, no provider required"
+    private let infoNote = "Spelling uses teal dotted underlines and the Information severity in the Error List."
+    private let editorAppearanceValue = "Teal dotted underline alongside compiler squiggles"
+    private let errorListValue = "Severity Information · Code SPELL · Source Spelling"
+    private let placementNote = "Spelling is optional and works without a language service provider. Related provider settings stay in Extensions."
+
+    var body: some View {
+        ScrollView(.vertical) {
+            ZStack(alignment: .topLeading) {
+                SettingsTheme.windowBackground.color
+
+                Text(headingText)
+                    .font(MinkTypography.font(size: 18, weight: .bold, family: .ui))
+                    .foregroundStyle(SettingsTheme.ink.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel(headingText)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("settings.editor.diagnostics.title")
+                    .settingsPlaced(x: 28, y: 20)
+
+                Text(descriptionText)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.sub.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel(descriptionText)
+                    .accessibilityIdentifier("settings.editor.diagnostics.description")
+                    .settingsPlaced(x: 28, y: 48)
+
+                spellingCard
+                    .settingsPlaced(x: 28, y: 88)
+
+                MinkIcon(.info, size: 15, tint: SettingsTheme.link.color)
+                    .accessibilityHidden(true)
+                    .settingsPlaced(x: 28, y: 300, width: 15, height: 15)
+
+                Text(infoNote)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.sub.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel(infoNote)
+                    .accessibilityIdentifier("settings.editor.diagnostics.spelling.info")
+                    .settingsPlaced(x: 50, y: 299)
+
+                whereItAppearsCard
+                    .settingsPlaced(x: 28, y: 338)
+
+                Text(placementNote)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.sub.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel(placementNote)
+                    .accessibilityIdentifier("settings.editor.diagnostics.placementNote")
+                    .settingsPlaced(x: 28, y: 494)
+            }
+            .frame(width: SettingsMetrics.contentWidth, height: max(height, 540), alignment: .topLeading)
+        }
+        .frame(width: SettingsMetrics.contentWidth, height: height, alignment: .topLeading)
+        .background(SettingsTheme.windowBackground.color)
+    }
+
+    private var spellingCard: some View {
+        ZStack(alignment: .topLeading) {
+            SettingsTheme.cardSurface.color
+
+            Text("Spelling")
+                .font(MinkTypography.font(size: 14, weight: .semibold, family: .ui))
+                .foregroundStyle(SettingsTheme.ink.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 18, y: 18)
+
+            Text(spellingDescription)
+                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                .foregroundStyle(SettingsTheme.sub.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 18, y: 40)
+
+            spellingSwitch
+                .settingsPlaced(x: 726, y: 20, width: 34, height: 20)
+
+            cardSeparator(y: 76)
+
+            Text("Applies to")
+                .font(MinkTypography.font(size: 13, weight: .medium, family: .ui))
+                .foregroundStyle(SettingsTheme.ink.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 18, y: 96)
+
+            Text(appliesToValue)
+                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                .foregroundStyle(SettingsTheme.sub.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 190, y: 96)
+
+            cardSeparator(y: 128)
+
+            Text("Dictionary")
+                .font(MinkTypography.font(size: 13, weight: .medium, family: .ui))
+                .foregroundStyle(SettingsTheme.ink.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 18, y: 146)
+
+            Text(dictionaryValue)
+                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                .foregroundStyle(SettingsTheme.sub.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 190, y: 146)
+
+            Button {
+                showsEditWordsPopover = true
+            } label: {
+                Text("Edit words…")
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.link.color)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Edit words…")
+            .accessibilityIdentifier("settings.editor.diagnostics.spelling.editWords")
+            .popover(isPresented: $showsEditWordsPopover, arrowEdge: .bottom) {
+                customWordsPopover
+            }
+            .settingsPlaced(x: 634, y: 146)
+        }
+        .frame(width: SettingsMetrics.pluginCardWidth, height: 186, alignment: .topLeading)
+        .background(SettingsTheme.cardSurface.color)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(SettingsTheme.line.color, lineWidth: 1)
+        )
+    }
+
+    private var spellingSwitch: some View {
+        Button {
+            spellingEnabled.toggle()
+        } label: {
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill((spellingEnabled ? SettingsTheme.switchOn : SettingsTheme.switchOff).color)
+                    .frame(width: 34, height: 20)
+                Circle()
+                    .fill(SettingsTheme.switchThumb.color)
+                    .frame(width: 17, height: 17)
+                    .offset(x: spellingEnabled ? 15 : 2)
+            }
+            .frame(width: 34, height: 20)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Enable Spelling diagnostics")
+        .accessibilityValue(spellingEnabled ? "On" : "Off")
+        .accessibilityIdentifier("settings.editor.diagnostics.spelling.toggle")
+    }
+
+    private var whereItAppearsCard: some View {
+        ZStack(alignment: .topLeading) {
+            SettingsTheme.cardSurface.color
+
+            Text("Where it appears")
+                .font(MinkTypography.font(size: 13, weight: .semibold, family: .ui))
+                .foregroundStyle(SettingsTheme.ink.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 18, y: 14)
+
+            Text("Editor")
+                .font(MinkTypography.font(size: 13, weight: .medium, family: .ui))
+                .foregroundStyle(SettingsTheme.ink.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 18, y: 44)
+
+            Text(editorAppearanceValue)
+                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                .foregroundStyle(SettingsTheme.sub.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 190, y: 44)
+
+            cardSeparator(y: 72)
+
+            Text("Error List")
+                .font(MinkTypography.font(size: 13, weight: .medium, family: .ui))
+                .foregroundStyle(SettingsTheme.ink.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 18, y: 88)
+
+            Text(errorListValue)
+                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                .foregroundStyle(SettingsTheme.sub.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 190, y: 88)
+        }
+        .frame(width: SettingsMetrics.pluginCardWidth, height: 128, alignment: .topLeading)
+        .background(SettingsTheme.cardSurface.color)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(SettingsTheme.line.color, lineWidth: 1)
+        )
+    }
+
+    private func cardSeparator(y: CGFloat) -> some View {
+        Rectangle()
+            .fill(SettingsTheme.line.color)
+            .frame(width: 744, height: 1)
+            .accessibilityHidden(true)
+            .settingsPlaced(x: 16, y: y)
+    }
+
+    private var customWordsPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Custom dictionary words")
+                .font(MinkTypography.font(size: 13, weight: .semibold, family: .ui))
+                .foregroundStyle(SettingsTheme.ink.color)
+
+            HStack(spacing: 8) {
+                TextField("Add word", text: $newWordDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .onSubmit(addCustomWord)
+                    .accessibilityIdentifier("settings.editor.diagnostics.spelling.customWordInput")
+
+                Button("Add", action: addCustomWord)
+                    .disabled(newWordDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("settings.editor.diagnostics.spelling.addWord")
+            }
+
+            if customWords.isEmpty {
+                Text("No custom words added.")
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.sub.color)
+                    .padding(.vertical, 6)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(customWords, id: \.self) { word in
+                            HStack {
+                                Text(word)
+                                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                                    .foregroundStyle(SettingsTheme.ink.color)
+                                Spacer()
+                                Button {
+                                    customWords.removeAll { $0 == word }
+                                } label: {
+                                    MinkIcon(.x, size: 12, tint: SettingsTheme.sub.color)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(word)")
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+                .frame(maxHeight: 140)
+            }
+        }
+        .padding(14)
+        .frame(width: 280)
+        .background(SettingsTheme.cardSurface.color)
+        .accessibilityIdentifier("settings.editor.diagnostics.spelling.wordsPopover")
+    }
+
+    private func addCustomWord() {
+        let trimmed = newWordDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !customWords.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            customWords.append(trimmed)
+        }
+        newWordDraft = ""
+    }
+}
+
+@MainActor
+private struct EditorSectionPlaceholderView: View {
+    let section: PreferencesSettingsView.EditorSection
+    let height: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MinkMetrics.spacingSM) {
+            Text(section.title)
+                .font(MinkTypography.font(size: 16, weight: .semibold, family: .ui))
+                .foregroundStyle(SettingsTheme.ink.color)
+            Text("\(section.title) settings aren’t available yet.")
+                .font(MinkTypography.font(size: 13, weight: .regular, family: .ui))
+                .foregroundStyle(SettingsTheme.sub.color)
+        }
+        .padding(28)
+        .frame(
+            width: SettingsMetrics.contentWidth,
+            height: height,
+            alignment: .topLeading
+        )
+        .background(SettingsTheme.windowBackground.color)
+        .accessibilityIdentifier("settings.editor.placeholder.\(section.rawValue)")
     }
 }
 

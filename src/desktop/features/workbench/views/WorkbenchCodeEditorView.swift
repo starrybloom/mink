@@ -325,6 +325,9 @@ public struct WorkbenchCodeEditorView: View {
                             pausedLine: document.pausedLine,
                             selection: effectiveSelection,
                             showsCaret: showsCaret,
+                            usesCompanionPalette: NativeEditorSyntaxHighlighter.usesCompanionPalette(
+                                for: document.documentLanguage
+                            ),
                             scheme: colorScheme,
                             alignsText: alignsText,
                             metrics: metrics
@@ -938,6 +941,7 @@ public struct WorkbenchCodeEditorView: View {
         let pausedLine: Int?
         let selection: EditorSelection
         let showsCaret: Bool
+        let usesCompanionPalette: Bool
         let scheme: ColorScheme
         let alignsText: Bool
         let metrics: WorkbenchCodeEditorView.Metrics
@@ -975,19 +979,52 @@ public struct WorkbenchCodeEditorView: View {
             let hintCG = resolveCGColor(MinkPalette.inlineDebug.color)
             let selectionCG = resolveCGColor(MinkPalette.selection.color)
             let caretCG = resolveCGColor(MinkPalette.link.color)
-            let tokenColors: [SyntaxToken.Kind: CGColor] = [
-                .plain: resolveCGColor(MinkPalette.code.color),
-                .keyword: resolveCGColor(MinkPalette.keyword.color),
-                .activeKeyword: resolveCGColor(WorkbenchColors.activeKeyword),
-                .type: resolveCGColor(MinkPalette.type.color),
-                .symbol: resolveCGColor(MinkPalette.symbol.color),
-                .interface: resolveCGColor(MinkPalette.interface.color),
-                .method: resolveCGColor(MinkPalette.method.color),
-                .flow: resolveCGColor(MinkPalette.flow.color),
-                .number: resolveCGColor(MinkPalette.number.color),
-                .string: resolveCGColor(MinkPalette.string.color),
-                .comment: resolveCGColor(MinkPalette.comment.color),
-            ]
+            let diffAddBgCG = resolveCGColor(MinkPalette.vscDiffAddBg.color)
+            let diffDelBgCG = resolveCGColor(MinkPalette.vscDiffDelBg.color)
+            let tokenColors: [SyntaxToken.Kind: CGColor]
+            if usesCompanionPalette {
+                tokenColors = [
+                    .plain: resolveCGColor(MinkPalette.vscForeground.color),
+                    .keyword: resolveCGColor(MinkPalette.vscKeyword.color),
+                    .activeKeyword: resolveCGColor(MinkPalette.vscKeyword.color),
+                    .flow: resolveCGColor(MinkPalette.vscControl.color),
+                    .type: resolveCGColor(MinkPalette.vscType.color),
+                    .interface: resolveCGColor(MinkPalette.vscType.color),
+                    .method: resolveCGColor(MinkPalette.vscFunction.color),
+                    .symbol: resolveCGColor(MinkPalette.vscVariable.color),
+                    .constant: resolveCGColor(MinkPalette.vscConstant.color),
+                    .number: resolveCGColor(MinkPalette.vscNumber.color),
+                    .string: resolveCGColor(MinkPalette.vscString.color),
+                    .comment: resolveCGColor(MinkPalette.vscComment.color),
+                    .tag: resolveCGColor(MinkPalette.vscTag.color),
+                    .attribute: resolveCGColor(MinkPalette.vscAttribute.color),
+                    .punctuation: resolveCGColor(MinkPalette.vscPunct.color),
+                    .diffAdded: resolveCGColor(MinkPalette.vscAdded.color),
+                    .diffRemoved: resolveCGColor(MinkPalette.vscRemoved.color),
+                    .diffHeader: resolveCGColor(MinkPalette.vscComment.color),
+                ]
+            } else {
+                tokenColors = [
+                    .plain: resolveCGColor(MinkPalette.code.color),
+                    .keyword: resolveCGColor(MinkPalette.keyword.color),
+                    .activeKeyword: resolveCGColor(WorkbenchColors.activeKeyword),
+                    .type: resolveCGColor(MinkPalette.type.color),
+                    .symbol: resolveCGColor(MinkPalette.symbol.color),
+                    .interface: resolveCGColor(MinkPalette.interface.color),
+                    .method: resolveCGColor(MinkPalette.method.color),
+                    .flow: resolveCGColor(MinkPalette.flow.color),
+                    .number: resolveCGColor(MinkPalette.number.color),
+                    .string: resolveCGColor(MinkPalette.string.color),
+                    .comment: resolveCGColor(MinkPalette.comment.color),
+                    .tag: resolveCGColor(MinkPalette.vscTag.color),
+                    .attribute: resolveCGColor(MinkPalette.vscAttribute.color),
+                    .punctuation: resolveCGColor(MinkPalette.vscPunct.color),
+                    .constant: resolveCGColor(MinkPalette.vscConstant.color),
+                    .diffAdded: resolveCGColor(MinkPalette.vscAdded.color),
+                    .diffRemoved: resolveCGColor(MinkPalette.vscRemoved.color),
+                    .diffHeader: resolveCGColor(MinkPalette.vscComment.color),
+                ]
+            }
 
             return Canvas { context, size in
                 context.withCGContext { cgContext in
@@ -1039,6 +1076,20 @@ public struct WorkbenchCodeEditorView: View {
                         let line = lines[index]
                         let top = lineTops[index] - (lineTops.first ?? 0)
                         let isPaused = pausedLine == line.number
+
+                        if line.highlightKind != .none {
+                            cgContext.setFillColor(
+                                line.highlightKind == .diffAdded ? diffAddBgCG : diffDelBgCG
+                            )
+                            cgContext.fill(
+                                CGRect(
+                                    x: originX,
+                                    y: size.height - top - metrics.lineHeight,
+                                    width: size.width,
+                                    height: metrics.lineHeight
+                                )
+                            )
+                        }
 
                         if hasSelection,
                            line.number >= normalizedSelection.start.line,

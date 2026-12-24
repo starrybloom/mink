@@ -2,37 +2,56 @@ import MinkDesignSystem
 import MinkFeatures
 import SwiftUI
 
-/// Settings → Extensions → Language plugins (#60), matching Pencil
-/// `LIX3u`/`J8DST` and the C#-off relaunch state `uDEbc`/`bes8q`.
+/// Settings → Extensions → Language plugins (#60) and Companion language
+/// grammars (#90), matching Pencil `LIX3u`/`J8DST`, `uDEbc`/`bes8q`, and
+/// `MZqA3`/`Halbt`.
 @MainActor
 public struct ExtensionsSettingsView: View {
     public let plugins: LanguagePluginPreferencesStore
+    public let companionGrammars: CompanionGrammarPreferencesStore
     public let availability: [LanguagePluginID: LanguagePluginAvailability]
     public let restartRoslyn: (() -> Void)?
 
     @State private var selectedPlugin: LanguagePluginID
+    @State private var selectedCompanionGrammar: CompanionGrammarGroup
 
     public init(
         plugins: LanguagePluginPreferencesStore,
         selectedPlugin: LanguagePluginID = .csharp,
+        companionGrammars: CompanionGrammarPreferencesStore = .shared,
+        selectedCompanionGrammar: CompanionGrammarGroup = .html,
         availability: [LanguagePluginID: LanguagePluginAvailability] = [:],
         restartRoslyn: (() -> Void)? = nil
     ) {
         self.plugins = plugins
+        self.companionGrammars = companionGrammars
         self._selectedPlugin = State(initialValue: selectedPlugin)
+        self._selectedCompanionGrammar = State(initialValue: selectedCompanionGrammar)
         self.availability = availability
         self.restartRoslyn = restartRoslyn
     }
 
     public var body: some View {
-        ZStack(alignment: .topLeading) {
-            SettingsTheme.windowBackground.color
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack(alignment: .topLeading) {
+                    SettingsTheme.windowBackground.color
 
-            sectionTitle
-            behaviorText
-            pluginCard
-            detailsHeading
-            detailsCard
+                    sectionTitle
+                    behaviorText
+                    pluginCard
+                    detailsHeading
+                    detailsCard
+                }
+                .frame(
+                    width: SettingsMetrics.contentWidth,
+                    height: 678,
+                    alignment: .topLeading
+                )
+
+                companionGrammarsSection
+            }
+            .frame(width: SettingsMetrics.contentWidth, alignment: .topLeading)
         }
         .frame(
             width: SettingsMetrics.contentWidth,
@@ -416,6 +435,242 @@ public struct ExtensionsSettingsView: View {
         } else {
             NotificationCenter.default.post(name: .minkRestartRoslyn, object: nil)
         }
+    }
+
+    // MARK: - Companion language grammars (Pencil `MZqA3` / `Halbt`)
+
+    private static let companionRowHeight: CGFloat = 56
+
+    private var companionGrammarsSection: some View {
+        let introText = "Local grammars for companion files. C#, Razor, Markdown and TypeScript providers stay in Language plugins."
+        let detailHeadingText = "Selected grammar · \(selectedCompanionGrammar.displayName)"
+        let keepsActiveText = "Syntax highlighting, bracket matching and folding — no provider required"
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Rectangle()
+                .fill(SettingsTheme.line.color)
+                .frame(width: SettingsMetrics.pluginCardWidth, height: 1)
+                .padding(.bottom, 20)
+                .accessibilityHidden(true)
+
+            Text("Companion language grammars")
+                .font(MinkTypography.font(size: 14, weight: .semibold, family: .ui))
+                .foregroundStyle(SettingsTheme.ink.color)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityLabel("Companion language grammars")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("settings.extensions.companion.title")
+
+            Text(introText)
+                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                .foregroundStyle(SettingsTheme.sub.color)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.top, 6)
+                .accessibilityLabel(introText)
+                .accessibilityIdentifier("settings.extensions.companion.intro")
+
+            VStack(spacing: 0) {
+                ForEach(CompanionGrammarGroup.allCases) { group in
+                    companionGrammarRow(group)
+                        .overlay(alignment: .bottom) {
+                            if group != CompanionGrammarGroup.allCases.last {
+                                Rectangle()
+                                    .fill(SettingsTheme.line.color)
+                                    .frame(height: 1)
+                                    .padding(.horizontal, 16)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                }
+            }
+            .frame(
+                width: SettingsMetrics.pluginCardWidth,
+                height: CGFloat(CompanionGrammarGroup.allCases.count) * Self.companionRowHeight,
+                alignment: .topLeading
+            )
+            .background(SettingsTheme.cardSurface.color)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(SettingsTheme.line.color, lineWidth: 1)
+            )
+            .padding(.top, 14)
+
+            Text(detailHeadingText)
+                .font(MinkTypography.font(size: 13, weight: .semibold, family: .ui))
+                .foregroundStyle(SettingsTheme.ink.color)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.top, 18)
+                .accessibilityLabel(detailHeadingText)
+                .accessibilityIdentifier("settings.extensions.companion.details.heading")
+
+            ZStack(alignment: .topLeading) {
+                SettingsTheme.cardSurface.color
+
+                Text("File types")
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.sub.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .settingsPlaced(x: 16, y: 14)
+
+                Text(selectedCompanionGrammar.fileTypesSummary)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.ink.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel(selectedCompanionGrammar.fileTypesSummary)
+                    .accessibilityIdentifier("settings.extensions.companion.details.fileTypes")
+                    .settingsPlaced(x: 190, y: 14)
+
+                Rectangle()
+                    .fill(SettingsTheme.line.color)
+                    .frame(width: 744, height: 1)
+                    .accessibilityHidden(true)
+                    .settingsPlaced(x: 16, y: 40)
+
+                Text("Keeps active")
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.sub.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .settingsPlaced(x: 16, y: 54)
+
+                Text(keepsActiveText)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.ink.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel(keepsActiveText)
+                    .accessibilityIdentifier("settings.extensions.companion.details.keepsActive")
+                    .settingsPlaced(x: 190, y: 54)
+            }
+            .frame(width: SettingsMetrics.pluginCardWidth, height: 84, alignment: .topLeading)
+            .background(SettingsTheme.cardSurface.color)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(SettingsTheme.line.color, lineWidth: 1)
+            )
+            .padding(.top, 8)
+        }
+        .padding(.horizontal, 28)
+        .padding(.bottom, 28)
+        .frame(width: SettingsMetrics.contentWidth, alignment: .topLeading)
+    }
+
+    private func companionGrammarRow(_ group: CompanionGrammarGroup) -> some View {
+        let isSelected = selectedCompanionGrammar == group
+        let isOn = companionGrammars.isEnabled(group)
+        return ZStack(alignment: .topLeading) {
+            if isSelected {
+                SettingsTheme.selection.color
+                    .frame(width: SettingsMetrics.pluginCardWidth, height: Self.companionRowHeight)
+                    .accessibilityHidden(true)
+            }
+
+            companionGrammarTile(group)
+                .settingsPlaced(x: 14, y: 10, width: 36, height: 36)
+
+            Text(group.displayName)
+                .font(MinkTypography.font(size: 13, weight: .medium, family: .ui))
+                .foregroundStyle(SettingsTheme.ink.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 62, y: 8)
+
+            Text(group.fileTypesSummary)
+                .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                .foregroundStyle(SettingsTheme.sub.color)
+                .lineLimit(1)
+                .fixedSize()
+                .settingsPlaced(x: 62, y: 28)
+
+            MinkIcon(
+                .circleCheck,
+                size: 14,
+                tint: isOn ? SettingsTheme.pass.color : SettingsTheme.sub.color
+            )
+            .accessibilityHidden(true)
+            .settingsPlaced(x: 566, y: 19, width: 14, height: 14)
+
+            Text("Local")
+                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                .foregroundStyle(SettingsTheme.sub.color)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityLabel("Local")
+                .accessibilityIdentifier("settings.extensions.companion.\(group.rawValue).status")
+                .settingsPlaced(x: 587, y: 18)
+
+            Button {
+                selectedCompanionGrammar = group
+            } label: {
+                Color.clear
+                    .frame(width: SettingsMetrics.pluginCardWidth, height: Self.companionRowHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(group.displayName), \(group.fileTypesSummary), Local")
+            .accessibilityValue(isSelected ? "Selected" : "")
+            .accessibilityIdentifier("settings.extensions.companion.\(group.rawValue).row")
+
+            companionGrammarSwitch(group)
+                .settingsPlaced(x: 726, y: 17, width: 34, height: 20)
+        }
+        .frame(
+            width: SettingsMetrics.pluginCardWidth,
+            height: Self.companionRowHeight,
+            alignment: .topLeading
+        )
+    }
+
+    private func companionGrammarTile(_ group: CompanionGrammarGroup) -> some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(Color(hex: group.tileHex))
+            .overlay {
+                MinkIcon(companionTileIcon(for: group), size: 18, tint: .white)
+            }
+            .accessibilityHidden(true)
+    }
+
+    private func companionTileIcon(for group: CompanionGrammarGroup) -> MinkIconName {
+        switch group {
+        case .xmlRazor: return .fileCode
+        case .html: return .squareCode
+        case .css: return .palette
+        case .javascript: return .braces
+        case .typescript: return .fileText
+        case .configData: return .fileCog
+        case .dataQueries: return .layers
+        case .shellContainerPatch: return .terminal
+        }
+    }
+
+    private func companionGrammarSwitch(_ group: CompanionGrammarGroup) -> some View {
+        let isOn = companionGrammars.isEnabled(group)
+        return Button {
+            companionGrammars.setEnabled(!isOn, for: group)
+        } label: {
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill((isOn ? SettingsTheme.switchOn : SettingsTheme.switchOff).color)
+                    .frame(width: 34, height: 20)
+                Circle()
+                    .fill(SettingsTheme.switchThumb.color)
+                    .frame(width: 17, height: 17)
+                    .offset(x: isOn ? 15 : 2)
+            }
+            .frame(width: 34, height: 20)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Enable \(group.displayName)")
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityIdentifier("settings.extensions.companion.\(group.rawValue).toggle")
     }
 }
 

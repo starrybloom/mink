@@ -24,6 +24,9 @@ public struct WorkbenchStatusStripView: View {
     /// Drives the document language-service popover rendered by the hosting
     /// Workbench shell when the user clicks the run status.
     public let languageServicePopoverPresented: Binding<Bool>?
+    /// Optional handler invoked when the user switches the active document's
+    /// language mode from the status strip (`#84–#89`).
+    public let onSelectLanguage: ((DocumentLanguage) -> Void)?
 
     public init(
         viewModel: WorkbenchViewModel,
@@ -32,7 +35,8 @@ public struct WorkbenchStatusStripView: View {
         metricsText: String? = nil,
         metricsX: CGFloat? = nil,
         isZoomHighlighted: Bool = false,
-        languageServicePopoverPresented: Binding<Bool>? = nil
+        languageServicePopoverPresented: Binding<Bool>? = nil,
+        onSelectLanguage: ((DocumentLanguage) -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.style = style
@@ -41,6 +45,7 @@ public struct WorkbenchStatusStripView: View {
         self.metricsX = metricsX
         self.isZoomHighlighted = isZoomHighlighted
         self.languageServicePopoverPresented = languageServicePopoverPresented
+        self.onSelectLanguage = onSelectLanguage
     }
 
     public var body: some View {
@@ -399,12 +404,25 @@ public struct WorkbenchStatusStripView: View {
                     .accessibilityValue(fullMetrics)
                     .accessibilityIdentifier("workbench.status.metrics")
 
+                    let activeLanguage = document.documentLanguage
+                    let languageWidth = ceil(
+                        (activeLanguage.displayName as NSString)
+                            .size(withAttributes: [.font: metricsFont]).width
+                    )
+                    let totalMetricsHitWidth = min(
+                        max(min(measuredWidth, availableWidth), 40),
+                        max(40, width - resolvedX)
+                    )
+                    let languageHitWidth = min(max(languageWidth + 12, 36), totalMetricsHitWidth)
+                    let detailsHitWidth = max(40, totalMetricsHitWidth - languageHitWidth)
+                    let languageHitX = resolvedX + max(0, totalMetricsHitWidth - languageHitWidth)
+
                     Button {
                         viewModel.toggleStatusDetail()
                     } label: {
                         Color.clear
                             .frame(
-                                width: min(max(min(measuredWidth, availableWidth), 40), max(40, width - resolvedX)),
+                                width: detailsHitWidth,
                                 height: height
                             )
                             .contentShape(Rectangle())
@@ -415,6 +433,13 @@ public struct WorkbenchStatusStripView: View {
                     .accessibilityLabel("Document status details")
                     .accessibilityValue(viewModel.isStatusDetailOpen ? "Expanded" : "Collapsed")
                     .accessibilityIdentifier("workbench.status.details")
+
+                    languageModeMenu(
+                        activeLanguage: activeLanguage,
+                        x: languageHitX,
+                        width: languageHitWidth,
+                        height: height
+                    )
                 }
 
                 if languagePresentation.isVisible, let languageServicePopoverPresented {
@@ -499,6 +524,48 @@ public struct WorkbenchStatusStripView: View {
             return value
         }
         return nil
+    }
+
+    private static let selectableLanguages: [DocumentLanguage] = [
+        .csharp, .razor, .xml, .msbuild,
+        .html, .css, .javascript, .jsx, .typescript, .tsx,
+        .json, .jsonc, .yaml, .toml,
+        .markdown, .sql, .graphql, .protobuf,
+        .shell, .dockerfile, .patch, .plainText,
+    ]
+
+    private func languageModeMenu(
+        activeLanguage: DocumentLanguage,
+        x: CGFloat,
+        width: CGFloat,
+        height: CGFloat
+    ) -> some View {
+        Menu {
+            ForEach(Self.selectableLanguages, id: \.self) { language in
+                Button {
+                    onSelectLanguage?(language)
+                } label: {
+                    if language == activeLanguage {
+                        Label(language.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(language.displayName)
+                    }
+                }
+            }
+        } label: {
+            Color.clear
+                .frame(width: width, height: height)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .frame(width: width, height: height, alignment: .topLeading)
+        .offset(x: x, y: 0)
+        .help("Select language mode (\(activeLanguage.displayName))")
+        .accessibilityLabel("Language mode \(activeLanguage.displayName)")
+        .accessibilityValue(activeLanguage.displayName)
+        .accessibilityIdentifier("workbench.status.languageMode")
     }
 
     private func checkpointButton(

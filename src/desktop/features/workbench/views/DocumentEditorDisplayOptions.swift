@@ -101,6 +101,34 @@ enum DiagnosticSquiggleGeometry {
     }
 }
 
+/// Exact Pencil spelling dotted underline geometry (`yGZmv` Dark `#4EC9B0`,
+/// `kGBBt` Light `#267F99`): rounded teal dots below the baseline that coexist
+/// cleanly with compiler zig-zag squiggles.
+enum DiagnosticSpellingUnderlineGeometry {
+    static let dotLength: CGFloat = 1.5
+    static let gapLength: CGFloat = 2.5
+    static let strokeWidth: CGFloat = 1.4
+    static let baselineDrop: CGFloat = DiagnosticSquiggleGeometry.baselineDrop
+
+    static func path(
+        minX: CGFloat,
+        maxX: CGFloat,
+        centerY: CGFloat,
+        scale: CGFloat
+    ) -> NSBezierPath {
+        let clampedScale = max(0.5, min(3.0, scale))
+        let path = NSBezierPath()
+        path.lineWidth = strokeWidth * clampedScale
+        path.lineCapStyle = .round
+        let dashPattern: [CGFloat] = [dotLength * clampedScale, gapLength * clampedScale]
+        path.setLineDash(dashPattern, count: dashPattern.count, phase: 0)
+        guard maxX > minX else { return path }
+        path.move(to: NSPoint(x: minX, y: centerY))
+        path.line(to: NSPoint(x: maxX, y: centerY))
+        return path
+    }
+}
+
 /// Layout manager that paints visible whitespace in `drawBackground` so the
 /// underlying characters, layout metrics, undo stack, and save state are never
 /// modified (`#53`).
@@ -112,6 +140,9 @@ final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegat
     var straightUnderlineRange: NSRange?
     /// Character range rendered with the Pencil inline-rename selection pill (`GXwdU`/`AWNMv`) behind text.
     var renameHighlightRange: NSRange?
+    /// Zero-based line indices painted with subtle Patch/Diff washes (`vscDiffAddBg` / `vscDiffDelBg`).
+    private(set) var diffLineHighlights: [Int: CodeLine.LineHighlightKind] = [:]
+    private var diffLineStarts: [Int] = []
 
     override init() {
         super.init()
@@ -142,6 +173,19 @@ final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegat
         delegate = self
         invalidateLayout(forCharacterRange: NSRange(location: 0, length: textStorage?.length ?? 0),
                          actualCharacterRange: nil)
+    }
+
+    func setDiffLineHighlights(
+        _ highlights: [Int: CodeLine.LineHighlightKind],
+        lineStarts: [Int]
+    ) {
+        let filtered = highlights.filter { $0.value != .none }
+        guard filtered != diffLineHighlights || lineStarts != diffLineStarts else { return }
+        diffLineHighlights = filtered
+        diffLineStarts = filtered.isEmpty ? [] : lineStarts
+        if let length = textStorage?.length, length > 0 {
+            invalidateDisplay(forCharacterRange: NSRange(location: 0, length: length))
+        }
     }
 
     func layoutManager(_ layoutManager: NSLayoutManager, paragraphSpacingBeforeGlyphAt glyphIndex: Int,
@@ -181,6 +225,20 @@ final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegat
                 linkLine.stroke()
                 return
             }
+        }
+        if style.contains(.patternDot) {
+            let halfHeight = (DiagnosticSpellingUnderlineGeometry.strokeWidth * 0.5) * editorScale
+            let preferredCenterY = glyphBaselineY + DiagnosticSpellingUnderlineGeometry.baselineDrop * editorScale
+            let centerY = min(origin.y + line.maxY - halfHeight, preferredCenterY)
+            let dots = DiagnosticSpellingUnderlineGeometry.path(
+                minX: rect.minX,
+                maxX: rect.maxX,
+                centerY: centerY,
+                scale: editorScale
+            )
+            color.setStroke()
+            dots.stroke()
+            return
         }
         let halfHeight = (DiagnosticSquiggleGeometry.amplitude + DiagnosticSquiggleGeometry.strokeWidth * 0.5) * editorScale
         let preferredCenterY = glyphBaselineY + DiagnosticSquiggleGeometry.baselineDrop * editorScale
@@ -250,6 +308,30 @@ final class DocumentEditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegat
     }
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        if !diffLineHighlights.isEmpty,
+           !diffLineStarts.isEmpty,
+           glyphsToShow.length > 0 {
+            let clipMaxX = NSGraphicsContext.current?.cgContext.boundingBoxOfClipPath.maxX ?? 0
+            enumerateLineFragments(forGlyphRange: glyphsToShow) { rect, _, _, glyphRange, _ in
+                let charIndex = self.characterIndexForGlyph(at: glyphRange.location)
+                let lineIndex = DocumentEditorText.lineIndex(
+                    forUTF16Location: charIndex,
+                    lineStarts: self.diffLineStarts
+                )
+                guard let kind = self.diffLineHighlights[lineIndex], kind != .none else { return }
+                let wash: NSColor = kind == .diffAdded
+                    ? MinkPalette.vscDiffAddBg.dynamicNSColor
+                    : MinkPalette.vscDiffDelBg.dynamicNSColor
+                wash.setFill()
+                let band = NSRect(
+                    x: 0,
+                    y: origin.y + rect.minY,
+                    width: max(clipMaxX, origin.x + rect.maxX),
+                    height: rect.height
+                )
+                band.fill()
+            }
+        }
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
         if let renameRange = renameHighlightRange,
            renameRange.length > 0,

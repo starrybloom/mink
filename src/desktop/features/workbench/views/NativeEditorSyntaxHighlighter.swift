@@ -93,6 +93,7 @@ final class NativeEditorSyntaxHighlighter: NSObject, NSTextStorageDelegate {
             let range = NSRange(location: 0, length: storage.length)
             lastChangedLineRange = 0..<max(0, lineStarts.count)
             applyBaseColor(range: range, storage: storage, textView: textView)
+            applyDiffLineHighlights(tokenization: nil, lineStarts: lineStarts, textView: textView)
             return
         }
 
@@ -109,9 +110,10 @@ final class NativeEditorSyntaxHighlighter: NSObject, NSTextStorageDelegate {
             lineStarts: lineStarts,
             storage: storage
         )
+        applyDiffLineHighlights(tokenization: tokenized, lineStarts: lineStarts, textView: textView)
         textView.typingAttributes = [
             .font: textView.font ?? NSFont.monospacedSystemFont(ofSize: 14, weight: .regular),
-            .foregroundColor: MinkPalette.code.dynamicNSColor,
+            .foregroundColor: Self.color(for: .plain, language: language),
         ]
     }
 
@@ -175,6 +177,11 @@ final class NativeEditorSyntaxHighlighter: NSObject, NSTextStorageDelegate {
             text: ns,
             lineStarts: prepared.starts,
             storage: storage
+        )
+        applyDiffLineHighlights(
+            tokenization: result.tokenization,
+            lineStarts: prepared.starts,
+            textView: textView
         )
     }
 
@@ -450,7 +457,7 @@ final class NativeEditorSyntaxHighlighter: NSObject, NSTextStorageDelegate {
                 )
                 storage.addAttribute(
                     .foregroundColor,
-                    value: Self.color(for: token.kind),
+                    value: Self.color(for: token.kind, language: language),
                     range: range
                 )
             }
@@ -521,9 +528,48 @@ final class NativeEditorSyntaxHighlighter: NSObject, NSTextStorageDelegate {
         return end
     }
 
+    private func applyDiffLineHighlights(
+        tokenization: SourceSyntaxTokenizer.Tokenization?,
+        lineStarts: [Int],
+        textView: NSTextView
+    ) {
+        guard let layoutManager = textView.layoutManager as? DocumentEditorLayoutManager else {
+            return
+        }
+        guard syntaxLanguage == .patch, let tokenization else {
+            layoutManager.setDiffLineHighlights([:], lineStarts: [])
+            return
+        }
+        var highlights: [Int: CodeLine.LineHighlightKind] = [:]
+        for (index, line) in tokenization.lines.enumerated() where line.highlightKind != .none {
+            highlights[index] = line.highlightKind
+        }
+        layoutManager.setDiffLineHighlights(highlights, lineStarts: lineStarts)
+    }
+
     // MARK: - Palette mapping (matches WorkbenchCodeEditorView)
 
+    /// Companion languages use the Pencil VS Code Dark/Light Modern palette
+    /// (`PFnjf`/`ccAkP`), while C# keeps Mink's existing syntax palette.
+    static func usesCompanionPalette(for language: DocumentLanguage) -> Bool {
+        switch language {
+        case .xml, .msbuild, .razor, .json, .jsonc, .yaml, .toml,
+             .html, .css, .javascript, .jsx, .typescript, .tsx,
+             .markdown, .sql, .graphql, .protobuf, .shell, .dockerfile, .patch:
+            return true
+        default:
+            return false
+        }
+    }
+
     static func color(for kind: SyntaxToken.Kind) -> NSColor {
+        color(for: kind, language: .csharp)
+    }
+
+    static func color(for kind: SyntaxToken.Kind, language: DocumentLanguage) -> NSColor {
+        if usesCompanionPalette(for: language) {
+            return companionColor(for: kind)
+        }
         switch kind {
         case .plain:
             return MinkPalette.code.dynamicNSColor
@@ -548,19 +594,54 @@ final class NativeEditorSyntaxHighlighter: NSObject, NSTextStorageDelegate {
         case .comment:
             return MinkPalette.comment.dynamicNSColor
         case .tag:
-            return MinkPalette.keyword.dynamicNSColor
+            return MinkPalette.vscTag.dynamicNSColor
         case .attribute:
-            return MinkPalette.symbol.dynamicNSColor
+            return MinkPalette.vscAttribute.dynamicNSColor
         case .punctuation:
-            return MinkPalette.code.dynamicNSColor
+            return MinkPalette.vscPunct.dynamicNSColor
         case .constant:
-            return MinkPalette.number.dynamicNSColor
+            return MinkPalette.vscConstant.dynamicNSColor
         case .diffAdded:
-            return MinkPalette.string.dynamicNSColor
+            return MinkPalette.vscAdded.dynamicNSColor
         case .diffRemoved:
-            return MinkPalette.keyword.dynamicNSColor
+            return MinkPalette.vscRemoved.dynamicNSColor
         case .diffHeader:
-            return MinkPalette.comment.dynamicNSColor
+            return MinkPalette.vscComment.dynamicNSColor
+        }
+    }
+
+    private static func companionColor(for kind: SyntaxToken.Kind) -> NSColor {
+        switch kind {
+        case .plain:
+            return MinkPalette.vscForeground.dynamicNSColor
+        case .keyword, .activeKeyword:
+            return MinkPalette.vscKeyword.dynamicNSColor
+        case .flow:
+            return MinkPalette.vscControl.dynamicNSColor
+        case .type, .interface:
+            return MinkPalette.vscType.dynamicNSColor
+        case .method:
+            return MinkPalette.vscFunction.dynamicNSColor
+        case .symbol:
+            return MinkPalette.vscVariable.dynamicNSColor
+        case .constant:
+            return MinkPalette.vscConstant.dynamicNSColor
+        case .number:
+            return MinkPalette.vscNumber.dynamicNSColor
+        case .string:
+            return MinkPalette.vscString.dynamicNSColor
+        case .comment, .diffHeader:
+            return MinkPalette.vscComment.dynamicNSColor
+        case .tag:
+            return MinkPalette.vscTag.dynamicNSColor
+        case .attribute:
+            return MinkPalette.vscAttribute.dynamicNSColor
+        case .punctuation:
+            return MinkPalette.vscPunct.dynamicNSColor
+        case .diffAdded:
+            return MinkPalette.vscAdded.dynamicNSColor
+        case .diffRemoved:
+            return MinkPalette.vscRemoved.dynamicNSColor
         }
     }
 

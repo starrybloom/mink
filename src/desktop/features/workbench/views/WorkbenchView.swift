@@ -601,7 +601,12 @@ public struct WorkbenchView: View {
                 style: usesCheckpointChrome || usesLiveResponsiveLayout ? .checkpoint : .legacy,
                 height: statusHeight,
                 metricsText: compact ? viewModel.compactStatusMetricsText : viewModel.statusMetricsText,
-                languageServicePopoverPresented: $isLanguageServicePopoverOpen
+                languageServicePopoverPresented: $isLanguageServicePopoverOpen,
+                onSelectLanguage: { language in
+                    if let documentId = viewModel.activeDocumentId {
+                        viewModel.setDocumentLanguage(language, for: documentId)
+                    }
+                }
             )
             .frame(width: width, height: statusHeight)
             .offset(x: 0, y: contentBottom)
@@ -651,25 +656,55 @@ public struct WorkbenchView: View {
 
             if isLanguageServicePopoverOpen {
                 let snapshot = viewModel.languageStatus
-                let presentation = snapshot.presentation(fileName: viewModel.activeDocument?.fileName ?? "")
-                if presentation.isVisible {
-                    let popoverSize = WorkbenchLanguageServiceLayout.popoverSize(for: presentation)
-                    WorkbenchLanguageServicePopoverView(
-                        snapshot: snapshot,
+                if snapshot.isCompanionUnavailable {
+                    let activeItems = snapshot.activeCapabilities.enumerated().map { index, title in
+                        CompanionCapabilityItem(id: "active-\(index)", title: title, isAvailable: true)
+                    }
+                    let unavailableItems = snapshot.unavailableCapabilities.enumerated().map { index, title in
+                        CompanionCapabilityItem(id: "unavailable-\(index)", title: title, isAvailable: false)
+                    }
+                    let capabilities = (activeItems + unavailableItems).isEmpty
+                        ? CompanionCapabilityItem.defaultItems
+                        : (activeItems + unavailableItems)
+                    CompanionProviderUnavailablePopoverView(
+                        languageName: snapshot.languageDisplayName,
                         fileName: viewModel.activeDocument?.fileName ?? "",
-                        onRetry: { viewModel.retryLanguageService() },
-                        onDismiss: { isLanguageServicePopoverOpen = false },
+                        projectName: snapshot.project.isEmpty ? viewModel.workspaceTitle : snapshot.project,
+                        capabilities: capabilities,
                         onOpenExtensions: {
                             WorkbenchLanguageServiceActions.postShowExtensions()
                             isLanguageServicePopoverOpen = false
-                        }
+                        },
+                        onKeepLocalMode: { isLanguageServicePopoverOpen = false },
+                        onDismiss: { isLanguageServicePopoverOpen = false }
                     )
                     .offset(
                         x: 12,
                         y: contentBottom
                             - WorkbenchLanguageServiceLayout.popoverGap
-                            - popoverSize.height
+                            - CompanionProviderUnavailablePopoverView.cardSize.height
                     )
+                } else {
+                    let presentation = snapshot.presentation(fileName: viewModel.activeDocument?.fileName ?? "")
+                    if presentation.isVisible {
+                        let popoverSize = WorkbenchLanguageServiceLayout.popoverSize(for: presentation)
+                        WorkbenchLanguageServicePopoverView(
+                            snapshot: snapshot,
+                            fileName: viewModel.activeDocument?.fileName ?? "",
+                            onRetry: { viewModel.retryLanguageService() },
+                            onDismiss: { isLanguageServicePopoverOpen = false },
+                            onOpenExtensions: {
+                                WorkbenchLanguageServiceActions.postShowExtensions()
+                                isLanguageServicePopoverOpen = false
+                            }
+                        )
+                        .offset(
+                            x: 12,
+                            y: contentBottom
+                                - WorkbenchLanguageServiceLayout.popoverGap
+                                - popoverSize.height
+                        )
+                    }
                 }
             }
 

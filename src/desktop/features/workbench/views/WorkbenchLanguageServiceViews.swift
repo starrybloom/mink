@@ -867,3 +867,324 @@ public struct WorkbenchLanguageServicePopoverView: View {
         .offset(x: 0, y: layout.controlsTop)
     }
 }
+
+// MARK: - Companion provider unavailable popover (`HWwz2` / `HBbQJ`)
+
+/// One capability row shown in `CompanionProviderUnavailablePopoverView`.
+public struct CompanionCapabilityItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let isAvailable: Bool
+    public let statusText: String
+
+    public init(
+        id: String,
+        title: String,
+        isAvailable: Bool,
+        statusText: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.isAvailable = isAvailable
+        self.statusText = statusText ?? (isAvailable ? "Active" : "Unavailable")
+    }
+
+    public static let defaultItems: [CompanionCapabilityItem] = [
+        CompanionCapabilityItem(
+            id: "localSyntaxHighlighting",
+            title: "Local syntax highlighting",
+            isAvailable: true,
+            statusText: "Active"
+        ),
+        CompanionCapabilityItem(
+            id: "completionAndDiagnostics",
+            title: "Completion and diagnostics",
+            isAvailable: false,
+            statusText: "Unavailable"
+        ),
+        CompanionCapabilityItem(
+            id: "navigation",
+            title: "Go to Definition and Find All References",
+            isAvailable: false,
+            statusText: "Unavailable"
+        ),
+    ]
+}
+
+/// Companion provider unavailable popover matching Pencil `HWwz2` (Dark) and
+/// `HBbQJ` (Light): 410×230 pt card with local-mode fallback notice, three
+/// capability status rows, and `Open Extensions` / `Keep local mode` actions.
+@MainActor
+public struct CompanionProviderUnavailablePopoverView: View {
+    public static let cardSize = CGSize(width: 410, height: 230)
+    public static let cornerRadius: CGFloat = 7
+
+    public let languageName: String
+    public let fileName: String
+    public let projectName: String
+    public let capabilities: [CompanionCapabilityItem]
+    public let onOpenExtensions: () -> Void
+    public let onKeepLocalMode: () -> Void
+    public let onDismiss: () -> Void
+
+    public init(
+        languageName: String,
+        fileName: String,
+        projectName: String,
+        capabilities: [CompanionCapabilityItem] = CompanionCapabilityItem.defaultItems,
+        onOpenExtensions: @escaping () -> Void = {
+            WorkbenchLanguageServiceActions.postShowExtensions()
+        },
+        onKeepLocalMode: @escaping () -> Void = {},
+        onDismiss: @escaping () -> Void = {}
+    ) {
+        self.languageName = languageName
+        self.fileName = fileName
+        self.projectName = projectName
+        self.capabilities = capabilities
+        self.onOpenExtensions = onOpenExtensions
+        self.onKeepLocalMode = onKeepLocalMode
+        self.onDismiss = onDismiss
+    }
+
+    private var titleText: String {
+        "\(languageName) provider unavailable"
+    }
+
+    private var contextText: String {
+        let trimmedFile = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedProject = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedProject.isEmpty {
+            return trimmedFile
+        }
+        return "\(trimmedFile)  ·  \(trimmedProject)"
+    }
+
+    private var providerNoteText: String {
+        "Install a \(languageName) provider to unlock semantic features."
+    }
+
+    public var body: some View {
+        let size = Self.cardSize
+        let width = size.width
+        let height = size.height
+
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                .fill(MinkPalette.rail.color)
+                .frame(width: width, height: height)
+
+            // Header
+            WorkbenchIcon(
+                .triangleAlert,
+                x: 14,
+                y: 14,
+                width: 16,
+                height: 16,
+                tint: MinkPalette.warn.color
+            )
+
+            WorkbenchLabel(
+                text: titleText,
+                x: 38,
+                y: 12,
+                font: MinkTypography.nsFont(size: 14, weight: .semibold, family: .ui),
+                color: MinkPalette.ink.color,
+                width: 332,
+                truncationMode: .tail,
+                accessibilityHidden: true
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(titleText)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("workbench.languageService.companionUnavailable.title")
+
+            WorkbenchLabel(
+                text: contextText,
+                x: 38,
+                y: 33,
+                font: MinkTypography.nsFont(size: 12, weight: .regular, family: .ui),
+                color: MinkPalette.sub.color,
+                width: 332,
+                truncationMode: .tail,
+                accessibilityHidden: true
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(contextText)
+            .accessibilityIdentifier("workbench.languageService.companionUnavailable.context")
+
+            WorkbenchIcon(
+                .x,
+                x: 379,
+                y: 13,
+                width: 14,
+                height: 14,
+                tint: MinkPalette.sub.color
+            )
+
+            Button {
+                onDismiss()
+            } label: {
+                Color.clear
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .offset(x: 374, y: 8)
+            .accessibilityLabel("Dismiss \(languageName) provider notice")
+            .help("Dismiss")
+            .accessibilityIdentifier("workbench.languageService.companionUnavailable.dismiss")
+
+            divider(y: 58, width: width)
+
+            // Body copy
+            WorkbenchLabel(
+                text: "Local highlighting and bracket matching stay active.",
+                x: 14,
+                y: 70,
+                font: MinkTypography.nsFont(size: 13, weight: .regular, family: .ui),
+                color: MinkPalette.ink.color,
+                width: width - 28,
+                truncationMode: .tail,
+                accessibilityHidden: true
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Local highlighting and bracket matching stay active.")
+            .accessibilityIdentifier("workbench.languageService.companionUnavailable.localNote")
+
+            WorkbenchLabel(
+                text: providerNoteText,
+                x: 14,
+                y: 92,
+                font: MinkTypography.nsFont(size: 12, weight: .regular, family: .ui),
+                color: MinkPalette.sub.color,
+                width: width - 28,
+                truncationMode: .tail,
+                accessibilityHidden: true
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(providerNoteText)
+            .accessibilityIdentifier("workbench.languageService.companionUnavailable.providerNote")
+
+            divider(y: 118, width: width)
+
+            // Capabilities
+            ForEach(Array(capabilities.prefix(3).enumerated()), id: \.element.id) { index, item in
+                let rowY = CGFloat(128 + index * 22)
+                capabilityRow(item, y: rowY)
+            }
+
+            divider(y: 196, width: width)
+
+            // Footer actions
+            Button {
+                onOpenExtensions()
+            } label: {
+                WorkbenchLabel(
+                    text: "Open Extensions",
+                    x: 0,
+                    y: 0,
+                    font: MinkTypography.nsFont(size: 12, weight: .regular, family: .ui),
+                    color: MinkPalette.link.color,
+                    accessibilityHidden: true
+                )
+                .frame(width: 110, height: 22, alignment: .topLeading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .offset(x: 14, y: 207)
+            .accessibilityLabel("Open Extensions")
+            .accessibilityIdentifier("workbench.languageService.companionUnavailable.openExtensions")
+
+            Button {
+                onKeepLocalMode()
+            } label: {
+                WorkbenchLabel(
+                    text: "Keep local mode",
+                    x: 0,
+                    y: 0,
+                    font: MinkTypography.nsFont(size: 12, weight: .regular, family: .ui),
+                    color: MinkPalette.sub.color,
+                    accessibilityHidden: true
+                )
+                .frame(width: 112, height: 22, alignment: .topLeading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .offset(x: 284, y: 207)
+            .accessibilityLabel("Keep local mode")
+            .accessibilityIdentifier("workbench.languageService.companionUnavailable.keepLocalMode")
+
+            RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+                .frame(width: width, height: height)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+        .background {
+            WorkbenchPopoverSoftShadow(
+                shapeSize: size,
+                cornerRadius: Self.cornerRadius,
+                color: Color.black.opacity(Double(0x26) / 255.0),
+                blurRadius: 18,
+                offsetY: 5,
+                padding: 40
+            )
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(titleText)
+        .accessibilityIdentifier("workbench.languageService.companionUnavailable.popover")
+    }
+
+    private func divider(y: CGFloat, width: CGFloat) -> some View {
+        Rectangle()
+            .fill(MinkPalette.line.color)
+            .frame(width: width - 2, height: 1)
+            .offset(x: 1, y: y)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func capabilityRow(_ item: CompanionCapabilityItem, y: CGFloat) -> some View {
+        let iconName: MinkIconName = item.isAvailable ? .circleCheck : .circleX
+        let statusTint: Color = item.isAvailable ? MinkPalette.pass.color : MinkPalette.sub.color
+        let font = MinkTypography.nsFont(size: 12, weight: .regular, family: .ui)
+
+        ZStack(alignment: .topLeading) {
+            WorkbenchIcon(
+                iconName,
+                x: 14,
+                y: 1,
+                width: 14,
+                height: 14,
+                tint: statusTint
+            )
+            WorkbenchLabel(
+                text: item.title,
+                x: 36,
+                y: 0,
+                font: font,
+                color: MinkPalette.ink.color,
+                width: 278,
+                truncationMode: .tail,
+                accessibilityHidden: true
+            )
+            WorkbenchLabel(
+                text: item.statusText,
+                x: 320,
+                y: 0,
+                font: font,
+                color: statusTint,
+                width: 78,
+                truncationMode: .tail,
+                accessibilityHidden: true
+            )
+        }
+        .frame(width: Self.cardSize.width, height: 18, alignment: .topLeading)
+        .offset(x: 0, y: y)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(item.title): \(item.statusText)")
+        .accessibilityIdentifier("workbench.languageService.companionUnavailable.capability.\(item.id)")
+    }
+}

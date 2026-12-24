@@ -5,9 +5,21 @@ import MinkDesignSystem
 import SwiftUI
 
 /// Source-count summary shown at the trailing edge of the Issues-by-source
-/// panel (`FvtJX`): `2 from Roslyn   ·   1 from Build`. Providers that are
-/// known to the workbench stay listed at zero after their report is cleared.
+/// panel (`FvtJX`): `2 from Roslyn   ·   1 from Build`, or severity + spelling
+/// breakdown for companion/spelling diagnostics (`KLmme`/`q6JsB`, `yGZmv`/`kGBBt`).
 public enum WorkbenchIssuesBySourceSummary {
+    public static let companionSources: Set<String> = [
+        "TypeScript", "YAML", "JSON", "HTML", "CSS", "Spelling",
+    ]
+
+    public static func hasCompanionOrSpellingSources(in issues: [WorkbenchDiagnostic]) -> Bool {
+        issues.contains { issue in
+            companionSources.contains(issue.source)
+                || issue.source.caseInsensitiveCompare("Spelling") == .orderedSame
+                || issue.code == "SPELL"
+        }
+    }
+
     public static func text(for issues: [WorkbenchDiagnostic]) -> String {
         var sources = ["Roslyn", "Build"]
         for issue in issues where !sources.contains(issue.source) {
@@ -33,12 +45,40 @@ public enum WorkbenchIssuesBySourceSummary {
             }
             counts[issue.source, default: 0] += 1
         }
-        let known = ["Roslyn", "Build", "XML"]
+        let known = ["Roslyn", "Build", "XML", "TypeScript", "YAML", "JSON", "HTML", "CSS", "Spelling"]
         let ordered = known.filter { (counts[$0] ?? 0) > 0 }
             + sources.filter { !known.contains($0) }
         return ordered
             .map { "\(counts[$0] ?? 0) from \($0)" }
             .joined(separator: "   ·   ")
+    }
+
+    /// Companion & spelling summary matching Pencil `KLmme`
+    /// (`4 diagnostics   ·   2 errors   ·   1 warning   ·   1 info`) and `yGZmv`
+    /// (`4 diagnostics   ·   1 error   ·   1 warning   ·   2 spelling`).
+    public static func spellingAwareSummaryText(for issues: [WorkbenchDiagnostic]) -> String {
+        let total = issues.count
+        var parts = ["\(total) \(total == 1 ? "diagnostic" : "diagnostics")"]
+        var errors = 0
+        var warnings = 0
+        var info = 0
+        var spelling = 0
+        for issue in issues {
+            if issue.source.caseInsensitiveCompare("Spelling") == .orderedSame || issue.code == "SPELL" {
+                spelling += 1
+            } else {
+                switch issue.severity {
+                case .error: errors += 1
+                case .warning: warnings += 1
+                case .info: info += 1
+                }
+            }
+        }
+        if errors > 0 { parts.append("\(errors) \(errors == 1 ? "error" : "errors")") }
+        if warnings > 0 { parts.append("\(warnings) \(warnings == 1 ? "warning" : "warnings")") }
+        if info > 0 { parts.append("\(info) info") }
+        if spelling > 0 { parts.append("\(spelling) spelling") }
+        return parts.joined(separator: "   ·   ")
     }
 }
 
@@ -143,11 +183,19 @@ public struct WorkbenchIssuesBySourceBodyView: View {
 
         let detailText = viewModel.selectedIssueDetail
             ?? "Select a diagnostic to inspect its details."
-        let summaryText = viewModel.issuesFilter.isActive
-            ? WorkbenchIssuesBySourceSummary.visibleText(for: issues)
-            : WorkbenchIssuesBySourceSummary.text(for: allIssues)
-        let summaryX = max(20 * s, w - 219 * s)
-        let summaryWidth = max(0, w - summaryX - 16 * s)
+        let summaryText: String = {
+            if WorkbenchIssuesBySourceSummary.hasCompanionOrSpellingSources(in: allIssues) {
+                return WorkbenchIssuesBySourceSummary.spellingAwareSummaryText(
+                    for: viewModel.issuesFilter.isActive ? issues : allIssues
+                )
+            }
+            return viewModel.issuesFilter.isActive
+                ? WorkbenchIssuesBySourceSummary.visibleText(for: issues)
+                : WorkbenchIssuesBySourceSummary.text(for: allIssues)
+        }()
+        let measuredSummaryWidth = ceil(MinkTypography.measuredTextWidth(summaryText, font: headingFont))
+        let summaryWidth = min(max(203 * s, measuredSummaryWidth + 4 * s), max(0, w - 36 * s))
+        let summaryX = max(20 * s, w - summaryWidth - 16 * s)
         let detailX = 20 * s
         let notice = viewModel.issueNavigationNotice.flatMap { notice in
             notice.issueId == selectedId ? notice : nil
@@ -626,7 +674,11 @@ private struct IssueFilterBarView: View {
         let textY = round((chipHeight - lineHeight) / 2)
         let iconY = round((chipHeight - 14 * s) / 2)
         let searchActive = isSearchFocused || !filter.text.isEmpty
-        let sourceLabel = filter.source ?? "All Sources"
+        let hasCompanionSources = WorkbenchIssuesBySourceSummary.hasCompanionOrSpellingSources(in: viewModel.issues)
+        let allSourcesLabel = hasCompanionSources
+            ? "Sources: All (\(viewModel.availableIssueSources.count))"
+            : "All Sources"
+        let sourceLabel = filter.source ?? allSourcesLabel
         let sourceActive = filter.source != nil
 
         ZStack(alignment: .topLeading) {

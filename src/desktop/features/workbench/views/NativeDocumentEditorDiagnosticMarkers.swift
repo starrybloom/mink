@@ -2,6 +2,12 @@ import AppKit
 import Foundation
 import MinkDesignSystem
 
+extension WorkbenchDiagnostic {
+    /// Compatibility alias for `WorkbenchDiagnostic.isSpelling` (`#91`,
+    /// Pencil `yGZmv`/`kGBBt`).
+    var isSpellingDiagnostic: Bool { isSpelling }
+}
+
 extension WorkbenchDiagnosticSeverity {
     /// Underline ink matching the Issues panel severity tint (`#58`).
     var markerUnderlineColor: NSColor {
@@ -65,6 +71,11 @@ extension NativeDocumentTextView {
         needsDisplay = true
     }
 
+    /// Applies pre-resolved markers directly without touching text storage or undo.
+    func applyDiagnosticMarkers(_ markers: [WorkbenchDiagnosticMarker]) {
+        setDiagnosticMarkers(markers)
+    }
+
     private func setDiagnosticMarkers(_ markers: [WorkbenchDiagnosticMarker]) {
         let needsToolTipTag = !markers.isEmpty && diagnosticToolTipTag == nil
         guard markers != diagnosticMarkers || needsToolTipTag else { return }
@@ -85,7 +96,11 @@ extension NativeDocumentTextView {
         let length = textStorage?.length ?? 0
         var ranges: [NSRange] = []
         ranges.reserveCapacity(diagnosticMarkers.count)
-        for marker in diagnosticMarkers {
+        // Paint spelling markers first so overlapping compiler diagnostics take
+        // visual priority while non-overlapping spans on the same line coexist cleanly.
+        let orderedMarkers = diagnosticMarkers.filter(\.isSpelling)
+            + diagnosticMarkers.filter { !$0.isSpelling }
+        for marker in orderedMarkers {
             let range = marker.characterRange
             guard range.length > 0, range.location >= 0, range.location < length else {
                 continue
@@ -94,14 +109,20 @@ extension NativeDocumentTextView {
                 location: range.location,
                 length: min(range.length, length - range.location)
             )
+            let underlineStyle: Int = marker.isSpelling
+                ? NSUnderlineStyle([.single, .patternDot]).rawValue
+                : NSUnderlineStyle.single.rawValue
+            let underlineColor: NSColor = marker.isSpelling
+                ? MinkPalette.spellingUnderline.dynamicNSColor
+                : marker.severity.markerUnderlineColor
             layoutManager.addTemporaryAttribute(
                 .underlineStyle,
-                value: NSUnderlineStyle.single.rawValue,
+                value: underlineStyle,
                 forCharacterRange: clamped
             )
             layoutManager.addTemporaryAttribute(
                 .underlineColor,
-                value: marker.severity.markerUnderlineColor,
+                value: underlineColor,
                 forCharacterRange: clamped
             )
             ranges.append(clamped)

@@ -213,6 +213,27 @@ public enum MinkPalette {
     public static let codeLens = MinkColorToken(lightHex: "#2866A0", darkHex: "#8ABFF4")
     public static let inlineDebug = MinkColorToken(lightHex: "#486E61", darkHex: "#9BB8AB")
 
+    // MARK: - Companion Syntax (VS Code Modern, Pencil PFnjf/ccAkP, yGZmv/kGBBt)
+
+    public static let vscForeground = MinkColorToken(lightHex: "#000000", darkHex: "#D4D4D4")
+    public static let vscKeyword = MinkColorToken(lightHex: "#0000FF", darkHex: "#569CD6")
+    public static let vscControl = MinkColorToken(lightHex: "#AF00DB", darkHex: "#C586C0")
+    public static let vscType = MinkColorToken(lightHex: "#267F99", darkHex: "#4EC9B0")
+    public static let vscFunction = MinkColorToken(lightHex: "#795E26", darkHex: "#DCDCAA")
+    public static let vscVariable = MinkColorToken(lightHex: "#001080", darkHex: "#9CDCFE")
+    public static let vscConstant = MinkColorToken(lightHex: "#0070C1", darkHex: "#4FC1FF")
+    public static let vscNumber = MinkColorToken(lightHex: "#098658", darkHex: "#B5CEA8")
+    public static let vscString = MinkColorToken(lightHex: "#A31515", darkHex: "#CE9178")
+    public static let vscComment = MinkColorToken(lightHex: "#008000", darkHex: "#6A9955")
+    public static let vscTag = MinkColorToken(lightHex: "#800000", darkHex: "#569CD6")
+    public static let vscAttribute = MinkColorToken(lightHex: "#E50000", darkHex: "#9CDCFE")
+    public static let vscPunct = MinkColorToken(lightHex: "#800000", darkHex: "#808080")
+    public static let vscAdded = MinkColorToken(lightHex: "#098658", darkHex: "#2EA043")
+    public static let vscRemoved = MinkColorToken(lightHex: "#CD3131", darkHex: "#F85149")
+    public static let vscDiffAddBg = MinkColorToken(lightHex: "#0986581F", darkHex: "#2EA04326")
+    public static let vscDiffDelBg = MinkColorToken(lightHex: "#CD31311F", darkHex: "#F8514926")
+    public static let spellingUnderline = MinkColorToken(lightHex: "#267F99", darkHex: "#4EC9B0")
+
     // MARK: - Icon tints
 
     public static let iconSolution = MinkColorToken(lightHex: "#7151A1", darkHex: "#C3AEF6")
@@ -392,6 +413,24 @@ public enum MinkPalette {
         MinkNamedColorToken(name: "comment", token: comment),
         MinkNamedColorToken(name: "codeLens", token: codeLens),
         MinkNamedColorToken(name: "inlineDebug", token: inlineDebug),
+        MinkNamedColorToken(name: "vscForeground", token: vscForeground),
+        MinkNamedColorToken(name: "vscKeyword", token: vscKeyword),
+        MinkNamedColorToken(name: "vscControl", token: vscControl),
+        MinkNamedColorToken(name: "vscType", token: vscType),
+        MinkNamedColorToken(name: "vscFunction", token: vscFunction),
+        MinkNamedColorToken(name: "vscVariable", token: vscVariable),
+        MinkNamedColorToken(name: "vscConstant", token: vscConstant),
+        MinkNamedColorToken(name: "vscNumber", token: vscNumber),
+        MinkNamedColorToken(name: "vscString", token: vscString),
+        MinkNamedColorToken(name: "vscComment", token: vscComment),
+        MinkNamedColorToken(name: "vscTag", token: vscTag),
+        MinkNamedColorToken(name: "vscAttribute", token: vscAttribute),
+        MinkNamedColorToken(name: "vscPunct", token: vscPunct),
+        MinkNamedColorToken(name: "vscAdded", token: vscAdded),
+        MinkNamedColorToken(name: "vscRemoved", token: vscRemoved),
+        MinkNamedColorToken(name: "vscDiffAddBg", token: vscDiffAddBg),
+        MinkNamedColorToken(name: "vscDiffDelBg", token: vscDiffDelBg),
+        MinkNamedColorToken(name: "spellingUnderline", token: spellingUnderline),
         MinkNamedColorToken(name: "iconSolution", token: iconSolution),
         MinkNamedColorToken(name: "iconProject", token: iconProject),
         MinkNamedColorToken(name: "iconCSharp", token: iconCSharp),
