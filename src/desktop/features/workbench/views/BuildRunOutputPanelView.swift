@@ -163,6 +163,7 @@ public struct BuildRunOutputPanelView: View {
             detail: detail,
             titleWeight: .medium
         )
+        .id("active-\(operation.id)-\(operation.state.rawValue)")
     }
 
     private func recentOperationRow(_ operation: BuildRunOperation) -> some View {
@@ -181,7 +182,24 @@ public struct BuildRunOutputPanelView: View {
             tint = MinkPalette.fail.color
         }
         let title = "\(operation.kind.title) · \(operation.capturedProfileName ?? operation.capturedTargetName)"
-        let detail = "\(Self.durationLabel(ms: operation.elapsedMs)) · \(operation.state.title.lowercased())"
+        let duration = Self.durationLabel(ms: operation.elapsedMs)
+        let detail: String
+        switch (operation.kind, operation.state) {
+        case (.build, .succeeded):
+            let parts = [
+                operation.capturedConfiguration?.title,
+                operation.capturedFramework,
+                duration,
+            ].compactMap { value -> String? in
+                guard let value, !value.isEmpty else { return nil }
+                return value
+            }
+            detail = parts.joined(separator: " · ")
+        case (.restore, .succeeded):
+            detail = "\(duration) · completed"
+        default:
+            detail = "\(duration) · \(operation.state.title.lowercased())"
+        }
         return operationRow(
             operation: operation,
             selected: selected,
@@ -191,6 +209,7 @@ public struct BuildRunOutputPanelView: View {
             detail: detail,
             titleWeight: .regular
         )
+        .id("recent-\(operation.id)-\(operation.state.rawValue)")
     }
 
     private func activeOperationTitle(_ operation: BuildRunOperation) -> String {
@@ -461,7 +480,7 @@ public struct BuildRunOutputPanelView: View {
         .scrollIndicators(.automatic)
     }
 
-    private enum LineKind {
+    enum LineKind: Equatable {
         case pass
         case fail
         case warn
@@ -470,7 +489,11 @@ public struct BuildRunOutputPanelView: View {
     }
 
     private func transcriptLine(_ line: BuildRunTranscriptLine, operation: BuildRunOperation) -> some View {
-        let kind = lineKind(for: line, operation: operation)
+        let kind = Self.lineKind(
+            for: line.text,
+            stream: line.stream,
+            isRunning: operation.state == .running
+        )
         let tint: Color
         switch kind {
         case .pass: tint = MinkPalette.pass.color
@@ -479,6 +502,7 @@ public struct BuildRunOutputPanelView: View {
         case .progress: tint = MinkPalette.link.color
         case .normal: tint = MinkPalette.code.color
         }
+        let streamTag = line.stream == .stderr ? "err" : "out"
         let streamTint: Color
         if line.stream == .stderr {
             streamTint = kind == .warn ? MinkPalette.warn.color : MinkPalette.fail.color
@@ -487,7 +511,7 @@ public struct BuildRunOutputPanelView: View {
         }
         return HStack(alignment: .firstTextBaseline, spacing: 8 * s) {
             MinkCrispText(
-                line.stream.rawValue,
+                streamTag,
                 size: 11 * s,
                 weight: .regular,
                 family: .monospaced,
@@ -495,7 +519,7 @@ public struct BuildRunOutputPanelView: View {
                 lineLimit: 1,
                 accessibilityHidden: true
             )
-            .frame(width: 26 * s, alignment: .leading)
+            .frame(width: 28 * s, alignment: .leading)
 
             MinkCrispText(
                 line.text,
@@ -513,13 +537,13 @@ public struct BuildRunOutputPanelView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(line.stream.rawValue), \(line.text)")
+        .accessibilityLabel("\(streamTag), \(line.text)")
         .accessibilityIdentifier("buildRun.output.line.\(line.seq)")
     }
 
-    private func lineKind(for line: BuildRunTranscriptLine, operation: BuildRunOperation) -> LineKind {
-        let text = line.text
+    static func lineKind(for text: String, stream: BuildRunOutputStream, isRunning: Bool) -> LineKind {
         let lowered = text.lowercased()
+        let trimmed = lowered.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.contains("Build succeeded")
             || text.contains("Process exited with code 0")
             || text.contains("Restore succeeded") {
@@ -528,12 +552,16 @@ public struct BuildRunOutputPanelView: View {
         if text.contains("FAILED")
             || text.contains("Restore failed")
             || text.contains("Failed to launch")
-            || lowered.contains("failed")
-            || lowered.contains("error")
             || lowered.contains("could not be resolved") {
             return .fail
         }
-        if lowered.contains("warning")
+        if let summaryKind = msbuildSummaryLineKind(trimmed) {
+            return summaryKind
+        }
+        if hasNonZeroDiagnostic(lowered, noun: "error") || lowered.contains("failed") {
+            return .fail
+        }
+        if hasNonZeroDiagnostic(lowered, noun: "warning")
             || lowered.contains("warn:")
             || lowered.contains("cancelled")
             || lowered.contains("retry scheduled") {
@@ -545,10 +573,39 @@ public struct BuildRunOutputPanelView: View {
             || lowered.contains("launching ") {
             return .progress
         }
-        if operation.state == .running, line.stream == .stderr {
+        if isRunning, stream == .stderr {
             return .warn
         }
         return .normal
+    }
+
+    private static func msbuildSummaryLineKind(_ trimmedLowered: String) -> LineKind? {
+        let parts = trimmedLowered.split(whereSeparator: { $0.isWhitespace })
+        guard parts.count == 2, let count = Int(parts[0]) else { return nil }
+        let label = parts[1]
+        if label == "warning(s)" || label == "warnings" || label == "warning" {
+            return count == 0 ? .normal : .warn
+        }
+        if label == "error(s)" || label == "errors" || label == "error" {
+            return count == 0 ? .normal : .fail
+        }
+        return nil
+    }
+
+    private static func hasNonZeroDiagnostic(_ lowered: String, noun: String) -> Bool {
+        if !lowered.contains(noun) { return false }
+        let tokens = lowered.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        var sawZeroMatch = false
+        for (index, token) in tokens.enumerated() {
+            let matchesNoun = token == noun || token == "\(noun)s"
+            guard matchesNoun else { continue }
+            if index > 0, tokens[index - 1] == "0" {
+                sawZeroMatch = true
+                continue
+            }
+            return true
+        }
+        return !sawZeroMatch
     }
 
     private var emptyState: some View {

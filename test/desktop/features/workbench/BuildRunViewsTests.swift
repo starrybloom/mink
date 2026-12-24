@@ -2166,9 +2166,9 @@ struct BuildRunViewsTests {
             size: CGSize(width: 960, height: MinkMetrics.checkpointStatusStripHeight)
         )
         let readyIds = viewsIdentifiers(readyElements)
-        #expect(readyIds.contains("workbench.status.buildRun"))
-        let readyCue = try #require(readyElements.first { $0.identifier == "workbench.status.build" })
-        #expect((readyCue.label ?? readyCue.value ?? "").contains("Ready"))
+        // Idle workspaces must not duplicate the leading Ready status indicator.
+        #expect(!readyIds.contains("workbench.status.buildRun"))
+        #expect(!readyIds.contains("workbench.status.build"))
         _ = controllerReady
 
         // Build failed outcome opens Issues.
@@ -2440,5 +2440,114 @@ struct BuildRunViewsTests {
             ),
             size: CGSize(width: 1096, height: 248)
         )
+    }
+
+    @Test("Output panel uses short out/err tags and neutral styling for zero-count MSBuild summaries")
+    func outputPanelTagsAndZeroCountSemantics() async throws {
+        #expect(BuildRunOutputPanelView.lineKind(for: "        0 Warning(s)", stream: .stdout, isRunning: false) == .normal)
+        #expect(BuildRunOutputPanelView.lineKind(for: "        0 Error(s)", stream: .stdout, isRunning: false) == .normal)
+        #expect(BuildRunOutputPanelView.lineKind(for: "        2 Warning(s)", stream: .stdout, isRunning: false) == .warn)
+        #expect(BuildRunOutputPanelView.lineKind(for: "        1 Error(s)", stream: .stdout, isRunning: false) == .fail)
+        #expect(BuildRunOutputPanelView.lineKind(for: "Build FAILED.  1 Error(s), 1 Warning(s)", stream: .stderr, isRunning: false) == .fail)
+        #expect(BuildRunOutputPanelView.lineKind(for: "Build succeeded.  1 warning, 0 errors.", stream: .stdout, isRunning: false) == .pass)
+        #expect(BuildRunOutputPanelView.lineKind(for: "Services/OrderService.cs(18,9): warning CS8602: Dereference", stream: .stderr, isRunning: false) == .warn)
+        #expect(BuildRunOutputPanelView.lineKind(for: "Services/OrderService.cs(42,21): error CS0103: Missing", stream: .stderr, isRunning: false) == .fail)
+
+        let (viewModel, controller, backend) = await viewsMakeViewModel()
+        defer { viewModel.closeWorkspaceTools() }
+        controller.requestBuild()
+        let buildID = try #require(controller.activeBuildOperation?.id)
+        backend.emitOutput(operationID: buildID, seq: 1, stream: .stdout, text: "        0 Warning(s)")
+        backend.emitOutput(operationID: buildID, seq: 2, stream: .stderr, text: "        0 Error(s)")
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            controller.selectedTranscript?.lines.count == 2
+        })
+        let elements = viewsAudit(
+            BuildRunOutputPanelView(
+                viewModel: viewModel,
+                buildRun: controller,
+                width: 1096,
+                height: 248,
+                topInset: 38
+            ),
+            size: CGSize(width: 1096, height: 248)
+        )
+        let line1 = try #require(elements.first { $0.identifier == "buildRun.output.line.1" })
+        let line2 = try #require(elements.first { $0.identifier == "buildRun.output.line.2" })
+        #expect((line1.label ?? "").hasPrefix("out, "))
+        #expect((line2.label ?? "").hasPrefix("err, "))
+    }
+
+    @Test("Window toolbar hides duplicate shell toggles and computes dynamic pill origin")
+    func windowToolbarHidesShellTogglesAndComputesPillX() async throws {
+        let (viewModel, _, _) = await viewsMakeViewModel()
+        defer { viewModel.closeWorkspaceTools() }
+        let elements = viewsAudit(
+            WorkbenchToolbarView(
+                viewModel: viewModel,
+                showsShellToggles: true,
+                isWindowToolbar: true,
+                showsTrafficLights: true
+            ),
+            size: CGSize(width: 1440, height: 52)
+        )
+        let ids = viewsIdentifiers(elements)
+        #expect(!ids.contains("workbench.toolbar.toggleSidebar"))
+        #expect(!ids.contains("workbench.toolbar.toggleInspector"))
+        #expect(WorkbenchToolbarView.buildRunPillOriginX(width: 1440) == 380)
+        #expect(WorkbenchToolbarView.buildRunPillOriginX(width: 1920) == 620)
+    }
+
+    @Test("Target picker bounds height for large solutions while keeping summary pinned")
+    func targetPickerBoundsHeightForLargeSolutions() async throws {
+        let targets = (0..<30).map { idx in
+            BuildRunTarget(
+                id: "/work/Proj\(idx).csproj",
+                name: "Proj\(idx)",
+                path: "/work/Proj\(idx).csproj",
+                kind: .project,
+                frameworks: ["net9.0"],
+                isRunnable: idx < 20,
+                outputType: idx < 20 ? "Exe" : "Library",
+                sdk: "Microsoft.NET.Sdk",
+                assemblyName: "Proj\(idx)",
+                unavailableReason: idx < 20 ? nil : "Library · not runnable"
+            )
+        }
+        let backend = FakeBuildRunBackend(
+            workspacePath: "/work",
+            targets: targets,
+            defaultSelection: BuildRunTargetSelection(targetID: targets[0].id, configuration: .debug, framework: "net9.0")
+        )
+        let controller = BuildRunController(workspacePath: "/work", backend: backend)
+        await controller.loadTargets()
+        defer { controller.close() }
+
+        try viewsWithHost(
+            BuildRunTargetPickerView(buildRun: controller, maxHeight: 360),
+            size: CGSize(width: 320, height: 360)
+        ) { _, elements in
+            let picker = try #require(elements.first { $0.identifier == "buildRun.targetPicker" })
+            #expect(picker.frame.height <= 362)
+            #expect(viewsIdentifiers(elements).contains("buildRun.targetPicker.restore"))
+            #expect(viewsIdentifiers(elements).contains("buildRun.targetPicker.summary"))
+        }
+    }
+
+    @Test("WorkbenchView uses Output tab style for live build-run workspaces")
+    func workbenchUsesOutputTabStyleForLiveBuildRun() async throws {
+        let (viewModel, controller, _) = await viewsMakeViewModel()
+        defer { viewModel.closeWorkspaceTools() }
+        viewModel.bottomPanelVisible = true
+        viewModel.bottomPanelHeight = 248
+        viewModel.activeBottomPanelTab = .build
+        controller.requestBuild()
+        let elements = viewsAudit(
+            WorkbenchView(viewModel: viewModel, usesLiveResponsiveLayout: true, usesCheckpointChrome: false),
+            size: CGSize(width: 1440, height: 900)
+        )
+        let text = viewsJoinedText(elements)
+        #expect(text.contains("Output"))
+        #expect(viewsIdentifiers(elements).contains("buildRun.output"))
     }
 }

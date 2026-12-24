@@ -557,7 +557,7 @@ public struct WorkbenchView: View {
                 WorkbenchBottomPanelView(
                     viewModel: viewModel,
                     availableHeight: availableEditorAndPanelHeight,
-                    style: usesCheckpointChrome ? .checkpointOutput : .standard,
+                    style: (usesCheckpointChrome || viewModel.buildRun != nil) ? .checkpointOutput : .standard,
                     usesLiveLayout: usesLiveResponsiveLayout
                 )
                 .frame(width: editorColumnWidth, height: effectivePanelHeight)
@@ -823,25 +823,51 @@ public struct WorkbenchView: View {
             }
 
             if let buildRun = viewModel.buildRun {
+                let pillX = WorkbenchToolbarView.buildRunPillOriginX(
+                    width: width,
+                    isWindowToolbar: true,
+                    isFullScreen: isFullScreen,
+                    showsShellToggles: showsShellToggles
+                )
+                let isMalformed = buildRun.selectedProfile?.validationError != nil
+                    || buildRun.malformedProfileError != nil
+                let popoverTop = toolbarHeight + 4
+                let maxPopoverHeight = max(180, contentBottom - popoverTop - 12)
+
+                if buildRun.isTargetPickerOpen || (buildRun.isLaunchProfilePopoverOpen && !isMalformed) {
+                    Color.clear
+                        .frame(width: width, height: height)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            buildRun.dismissTargetPicker()
+                            buildRun.dismissLaunchProfilePopover()
+                        }
+                        .accessibilityHidden(true)
+                }
+
                 if buildRun.isTargetPickerOpen {
-                    BuildRunTargetPickerView(buildRun: buildRun)
+                    BuildRunTargetPickerView(buildRun: buildRun, maxHeight: maxPopoverHeight)
                         .offset(
-                            x: min(max(8, 432), max(8, width - 320 - 8)),
-                            y: 62
+                            x: min(max(8, pillX), max(8, width - 320 - 8)),
+                            y: popoverTop
                         )
                 }
                 if buildRun.isLaunchProfilePopoverOpen {
-                    let isMalformed = buildRun.selectedProfile?.validationError != nil
-                        || buildRun.malformedProfileError != nil
-                    let popoverWidth: CGFloat = isMalformed ? 500 : 420
-                    let popoverX: CGFloat = isMalformed
-                        ? max(8, (width - popoverWidth) / 2)
-                        : min(max(8, 420), max(8, width - popoverWidth - 8))
-                    let popoverY: CGFloat = isMalformed
-                        ? max(toolbarHeight + 8, min(340, height - 420))
-                        : 62
-                    BuildRunLaunchProfileView(buildRun: buildRun)
-                        .offset(x: popoverX, y: popoverY)
+                    if isMalformed {
+                        ZStack {
+                            MinkPalette.dialogScrim.color
+                                .onTapGesture { buildRun.dismissLaunchProfilePopover() }
+                                .accessibilityHidden(true)
+                            BuildRunLaunchProfileView(buildRun: buildRun, maxHeight: maxPopoverHeight)
+                        }
+                        .frame(width: width, height: height)
+                    } else {
+                        BuildRunLaunchProfileView(buildRun: buildRun, maxHeight: maxPopoverHeight)
+                            .offset(
+                                x: min(max(8, pillX + 44), max(8, width - 420 - 8)),
+                                y: popoverTop
+                            )
+                    }
                 }
                 if buildRun.saveGuardState != nil {
                     BuildRunSaveGuardView(

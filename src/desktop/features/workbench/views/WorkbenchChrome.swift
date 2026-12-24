@@ -967,8 +967,20 @@ struct WorkbenchPanelDivider: View {
     }
 
     var body: some View {
+        let indicatorThickness: CGFloat = session != nil ? 2 : (focused ? 1 : 0)
         Rectangle()
-            .fill(focused && session?.dragStart == nil ? MinkPalette.primaryFocusRing.color : .clear)
+            .fill(Color.clear)
+            .overlay {
+                if indicatorThickness > 0 {
+                    Rectangle()
+                        .fill(MinkPalette.primaryFocusRing.color)
+                        .frame(
+                            width: vertical ? nil : indicatorThickness,
+                            height: vertical ? indicatorThickness : nil
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
             .frame(width: vertical ? nil : (kind == .inspector ? 8 : 6), height: vertical ? 6 : nil)
             .contentShape(Rectangle())
             .workbenchResizeCursor(vertical ? .resizeUpDown : .resizeLeftRight)

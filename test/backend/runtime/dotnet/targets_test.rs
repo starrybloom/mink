@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use mink_runtime::dotnet::targets::{
     DotnetConfiguration, DotnetTargetKind, DotnetTargetSelection, DotnetTargetSelectionResult,
-    discover_dotnet_targets, select_target_combination,
+    discover_dotnet_targets, resolve_artifacts_root, select_target_combination,
 };
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -683,4 +683,208 @@ fn selection_resets_framework_preserves_configuration_and_validates_target() {
 fn configuration_as_str_matches_declared_values() {
     assert_eq!(DotnetConfiguration::Debug.as_str(), "Debug");
     assert_eq!(DotnetConfiguration::Release.as_str(), "Release");
+}
+
+#[test]
+fn detects_test_projects_from_sdk_packages_and_mtp_flags_with_explicit_override() {
+    let root = temp_dir("test-detect");
+
+    // MSTest.Sdk with OutputType=Exe and no IsTestProject (mirrors eShop Basket.UnitTests).
+    write(
+        &root.join("Basket.UnitTests.csproj"),
+        r#"<Project Sdk="MSTest.Sdk/3.8.0">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+</Project>"#,
+    );
+
+    // Microsoft.NET.Test.Sdk PackageReference.
+    write(
+        &root.join("SdkRef.Tests.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="microsoft.net.test.sdk" Version="17.12.0" />
+  </ItemGroup>
+</Project>"#,
+    );
+
+    // xunit.v3 PackageReference.
+    write(
+        &root.join("XunitV3.Tests.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" Version="1.0.0" />
+  </ItemGroup>
+</Project>"#,
+    );
+
+    // xunit.v3.mtp-v2 PackageReference (mirrors eShop FunctionalTests).
+    write(
+        &root.join("Basket.FunctionalTests.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+</Project>"#,
+    );
+
+    // TUnit SDK.
+    write(
+        &root.join("TUnit.Tests.csproj"),
+        r#"<Project Sdk="TUnit/0.12.0">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+</Project>"#,
+    );
+
+    // TestingPlatformDotnetTestSupport flag.
+    write(
+        &root.join("Mtp.Tests.csproj"),
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+  </PropertyGroup>
+</Project>"#,
+    );
+
+    // Explicit <IsTestProject>false</IsTestProject> overrides auto-detection.
+    write(
+        &root.join("ExplicitApp.csproj"),
+        r#"<Project Sdk="MSTest.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+  </ItemGroup>
+</Project>"#,
+    );
+
+    let workspace = discover_dotnet_targets(&root);
+    let by_name = |name: &str| {
+        workspace
+            .targets
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("missing target {name}"))
+    };
+
+    for test_name in [
+        "Basket.UnitTests",
+        "SdkRef.Tests",
+        "XunitV3.Tests",
+        "Basket.FunctionalTests",
+        "TUnit.Tests",
+        "Mtp.Tests",
+    ] {
+        let target = by_name(test_name);
+        assert!(target.is_test_project, "{test_name} should be test project");
+        assert!(!target.is_runnable, "{test_name} should not be runnable");
+        assert_eq!(
+            target.unavailable_reason.as_deref(),
+            Some("Test project · run from Test Explorer"),
+            "{test_name} unavailable reason"
+        );
+    }
+
+    let explicit = by_name("ExplicitApp");
+    assert!(!explicit.is_test_project);
+    assert!(explicit.is_runnable);
+    assert_eq!(explicit.unavailable_reason, None);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn resolves_artifacts_root_from_directory_build_props() {
+    let root = temp_dir("artifacts");
+    let canonical_root = fs::canonicalize(&root).unwrap();
+
+    // Default artifacts directory when UseArtifactsOutput=true.
+    let props = root.join("Directory.Build.props");
+    write(
+        &props,
+        r#"<Project>
+  <PropertyGroup>
+    <UseArtifactsOutput>true</UseArtifactsOutput>
+  </PropertyGroup>
+</Project>"#,
+    );
+    let project = root.join("src/Basket.API/Basket.API.csproj");
+    write(&project, project_xml("    <TargetFramework>net11.0</TargetFramework>"));
+    assert_eq!(
+        resolve_artifacts_root(&project, Some(&canonical_root)),
+        Some(canonical_root.join("artifacts"))
+    );
+
+    // Custom ArtifactsPath relative to Directory.Build.props.
+    write(
+        &props,
+        r#"<Project>
+  <PropertyGroup>
+    <UseArtifactsOutput>true</UseArtifactsOutput>
+    <ArtifactsPath>custom-out</ArtifactsPath>
+  </PropertyGroup>
+</Project>"#,
+    );
+    assert_eq!(
+        resolve_artifacts_root(&project, Some(&canonical_root)),
+        Some(canonical_root.join("custom-out"))
+    );
+
+    // Unresolved MSBuild expression falls back to <props_dir>/artifacts.
+    write(
+        &props,
+        r#"<Project>
+  <PropertyGroup>
+    <UseArtifactsOutput>true</UseArtifactsOutput>
+    <ArtifactsPath>$(MSBuildThisFileDirectory)out</ArtifactsPath>
+  </PropertyGroup>
+</Project>"#,
+    );
+    assert_eq!(
+        resolve_artifacts_root(&project, Some(&canonical_root)),
+        Some(canonical_root.join("artifacts"))
+    );
+
+    // UseArtifactsOutput=false disables artifacts output.
+    write(
+        &props,
+        r#"<Project>
+  <PropertyGroup>
+    <UseArtifactsOutput>false</UseArtifactsOutput>
+  </PropertyGroup>
+</Project>"#,
+    );
+    assert_eq!(resolve_artifacts_root(&project, Some(&canonical_root)), None);
+
+    // DTD rejected safely.
+    write(
+        &props,
+        r#"<!DOCTYPE Project [<!ENTITY xxe "bad">]>
+<Project><PropertyGroup><UseArtifactsOutput>true</UseArtifactsOutput></PropertyGroup></Project>"#,
+    );
+    assert_eq!(resolve_artifacts_root(&project, Some(&canonical_root)), None);
+
+    let _ = fs::remove_dir_all(&root);
 }

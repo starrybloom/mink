@@ -1823,3 +1823,73 @@ public static class Program
 fn _type_check(result: DotnetOperationStartResult) -> DotnetOperationStartResult {
     result
 }
+
+#[test]
+fn start_run_resolves_artifacts_output_executable() {
+    let temp = TempDir::new("artifacts-run");
+    let workspace = temp.child("workspace");
+    temp.write(
+        "workspace/Directory.Build.props",
+        r#"<Project><PropertyGroup><UseArtifactsOutput>true</UseArtifactsOutput></PropertyGroup></Project>"#,
+    );
+    let app = temp.write(
+        "workspace/src/Basket.API/Basket.API.csproj",
+        project_xml("Exe", "net11.0"),
+    );
+    let artifact_dll = temp.write(
+        "workspace/artifacts/bin/Basket.API/debug/Basket.API.dll",
+        b"fake-dll",
+    );
+    let bin = temp.path().join("bin");
+    write_fake_dotnet(&bin, "echo \"exec_args=$*\"\nexit 0");
+    let _path = PathGuard::prepend(&bin);
+    let tools = make_tools(&temp, &workspace, true);
+    let recorder = EventRecorder::new();
+    let ws = workspace_string(&workspace);
+
+    let run = tools.start_run(DotnetRunRequest {
+        project_path: app.to_string_lossy().into_owned(),
+        configuration: DotnetConfiguration::Debug,
+        framework: Some("net11.0".into()),
+        profile_name: None,
+    });
+    assert!(run.started, "artifacts run should start: {run:?}");
+    let terminal = recorder.wait_operation_state(
+        &ws,
+        run.operation_id,
+        DotnetOperationState::Exited,
+        Duration::from_secs(5),
+    );
+    assert_eq!(terminal.exit_code, Some(0));
+    let output = transcript_lines(&tools, run.operation_id).join("\n");
+    assert!(
+        output.contains(&format!("exec {}", artifact_dll.to_string_lossy())),
+        "expected artifacts dll invocation, got: {output}"
+    );
+
+    // Multi-TFM pivot (<config_lower>_<tfm>).
+    fs::remove_file(&artifact_dll).unwrap();
+    let tfm_dll = temp.write(
+        "workspace/artifacts/bin/Basket.API/release_net11.0/Basket.API.dll",
+        b"fake-dll",
+    );
+    let run_release = tools.start_run(DotnetRunRequest {
+        project_path: app.to_string_lossy().into_owned(),
+        configuration: DotnetConfiguration::Release,
+        framework: Some("net11.0".into()),
+        profile_name: None,
+    });
+    assert!(run_release.started, "artifacts release run should start: {run_release:?}");
+    let terminal_release = recorder.wait_operation_state(
+        &ws,
+        run_release.operation_id,
+        DotnetOperationState::Exited,
+        Duration::from_secs(5),
+    );
+    assert_eq!(terminal_release.exit_code, Some(0));
+    let release_output = transcript_lines(&tools, run_release.operation_id).join("\n");
+    assert!(
+        release_output.contains(&format!("exec {}", tfm_dll.to_string_lossy())),
+        "expected multi-tfm artifacts dll invocation, got: {release_output}"
+    );
+}

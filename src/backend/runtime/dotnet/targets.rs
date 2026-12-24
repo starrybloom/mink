@@ -575,6 +575,124 @@ struct ProjectFacts {
     unavailable_reason: Option<String>,
 }
 
+const TEST_SDKS: &[&str] = &["mstest.sdk", "tunit", "tunit.sdk"];
+const TEST_PACKAGES: &[&str] = &[
+    "microsoft.net.test.sdk",
+    "mstest",
+    "mstest.testadapter",
+    "mstest.testframework",
+    "xunit",
+    "xunit.v3",
+    "xunit.v3.mtp-v1",
+    "xunit.v3.mtp-v2",
+    "xunit.runner.visualstudio",
+    "nunit3testadapter",
+    "tunit",
+    "tunit.engine",
+    "aspire.hosting.testing",
+];
+const MAX_PROPS_WALK_DEPTH: usize = 8;
+
+/// Resolves the .NET artifacts root when an ancestor `Directory.Build.props`
+/// enables `<UseArtifactsOutput>true</UseArtifactsOutput>`.
+pub fn resolve_artifacts_root(project_path: &Path, workspace_root: Option<&Path>) -> Option<PathBuf> {
+    let start_dir = project_path.parent()?;
+    let canonical_ws = workspace_root.map(canonicalize_best);
+    let mut current = canonicalize_best(start_dir);
+
+    for _ in 0..MAX_PROPS_WALK_DEPTH {
+        let props_path = current.join("Directory.Build.props");
+        if props_path.is_file()
+            && let Some(decision) = parse_artifacts_props(&props_path, &current)
+        {
+            return decision;
+        }
+        if let Some(ws) = &canonical_ws
+            && (current == *ws || !current.starts_with(ws))
+        {
+            break;
+        }
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        if parent == current {
+            break;
+        }
+        current = parent.to_path_buf();
+    }
+
+    None
+}
+
+/// Returns `Some(Some(root))` when enabled, `Some(None)` when explicitly
+/// disabled, and `None` when the file does not set `UseArtifactsOutput` or
+/// cannot be parsed safely.
+fn parse_artifacts_props(props_path: &Path, props_dir: &Path) -> Option<Option<PathBuf>> {
+    let bytes = read_bounded(props_path, MAX_XML_BYTES).ok()?;
+    let text = decode_xml_text(&bytes).ok()?;
+    if contains_forbidden_xml_decl(&text) {
+        return None;
+    }
+    let doc = Document::parse(&text).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "Project" {
+        return None;
+    }
+
+    let mut use_artifacts: Option<String> = None;
+    let mut artifacts_path: Option<String> = None;
+    for group in root
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "PropertyGroup")
+    {
+        if group.attribute("Condition").is_some() {
+            continue;
+        }
+        for property in group.children().filter(|n| n.is_element()) {
+            if property.attribute("Condition").is_some() {
+                continue;
+            }
+            let value = property.text().unwrap_or("").trim();
+            if value.is_empty() {
+                continue;
+            }
+            match property.tag_name().name() {
+                "UseArtifactsOutput" if use_artifacts.is_none() => {
+                    use_artifacts = Some(value.to_string());
+                }
+                "ArtifactsPath" if artifacts_path.is_none() => {
+                    artifacts_path = Some(value.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let enabled = use_artifacts?;
+    if enabled.eq_ignore_ascii_case("false") {
+        return Some(None);
+    }
+    if !enabled.eq_ignore_ascii_case("true") {
+        return None;
+    }
+
+    if let Some(raw_path) = artifacts_path.as_deref() {
+        let trimmed = raw_path.trim();
+        if !trimmed.is_empty() && !is_unresolved_msbuild(trimmed) {
+            let normalized = trimmed.replace('\\', "/");
+            let candidate = Path::new(&normalized);
+            let resolved = if candidate.is_absolute() {
+                candidate.to_path_buf()
+            } else {
+                props_dir.join(candidate)
+            };
+            return Some(Some(lexical_normalize(&resolved)));
+        }
+    }
+
+    Some(Some(props_dir.join("artifacts")))
+}
+
 #[derive(Default)]
 struct RawProperties {
     target_frameworks: Option<String>,
@@ -584,6 +702,10 @@ struct RawProperties {
     output_path: Option<String>,
     append_tfm_to_output_path: Option<String>,
     is_test_project: Option<String>,
+    testing_platform_dotnet_test_support: Option<String>,
+    use_microsoft_testing_platform_runner: Option<String>,
+    enable_mstest_runner: Option<String>,
+    use_vstest: Option<String>,
 }
 
 impl RawProperties {
@@ -599,11 +721,27 @@ impl RawProperties {
             "OutputPath" => &mut self.output_path,
             "AppendTargetFrameworkToOutputPath" => &mut self.append_tfm_to_output_path,
             "IsTestProject" => &mut self.is_test_project,
+            "TestingPlatformDotnetTestSupport" => &mut self.testing_platform_dotnet_test_support,
+            "UseMicrosoftTestingPlatformRunner" => &mut self.use_microsoft_testing_platform_runner,
+            "EnableMSTestRunner" => &mut self.enable_mstest_runner,
+            "UseVSTest" => &mut self.use_vstest,
             _ => return,
         };
         if slot.is_none() {
             *slot = Some(value.to_string());
         }
+    }
+
+    fn has_test_runner_flag(&self) -> bool {
+        [
+            self.testing_platform_dotnet_test_support.as_deref(),
+            self.use_microsoft_testing_platform_runner.as_deref(),
+            self.enable_mstest_runner.as_deref(),
+            self.use_vstest.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|v| v.trim().eq_ignore_ascii_case("true"))
     }
 }
 
@@ -661,10 +799,21 @@ fn parse_project_file(path: &Path) -> Result<ProjectFacts, &'static str> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let is_test_project = unconditional
-        .is_test_project
-        .as_deref()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    let explicit_test_flag = unconditional.is_test_project.as_deref().and_then(|v| {
+        let trimmed = v.trim();
+        if trimmed.eq_ignore_ascii_case("true") {
+            Some(true)
+        } else if trimmed.eq_ignore_ascii_case("false") {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    let is_test_project = explicit_test_flag.unwrap_or_else(|| {
+        is_test_sdk(sdk.as_deref())
+            || unconditional.has_test_runner_flag()
+            || has_test_package_reference(&root)
+    });
 
     let append_target_framework_to_output_path = !unconditional
         .append_tfm_to_output_path
@@ -741,6 +890,33 @@ fn split_frameworks(raw: &str) -> Vec<String> {
 
 fn is_unresolved_msbuild(value: &str) -> bool {
     value.contains("$(") || value.contains("@(") || value.contains("%(")
+}
+
+fn is_test_sdk(sdk: Option<&str>) -> bool {
+    sdk.is_some_and(|raw| {
+        raw.split(';').any(|segment| {
+            let trimmed = segment.trim();
+            let base = trimmed
+                .split('/')
+                .next()
+                .unwrap_or(trimmed)
+                .trim()
+                .to_ascii_lowercase();
+            TEST_SDKS.contains(&base.as_str())
+        })
+    })
+}
+
+fn has_test_package_reference(root: &roxmltree::Node<'_, '_>) -> bool {
+    root.children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "ItemGroup")
+        .flat_map(|group| group.children())
+        .filter(|n| n.is_element() && n.tag_name().name() == "PackageReference")
+        .filter_map(|pkg| pkg.attribute("Include"))
+        .any(|include| {
+            let normalized = include.trim().to_ascii_lowercase();
+            TEST_PACKAGES.contains(&normalized.as_str())
+        })
 }
 
 fn compute_is_runnable(

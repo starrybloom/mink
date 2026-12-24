@@ -73,6 +73,7 @@ public struct WorkbenchStatusStripView: View {
             let height: CGFloat = self.height
             let document = viewModel.activeDocument
             let buildRun = viewModel.buildRun
+            let buildRunCue = buildRun.flatMap(Self.buildRunCuePresentation(for:))
             let buildStatus = buildRun == nil ? legacyBuildStatus : nil
             let hasDocument = document != nil
             let zoomIcon: MinkIconName = hasDocument ? .lucideType : .lucideMonitor
@@ -159,8 +160,8 @@ public struct WorkbenchStatusStripView: View {
                 .accessibilityLabel("Zoom \(viewModel.displayedZoomPercent)%")
                 .accessibilityIdentifier("workbench.status.zoom")
 
-                if let buildRun {
-                    buildRunStatusCue(buildRun: buildRun, height: height, x: 398)
+                if let buildRunCue {
+                    buildRunStatusCue(cue: buildRunCue, height: height, x: 398)
                 }
 
                 // Build result and diagnostics (only when a real build outcome exists)
@@ -227,8 +228,9 @@ public struct WorkbenchStatusStripView: View {
                     let text = document.statusDocumentMetrics.joined(separator: String(repeating: " ", count: 7))
                     let metricsFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
                     let measuredWidth = ceil((text as NSString).size(withAttributes: [.font: metricsFont]).width)
-                    let metricsX: CGFloat = buildRun != nil
-                        ? max(540, width - 405)
+                    let cueReserve = buildRunCue.map { 398 + $0.width + 16 } ?? 385
+                    let metricsX: CGFloat = buildRunCue != nil
+                        ? max(cueReserve, width - 405)
                         : (buildStatus == nil
                             ? max(385, width - measuredWidth - 12)
                             : max(385, width - 405))
@@ -274,7 +276,8 @@ public struct WorkbenchStatusStripView: View {
                 metricsX: metricsX,
                 document: viewModel.activeDocument
             )
-            let metricsAnchorX = buildRun != nil ? max(540, resolvedAnchorX) : resolvedAnchorX
+            let buildRunCue = buildRun.flatMap(Self.buildRunCuePresentation(for:))
+            let metricsAnchorX = buildRunCue.map { max(398 + $0.width + 16, resolvedAnchorX) } ?? resolvedAnchorX
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
@@ -387,8 +390,8 @@ public struct WorkbenchStatusStripView: View {
                 }
                 .accessibilityValue(zoomHighlighted ? "Expanded" : "Collapsed")
 
-                if let buildRun {
-                    buildRunStatusCue(buildRun: buildRun, height: height, x: 398)
+                if let buildRunCue {
+                    buildRunStatusCue(cue: buildRunCue, height: height, x: 398)
                 }
 
                 // Document metrics derived from the active document and hidden
@@ -583,66 +586,127 @@ public struct WorkbenchStatusStripView: View {
 
     // MARK: - Build / Outcome cue (#92–#99)
 
+    private struct BuildRunCuePresentation {
+        let label: String
+        let icon: MinkIconName
+        let tint: Color
+        let opensIssues: Bool
+        let width: CGFloat
+    }
+
+    private static func buildRunCuePresentation(for buildRun: BuildRunController) -> BuildRunCuePresentation? {
+        guard !buildRun.operations.isEmpty else { return nil }
+        let label: String
+        let icon: MinkIconName
+        let tint: Color
+        var opensIssues = false
+
+        if let op = buildRun.activeRestoreOperation {
+            label = "Restoring · \(op.capturedTargetName)"
+            icon = .loaderCircle
+            tint = MinkPalette.link.color
+        } else if let op = buildRun.activeBuildOperation {
+            label = "Building · \(op.capturedTargetName)"
+            icon = .loaderCircle
+            tint = MinkPalette.link.color
+        } else if let op = buildRun.activeRunOperation {
+            if let tag = op.sessionTag, !tag.isEmpty {
+                label = "Running · \(op.capturedTargetName) · Session \(tag)"
+            } else {
+                label = "Running · \(op.capturedTargetName)"
+            }
+            icon = .play
+            tint = MinkPalette.link.color
+        } else if let latest = buildRun.recentOperations.first {
+            let errorText = latest.errorCount == 1 ? "1 error" : "\(latest.errorCount) errors"
+            let warningText = latest.warningCount == 1 ? "1 warning" : "\(latest.warningCount) warnings"
+            let isTruncated = buildRun.transcriptsByOperationID[latest.id]?.isTruncated == true
+            switch (latest.kind, latest.state) {
+            case (.build, .failed):
+                label = latest.errorCount > 0 || latest.warningCount > 0
+                    ? "Build failed · \(errorText), \(warningText)"
+                    : "Build failed · \(latest.capturedTargetName)"
+                icon = .circleX
+                tint = MinkPalette.fail.color
+                opensIssues = true
+            case (.build, .cancelled):
+                label = "Build cancelled · \(latest.capturedTargetName)"
+                icon = .triangleAlert
+                tint = MinkPalette.warn.color
+            case (.build, .succeeded):
+                if isTruncated {
+                    label = latest.warningCount > 0
+                        ? "Build succeeded · \(warningText) · transcript capped"
+                        : "Build succeeded · transcript capped"
+                } else if latest.warningCount > 0 {
+                    label = "Build succeeded · \(warningText)"
+                } else {
+                    label = "Build succeeded · \(latest.capturedTargetName)"
+                }
+                icon = .circleCheck
+                tint = MinkPalette.pass.color
+            case (.restore, .failed):
+                label = "Restore failed · \(latest.capturedTargetName)"
+                icon = .circleX
+                tint = MinkPalette.fail.color
+            case (.restore, .cancelled):
+                label = "Restore cancelled · \(latest.capturedTargetName)"
+                icon = .triangleAlert
+                tint = MinkPalette.warn.color
+            case (.restore, .succeeded):
+                label = "Restore succeeded · \(latest.capturedTargetName)"
+                icon = .circleCheck
+                tint = MinkPalette.pass.color
+            case (.run, .launchFailed), (.run, .failed):
+                label = "Launch failed · \(latest.capturedTargetName)"
+                icon = .circleX
+                tint = MinkPalette.fail.color
+            case (.run, _):
+                label = "Run ended · \(latest.capturedTargetName)"
+                icon = .circleCheck
+                tint = MinkPalette.pass.color
+            default:
+                label = "\(latest.kind.title) · \(latest.capturedTargetName)"
+                icon = .info
+                tint = MinkPalette.sub.color
+            }
+        } else {
+            return nil
+        }
+
+        let labelFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
+        let labelWidth = ceil(MinkTypography.measuredTextWidth(label, font: labelFont))
+        let width = 21 + labelWidth + 12
+        return BuildRunCuePresentation(
+            label: label,
+            icon: icon,
+            tint: tint,
+            opensIssues: opensIssues,
+            width: width
+        )
+    }
+
     private func buildRunStatusCue(
-        buildRun: BuildRunController,
+        cue: BuildRunCuePresentation,
         height: CGFloat,
         x: CGFloat
     ) -> some View {
-        let status = buildRun.toolbarStatus
-        let icon: MinkIconName
-        let tint: Color
-        switch status {
-        case .ready:
-            icon = .circleCheck
-            tint = MinkPalette.pass.color
-        case .library:
-            icon = .info
-            tint = MinkPalette.sub.color
-        case .restoring:
-            icon = .loaderCircle
-            tint = MinkPalette.link.color
-        case .restoreFailed:
-            icon = .circleX
-            tint = MinkPalette.fail.color
-        case .restoreCancelled:
-            icon = .triangleAlert
-            tint = MinkPalette.warn.color
-        case .building:
-            icon = .loaderCircle
-            tint = MinkPalette.link.color
-        case .buildFailed:
-            icon = .circleX
-            tint = MinkPalette.fail.color
-        case .buildCancelled:
-            icon = .triangleAlert
-            tint = MinkPalette.warn.color
-        case .running:
-            icon = .play
-            tint = MinkPalette.link.color
-        case .runEnded:
-            icon = .circleCheck
-            tint = MinkPalette.pass.color
-        case .launchFailed:
-            icon = .circleX
-            tint = MinkPalette.fail.color
-        }
         let labelFont = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
-        let labelWidth = ceil(MinkTypography.measuredTextWidth(status.label, font: labelFont))
-        let width = 30 + labelWidth + 12
+        let labelWidth = max(0, cue.width - 33)
         let iconY = max(0, (height - 14) / 2)
         let labelY = max(0, (height - 14) / 2 - 1)
 
         return ZStack(alignment: .topLeading) {
             WorkbenchIcon(
-                icon,
+                cue.icon,
                 x: 0,
                 y: iconY,
                 width: 14,
                 height: 14,
-                tint: tint
+                tint: cue.tint
             )
             WorkbenchLabel(
-                text: status.label,
+                text: cue.label,
                 x: 21,
                 y: labelY,
                 font: labelFont,
@@ -654,13 +718,13 @@ public struct WorkbenchStatusStripView: View {
             checkpointButton(
                 x: 0,
                 y: 0,
-                width: width,
+                width: cue.width,
                 height: height,
-                label: status.label,
+                label: cue.label,
                 identifier: "workbench.status.build"
             ) {
                 viewModel.bottomPanelVisible = true
-                if status == .buildFailed {
+                if cue.opensIssues {
                     viewModel.selectBottomPanelTab(.issues)
                 } else {
                     viewModel.selectBottomPanelTab(.build)
@@ -669,7 +733,7 @@ public struct WorkbenchStatusStripView: View {
             }
             .accessibilityValue("Build outcome")
         }
-        .frame(width: width, height: height, alignment: .topLeading)
+        .frame(width: cue.width, height: height, alignment: .topLeading)
         .offset(x: x, y: 0)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workbench.status.buildRun")

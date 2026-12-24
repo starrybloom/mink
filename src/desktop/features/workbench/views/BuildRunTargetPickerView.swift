@@ -6,9 +6,11 @@ import SwiftUI
 @MainActor
 public struct BuildRunTargetPickerView: View {
     @Bindable private var buildRun: BuildRunController
+    public let maxHeight: CGFloat
 
-    public init(buildRun: BuildRunController) {
+    public init(buildRun: BuildRunController, maxHeight: CGFloat = 440) {
         self.buildRun = buildRun
+        self.maxHeight = maxHeight
     }
 
     private var configuration: BuildConfiguration {
@@ -62,28 +64,16 @@ public struct BuildRunTargetPickerView: View {
     }
 
     public var body: some View {
+        let listMaxHeight = max(100, maxHeight - 82)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(solutions) { target in
-                targetRow(target, detail: "Solution · Build all", isRunnableRow: false)
-            }
-            ForEach(runnableProjects) { target in
-                runnableRow(target)
-                if isSelected(target) {
-                    frameworkRows(for: target)
+            ViewThatFits(in: .vertical) {
+                targetListContent
+                ScrollView(.vertical) {
+                    targetListContent
                 }
+                .frame(maxHeight: listMaxHeight)
             }
-            if !solutions.isEmpty || !runnableProjects.isEmpty {
-                divider
-            }
-            ForEach(libraries) { target in
-                libraryRow(target)
-                if isSelected(target) {
-                    frameworkRows(for: target)
-                }
-            }
-            if !libraries.isEmpty {
-                divider
-            }
+            divider
             restoreRow
             summaryRow
         }
@@ -97,11 +87,35 @@ public struct BuildRunTargetPickerView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(MinkPalette.line.color, lineWidth: 1)
         )
+        .shadow(color: Color.black.opacity(0.16), radius: 14, x: 0, y: 6)
         .onExitCommand {
             buildRun.dismissTargetPicker()
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("buildRun.targetPicker")
+    }
+
+    private var targetListContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(solutions) { target in
+                targetRow(target, detail: "Solution · Build all", isRunnableRow: false)
+            }
+            ForEach(runnableProjects) { target in
+                runnableRow(target)
+                if isSelected(target) {
+                    frameworkRows(for: target)
+                }
+            }
+            if (!solutions.isEmpty || !runnableProjects.isEmpty) && !libraries.isEmpty {
+                divider
+            }
+            ForEach(libraries) { target in
+                libraryRow(target)
+                if isSelected(target) {
+                    frameworkRows(for: target)
+                }
+            }
+        }
     }
 
     private var divider: some View {
@@ -346,17 +360,42 @@ public struct BuildRunTargetPickerView: View {
     }
 
     private var summaryRow: some View {
-        MinkCrispText(
-            summaryText,
-            size: 11,
-            weight: .medium,
-            color: MinkPalette.ink.color,
-            horizontalAlignment: .leading,
-            lineLimit: 1
-        )
+        let isRunnable = selectedTarget?.kind == .project && selectedTarget?.isRunnable == true
+        return HStack(spacing: 7) {
+            MinkIcon(
+                isRunnable ? .play : .hammer,
+                size: 11,
+                accessibilityLabel: nil,
+                appliesBakedRotation: false,
+                tint: MinkPalette.sub.color
+            )
+            .accessibilityHidden(true)
+            MinkCrispText(
+                summaryText,
+                size: 11,
+                weight: .medium,
+                color: MinkPalette.ink.color,
+                horizontalAlignment: .leading,
+                lineLimit: 1,
+                accessibilityHidden: true
+            )
+            Spacer(minLength: 6)
+            if selectedTarget != nil {
+                MinkIcon(
+                    .check,
+                    size: 12,
+                    accessibilityLabel: nil,
+                    appliesBakedRotation: false,
+                    tint: MinkPalette.pass.color
+                )
+                .accessibilityHidden(true)
+            }
+        }
         .padding(.horizontal, 12)
         .frame(height: 30)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(summaryText)
         .accessibilityIdentifier("buildRun.targetPicker.summary")
     }
 }
@@ -365,9 +404,11 @@ public struct BuildRunTargetPickerView: View {
 @MainActor
 public struct FrameworkResetNoticeBanner: View {
     @Bindable private var buildRun: BuildRunController
+    public let maxHeight: CGFloat
 
-    public init(buildRun: BuildRunController) {
+    public init(buildRun: BuildRunController, maxHeight: CGFloat = 440) {
         self.buildRun = buildRun
+        self.maxHeight = maxHeight
     }
 
     public var body: some View {

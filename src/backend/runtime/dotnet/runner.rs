@@ -1283,14 +1283,16 @@ fn prepare_run_command(
         }
         let dll = out_dir.join(format!("{}.dll", descriptor.assembly_name));
         let apphost = out_dir.join(&descriptor.assembly_name);
-        if dll.is_file() {
-            let mut command = dotnet(working_directory);
-            command.arg("exec").arg(&dll);
-            command.args(&resolved.args);
+        if let Some(command) = build_project_launch_command(working_directory, &dll, &apphost, &resolved.args) {
             command
-        } else if apphost.is_file() {
-            let mut command = Command::new(&apphost);
-            command.args(&resolved.args);
+        } else if let Some(command) = find_artifacts_launch_command(
+            workspace,
+            descriptor,
+            framework.as_deref(),
+            configuration,
+            working_directory,
+            &resolved.args,
+        ) {
             command
         } else {
             return Err(format!(
@@ -1315,6 +1317,63 @@ fn prepare_run_command(
     }
     command.current_dir(working_directory);
     Ok(command)
+}
+
+fn build_project_launch_command(
+    working_directory: &Path,
+    dll: &Path,
+    apphost: &Path,
+    args: &[String],
+) -> Option<Command> {
+    if dll.is_file() {
+        let mut command = dotnet(working_directory);
+        command.arg("exec").arg(dll);
+        command.args(args);
+        Some(command)
+    } else if apphost.is_file() {
+        let mut command = Command::new(apphost);
+        command.args(args);
+        Some(command)
+    } else {
+        None
+    }
+}
+
+fn find_artifacts_launch_command(
+    workspace: &Path,
+    descriptor: &targets::DotnetTargetDescriptor,
+    framework: Option<&str>,
+    configuration: &str,
+    working_directory: &Path,
+    args: &[String],
+) -> Option<Command> {
+    let artifacts_root = targets::resolve_artifacts_root(Path::new(&descriptor.path), Some(workspace))?;
+    let project_stem = Path::new(&descriptor.path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| descriptor.assembly_name.clone());
+    let config_lower = configuration.to_ascii_lowercase();
+    let bin_root = artifacts_root.join("bin").join(&project_stem);
+
+    let mut candidates = Vec::with_capacity(4);
+    candidates.push(bin_root.join(&config_lower));
+    if let Some(fw) = framework.map(str::trim).filter(|v| !v.is_empty()) {
+        candidates.push(bin_root.join(format!("{config_lower}_{fw}")));
+    }
+    candidates.push(bin_root.join(configuration));
+    if let Some(fw) = framework.map(str::trim).filter(|v| !v.is_empty()) {
+        candidates.push(bin_root.join(configuration).join(fw));
+    }
+
+    for candidate in candidates {
+        let dll = candidate.join(format!("{}.dll", descriptor.assembly_name));
+        let apphost = candidate.join(&descriptor.assembly_name);
+        if let Some(command) = build_project_launch_command(working_directory, &dll, &apphost, args) {
+            return Some(command);
+        }
+    }
+    None
 }
 
 fn resolve_executable(executable: &Path, working_directory: &Path) -> Option<PathBuf> {

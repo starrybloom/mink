@@ -295,11 +295,32 @@ public struct WorkbenchToolbarView: View {
         let usesWideActions: Bool
     }
 
-    private func computeBuildRunLayout(width: CGFloat, buildRun: BuildRunController) -> BuildRunToolbarLayout {
-        let exitFullScreenX: CGFloat? = isFullScreen ? (isWindowToolbar ? 17 : leadingSafeInset + 18) : nil
-        let sidebarToggleX: CGFloat? = showsShellToggles
-            ? (isFullScreen ? leadingSafeInset + 56 : leadingSafeInset + 14)
-            : nil
+    /// Computes the horizontal origin of the Section 42 toolbar pill so popovers
+    /// stay anchored directly beneath the Target and Launch Profile controls at
+    /// every window width.
+    public static func buildRunPillOriginX(
+        width: CGFloat,
+        isWindowToolbar: Bool = true,
+        isFullScreen: Bool = false,
+        showsShellToggles: Bool = false,
+        leadingSafeInset: CGFloat = 0
+    ) -> CGFloat {
+        computeBuildRunPillMetrics(
+            width: width,
+            isWindowToolbar: isWindowToolbar,
+            isFullScreen: isFullScreen,
+            showsShellToggles: showsShellToggles,
+            leadingSafeInset: leadingSafeInset
+        ).pillX
+    }
+
+    private static func computeBuildRunPillMetrics(
+        width: CGFloat,
+        isWindowToolbar: Bool,
+        isFullScreen: Bool,
+        showsShellToggles: Bool,
+        leadingSafeInset: CGFloat
+    ) -> (baseX: CGFloat, titleX: CGFloat, pillX: CGFloat, pillWidth: CGFloat, trailingSearchX: CGFloat) {
         let baseX: CGFloat
         if isWindowToolbar {
             baseX = isFullScreen ? 40 : 82
@@ -340,6 +361,27 @@ public struct WorkbenchToolbarView: View {
                 pillX = max(0, maxPillRight - resolvedWidth)
             }
         }
+        return (baseX, titleX, pillX, pillWidth, trailingSearchX)
+    }
+
+    private func computeBuildRunLayout(width: CGFloat, buildRun: BuildRunController) -> BuildRunToolbarLayout {
+        let exitFullScreenX: CGFloat? = isFullScreen ? (isWindowToolbar ? 17 : leadingSafeInset + 18) : nil
+        // Unified window toolbars use the rails instead of sidebar/inspector toggles.
+        let sidebarToggleX: CGFloat? = (showsShellToggles && !isWindowToolbar)
+            ? (isFullScreen ? leadingSafeInset + 56 : leadingSafeInset + 14)
+            : nil
+        let metrics = Self.computeBuildRunPillMetrics(
+            width: width,
+            isWindowToolbar: isWindowToolbar,
+            isFullScreen: isFullScreen,
+            showsShellToggles: showsShellToggles,
+            leadingSafeInset: leadingSafeInset
+        )
+        let baseX = metrics.baseX
+        let titleX = metrics.titleX
+        let pillX = metrics.pillX
+        let pillWidth = metrics.pillWidth
+        let trailingSearchX = metrics.trailingSearchX
         let pillHeight: CGFloat = toolbarHeight >= 52 ? 30 : 28
         let pillY = floor((toolbarHeight - pillHeight) / 2)
         let searchX = max(pillX + pillWidth + 24, trailingSearchX)
@@ -350,7 +392,9 @@ public struct WorkbenchToolbarView: View {
             : nil
         let showsSegmented = pillWidth >= 452
         let segmentedX: CGFloat? = showsSegmented ? runX - 16 - 144 : nil
-        let inspectorX: CGFloat? = showsShellToggles ? max(baseX + 158, width - 81) : nil
+        let inspectorX: CGFloat? = (showsShellToggles && !isWindowToolbar)
+            ? max(baseX + 158, width - 81)
+            : nil
         let overflowX = width - 40
 
         let status = buildRun.toolbarStatus
@@ -457,7 +501,7 @@ public struct WorkbenchToolbarView: View {
         let showsLocationPath = !locationPath.isEmpty
         let showsSecondaryTitleLine = layout.showsBranch || showsLocationPath
         let titleMaxWidth = isWindowToolbar
-            ? min(max(24, layout.pillX - layout.titleX - 10), 82)
+            ? min(max(24, layout.pillX - layout.titleX - 10), 180)
             : max(24, layout.pillX - layout.titleX - 10)
 
         ZStack(alignment: .topLeading) {
@@ -806,14 +850,16 @@ public struct WorkbenchToolbarView: View {
                 y: 17,
                 width: 18,
                 height: 18,
-                tint: buildAvailable ? MinkPalette.ink.color : MinkPalette.checkpointDisabledText.color
+                tint: buildAvailable
+                    ? (statusStyle.isActive ? MinkPalette.ink.color.opacity(0.45) : MinkPalette.ink.color)
+                    : MinkPalette.checkpointDisabledText.color
             )
 
             if statusStyle.isActive {
                 RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(MinkPalette.stop.color)
-                    .frame(width: 12, height: 12)
-                    .offset(x: primaryX + 1, y: 20)
+                    .strokeBorder(MinkPalette.stop.color, lineWidth: 1.5)
+                    .frame(width: 14, height: 14)
+                    .offset(x: primaryX, y: 19)
             } else {
                 WorkbenchIcon(
                     .run,
