@@ -101,7 +101,8 @@ final class SourceActions {
                 symbolRange = selection
             } else if let anchor = SymbolAnchorResolver.anchor(
                 forCaretUTF16Offset: selection.location,
-                in: text
+                in: text,
+                languageId: language.lspLanguageIdentifier
             ) {
                 symbolRange = NSRange(location: anchor.range.location, length: anchor.range.length)
             } else {

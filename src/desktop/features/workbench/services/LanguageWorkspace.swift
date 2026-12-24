@@ -131,18 +131,21 @@ final class LanguageWorkspace {
             byFamily[family, default: []].append(document)
         }
 
-        // Stop sessions whose workspace trust or plugin was withdrawn. Other
-        // families and Roslyn are never touched here.
+        // Stop sessions whose workspace trust (for external servers) or plugin
+        // was withdrawn. Pure in-process providers (HTML/CSS) stay active
+        // without trust. Other families and Roslyn are never touched here.
         for family in Array(companions.keys) {
             let pluginEnabled = family.languagePlugin.map(plugins.isEnabled) ?? true
-            if !trusted || !pluginEnabled {
+            let trustSatisfied = family.isInProcess || trusted
+            if !trustSatisfied || !pluginEnabled {
                 stopCompanion(family, clearDiagnostics: true)
             }
         }
 
         for family in CompanionLanguageFamily.allCases {
             let pluginEnabled = family.languagePlugin.map(plugins.isEnabled) ?? true
-            guard trusted, pluginEnabled else { continue }
+            let trustSatisfied = family.isInProcess || trusted
+            guard trustSatisfied, pluginEnabled else { continue }
             let familyDocuments = byFamily[family] ?? []
             if companions[family] == nil {
                 // Lazy start: only a saved, editable document opens a session.
@@ -392,7 +395,14 @@ final class LanguageWorkspace {
                 unavailableCapabilities: [],
                 isCompanionUnavailable: false
             )
-        case .disabled, .untrusted, .localOnly:
+        case .untrusted:
+            return LanguageStatus(
+                state: "local",
+                detail: "Trust this workspace to use \(providerName).",
+                language: language.displayName,
+                isCompanionUnavailable: false
+            )
+        case .disabled, .localOnly:
             var reason = "No language service is available for this document."
             if let plugin = document.documentLanguage.languagePlugin ?? language.languagePlugin ?? family?.languagePlugin,
                !plugins.isEnabled(plugin) {

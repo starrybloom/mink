@@ -424,22 +424,36 @@ fn disabled_and_untrusted_companions_keep_only_local_syntax() {
         assert!(disabled.reason.contains("disabled"), "{}", disabled.reason);
 
         let untrusted = resolve_companion_provider(input, true, false, true);
-        assert_eq!(
-            untrusted.state,
-            CompanionProviderState::Untrusted,
-            "{input}"
-        );
-        assert_eq!(
-            untrusted.provider_id.as_deref(),
-            Some(provider_id),
-            "{input}"
-        );
-        assert_eq!(untrusted.active_capabilities, strings(&[LOCAL_SYNTAX]));
-        assert_eq!(
-            untrusted.unavailable_capabilities,
-            strings(SEMANTIC_CAPABILITIES)
-        );
-        assert!(untrusted.reason.contains("trusted"), "{}", untrusted.reason);
+        if IN_PROCESS_LANGUAGES.contains(&input) {
+            assert_eq!(
+                untrusted.state,
+                CompanionProviderState::Active,
+                "{input} is in-process and must stay active without trust"
+            );
+            assert_eq!(
+                untrusted.provider_id.as_deref(),
+                Some(provider_id),
+                "{input}"
+            );
+            assert!(untrusted.unavailable_capabilities.is_empty(), "{input}");
+        } else {
+            assert_eq!(
+                untrusted.state,
+                CompanionProviderState::Untrusted,
+                "{input}"
+            );
+            assert_eq!(
+                untrusted.provider_id.as_deref(),
+                Some(provider_id),
+                "{input}"
+            );
+            assert_eq!(untrusted.active_capabilities, strings(&[LOCAL_SYNTAX]));
+            assert_eq!(
+                untrusted.unavailable_capabilities,
+                strings(SEMANTIC_CAPABILITIES)
+            );
+            assert!(untrusted.reason.contains("trusted"), "{}", untrusted.reason);
+        }
     }
     let both_off = resolve_companion_provider("yaml", false, false, false);
     assert_eq!(both_off.state, CompanionProviderState::Disabled);
@@ -586,7 +600,8 @@ fn in_process_providers_are_active_regardless_of_missing_binary() {
         let disabled = resolve_companion_provider(language, false, true, false);
         assert_eq!(disabled.state, CompanionProviderState::Disabled, "{language}");
         let untrusted = resolve_companion_provider(language, true, false, false);
-        assert_eq!(untrusted.state, CompanionProviderState::Untrusted, "{language}");
+        assert_eq!(untrusted.state, CompanionProviderState::Active, "{language}");
+        assert!(untrusted.unavailable_capabilities.is_empty(), "{language}");
     }
 }
 

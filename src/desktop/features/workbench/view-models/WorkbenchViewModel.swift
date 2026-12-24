@@ -1309,6 +1309,7 @@ public final class WorkbenchViewModel {
     }
 
     var languageWorkspace: LanguageWorkspace?
+    public var hasWorkspaceLsp: Bool { languageWorkspace != nil }
     public var languageStatus = LanguageStatus()
 
     public func configureWorkspaceLsp(workspaceRoot: String, selectedPath: String? = nil) {

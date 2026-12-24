@@ -491,7 +491,9 @@ public struct WorkbenchCodeEditorView: View {
         tops: [Int: CGFloat],
         scroll: CGPoint
     ) {
-        guard document.documentLanguage == .csharp, isAssistanceEnabled else {
+        guard (document.documentLanguage == .csharp
+            || CompanionLanguageFamily.family(for: document.documentLanguage) != nil),
+              isAssistanceEnabled else {
             completionController?.dismiss()
             quickInfoController?.dismiss()
             return
@@ -576,7 +578,8 @@ public struct WorkbenchCodeEditorView: View {
         lineLengths: [Int],
         scroll: CGPoint
     ) {
-        guard document.documentLanguage == .csharp,
+        guard (document.documentLanguage == .csharp
+            || CompanionLanguageFamily.family(for: document.documentLanguage) != nil),
               isAssistanceEnabled,
               let quickInfoController else {
             return

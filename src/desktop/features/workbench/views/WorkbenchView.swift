@@ -485,7 +485,7 @@ public struct WorkbenchView: View {
                                     textScale: editorScale == 1 ? nil : editorScale,
                                     completionController: viewModel.completionController,
                                     quickInfoController: viewModel.quickInfoController,
-                                    isAssistanceEnabled: viewModel.isLanguagePluginEnabled(.csharp)
+                                    isAssistanceEnabled: viewModel.supportsLanguageIntelligence(for: document)
                                 )
                                     .environment(\.displayScale, displayScale * appScale)
                             }

@@ -96,7 +96,9 @@ const PASSIVE_LANGUAGES: &[&str] = &[
 ];
 
 /// Languages served by built-in in-process providers (#816): no external
-/// binary is required and the provider is active whenever enabled and trusted.
+/// binary is required and no external code is executed, so the provider is
+/// active whenever enabled (including untrusted workspaces and standalone
+/// files). External companion binaries still strictly require workspace trust.
 const IN_PROCESS_LANGUAGES: &[&str] = &["html", "css", "scss", "less"];
 
 fn provider_spec(normalized: &str) -> Option<ProviderSpec> {
@@ -217,7 +219,7 @@ pub fn resolve_companion_provider(
             CompanionProviderState::Disabled,
             format!("{} provider is disabled", spec.name),
         )
-    } else if !trusted {
+    } else if !in_process && !trusted {
         (
             CompanionProviderState::Untrusted,
             "workspace is not trusted".to_owned(),

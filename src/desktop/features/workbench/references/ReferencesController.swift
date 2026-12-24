@@ -175,7 +175,8 @@ public final class ReferencesController {
         }
         guard let anchor = SymbolAnchorResolver.anchor(
             forCaretUTF16Offset: caretOffset,
-            in: text
+            in: text,
+            languageId: model.effectiveLanguage(for: document).lspLanguageIdentifier
         ) else {
             return
         }

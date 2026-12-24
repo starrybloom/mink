@@ -2447,7 +2447,11 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             return
         }
         if commandPressed,
-           let anchor = SymbolAnchorResolver.anchor(containingUTF16Offset: offset, in: textView.string) {
+           let anchor = SymbolAnchorResolver.anchor(
+               containingUTF16Offset: offset,
+               in: textView.string,
+               languageId: document.languageId
+           ) {
             textView.setCommandLinkRange(NSRange(location: anchor.range.location, length: anchor.range.length))
         } else {
             textView.setCommandLinkRange(nil)

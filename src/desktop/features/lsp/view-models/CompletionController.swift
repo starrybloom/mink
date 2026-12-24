@@ -141,9 +141,14 @@ public final class CompletionController {
         }
         if active != nil { dismissMenu() }
         guard let trigger = CompletionTriggerParser.trigger(
-            in: text, caretUTF16Location: caret, explicit: explicit
+            in: text, caretUTF16Location: caret, explicit: explicit, languageId: document.languageId
         ), typing || reason == .incomplete || !trigger.receiver.isEmpty else { return }
-        if reason == .automatic, trigger.prefix.isEmpty, !trigger.receiver.isEmpty {
+        if reason == .automatic,
+           trigger.prefix.isEmpty,
+           !trigger.receiver.isEmpty,
+           trigger.separatorLocation >= 0,
+           trigger.separatorLocation < ns.length,
+           ns.character(at: trigger.separatorLocation) == 0x2E {
             reason = .memberAccess
         }
         active = ActiveSession(
@@ -207,7 +212,7 @@ public final class CompletionController {
               caret > start || !session.receiver.isEmpty else { return false }
         let prefix = ns.substring(with: NSRange(location: start, length: caret - start))
         guard prefix.hasPrefix(session.requestedPrefix) || session.incomplete,
-              prefix.utf16.allSatisfy(CompletionTriggerParser.isIdentifierUnit) else { return false }
+              CompletionTriggerParser.isValidPrefix(prefix, languageId: session.document.languageId) else { return false }
         let old = session.document.text.utf16
         return text.utf16.prefix(start).elementsEqual(old.prefix(start))
             && text.utf16.suffix(ns.length - caret).elementsEqual(old.suffix(ns.length - caret))

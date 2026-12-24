@@ -1,6 +1,7 @@
 import Foundation
 @testable import MinkFeatures
 import MinkLsp
+import MinkShell
 import Testing
 
 private func makeCompanionRoot() throws -> URL {
@@ -291,8 +292,8 @@ struct CompanionLspIntegrationTests {
 
     // MARK: - Trust, plugin isolation and teardown
 
-    @Test("Untrusted workspaces spawn no companion sessions and keep local highlighting")
-    func untrustedWorkspaceSpawnsNothing() async throws {
+    @Test("Untrusted workspaces run in-process HTML and CSS while blocking external servers")
+    func untrustedWorkspaceAllowsInProcessOnly() async throws {
         let root = try makeCompanionRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let (plugins, suiteName) = makePluginStore()
@@ -313,18 +314,35 @@ struct CompanionLspIntegrationTests {
             id: "app", fileName: "app.css", path: cssURL,
             text: ".btn{color:var(--brand);padding:0px;}\n"
         ))
+        let reported = await waitForCondition {
+            model.issues.contains { $0.source == "HTML" && $0.path == htmlURL.path }
+                && model.issues.contains { $0.source == "CSS" && $0.path == cssURL.path }
+        }
+        #expect(reported, "In-process HTML/CSS diagnostics should work without trust")
+        #expect(model.languageWorkspace?.managedSession(for: .html) != nil)
+        #expect(model.languageWorkspace?.managedSession(for: .css) != nil)
+        #expect(model.languageStatus.state == "ready")
+
         let tsURL = root.appendingPathComponent("app.ts")
         model.presentDocument(try makeSavedDocument(
             id: "app.ts", fileName: "app.ts", path: tsURL,
             text: "const value: number = 'x';\n"
         ))
-
-        try? await Task.sleep(for: .milliseconds(100))
-        #expect(model.languageWorkspace?.managedSession(for: .html) == nil)
-        #expect(model.languageWorkspace?.managedSession(for: .css) == nil)
         #expect(model.languageWorkspace?.managedSession(for: .typescript) == nil)
-        #expect(!model.issues.contains { ["HTML", "CSS", "TypeScript", "SQL"].contains($0.source) })
+        #expect(model.languageWorkspace?.session == nil)
+        #expect(!model.issues.contains { $0.source == "TypeScript" || $0.source == "SQL" })
         #expect(model.languageStatus.state == "local")
+        #expect(model.languageStatus.detail == "Trust this workspace to use tsgo.")
+        #expect(!model.languageStatus.isCompanionUnavailable)
+
+        let sqlURL = root.appendingPathComponent("query.sql")
+        model.presentDocument(try makeSavedDocument(
+            id: "query.sql", fileName: "query.sql", path: sqlURL,
+            text: "SELECT * FROM\n"
+        ))
+        #expect(model.languageWorkspace?.managedSession(for: .sql) == nil)
+        #expect(model.languageStatus.state == "local")
+        #expect(model.languageStatus.detail.hasPrefix("Trust this workspace to use "))
         #expect(!model.languageStatus.isCompanionUnavailable)
     }
 
@@ -401,15 +419,20 @@ struct CompanionLspIntegrationTests {
         #expect(ObjectIdentifier(htmlFinal as AnyObject) == htmlID)
     }
 
-    @Test("Revoking trust stops companion sessions and clears their live diagnostics")
-    func trustRevocationStopsCompanionSessions() async throws {
+    @Test("Revoking trust keeps in-process HTML/CSS active and revokes external companion servers")
+    func trustRevocationStopsExternalCompanionServers() async throws {
         let root = try makeCompanionRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = await makeTrustedModel(root: root)
+        let (plugins, suiteName) = makePluginStore()
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+        plugins.setEnabled(true, for: .typescript)
+        let model = await makeTrustedModel(root: root, plugins: plugins)
         defer { model.closeWorkspaceTools() }
+        model.languageWorkspace?.companionBinaryProbe = { _ in false }
 
         let htmlURL = root.appendingPathComponent("index.html")
         let cssURL = root.appendingPathComponent("app.css")
+        let tsURL = root.appendingPathComponent("app.ts")
         model.presentDocument(try makeSavedDocument(
             id: "index", fileName: "index.html", path: htmlURL,
             text: "<div><p>open</div>\n"
@@ -423,13 +446,24 @@ struct CompanionLspIntegrationTests {
                 && model.issues.contains { $0.source == "CSS" && $0.path == cssURL.path }
         }
         try #require(reported)
+        model.presentDocument(try makeSavedDocument(
+            id: "app.ts", fileName: "app.ts", path: tsURL,
+            text: "const value: number = 'x';\n"
+        ))
+        let unavailable = await waitForCondition {
+            model.languageStatus.isCompanionUnavailable && model.languageStatus.providerName == "tsgo"
+        }
+        try #require(unavailable)
         let workspace = try #require(model.languageWorkspace)
 
         await model.workspaceTools?.revokeTrust()
-        #expect(workspace.managedSession(for: .html) == nil)
-        #expect(workspace.managedSession(for: .css) == nil)
-        #expect(!model.issues.contains { $0.source == "HTML" || $0.source == "CSS" })
+        #expect(workspace.managedSession(for: .html) != nil)
+        #expect(workspace.managedSession(for: .css) != nil)
+        #expect(workspace.managedSession(for: .typescript) == nil)
+        #expect(model.issues.contains { $0.source == "HTML" && $0.path == htmlURL.path })
+        #expect(model.issues.contains { $0.source == "CSS" && $0.path == cssURL.path })
         #expect(model.languageStatus.state == "local")
+        #expect(model.languageStatus.detail == "Trust this workspace to use tsgo.")
         #expect(!model.languageStatus.isCompanionUnavailable)
     }
 
@@ -733,6 +767,163 @@ struct CompanionLspIntegrationTests {
         #expect(workspace.managedSession(for: .html) == nil)
         #expect(model.languageStatus.state == "failed")
         #expect(model.languageStatus.detail == "boom")
+    }
+
+    @Test("CompletionController and QuickInfoController drive live HTML and CSS sessions end-to-end")
+    func liveCompletionAndQuickInfoForHtmlAndCss() async throws {
+        let root = try makeCompanionRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = WorkbenchViewModel()
+        defer { model.closeWorkspaceTools() }
+        model.configureWorkspaceLsp(workspaceRoot: root.path, selectedPath: nil)
+
+        let htmlURL = root.appendingPathComponent("page.html")
+        model.presentDocument(try makeSavedDocument(
+            id: "page.html", fileName: "page.html", path: htmlURL,
+            text: "<div aria-label=\"hi\"></div>"
+        ))
+        let completion = CompletionController(service: model.lspService, debounce: .zero)
+        let quickInfo = QuickInfoController(service: model.lspService, hoverDebounce: .zero)
+
+        let htmlTag = "<di"
+        model.editDocument("page.html", text: htmlTag)
+        completion.update(document: model.lspDocument(for: "page.html", text: htmlTag), caretUTF16Location: htmlTag.utf16.count)
+        #expect(await waitForCondition { completion.isPresented })
+        #expect(completion.items.contains { $0.label == "div" })
+
+        let htmlAttr = "<div "
+        completion.dismiss()
+        model.editDocument("page.html", text: htmlAttr)
+        completion.update(document: model.lspDocument(for: "page.html", text: htmlAttr), caretUTF16Location: htmlAttr.utf16.count)
+        #expect(await waitForCondition { completion.isPresented })
+        #expect(completion.items.contains { $0.label == "class" })
+
+        let htmlClose = "<div></"
+        completion.dismiss()
+        model.editDocument("page.html", text: htmlClose)
+        completion.update(document: model.lspDocument(for: "page.html", text: htmlClose), caretUTF16Location: htmlClose.utf16.count)
+        #expect(await waitForCondition { completion.isPresented })
+        #expect(completion.items.contains { $0.label.contains("/div") })
+
+        let htmlHoverText = "<div aria-label=\"hi\"></div>"
+        model.editDocument("page.html", text: htmlHoverText)
+        let ariaHyphen = (htmlHoverText as NSString).range(of: "-").location
+        quickInfo.pointerDidHover(
+            characterOffset: ariaHyphen,
+            document: model.lspDocument(for: "page.html", text: htmlHoverText)
+        )
+        #expect(await waitForCondition { quickInfo.anchor?.symbol == "aria-label" })
+
+        let tokensURL = root.appendingPathComponent("tokens.css")
+        let cssURL = root.appendingPathComponent("app.css")
+        model.presentDocument(try makeSavedDocument(
+            id: "tokens.css", fileName: "tokens.css", path: tokensURL,
+            text: ":root { --brand: #112233; }\n"
+        ))
+        model.presentDocument(try makeSavedDocument(
+            id: "app.css", fileName: "app.css", path: cssURL,
+            text: ".btn { background-color: var(--brand); }"
+        ))
+        completion.setService(model.lspService)
+        quickInfo.setService(model.lspService)
+
+        let bgText = ".btn { background-c"
+        model.editDocument("app.css", text: bgText)
+        completion.update(document: model.lspDocument(for: "app.css", text: bgText), caretUTF16Location: bgText.utf16.count)
+        #expect(await waitForCondition { completion.isPresented })
+        #expect(completion.items.contains { $0.label == "background-color" })
+
+        let varText = ".btn { color: var(--br"
+        completion.dismiss()
+        model.editDocument("app.css", text: varText)
+        completion.update(document: model.lspDocument(for: "app.css", text: varText), caretUTF16Location: varText.utf16.count)
+        #expect(await waitForCondition { completion.isPresented })
+        #expect(completion.items.contains { $0.label == "--brand" })
+
+        let atText = "@me"
+        completion.dismiss()
+        model.editDocument("app.css", text: atText)
+        completion.update(document: model.lspDocument(for: "app.css", text: atText), caretUTF16Location: atText.utf16.count)
+        #expect(await waitForCondition { completion.isPresented })
+        #expect(completion.items.contains { $0.label == "@media" })
+        if let mediaIndex = completion.items.firstIndex(where: { $0.label == "@media" }) {
+            completion.select(index: mediaIndex)
+            #expect(completion.accept()?.resultingText == "@media")
+        }
+
+        let pseudoText = "a:hov"
+        completion.dismiss()
+        model.editDocument("app.css", text: pseudoText)
+        completion.update(document: model.lspDocument(for: "app.css", text: pseudoText), caretUTF16Location: pseudoText.utf16.count)
+        #expect(await waitForCondition { completion.isPresented })
+        #expect(completion.items.contains { $0.label == "hover" })
+
+        let cssHoverText = ".btn { background-color: var(--brand); }"
+        model.editDocument("app.css", text: cssHoverText)
+        let bgHyphen = (cssHoverText as NSString).range(of: "background-color").location + 10
+        quickInfo.pointerDidHover(
+            characterOffset: bgHyphen,
+            document: model.lspDocument(for: "app.css", text: cssHoverText)
+        )
+        #expect(await waitForCondition { quickInfo.isPresented && quickInfo.anchor?.symbol == "background-color" })
+
+        let brandPos = (cssHoverText as NSString).range(of: "--brand").location
+        quickInfo.pointerDidHover(
+            characterOffset: brandPos,
+            document: model.lspDocument(for: "app.css", text: cssHoverText)
+        )
+        #expect(await waitForCondition { quickInfo.isPresented && quickInfo.anchor?.symbol == "--brand" })
+    }
+
+    @Test("Standalone HTML and CSS files start in-process LSP without enabling Roslyn or tsgo")
+    func standaloneFilesEnableInProcessOnly() async throws {
+        let root = try makeCompanionRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (plugins, suiteName) = makePluginStore()
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+        plugins.setEnabled(true, for: .typescript)
+
+        let htmlURL = root.appendingPathComponent("standalone.html")
+        let cssURL = root.appendingPathComponent("standalone.css")
+        let tsURL = root.appendingPathComponent("standalone.ts")
+        let csURL = root.appendingPathComponent("Standalone.cs")
+        try Data("<div><p>open</div>\n".utf8).write(to: htmlURL)
+        try Data(".a { padding: 0px; }\n".utf8).write(to: cssURL)
+        try Data("const n: number = 'x';\n".utf8).write(to: tsURL)
+        try Data("class Standalone {}\n".utf8).write(to: csURL)
+
+        let model = WorkbenchViewModel(pluginPreferences: plugins)
+        let provider = FakeWorkspaceToolsProvider(trustStore: FakeWorkspaceTrustStore(trustedPaths: []))
+        let shell = DesktopShellState(
+            workbenchViewModel: model,
+            workspaceToolsProvider: provider,
+            workspaceToolsStorageDirectory: root.path
+        )
+        defer { model.closeWorkspaceTools() }
+
+        shell.openStandaloneDocument(at: htmlURL)
+        let htmlReported = await waitForCondition {
+            model.issues.contains { $0.source == "HTML" && $0.path == htmlURL.path }
+        }
+        #expect(htmlReported, "Standalone HTML should emit live diagnostics")
+        let htmlCompletion = try await model.lspService.completion(
+            at: 0, character: 1, in: model.lspDocument(for: "standalone.\(htmlURL.path)", text: "<di"), reason: .explicit
+        )
+        #expect(!htmlCompletion.items.isEmpty)
+
+        shell.openStandaloneDocument(at: cssURL)
+        let cssReported = await waitForCondition {
+            model.issues.contains { $0.source == "CSS" && $0.path == cssURL.path }
+        }
+        #expect(cssReported, "Standalone CSS should emit live diagnostics")
+
+        shell.openStandaloneDocument(at: tsURL)
+        #expect(model.languageWorkspace?.managedSession(for: .typescript) == nil)
+        #expect(model.languageStatus.state == "local")
+
+        shell.openStandaloneDocument(at: csURL)
+        #expect(model.languageWorkspace?.session == nil)
+        #expect(model.languageStatus.state == "local")
     }
 }
 

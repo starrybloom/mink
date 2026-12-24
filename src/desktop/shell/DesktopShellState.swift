@@ -879,6 +879,12 @@ public final class DesktopShellState {
             workbenchViewModel.windowMode = .standalone
             workbenchViewModel.bottomPanelVisible = false
         }
+        if workspaceToolsProvider != nil,
+           !workbenchViewModel.hasWorkspaceLsp,
+           let directory = document.fileURL?.deletingLastPathComponent().path,
+           !directory.isEmpty {
+            workbenchViewModel.configureWorkspaceLsp(workspaceRoot: directory, selectedPath: nil)
+        }
         workbenchViewModel.presentDocument(document)
         surface = .workbench
     }

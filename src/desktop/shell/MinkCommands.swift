@@ -131,25 +131,24 @@ public struct MinkCommands: Commands {
         CommandMenu("Code") {
             let enabled = canEditActiveDocument && shellState?.workbenchViewModel.canUseSourceCommands == true
             let model = shellState?.workbenchViewModel
-            let csharpActive = canEditActiveDocument
-                && model?.activeDocument?.documentLanguage == .csharp
-                && model?.isLanguagePluginEnabled(.csharp) == true
+            let navigationActive = canEditActiveDocument
+                && model?.activeDocument.map { model?.supportsLanguageIntelligence(for: $0) == true } == true
             Button("Go to Definition") { model?.requestSymbolNavigation(.definition) }
-                .disabled(!csharpActive)
+                .disabled(!navigationActive)
                 .keyboardShortcut(KeyEquivalent("\u{F70F}"), modifiers: [])
             Button("Peek Definition") { model?.peekDefinition() }
-                .disabled(!csharpActive)
+                .disabled(!navigationActive)
                 .keyboardShortcut(KeyEquivalent("\u{F70F}"), modifiers: [.option])
             Button("Go to Implementation") { model?.requestSymbolNavigation(.implementation) }
-                .disabled(!csharpActive)
+                .disabled(!navigationActive)
                 .keyboardShortcut(KeyEquivalent("\u{F70F}"), modifiers: [.command])
             Button("Go to Type Definition") { model?.requestSymbolNavigation(.typeDefinition) }
-                .disabled(!csharpActive)
+                .disabled(!navigationActive)
                 .keyboardShortcut(KeyEquivalent("\u{F70F}"), modifiers: [.control])
             Button("Find All References") {
                 model?.findReferencesFromEditor()
             }
-                .disabled(!csharpActive)
+                .disabled(!navigationActive)
                 .keyboardShortcut(KeyEquivalent("\u{F70F}"), modifiers: [.shift])
             Divider()
             Button("Back") {

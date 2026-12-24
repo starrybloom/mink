@@ -422,3 +422,245 @@ extension CompletionControllerTests {
         #expect(controller.selectedItem?.label == "Console")
     }
 }
+
+extension CompletionControllerTests {
+    @Test("HTML triggers tags, closing tags, attributes, hyphenated names, snippets, and avoids duplication")
+    func htmlTriggersAndSnippetExpansion() async throws {
+        // Opening `<` and narrowing `<di`
+        let tagService = ControllableLspService(completionResult: [
+            CompletionItem(label: "div", kind: .keyword, insertText: "div")
+        ])
+        let tagController = CompletionController(service: tagService, debounce: .zero)
+        tagController.update(
+            document: makeLspDocument("<", uri: "file:///index.html", languageId: "html"),
+            caretUTF16Location: 1
+        )
+        await waitUntil { tagController.isPresented }
+        #expect(await tagService.reasons == [.automatic])
+        tagController.update(
+            document: makeLspDocument("<di", uri: "file:///index.html", languageId: "html", version: 2),
+            caretUTF16Location: 3
+        )
+        #expect(tagController.prefix == "di")
+        #expect(tagController.accept()?.resultingText == "<div")
+
+        // Closing tag `<div></` -> narrowing `d` -> no `<//div>` duplication
+        let closeText = "<div></"
+        let closeService = FixedCompletionLspService(items: [
+            CompletionItem(
+                label: "/div",
+                kind: .keyword,
+                insertText: "/div>",
+                replacementRange: LspRange(line: 0, startCharacter: 6, endCharacter: 7)
+            )
+        ])
+        let closeController = CompletionController(service: closeService, debounce: .zero)
+        closeController.update(
+            document: makeLspDocument(closeText, uri: "file:///index.html", languageId: "html"),
+            caretUTF16Location: utf16Length(closeText)
+        )
+        await waitUntil { closeController.isPresented }
+        #expect(closeController.prefix == "/")
+        let closeNarrow = "<div></d"
+        closeController.update(
+            document: makeLspDocument(closeNarrow, uri: "file:///index.html", languageId: "html", version: 2),
+            caretUTF16Location: utf16Length(closeNarrow)
+        )
+        #expect(closeController.isPresented)
+        #expect(closeController.prefix == "/d")
+        #expect(closeController.accept()?.resultingText == "<div></div>")
+
+        // Attribute space trigger, hyphen narrowing, and snippet caret placement
+        let attrService = FixedCompletionLspService(items: [
+            CompletionItem(label: "aria-label", kind: .property, insertText: "aria-label=\"$1\"")
+        ])
+        let attrController = CompletionController(service: attrService, debounce: .zero)
+        let openTag = "<div "
+        attrController.update(
+            document: makeLspDocument(openTag, uri: "file:///index.html", languageId: "html"),
+            caretUTF16Location: utf16Length(openTag)
+        )
+        await waitUntil { attrController.isPresented }
+        let hyphenated = "<div aria-"
+        attrController.update(
+            document: makeLspDocument(hyphenated, uri: "file:///index.html", languageId: "html", version: 2),
+            caretUTF16Location: utf16Length(hyphenated)
+        )
+        #expect(attrController.isPresented)
+        #expect(attrController.prefix == "aria-")
+        let snippetAcceptance = try #require(attrController.accept())
+        #expect(snippetAcceptance.resultingText == "<div aria-label=\"\"")
+        #expect(snippetAcceptance.caretUTF16Location == utf16Length("<div aria-label=\""))
+
+        // Attribute value with replacementRange covering opening quote avoids `""text""` duplication
+        let valueText = "<input type=\""
+        let valueService = FixedCompletionLspService(items: [
+            CompletionItem(
+                label: "text",
+                kind: .constant,
+                insertText: "\"text\"",
+                replacementRange: LspRange(line: 0, startCharacter: 12, endCharacter: 13)
+            )
+        ])
+        let valueController = CompletionController(service: valueService, debounce: .zero)
+        valueController.update(
+            document: makeLspDocument(valueText, uri: "file:///index.html", languageId: "html"),
+            caretUTF16Location: utf16Length(valueText)
+        )
+        await waitUntil { valueController.isPresented }
+        #expect(valueController.accept()?.resultingText == "<input type=\"text\"")
+    }
+
+    @Test("CSS triggers properties across hyphens, custom properties, values, pseudos, at-rules and skips selectors")
+    func cssTriggersAndNarrowing() async throws {
+        // Hyphenated property narrowing
+        let propText = ".a { background-c"
+        let propService = FixedCompletionLspService(items: [
+            CompletionItem(label: "background-color", kind: .property, insertText: "background-color")
+        ])
+        let propController = CompletionController(service: propService, debounce: .zero)
+        propController.update(
+            document: makeLspDocument(propText, uri: "file:///app.css", languageId: "css"),
+            caretUTF16Location: utf16Length(propText)
+        )
+        await waitUntil { propController.isPresented }
+        #expect(propController.prefix == "background-c")
+        #expect(propController.accept()?.resultingText == ".a { background-color")
+
+        // `var(` custom property trigger and narrowing across `-`, `--`, `--br`
+        let varService = FixedCompletionLspService(items: [
+            CompletionItem(label: "--brand", kind: .variable, insertText: "--brand")
+        ])
+        let varController = CompletionController(service: varService, debounce: .zero)
+        let varStart = ".a { color: var("
+        varController.update(
+            document: makeLspDocument(varStart, uri: "file:///app.css", languageId: "css"),
+            caretUTF16Location: utf16Length(varStart)
+        )
+        await waitUntil { varController.isPresented }
+        for (index, suffix) in ["-", "--", "--br"].enumerated() {
+            let typed = varStart + suffix
+            varController.update(
+                document: makeLspDocument(typed, uri: "file:///app.css", languageId: "css", version: index + 2),
+                caretUTF16Location: utf16Length(typed)
+            )
+            #expect(varController.isPresented, "expected session valid for \(typed)")
+            #expect(varController.prefix == suffix)
+        }
+        #expect(varController.accept()?.resultingText == ".a { color: var(--brand")
+
+        // Property value after `: `
+        let valueService = ControllableLspService(completionResult: [
+            CompletionItem(label: "red", kind: .constant, insertText: "red")
+        ])
+        let valueController = CompletionController(service: valueService, debounce: .zero)
+        let valueText = ".a { color: "
+        valueController.update(
+            document: makeLspDocument(valueText, uri: "file:///app.css", languageId: "css"),
+            caretUTF16Location: utf16Length(valueText)
+        )
+        await waitUntil { valueController.isPresented }
+        #expect(await valueService.reasons == [.automatic])
+
+        // Pseudo-class `a:` and pseudo-element `a::`
+        let pseudoService = FixedCompletionLspService(items: [
+            CompletionItem(label: "hover", kind: .keyword, insertText: "hover")
+        ])
+        for selector in ["a:", "a::"] {
+            let pseudoController = CompletionController(service: pseudoService, debounce: .zero)
+            pseudoController.update(
+                document: makeLspDocument(selector, uri: "file:///app.css", languageId: "css"),
+                caretUTF16Location: utf16Length(selector)
+            )
+            await waitUntil { pseudoController.isPresented }
+            #expect(pseudoController.accept()?.resultingText == selector + "hover")
+        }
+
+        // At-rule `@` / `@me` accepts cleanly without `@@media` duplication
+        let atService = FixedCompletionLspService(items: [
+            CompletionItem(
+                label: "@media",
+                kind: .keyword,
+                insertText: "@media",
+                replacementRange: LspRange(line: 0, startCharacter: 0, endCharacter: 3)
+            )
+        ])
+        let atController = CompletionController(service: atService, debounce: .zero)
+        atController.update(
+            document: makeLspDocument("@", uri: "file:///app.css", languageId: "css"),
+            caretUTF16Location: 1
+        )
+        await waitUntil { atController.isPresented }
+        atController.update(
+            document: makeLspDocument("@me", uri: "file:///app.css", languageId: "css", version: 2),
+            caretUTF16Location: 3
+        )
+        #expect(atController.isPresented)
+        #expect(atController.accept()?.resultingText == "@media")
+
+        // Class selector `.btn` must not trigger C# member completion
+        let selectorController = CompletionController(service: MockLspService(), debounce: .zero)
+        selectorController.update(
+            document: makeLspDocument(".btn", uri: "file:///app.css", languageId: "css"),
+            caretUTF16Location: 4
+        )
+        #expect(!selectorController.hasActiveSession)
+    }
+
+    @Test("TypeScript and SQL contextual triggers send automatic reason; dot sends memberAccess")
+    func typescriptAndSqlTriggers() async throws {
+        for sample in ["import ", "const x: "] {
+            let service = ControllableLspService(completionResult: [
+                CompletionItem(label: "string", kind: .type)
+            ])
+            let controller = CompletionController(service: service, debounce: .zero)
+            controller.update(
+                document: makeLspDocument(sample, uri: "file:///app.ts", languageId: "typescript"),
+                caretUTF16Location: utf16Length(sample)
+            )
+            await waitUntil { controller.isPresented }
+            #expect(await service.reasons == [.automatic])
+        }
+
+        for sample in ["SELECT ", "select * FROM "] {
+            let service = ControllableLspService(completionResult: [
+                CompletionItem(label: "users", kind: .variable)
+            ])
+            let controller = CompletionController(service: service, debounce: .zero)
+            controller.update(
+                document: makeLspDocument(sample, uri: "file:///query.sql", languageId: "sql"),
+                caretUTF16Location: utf16Length(sample)
+            )
+            await waitUntil { controller.isPresented }
+            #expect(await service.reasons == [.automatic])
+        }
+
+        let dotService = ControllableLspService(completionResult: [
+            CompletionItem(label: "id", kind: .field)
+        ])
+        let dotController = CompletionController(service: dotService, debounce: .zero)
+        dotController.update(
+            document: makeLspDocument("SELECT users.", uri: "file:///query.sql", languageId: "sql"),
+            caretUTF16Location: utf16Length("SELECT users.")
+        )
+        await waitUntil { dotController.isPresented }
+        #expect(await dotService.reasons == [.memberAccess])
+    }
+
+    @Test("Non-snippet insertText preserves literal dollar variables and backslashes")
+    func nonSnippetInsertTextPreserved() throws {
+        let scssAcceptance = try #require(CompletionEditBuilder.acceptance(
+            for: CompletionItem(label: "$fg", kind: .variable, insertText: "$fg"),
+            text: "color: ",
+            prefixRange: UTF16Range(location: 7, length: 0)
+        ))
+        #expect(scssAcceptance.resultingText == "color: $fg")
+
+        let escapeAcceptance = try #require(CompletionEditBuilder.acceptance(
+            for: CompletionItem(label: "newline", kind: .constant, insertText: "\"a\\nb\""),
+            text: "var s = ",
+            prefixRange: UTF16Range(location: 8, length: 0)
+        ))
+        #expect(escapeAcceptance.resultingText == "var s = \"a\\nb\"")
+    }
+}

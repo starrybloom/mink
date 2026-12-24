@@ -73,7 +73,8 @@ public final class QuickInfoController {
         guard let characterOffset,
               let anchor = SymbolAnchorResolver.anchor(
                   containingUTF16Offset: characterOffset,
-                  in: document.text
+                  in: document.text,
+                  languageId: document.languageId
               )
         else {
             dismiss()
@@ -99,7 +100,8 @@ public final class QuickInfoController {
     ) {
         guard let anchor = SymbolAnchorResolver.anchor(
             forCaretUTF16Offset: caretUTF16Location,
-            in: document.text
+            in: document.text,
+            languageId: document.languageId
         ) else {
             dismiss()
             return
@@ -117,7 +119,8 @@ public final class QuickInfoController {
         guard let currentAnchor else { return }
         let newAnchor = SymbolAnchorResolver.anchor(
             forCaretUTF16Offset: offset,
-            in: document.text
+            in: document.text,
+            languageId: document.languageId
         )
         if newAnchor != currentAnchor {
             dismiss()

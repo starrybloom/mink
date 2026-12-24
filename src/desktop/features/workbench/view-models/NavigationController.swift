@@ -374,7 +374,11 @@ public final class NavigationController {
             return false
         }
         let text = DocumentEditorText.resolvedText(for: document).text
-        let selection = Self.selectionRange(for: target, in: text)
+        let selection = Self.selectionRange(
+            for: target,
+            in: text,
+            languageId: model.effectiveLanguage(for: document).lspLanguageIdentifier
+        )
         guard let applied = model.applyNavigationLocation(
             documentID: documentID,
             selection: selection,
@@ -487,7 +491,11 @@ public final class NavigationController {
         return nil
     }
 
-    private static func selectionRange(for target: NavigationTarget, in text: String) -> NSRange {
+    private static func selectionRange(
+        for target: NavigationTarget,
+        in text: String,
+        languageId: String = "csharp"
+    ) -> NSRange {
         let ns = text as NSString
         var zeroOffset: Int?
         if let range = target.range {
@@ -507,7 +515,7 @@ public final class NavigationController {
         let clamped = min(max(0, offset), ns.length)
         // Some servers return zero-width implementation ranges at the
         // declaration identifier; select the identifier at that exact position.
-        if let identifierLength = identifierLength(at: clamped, in: ns) {
+        if let identifierLength = identifierLength(at: clamped, in: ns, languageId: languageId) {
             return DocumentEditorText.clampedSelection(
                 NSRange(location: clamped, length: identifierLength),
                 in: text
@@ -519,26 +527,23 @@ public final class NavigationController {
         )
     }
 
-    private static func identifierLength(at offset: Int, in ns: NSString) -> Int? {
-        guard offset >= 0, offset < ns.length, isIdentifierUnit(ns.character(at: offset)) else {
+    private static func identifierLength(
+        at offset: Int,
+        in ns: NSString,
+        languageId: String = "csharp"
+    ) -> Int? {
+        guard offset >= 0,
+              offset < ns.length,
+              CompletionTriggerParser.isIdentifierUnit(ns.character(at: offset), languageId: languageId) else {
             return nil
         }
         var end = offset
-        while end < ns.length, isIdentifierUnit(ns.character(at: end)) {
+        while end < ns.length,
+              CompletionTriggerParser.isIdentifierUnit(ns.character(at: end), languageId: languageId) {
             end += 1
         }
         let length = end - offset
         return length > 0 ? length : nil
-    }
-
-    private static func isIdentifierUnit(_ unit: unichar) -> Bool {
-        if unit < 128 {
-            return (unit >= 48 && unit <= 57)
-                || (unit >= 65 && unit <= 90)
-                || (unit >= 97 && unit <= 122)
-                || unit == 95
-        }
-        return true
     }
 
     /// Builds a workbench document from a file outside a loaded workspace.

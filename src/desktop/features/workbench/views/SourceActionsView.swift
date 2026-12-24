@@ -14,6 +14,10 @@ struct SourceActionsView: View {
 
     @State private var panelSize = CGSize.zero
 
+    private static let liveActionSources: Set<String> = [
+        "Roslyn", "HTML", "CSS", "TypeScript", "JavaScript", "SQL",
+    ]
+
     private struct Discovery: Equatable {
         let selection: WorkbenchSelection?
         let revision: Int
@@ -24,7 +28,13 @@ struct SourceActionsView: View {
         let key = Discovery(
             selection: document.selection,
             revision: document.recoveryRevision,
-            reports: model.issues.filter { $0.source == "Roslyn" && $0.path == document.fileURL?.path }
+            reports: (document.fileURL?.path).map { docPath in
+                let canonical = DiagnosticTargetIdentity.canonicalPath(docPath)
+                return model.issues.filter { issue in
+                    Self.liveActionSources.contains(issue.source)
+                        && issue.path.map(DiagnosticTargetIdentity.canonicalPath) == canonical
+                }
+            } ?? []
         )
         let activeRenameRange: NSRange? = {
             if case .rename = actions.panel { return actions.activeSymbolRange }
