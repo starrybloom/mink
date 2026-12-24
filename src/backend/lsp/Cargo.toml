@@ -121,3 +121,7 @@ path = "../../../test/backend/lsp/html/html_service_test.rs"
 [[test]]
 name = "css_service"
 path = "../../../test/backend/lsp/css/css_service_test.rs"
+
+[[test]]
+name = "in_process_session"
+path = "../../../test/backend/lsp/engine/in_process_session_test.rs"

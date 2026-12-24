@@ -1541,6 +1541,504 @@ public func FfiConverterTypeLanguageListener_lift(_ handle: UInt64) throws -> La
 
 
 
+/**
+ * One language service session backed by any [`LanguageBackend`].
+ */
+public protocol LanguageServerSessionProtocol: AnyObject, Sendable {
+    
+    func cancelReferenceSearch(searchId: String)  -> Bool
+    
+    /**
+     * Close a buffer and drop its snapshot.
+     */
+    func closeDocument(path: String) throws 
+    
+    func completion(path: String, line: UInt32, character: UInt32, reason: CompletionReason) async throws  -> CompletionResult
+    
+    func findDefinition(path: String, line: UInt32, character: UInt32) async throws  -> NavigationResult
+    
+    func findImplementations(path: String, line: UInt32, character: UInt32) async throws  -> NavigationResult
+    
+    func findTypeDefinition(path: String, line: UInt32, character: UInt32) async throws  -> NavigationResult
+    
+    func hover(path: String, line: UInt32, character: UInt32) async throws  -> HoverResult
+    
+    func peekDefinition(path: String, line: UInt32, character: UInt32, contextLines: UInt32) async throws  -> PeekResult
+    
+    func quickActions(path: String, line: UInt32, character: UInt32, diagnostics: [LanguageDiagnostic]) throws  -> [QuickAction]
+    
+    func referenceSearchPage(searchId: String, offset: UInt32, pageSize: UInt32) throws  -> ReferenceSearchPage
+    
+    func renamePlaceholder(path: String, line: UInt32, character: UInt32) throws  -> String
+    
+    func resolveCompletion(path: String, data: String) async throws  -> CompletionItem
+    
+    func reviewAction(path: String, payload: String) throws  -> [ReviewChange]
+    
+    func reviewFormat(path: String) throws  -> [ReviewChange]
+    
+    func reviewFormatSelection(path: String, range: LspRange) throws  -> [ReviewChange]
+    
+    func reviewRename(path: String, line: UInt32, character: UInt32, newName: String) throws  -> [ReviewChange]
+    
+    func signatureHelp(path: String, line: UInt32, character: UInt32) async throws  -> SignatureHelp?
+    
+    func startReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32) async throws  -> ReferenceSearchPage
+    
+    func streamReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32, listener: ReferenceListener?) async throws  -> ReferenceSearchPage
+    
+    /**
+     * Synchronize a buffer at `version`. Stale versions, same-version repeats
+     * and non-positive first versions (normalized to 1) follow the same rules
+     * as `CSharpSession`.
+     */
+    func syncDocument(path: String, text: String, version: Int64) throws 
+    
+    func validateReferenceSearch(searchId: String) throws  -> ReferenceSearchValidation
+    
+    func validateReview(changes: [ReviewChange]) throws 
+    
+}
+/**
+ * One language service session backed by any [`LanguageBackend`].
+ */
+open class LanguageServerSession: LanguageServerSessionProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_lsp_fn_clone_languageserversession(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_lsp_fn_free_languageserversession(handle, $0) }
+    }
+
+    
+    /**
+     * Open a language session for `language`, selecting the built-in
+     * in-process backend for HTML/CSS/SCSS/Less and the stdio backend for
+     * external servers (`tsgo`, `postgres-language-server`, `sqls`).
+     */
+public static func `open`(language: String, workspaceRoot: String, filePath: String?, toolsDir: String?, listener: LanguageListener)throws  -> LanguageServerSession  {
+    return try  FfiConverterTypeLanguageServerSession_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_constructor_languageserversession_open(
+        FfiConverterString.lower(language),
+        FfiConverterString.lower(workspaceRoot),
+        FfiConverterOptionString.lower(filePath),
+        FfiConverterOptionString.lower(toolsDir),
+        FfiConverterTypeLanguageListener_lower(listener),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Open a generic stdio language session for `language` rooted at
+     * `workspace_root`. `tools_dir` is the optional bundled companion tools
+     * directory searched before `~/.mink/tools` and `PATH`.
+     */
+public static func openStdio(language: String, workspaceRoot: String, toolsDir: String?, listener: LanguageListener)throws  -> LanguageServerSession  {
+    return try  FfiConverterTypeLanguageServerSession_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_constructor_languageserversession_open_stdio(
+        FfiConverterString.lower(language),
+        FfiConverterString.lower(workspaceRoot),
+        FfiConverterOptionString.lower(toolsDir),
+        FfiConverterTypeLanguageListener_lower(listener),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+open func cancelReferenceSearch(searchId: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_cancel_reference_search(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(searchId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Close a buffer and drop its snapshot.
+     */
+open func closeDocument(path: String)throws   {try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_close_document(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
+}
+    
+open func completion(path: String, line: UInt32, character: UInt32, reason: CompletionReason)async throws  -> CompletionResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_languageserversession_completion(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterTypeCompletionReason_lower(reason)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeCompletionResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func findDefinition(path: String, line: UInt32, character: UInt32)async throws  -> NavigationResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_languageserversession_find_definition(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNavigationResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func findImplementations(path: String, line: UInt32, character: UInt32)async throws  -> NavigationResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_languageserversession_find_implementations(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNavigationResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func findTypeDefinition(path: String, line: UInt32, character: UInt32)async throws  -> NavigationResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_languageserversession_find_type_definition(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNavigationResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func hover(path: String, line: UInt32, character: UInt32)async throws  -> HoverResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_languageserversession_hover(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeHoverResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func peekDefinition(path: String, line: UInt32, character: UInt32, contextLines: UInt32)async throws  -> PeekResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_languageserversession_peek_definition(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterUInt32.lower(contextLines)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypePeekResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func quickActions(path: String, line: UInt32, character: UInt32, diagnostics: [LanguageDiagnostic])throws  -> [QuickAction]  {
+    return try  FfiConverterSequenceTypeQuickAction.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_quick_actions(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterUInt32.lower(line),
+        FfiConverterUInt32.lower(character),
+        FfiConverterSequenceTypeLanguageDiagnostic.lower(diagnostics),uniffiCallStatus
+    )
+})
+}
+    
+open func referenceSearchPage(searchId: String, offset: UInt32, pageSize: UInt32)throws  -> ReferenceSearchPage  {
+    return try  FfiConverterTypeReferenceSearchPage_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_reference_search_page(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(searchId),
+        FfiConverterUInt32.lower(offset),
+        FfiConverterUInt32.lower(pageSize),uniffiCallStatus
+    )
+})
+}
+    
+open func renamePlaceholder(path: String, line: UInt32, character: UInt32)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_rename_placeholder(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterUInt32.lower(line),
+        FfiConverterUInt32.lower(character),uniffiCallStatus
+    )
+})
+}
+    
+open func resolveCompletion(path: String, data: String)async throws  -> CompletionItem  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_languageserversession_resolve_completion(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterString.lower(data)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeCompletionItem_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func reviewAction(path: String, payload: String)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_review_action(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(payload),uniffiCallStatus
+    )
+})
+}
+    
+open func reviewFormat(path: String)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_review_format(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+})
+}
+    
+open func reviewFormatSelection(path: String, range: LspRange)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_review_format_selection(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterTypeLspRange_lower(range),uniffiCallStatus
+    )
+})
+}
+    
+open func reviewRename(path: String, line: UInt32, character: UInt32, newName: String)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_review_rename(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterUInt32.lower(line),
+        FfiConverterUInt32.lower(character),
+        FfiConverterString.lower(newName),uniffiCallStatus
+    )
+})
+}
+    
+open func signatureHelp(path: String, line: UInt32, character: UInt32)async throws  -> SignatureHelp?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_languageserversession_signature_help(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeSignatureHelp.lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func startReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32)async throws  -> ReferenceSearchPage  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_languageserversession_start_reference_search(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterBool.lower(includeDeclaration),FfiConverterUInt32.lower(pageSize)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReferenceSearchPage_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func streamReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32, listener: ReferenceListener?)async throws  -> ReferenceSearchPage  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_languageserversession_stream_reference_search(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterBool.lower(includeDeclaration),FfiConverterUInt32.lower(pageSize),FfiConverterOptionTypeReferenceListener.lower(listener)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReferenceSearchPage_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+    /**
+     * Synchronize a buffer at `version`. Stale versions, same-version repeats
+     * and non-positive first versions (normalized to 1) follow the same rules
+     * as `CSharpSession`.
+     */
+open func syncDocument(path: String, text: String, version: Int64)throws   {try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_sync_document(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(text),
+        FfiConverterInt64.lower(version),uniffiCallStatus
+    )
+}
+}
+    
+open func validateReferenceSearch(searchId: String)throws  -> ReferenceSearchValidation  {
+    return try  FfiConverterTypeReferenceSearchValidation_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_validate_reference_search(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(searchId),uniffiCallStatus
+    )
+})
+}
+    
+open func validateReview(changes: [ReviewChange])throws   {try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_validate_review(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeReviewChange.lower(changes),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLanguageServerSession: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LanguageServerSession
+
+    public static func lift(_ handle: UInt64) throws -> LanguageServerSession {
+        return LanguageServerSession(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LanguageServerSession) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LanguageServerSession {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LanguageServerSession, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLanguageServerSession_lift(_ handle: UInt64) throws -> LanguageServerSession {
+    return try FfiConverterTypeLanguageServerSession.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLanguageServerSession_lower(_ value: LanguageServerSession) -> UInt64 {
+    return FfiConverterTypeLanguageServerSession.lower(value)
+}
+
+
+
+
+
+
 public protocol ReferenceListener: AnyObject, Sendable {
     
     func firstPage(page: ReferenceSearchPage) 
@@ -4797,6 +5295,23 @@ public func companionSourceName(language: String) -> String?  {
         uniffiCallStatus in
     uniffi_mink_lsp_fn_func_companion_source_name(
         FfiConverterString.lower(language),uniffiCallStatus
+    )
+})
+}
+/**
+ * Pure, zero-spawn availability probe for a companion language server.
+ *
+ * HTML/CSS languages are served by built-in in-process providers (#816) and
+ * are always available. TypeScript/JavaScript require the native `tsgo`
+ * binary; SQL requires either `postgres-language-server` or `sqls`.
+ */
+public func companionToolAvailable(language: String, workspaceRoot: String?, toolsDir: String?) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_func_companion_tool_available(
+        FfiConverterString.lower(language),
+        FfiConverterOptionString.lower(workspaceRoot),
+        FfiConverterOptionString.lower(toolsDir),uniffiCallStatus
     )
 })
 }

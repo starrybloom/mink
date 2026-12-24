@@ -25,6 +25,7 @@ use crate::csharp::service::{
 use crate::csharp::signature::SignatureHelp;
 
 use super::backend::LanguageBackend;
+use super::in_process::{InProcessCssBackend, InProcessHtmlBackend};
 use super::stdio::StdioLspBackend;
 
 #[derive(Clone)]
@@ -151,6 +152,43 @@ impl LanguageServerSession {
 
 #[uniffi::export]
 impl LanguageServerSession {
+    /// Open a language session for `language`, selecting the built-in
+    /// in-process backend for HTML/CSS/SCSS/Less and the stdio backend for
+    /// external servers (`tsgo`, `postgres-language-server`, `sqls`).
+    #[uniffi::constructor]
+    pub fn open(
+        language: String,
+        workspace_root: String,
+        file_path: Option<String>,
+        tools_dir: Option<String>,
+        listener: Arc<dyn LanguageListener>,
+    ) -> Result<Arc<Self>, LspError> {
+        let root = PathBuf::from(&workspace_root);
+        let normalized = language.trim().to_ascii_lowercase();
+        let backend: Arc<dyn LanguageBackend> = match normalized.as_str() {
+            "html" | "htm" | "xhtml" => InProcessHtmlBackend::open(root.clone(), listener),
+            "css" | "scss" | "sass" | "less" => {
+                InProcessCssBackend::open(&normalized, root.clone(), listener)
+            }
+            _ => {
+                let file = file_path
+                    .filter(|path| !path.trim().is_empty())
+                    .map(PathBuf::from);
+                let tools = tools_dir
+                    .filter(|dir| !dir.trim().is_empty())
+                    .map(PathBuf::from);
+                StdioLspBackend::open_for_file(
+                    &language,
+                    &root,
+                    file.as_deref(),
+                    tools.as_deref(),
+                    listener,
+                )?
+            }
+        };
+        Ok(Self::from_backend(backend, root))
+    }
+
     /// Open a generic stdio language session for `language` rooted at
     /// `workspace_root`. `tools_dir` is the optional bundled companion tools
     /// directory searched before `~/.mink/tools` and `PATH`.

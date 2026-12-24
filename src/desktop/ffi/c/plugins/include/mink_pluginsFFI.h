@@ -259,6 +259,11 @@ RustBuffer uniffi_mink_plugins_fn_func_builtin_provider(RustBuffer language, Rus
 int8_t uniffi_mink_plugins_fn_func_companion_binary_available(RustBuffer language, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_COMPANION_BINARY_AVAILABLE_IN
+#define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_COMPANION_BINARY_AVAILABLE_IN
+int8_t uniffi_mink_plugins_fn_func_companion_binary_available_in(RustBuffer language, RustBuffer tools_dir, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_COMPANION_CAPABILITIES
 #define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_FN_FUNC_COMPANION_CAPABILITIES
 RustBuffer uniffi_mink_plugins_fn_func_companion_capabilities(RustBuffer language, int8_t enabled, int8_t trusted, int8_t binary_available, RustCallStatus *_Nonnull out_status
@@ -544,6 +549,12 @@ uint16_t uniffi_mink_plugins_checksum_func_builtin_provider(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_COMPANION_BINARY_AVAILABLE
 #define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_COMPANION_BINARY_AVAILABLE
 uint16_t uniffi_mink_plugins_checksum_func_companion_binary_available(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_COMPANION_BINARY_AVAILABLE_IN
+#define UNIFFI_FFIDEF_UNIFFI_MINK_PLUGINS_CHECKSUM_FUNC_COMPANION_BINARY_AVAILABLE_IN
+uint16_t uniffi_mink_plugins_checksum_func_companion_binary_available_in(void
     
 );
 #endif

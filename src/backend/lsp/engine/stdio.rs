@@ -136,6 +136,7 @@ fn normalize_language_ids(language: &str) -> (String, String) {
 fn resolve_launch(
     language: &str,
     workspace_root: &Path,
+    file_path: Option<&Path>,
     tools_dir: Option<&Path>,
 ) -> Result<StdioLaunch, String> {
     let trimmed = language.trim().to_ascii_lowercase();
@@ -152,7 +153,7 @@ fn resolve_launch(
         );
         let has_sqls = resolver.available(sql::SQLS_COMMAND, sql::SQLS_COMMAND, tools_dir);
         let choice = sql::select_sql_backend_for_process(
-            None,
+            file_path,
             Some(workspace_root),
             has_postgres,
             has_sqls,
@@ -1073,9 +1074,22 @@ impl StdioLspBackend {
         tools_dir: Option<&Path>,
         listener: Arc<dyn LanguageListener>,
     ) -> Result<Arc<Self>, LspError> {
-        Self::open_with_timeout(
+        Self::open_for_file(language, workspace_root, None, tools_dir, listener)
+    }
+
+    /// Open a session with an optional initial file path (used by SQL dialect
+    /// routing to detect `.pgsql` / `.psql`).
+    pub fn open_for_file(
+        language: &str,
+        workspace_root: &Path,
+        file_path: Option<&Path>,
+        tools_dir: Option<&Path>,
+        listener: Arc<dyn LanguageListener>,
+    ) -> Result<Arc<Self>, LspError> {
+        Self::open_with_timeout_for_file(
             language,
             workspace_root,
+            file_path,
             tools_dir,
             DEFAULT_STDIO_TIMEOUT,
             listener,
@@ -1091,7 +1105,27 @@ impl StdioLspBackend {
         timeout: Duration,
         listener: Arc<dyn LanguageListener>,
     ) -> Result<Arc<Self>, LspError> {
-        let launch = match resolve_launch(language, workspace_root, tools_dir) {
+        Self::open_with_timeout_for_file(
+            language,
+            workspace_root,
+            None,
+            tools_dir,
+            timeout,
+            listener,
+        )
+    }
+
+    /// Open a session with an optional initial file path and explicit request
+    /// timeout.
+    pub fn open_with_timeout_for_file(
+        language: &str,
+        workspace_root: &Path,
+        file_path: Option<&Path>,
+        tools_dir: Option<&Path>,
+        timeout: Duration,
+        listener: Arc<dyn LanguageListener>,
+    ) -> Result<Arc<Self>, LspError> {
+        let launch = match resolve_launch(language, workspace_root, file_path, tools_dir) {
             Ok(launch) => launch,
             Err(message) => {
                 let source = source_name(language);

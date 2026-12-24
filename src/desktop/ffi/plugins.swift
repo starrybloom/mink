@@ -919,13 +919,28 @@ public func builtinProvider(language: String, enabled: Bool?, trusted: Bool) -> 
 }
 /**
  * Checks whether a companion language server binary exists on `PATH` without
- * spawning it. Passive, C# and unknown languages return `false`.
+ * spawning it. Passive, C# and unknown languages return `false`; built-in
+ * in-process providers and SQL (either binary) are handled accordingly.
  */
 public func companionBinaryAvailable(language: String) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_plugins_fn_func_companion_binary_available(
         FfiConverterString.lower(language),uniffiCallStatus
+    )
+})
+}
+/**
+ * Bundled-first companion binary probe: `<tools_dir>/<tool>/<bin>`,
+ * `<tools_dir>/<bin>`, `~/.mink/tools/<tool>/<bin>`, then `PATH`. Never
+ * spawns a process.
+ */
+public func companionBinaryAvailableIn(language: String, toolsDir: String?) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_plugins_fn_func_companion_binary_available_in(
+        FfiConverterString.lower(language),
+        FfiConverterOptionString.lower(toolsDir),uniffiCallStatus
     )
 })
 }

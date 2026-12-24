@@ -12,6 +12,10 @@ bindings:
 roslyn:
     ./scripts/provision-roslyn.sh
 
+# Bundle optional native companion language servers (tsgo, postgres-language-server, sqls)
+companion-tools:
+    ./scripts/provision-companion-tools.sh
+
 # Build libmink_backend.a (staticlib) + libmink_backend.dylib (cdylib) and bindings
 backend: bindings
 
