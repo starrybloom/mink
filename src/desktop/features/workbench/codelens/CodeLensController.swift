@@ -623,6 +623,10 @@ public final class CodeLensController {
             guard let lens = annotation.testLens else { return }
             model.testExplorerController.activateInlineTestLens(lens)
             return
+        case .inspectTestLens:
+            guard let lens = annotation.testLens else { return }
+            model.testExplorerController.openInlineTestLensPopover(lens)
+            return
         case .references, .implementations:
             break
         }
@@ -646,7 +650,7 @@ public final class CodeLensController {
                 at: annotation.range.start,
                 documentId: documentId
             )
-        case .runTest, .runAllTests, .cancelTestRun:
+        case .runTest, .runAllTests, .cancelTestRun, .inspectTestLens:
             break
         }
     }

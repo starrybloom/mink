@@ -41,12 +41,14 @@ struct ResolvedTarget {
     project_name: String,
     framework: String,
     runner: TestRunnerKind,
+    assembly_name: String,
 }
 
 #[derive(Default)]
 struct ProjectInfo {
     runner: Option<TestRunnerKind>,
     frameworks: Vec<String>,
+    assembly_name: Option<String>,
 }
 
 enum CaptureOutcome {
@@ -300,6 +302,12 @@ fn resolve_targets(workspace: &Path, request: &TestDiscoveryRequest) -> Vec<Reso
                 Path::new(&target.path),
             ));
             let info = read_project_info(Path::new(&project_path));
+            let assembly_name = info.assembly_name.clone().unwrap_or_else(|| {
+                Path::new(&project_path)
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
             let frameworks = if target.frameworks.is_empty() {
                 if info.frameworks.is_empty() {
                     vec![String::new()]
@@ -320,6 +328,7 @@ fn resolve_targets(workspace: &Path, request: &TestDiscoveryRequest) -> Vec<Reso
                     project_name: target.name.clone(),
                     framework,
                     runner: info.runner.unwrap_or(TestRunnerKind::Unknown),
+                    assembly_name: assembly_name.clone(),
                 });
             }
         }
@@ -343,6 +352,12 @@ fn resolve_targets(workspace: &Path, request: &TestDiscoveryRequest) -> Vec<Reso
         };
         let info = read_project_info(&canonical);
         let runner = info.runner.unwrap_or(TestRunnerKind::Unknown);
+        let assembly_name = info.assembly_name.clone().unwrap_or_else(|| {
+            canonical
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
         let requested_framework = requested
             .framework
             .as_deref()
@@ -371,6 +386,7 @@ fn resolve_targets(workspace: &Path, request: &TestDiscoveryRequest) -> Vec<Reso
                 project_name: project_name.clone(),
                 framework,
                 runner,
+                assembly_name: assembly_name.clone(),
             });
         }
     }
@@ -395,6 +411,7 @@ fn read_project_info(project_path: &Path) -> ProjectInfo {
     let mut has_mstest = false;
     let mut frameworks = Vec::new();
     let mut seen_frameworks = HashSet::new();
+    let mut assembly_name = None;
     for node in document.descendants().filter(|node| node.is_element()) {
         let tag = node.tag_name().name();
         if tag.eq_ignore_ascii_case("PackageReference") {
@@ -434,6 +451,11 @@ fn read_project_info(project_path: &Path) -> ProjectInfo {
                 .eq_ignore_ascii_case("true")
         {
             has_mstest = true;
+        } else if tag.eq_ignore_ascii_case("AssemblyName") {
+            let value = node.text().unwrap_or("").trim();
+            if !value.is_empty() && !value.contains('$') {
+                assembly_name = Some(value.to_string());
+            }
         }
     }
     let runner = if has_xunit {
@@ -445,7 +467,11 @@ fn read_project_info(project_path: &Path) -> ProjectInfo {
     } else {
         None
     };
-    ProjectInfo { runner, frameworks }
+    ProjectInfo {
+        runner,
+        frameworks,
+        assembly_name,
+    }
 }
 
 fn run_discovery_worker(
@@ -517,18 +543,28 @@ fn run_discovery_worker(
             }
         }
 
-        let mut args = vec![
-            "test".to_string(),
-            target.project_path.clone(),
-            "--list-tests".to_string(),
-            "--configuration".to_string(),
-            configuration.as_str().to_string(),
-        ];
-        if !target.framework.is_empty() {
-            args.push("--framework".to_string());
-            args.push(target.framework.clone());
-        }
-        match run_capture(&workspace, &args, Some(&active), None) {
+        let fast_no_build = output_assembly_exists(
+            &target.project_path,
+            configuration.as_str(),
+            &target.framework,
+            &target.assembly_name,
+        );
+        let outcome = if fast_no_build {
+            let args = list_tests_args(target, &configuration, true);
+            match run_capture(&workspace, &args, Some(&active), None) {
+                // The compiled assembly can be stale or incomplete; fall back
+                // once to a normal build-and-list discovery run.
+                CaptureOutcome::Failed(_) => {
+                    let fallback = list_tests_args(target, &configuration, false);
+                    run_capture(&workspace, &fallback, Some(&active), None)
+                }
+                other => other,
+            }
+        } else {
+            let args = list_tests_args(target, &configuration, false);
+            run_capture(&workspace, &args, Some(&active), None)
+        };
+        match outcome {
             CaptureOutcome::Cancelled => return,
             CaptureOutcome::Failed(error) => {
                 failed = true;
@@ -706,6 +742,54 @@ fn framework_label(framework: &str) -> &str {
     } else {
         framework
     }
+}
+
+fn list_tests_args(
+    target: &ResolvedTarget,
+    configuration: &DotnetConfiguration,
+    no_build: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "test".to_string(),
+        target.project_path.clone(),
+        "--list-tests".to_string(),
+        "--configuration".to_string(),
+        configuration.as_str().to_string(),
+    ];
+    if no_build {
+        args.push("--no-build".to_string());
+    }
+    if !target.framework.is_empty() {
+        args.push("--framework".to_string());
+        args.push(target.framework.clone());
+    }
+    args
+}
+
+fn output_assembly_exists(
+    project_path: &str,
+    configuration: &str,
+    framework: &str,
+    assembly_name: &str,
+) -> bool {
+    if assembly_name.trim().is_empty() {
+        return false;
+    }
+    let project = Path::new(project_path);
+    let Some(directory) = project.parent() else {
+        return false;
+    };
+    let configuration_dir = directory.join("bin").join(configuration);
+    let file_name = format!("{assembly_name}.dll");
+    if !framework.trim().is_empty() {
+        return configuration_dir.join(framework).join(file_name).is_file();
+    }
+    let Ok(entries) = std::fs::read_dir(&configuration_dir) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|entry| entry.path().join(&file_name).is_file())
 }
 
 pub(crate) fn cancel_discovery(tools: &WorkspaceTools, discovery_id: u64) {

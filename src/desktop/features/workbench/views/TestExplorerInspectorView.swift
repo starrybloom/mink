@@ -1867,7 +1867,7 @@ private struct TestExplorerTreeRowView: View {
             showMoreRow(action: onRevealMoreClasses)
         case .test:
             testCaseRow
-        case .project, .framework, .classGroup, .theoryMethod, .outcomeGroup:
+        case .project, .framework, .namespaceGroup, .classGroup, .theoryMethod, .outcomeGroup, .traitGroup:
             groupRow
         }
     }

@@ -934,3 +934,85 @@ exit 0
     }
     assert!(!alive, "discovery process should be terminated");
 }
+
+#[test]
+fn uses_fast_no_build_discovery_when_assembly_exists_and_falls_back_once_on_failure() {
+    let body = r#"
+if [ "$1" = "test" ]; then
+  list=0
+  no_build=0
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --list-tests) list=1; shift;;
+      --no-build) no_build=1; shift;;
+      --framework|--configuration) shift 2;;
+      *) shift;;
+    esac
+  done
+  if [ "$list" = "1" ]; then
+    if [ "$no_build" = "1" ]; then
+      echo "FAST" >> "$LOG"
+      if [ -f "${LOG}.fail" ]; then
+        echo "Build failed: test assembly is outdated." >&2
+        exit 1
+      fi
+      echo "The following Tests are available:"
+      echo "    Harbor.Tests.CheckoutTests.FastCase"
+      exit 0
+    fi
+    echo "SLOW" >> "$LOG"
+    echo "The following Tests are available:"
+    echo "    Harbor.Tests.CheckoutTests.SlowCase"
+    exit 0
+  fi
+fi
+exit 0
+"#;
+    let harness = Harness::new("nobuild", "8.0.100 [/sdk]", "8.0.100", body);
+    let project = harness.project(
+        "Harbor.Tests/Harbor.Tests.csproj",
+        &xunit_project_xml("net8.0"),
+    );
+    // Without a compiled assembly, discovery must not pass --no-build.
+    let tools = harness.tools();
+    assert!(tools.grant());
+    assert!(tools.test_start_discovery(discovery_request(&project, None)).started);
+    let baseline = wait_discovery(&tools, Duration::from_secs(5), |snapshot| {
+        snapshot.state == TestDiscoveryState::Ready
+    });
+    assert!(baseline.tests.iter().any(|t| t.display_name.ends_with("SlowCase")));
+    assert!(!harness.log_text().contains("--no-build"));
+
+    // With a compiled test assembly on disk, discovery tries --no-build first.
+    let assembly = harness
+        .workspace
+        .join("Harbor.Tests/bin/Debug/net8.0/Harbor.Tests.dll");
+    write(&assembly, "compiled assembly");
+    harness.clear_log();
+    assert!(tools.test_start_discovery(discovery_request(&project, None)).started);
+    let fast = wait_discovery(&tools, Duration::from_secs(5), |snapshot| {
+        snapshot.state == TestDiscoveryState::Ready
+            && snapshot.tests.iter().any(|t| t.display_name.ends_with("FastCase"))
+    });
+    assert_eq!(fast.tests.len(), 1);
+    let fast_log = harness.log_text();
+    assert!(fast_log.contains("--no-build"));
+    assert_eq!(fast_log.matches("FAST").count(), 1);
+    assert_eq!(fast_log.matches("SLOW").count(), 0);
+
+    // If --no-build fails, discovery automatically falls back once to a full run.
+    let fail_marker = PathBuf::from(format!("{}.fail", harness.log.display()));
+    write(&fail_marker, "stale");
+    harness.clear_log();
+    assert!(tools.test_start_discovery(discovery_request(&project, None)).started);
+    let fallback = wait_discovery(&tools, Duration::from_secs(5), |snapshot| {
+        snapshot.state == TestDiscoveryState::Ready
+            && snapshot.tests.iter().any(|t| t.display_name.ends_with("SlowCase"))
+    });
+    assert_eq!(fallback.tests.len(), 1);
+    let fallback_log = harness.log_text();
+    assert_eq!(fallback_log.matches("FAST").count(), 1);
+    assert_eq!(fallback_log.matches("SLOW").count(), 1);
+    assert_eq!(fallback_log.matches("--no-build").count(), 1);
+}

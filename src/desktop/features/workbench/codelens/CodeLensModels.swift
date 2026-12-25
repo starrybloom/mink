@@ -73,6 +73,7 @@ public enum CodeLensAction: Sendable, Equatable, Hashable {
     case runTest
     case runAllTests
     case cancelTestRun
+    case inspectTestLens
 }
 
 /// A usage-count annotation attached to a declaration range, never to source

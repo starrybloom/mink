@@ -481,4 +481,68 @@ struct DesktopPreferencesTests {
         #expect(damaged.issue(for: .testingAutoDiscoveryEnabled) == nil)
         #expect(defaults.object(forKey: DesktopPreferenceID.testingAutoDiscoveryEnabled.storageKey) == nil)
     }
+
+    @Test("Testing run tests after build defaults off, persists, validates and resets")
+    func testingRunTestsAfterBuildPreference() throws {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(!DesktopPreferenceDefaults.defaultTestingRunTestsAfterBuild)
+        #expect(DesktopPreferenceID.testingRunTestsAfterBuild.displayName == "Run tests after build")
+        #expect(DesktopPreferenceID.testingRunTestsAfterBuild.defaultDescription == "Off")
+        #expect(DesktopPreferenceID.testingRunTestsAfterBuild.validRangeDescription == "On or Off")
+        #expect(
+            DesktopPreferenceID.testingRunTestsAfterBuild.storageKey
+                == "mink.preferences.testingRunTestsAfterBuild"
+        )
+
+        let store = DesktopPreferencesStore(defaults: defaults)
+        #expect(!store.testingRunTestsAfterBuild)
+        #expect(store.source(for: .testingRunTestsAfterBuild) == .absent)
+        #expect(
+            store.testingRunTestsAfterBuildResolution
+                == DesktopPreferenceResolution<Bool>(value: false, source: .absent)
+        )
+
+        #expect(store.setTestingRunTestsAfterBuild(true))
+        #expect(store.testingRunTestsAfterBuild)
+        #expect(store.source(for: .testingRunTestsAfterBuild) == .explicit)
+        let stored = try #require(
+            defaults.object(forKey: DesktopPreferenceID.testingRunTestsAfterBuild.storageKey) as? NSNumber
+        )
+        #expect(stored.boolValue)
+
+        let reloaded = DesktopPreferencesStore(defaults: defaults)
+        #expect(reloaded.testingRunTestsAfterBuild)
+        #expect(reloaded.source(for: .testingRunTestsAfterBuild) == .explicit)
+
+        let viewModel = WorkbenchViewModel()
+        reloaded.apply(to: viewModel)
+        #expect(viewModel.testingRunTestsAfterBuild)
+        #expect(viewModel.testExplorerController.runTestsAfterBuild)
+        #expect(!reloaded.record(from: viewModel))
+        viewModel.setTestingRunTestsAfterBuild(false)
+        #expect(reloaded.record(from: viewModel))
+        #expect(!reloaded.testingRunTestsAfterBuild)
+        #expect(!viewModel.testExplorerController.runTestsAfterBuild)
+
+        reloaded.resetToDefault(.testingRunTestsAfterBuild)
+        #expect(!reloaded.testingRunTestsAfterBuild)
+        #expect(reloaded.source(for: .testingRunTestsAfterBuild) == .absent)
+        #expect(defaults.object(forKey: DesktopPreferenceID.testingRunTestsAfterBuild.storageKey) == nil)
+        #expect(!viewModel.testingRunTestsAfterBuild)
+        #expect(!viewModel.testExplorerController.runTestsAfterBuild)
+
+        defaults.set("sometimes", forKey: DesktopPreferenceID.testingRunTestsAfterBuild.storageKey)
+        let damaged = DesktopPreferencesStore(defaults: defaults)
+        #expect(!damaged.testingRunTestsAfterBuild)
+        #expect(damaged.source(for: .testingRunTestsAfterBuild) == .invalidFallback)
+        let issue = try #require(damaged.issue(for: .testingRunTestsAfterBuild))
+        #expect(issue.reason == .notABoolean)
+        #expect(issue.message.localizedCaseInsensitiveContains("run tests after build"))
+        #expect(issue.message.contains("sometimes"))
+        damaged.repairInvalidPreferences()
+        #expect(damaged.issue(for: .testingRunTestsAfterBuild) == nil)
+        #expect(defaults.object(forKey: DesktopPreferenceID.testingRunTestsAfterBuild.storageKey) == nil)
+    }
 }

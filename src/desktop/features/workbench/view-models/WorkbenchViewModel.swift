@@ -198,6 +198,8 @@ public final class WorkbenchViewModel {
     public var editorShowWhitespace: Bool = false
     // #109: opt-in automatic test discovery (persisted via DesktopPreferences).
     public private(set) var testingAutoDiscoveryEnabled: Bool = false
+    // #109 parity: opt-in Run tests after build (persisted via DesktopPreferences).
+    public private(set) var testingRunTestsAfterBuild: Bool = false
     public var isZoomPopoverOpen: Bool = false
     public var isStatusDetailOpen: Bool = false
     public var statusDetailText: String { activeDocument?.statusDetailText ?? "" }
@@ -435,6 +437,12 @@ public final class WorkbenchViewModel {
     public func setTestingAutoDiscoveryEnabled(_ isOn: Bool) {
         testingAutoDiscoveryEnabled = isOn
         testExplorerController.setAutoDiscoveryEnabled(isOn)
+    }
+
+    /// Enables or disables running affected tests after a successful build.
+    public func setTestingRunTestsAfterBuild(_ isOn: Bool) {
+        testingRunTestsAfterBuild = isOn
+        testExplorerController.setRunTestsAfterBuild(isOn)
     }
 
     public func effectiveLanguage(for document: WorkbenchDocument) -> DocumentLanguage {
@@ -2795,6 +2803,12 @@ public final class WorkbenchViewModel {
                 self.applyBuildRunProblems(update)
                 self.lastClearedBuildRowsNotice = self.buildRun?.lastClearedBuildRowsNotice
             }
+            run.onBuildSucceeded = { [weak self] targetPath, framework in
+                self?.testExplorerController.notifyBuildSucceeded(
+                    targetPath: targetPath,
+                    framework: framework
+                )
+            }
             run.onShowOutputRequested = { [weak self] in
                 guard let self else { return }
                 self.bottomPanelVisible = true
@@ -2829,6 +2843,7 @@ public final class WorkbenchViewModel {
                 isWorkspaceTrusted: controller.isTrusted
             )
             testExplorerController.setAutoDiscoveryEnabled(testingAutoDiscoveryEnabled)
+            testExplorerController.setRunTestsAfterBuild(testingRunTestsAfterBuild)
         }
     }
 

@@ -1677,3 +1677,366 @@ private struct StubTrustWorkspaceToolsProvider: WorkspaceToolsProviding {
         instance
     }
 }
+
+// MARK: - Wave 4A Visual Studio parity core
+
+@Suite("Test Explorer Visual Studio parity core")
+@MainActor
+struct TestExplorerVisualStudioParityTests {
+    @Test("post-build refresh discovers affected test projects only when trusted and runs only when opted in")
+    func postBuildDiscoveryAndOptionalRun() async {
+        let projectPath = "/ws/Harbor.Api.Tests/Harbor.Api.Tests.csproj"
+        let target = DotnetTargetDescriptor(
+            id: "harbor-tests",
+            name: "Harbor.Api.Tests",
+            path: projectPath,
+            frameworks: ["net9.0"]
+        )
+
+        // Untrusted workspaces never spawn discovery or runs.
+        let untrustedBackend = FakeTestExplorerBackend()
+        let untrusted = boundTestExplorer(backend: untrustedBackend, isTrusted: false)
+        untrusted.notifyWorkspaceTargetsReady([target])
+        untrusted.notifyBuildSucceeded(targetPath: projectPath, framework: "net9.0")
+        #expect(untrustedBackend.discoveryRequests.isEmpty)
+        #expect(untrustedBackend.startedRunCount == 0)
+
+        let discovered = makeTestIdentity(
+            id: "built-1",
+            projectPath: projectPath,
+            methodName: "NewlyBuiltTest"
+        )
+        let backend = FakeTestExplorerBackend()
+        backend.setDiscoveryHandler { request in
+            TestDiscoveryStartResult(
+                started: true,
+                discoveryID: 5,
+                snapshot: makeTestDiscoverySnapshot(
+                    tests: [discovered],
+                    isAutomatic: request.isAutomatic
+                )
+            )
+        }
+        let controller = boundTestExplorer(backend: backend, isTrusted: true)
+        controller.notifyWorkspaceTargetsReady([target])
+        #expect(backend.discoveryRequests.isEmpty)
+
+        controller.notifyBuildSucceeded(targetPath: projectPath, framework: "net9.0")
+        #expect(backend.discoveryRequests.count == 1)
+        let request = backend.discoveryRequests[0]
+        #expect(request.isAutomatic == true)
+        #expect(request.targets.map(\.projectPath) == [projectPath])
+        #expect(request.targets.first?.framework == "net9.0")
+        #expect(backend.startedRunCount == 0)
+        #expect(controller.discoverySnapshot.tests.map(\.id) == [discovered.id])
+
+        // Unrelated build targets do not trigger discovery.
+        controller.notifyBuildSucceeded(
+            targetPath: "/ws/Harbor.Core/Harbor.Core.csproj",
+            framework: nil
+        )
+        #expect(backend.discoveryRequests.count == 1)
+        #expect(backend.startedRunCount == 0)
+
+        // Solution builds refresh all test projects contained in the solution.
+        controller.notifyBuildSucceeded(targetPath: "/ws/Harbor.sln", framework: nil)
+        #expect(backend.discoveryRequests.count == 2)
+        #expect(backend.startedRunCount == 0)
+
+        // Opt-in Run tests after build triggers the affected project once discovery completes.
+        let runBackend = FakeTestExplorerBackend()
+        runBackend.setDiscoveryHandler { request in
+            TestDiscoveryStartResult(
+                started: true,
+                discoveryID: 9,
+                snapshot: makeTestDiscoverySnapshot(
+                    tests: [discovered],
+                    isAutomatic: request.isAutomatic
+                )
+            )
+        }
+        let runController = boundTestExplorer(backend: runBackend, isTrusted: true)
+        runController.notifyWorkspaceTargetsReady([target])
+        runController.setRunTestsAfterBuild(true)
+        runController.notifyBuildSucceeded(targetPath: projectPath, framework: nil)
+        #expect(runBackend.discoveryRequests.count == 1)
+        #expect(runBackend.groupRunRequests.count == 1)
+        #expect(runBackend.groupRunRequests[0].kind == .projectGroup)
+        #expect(runBackend.groupRunRequests[0].projectPath == projectPath)
+
+        // Untrusted workspace with runTestsAfterBuild enabled still runs nothing.
+        let restrictedBackend = FakeTestExplorerBackend()
+        let restricted = boundTestExplorer(backend: restrictedBackend, isTrusted: false)
+        restricted.notifyWorkspaceTargetsReady([target])
+        restricted.setRunTestsAfterBuild(true)
+        restricted.notifyBuildSucceeded(targetPath: projectPath, framework: nil)
+        #expect(restrictedBackend.discoveryRequests.isEmpty)
+        #expect(restrictedBackend.startedRunCount == 0)
+    }
+
+    @Test("outcome filter toggles combine with search and clearAllFilters restores expansion and selection")
+    func outcomeFiltersSearchAndClearAll() {
+        let project = "/ws/Harbor.Api.Tests/Harbor.Api.Tests.csproj"
+        let failed = makeTestIdentity(
+            id: "failed-1",
+            projectPath: project,
+            methodName: "FailsPayment",
+            displayName: "FailsPayment"
+        )
+        let passed = makeTestIdentity(
+            id: "passed-1",
+            projectPath: project,
+            methodName: "AcceptsPayment",
+            displayName: "AcceptsPayment"
+        )
+        let skipped = makeTestIdentity(
+            id: "skipped-1",
+            projectPath: project,
+            methodName: "SkipsPayment",
+            displayName: "SkipsPayment"
+        )
+        let notRun = makeTestIdentity(
+            id: "notrun-1",
+            projectPath: project,
+            methodName: "QueuedPayment",
+            displayName: "QueuedPayment"
+        )
+        let backend = FakeTestExplorerBackend()
+        let controller = boundTestExplorer(backend: backend)
+        controller.discoverySnapshot = makeTestDiscoverySnapshot(
+            tests: [failed, passed, skipped, notRun]
+        )
+        controller.latestResultsByTestID = [
+            failed.id: makeTestResult(failed, outcome: .failed, durationMs: 12),
+            passed.id: makeTestResult(passed, outcome: .passed, durationMs: 8),
+            skipped.id: makeTestResult(skipped, outcome: .skipped, skipReason: "Requires sandbox"),
+        ]
+        controller.selectedTestID = passed.id
+        let classNodeID = try! #require(
+            controller.tree.roots.first?.children.first?.children.first?.id
+        )
+        controller.setExpanded(classNodeID, isExpanded: false)
+        let expansionBefore = controller.expandedNodeIDs
+        #expect(!expansionBefore.isEmpty)
+
+        controller.toggleOutcomeFilter(.failed)
+        #expect(controller.activeOutcomeFilters == [.failed])
+        #expect(controller.tree.visibleTests.map(\.id) == [failed.id])
+        #expect(controller.tree.summary.visibleCount == 1)
+        #expect(controller.tree.summary.totalFailedCount == 1)
+        #expect(controller.tree.summary.totalPassedCount == 1)
+        #expect(controller.tree.summary.totalSkippedCount == 1)
+        #expect(controller.tree.summary.totalNotRunCount == 1)
+        #expect(controller.tree.summary.isFiltered)
+        #expect(controller.tree.roots.count == 1) // ancestor rows retained
+
+        // Combine with text search.
+        controller.searchQuery = "fails"
+        #expect(controller.tree.visibleTests.map(\.id) == [failed.id])
+        controller.searchQuery = "accepts"
+        #expect(controller.tree.visibleTests.isEmpty)
+        controller.clearSearch()
+        #expect(controller.tree.visibleTests.map(\.id) == [failed.id])
+        #expect(controller.activeOutcomeFilters == [.failed])
+
+        // Multiple active outcome filters are additive.
+        controller.toggleOutcomeFilter(.skipped)
+        #expect(Set(controller.tree.visibleTests.map(\.id)) == Set([failed.id, skipped.id]))
+        #expect(controller.activeOutcomeFilters == [.failed, .skipped])
+
+        controller.clearAllFilters()
+        #expect(controller.searchQuery.isEmpty)
+        #expect(controller.activeOutcomeFilters.isEmpty)
+        #expect(controller.expandedNodeIDs == expansionBefore)
+        #expect(controller.selectedTestID == passed.id)
+        #expect(controller.tree.visibleTests.count == 4)
+        #expect(!controller.tree.summary.isFiltered)
+        #expect(controller.tree.summary.totalFailedCount == 1)
+    }
+
+    @Test("VS grouping modes, aggregate outcome/duration, expand/collapse, repeat last run and reveal")
+    func groupingAggregateExpandRepeatAndReveal() {
+        let project = "/ws/Harbor.Api.Tests/Harbor.Api.Tests.csproj"
+        let failed = TestCaseIdentity(
+            id: "n1",
+            projectPath: project,
+            projectName: "Harbor.Api.Tests",
+            framework: "net9.0",
+            runner: .xUnit,
+            fullyQualifiedName: "Harbor.Api.Tests.CheckoutTests.Pays",
+            displayName: "Pays",
+            methodName: "Pays",
+            className: "Harbor.Api.Tests.CheckoutTests",
+            traits: ["Category=Unit"]
+        )
+        let passed = TestCaseIdentity(
+            id: "n2",
+            projectPath: project,
+            projectName: "Harbor.Api.Tests",
+            framework: "net9.0",
+            runner: .xUnit,
+            fullyQualifiedName: "Harbor.Api.Tests.OrderTests.Creates",
+            displayName: "Creates",
+            methodName: "Creates",
+            className: "Harbor.Api.Tests.OrderTests",
+            traits: ["Category=Integration"]
+        )
+        let backend = FakeTestExplorerBackend()
+        let controller = boundTestExplorer(backend: backend, isTrusted: true)
+        controller.discoverySnapshot = makeTestDiscoverySnapshot(tests: [failed, passed])
+        controller.latestResultsByTestID = [
+            failed.id: makeTestResult(failed, outcome: .failed, durationMs: 14),
+            passed.id: makeTestResult(passed, outcome: .passed, durationMs: 9),
+        ]
+
+        #expect(TestGroupingMode.projectFrameworkClass.rawValue == "Project / Framework / Class")
+        #expect(TestGroupingMode.projectFrameworkNamespaceClass.rawValue == "Project / Framework / Namespace / Class")
+        #expect(TestGroupingMode.projectNamespaceClass.rawValue == "Project / Namespace / Class")
+        #expect(TestGroupingMode.traits.rawValue == "Traits")
+        #expect(failed.namespaceName == "Harbor.Api.Tests")
+        #expect(failed.simpleClassName == "CheckoutTests")
+        #expect(makeTestIdentity(id: "global", className: "GlobalTests", methodName: "Runs").namespaceName == "<Global>")
+
+        controller.groupingMode = .projectFrameworkNamespaceClass
+        let framework = try! #require(controller.tree.roots.first?.children.first)
+        #expect(framework.kind == .framework)
+        let namespace = try! #require(framework.children.first)
+        #expect(namespace.kind == .namespaceGroup)
+        #expect(namespace.title == "Harbor.Api.Tests")
+        #expect(namespace.children.allSatisfy { $0.kind == .classGroup })
+        #expect(framework.aggregateOutcome == .failed)
+        #expect(framework.totalDurationMs == 23)
+        #expect(controller.tree.roots.first?.aggregateOutcome == .failed)
+        #expect(controller.tree.roots.first?.totalDurationMs == 23)
+
+        controller.groupingMode = .projectNamespaceClass
+        let projectNode = try! #require(controller.tree.roots.first)
+        #expect(projectNode.children.allSatisfy { $0.kind == .namespaceGroup })
+        let namespaceNode = try! #require(projectNode.children.first)
+        #expect(namespaceNode.children.first?.kind == .classGroup)
+
+        controller.groupingMode = .traits
+        let traitRoots = controller.tree.roots
+        #expect(traitRoots.allSatisfy { $0.kind == .traitGroup })
+        #expect(Set(traitRoots.map(\.title)) == Set(["Category=Unit", "Category=Integration"]))
+        let unitRoot = try! #require(traitRoots.first { $0.title == "Category=Unit" })
+        #expect(unitRoot.visibleCount == 1)
+
+        controller.groupingMode = .projectFrameworkClass
+        controller.searchQuery = "Integration"
+        #expect(controller.tree.visibleTests.map(\.id) == [passed.id])
+        controller.clearSearch()
+
+        controller.expandAll()
+        #expect(controller.tree.rows.count > controller.tree.roots.count)
+        controller.collapseAll()
+        #expect(controller.expandedNodeIDs.isEmpty)
+        #expect(controller.tree.rows.count == controller.tree.roots.count)
+
+        // Repeat last run reissues the exact group request.
+        controller.runClass(
+            projectPath: project,
+            framework: "net9.0",
+            className: "Harbor.Api.Tests.CheckoutTests"
+        )
+        #expect(controller.canRepeatLastRun)
+        let initialCount = backend.groupRunRequests.count
+        controller.repeatLastRun()
+        #expect(backend.groupRunRequests.count == initialCount + 1)
+        #expect(backend.groupRunRequests.last?.kind == .classGroup)
+        #expect(backend.groupRunRequests.last?.className == "Harbor.Api.Tests.CheckoutTests")
+
+        // Reveal clears blocking filters, opens Tests inspector, expands ancestors and selects.
+        let model = makeWorkbenchModel(documents: [])
+        controller.searchQuery = "Creates"
+        controller.toggleOutcomeFilter(.passed)
+        #expect(controller.tree.visibleTests.map(\.id) == [passed.id])
+        controller.revealTest(failed.id, in: model)
+        #expect(model.selectedRightRailTab == .tests)
+        #expect(model.isInspectorVisible)
+        #expect(controller.searchQuery.isEmpty)
+        #expect(controller.activeOutcomeFilters.isEmpty)
+        #expect(controller.selectedTestID == failed.id)
+        let checkClassID = TestExplorerTreeBuilder.classNodeID(
+            projectPath: project,
+            framework: "net9.0",
+            className: "Harbor.Api.Tests.CheckoutTests"
+        )
+        #expect(controller.expandedNodeIDs.contains(checkClassID))
+    }
+
+    @Test("C# scanner detects xUnit, NUnit and MSTest attributes, namespaces and traits")
+    func csharpScannerDetectsAttributesNamespacesAndTraits() {
+        let source = """
+        namespace Harbor.Api.Tests
+        {
+            [Trait("Category", "Unit")]
+            public class CheckoutTests
+            {
+                [Fact(Skip = "Requires sandbox credentials")]
+                public void Pays() { }
+
+                [Theory]
+                [InlineData(100)]
+                public void Computes(int total) { }
+            }
+        }
+
+        namespace Harbor.Api.Integration;
+        [Category("Slow")]
+        public sealed class OrderTests
+        {
+            [Test]
+            public void CreatesOrder() { }
+
+            [TestCase(42)]
+            public void FindsOrder(int id) { }
+        }
+
+        [TestCategory("Integration")]
+        public class ShippingTests
+        {
+            [TestMethod]
+            public void Ships() { }
+
+            [DataTestMethod]
+            public void ShipsWithData() { }
+        }
+        """
+        let detected = CSharpSourceTestScanner.scan(source)
+        #expect(detected.map(\.methodName) == [
+            "Pays", "Computes", "CreatesOrder", "FindsOrder", "Ships", "ShipsWithData",
+        ])
+
+        let pays = try! #require(detected.first { $0.methodName == "Pays" })
+        #expect(pays.namespaceName == "Harbor.Api.Tests")
+        #expect(pays.className == "CheckoutTests")
+        #expect(pays.qualifiedClassName == "Harbor.Api.Tests.CheckoutTests")
+        #expect(pays.classLine == 4)
+        #expect(pays.methodLine == 7)
+        #expect(pays.isParameterized == false)
+        #expect(pays.inferredRunner == .xUnit)
+        #expect(pays.traits == ["Category=Unit"])
+
+        let computes = try! #require(detected.first { $0.methodName == "Computes" })
+        #expect(computes.isParameterized)
+        #expect(computes.inferredRunner == .xUnit)
+
+        let creates = try! #require(detected.first { $0.methodName == "CreatesOrder" })
+        #expect(creates.namespaceName == "Harbor.Api.Integration")
+        #expect(creates.inferredRunner == .nUnit)
+        #expect(creates.traits == ["Slow"])
+
+        let finds = try! #require(detected.first { $0.methodName == "FindsOrder" })
+        #expect(finds.isParameterized)
+        #expect(finds.inferredRunner == .nUnit)
+
+        let ships = try! #require(detected.first { $0.methodName == "Ships" })
+        #expect(ships.inferredRunner == .msTest)
+        #expect(ships.traits == ["Integration"])
+
+        let shipsWithData = try! #require(detected.first { $0.methodName == "ShipsWithData" })
+        #expect(shipsWithData.inferredRunner == .msTest)
+        #expect(shipsWithData.isParameterized)
+    }
+}

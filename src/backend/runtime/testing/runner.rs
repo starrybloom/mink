@@ -389,6 +389,39 @@ pub(crate) fn start_group_run(
         }
     };
 
+    if selected.is_empty()
+        && id_filter.is_empty()
+        && matches!(
+            request.kind,
+            TestRunGroupKind::MethodGroup | TestRunGroupKind::ClassGroup
+        )
+        && let (Some(project), Some(class), Some(method)) = (
+            project_filter.as_deref(),
+            class_filter.as_deref(),
+            method_filter.as_deref(),
+        )
+    {
+        // Syntax-detected tests can be run from the editor before assembly
+        // discovery has populated the snapshot. Build one exact identity so
+        // the run uses an exact FullyQualifiedName equality filter.
+        let identity = synthetic_method_identity(
+            project,
+            framework_filter.as_deref().unwrap_or(""),
+            class,
+            method,
+        );
+        let label = match request.kind {
+            TestRunGroupKind::ClassGroup => format!("Class {class}"),
+            _ => format!("Method {method}"),
+        };
+        return start_run_internal(
+            tools,
+            request.kind,
+            label,
+            vec![identity],
+            request.configuration,
+        );
+    }
     if selected.is_empty() {
         return rejected_run(
             "No discovered tests matched the selected test group.".to_string(),
@@ -558,6 +591,47 @@ fn class_matches(identity_class: &str, requested: &str) -> bool {
         return identity_class == requested;
     }
     false
+}
+
+fn synthetic_method_identity(
+    project_path: &str,
+    framework: &str,
+    class_name: &str,
+    method_name: &str,
+) -> TestCaseIdentity {
+    let fully_qualified_name = format!("{class_name}.{method_name}");
+    let project_name = Path::new(project_path)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let runner = TestRunnerKind::Unknown;
+    let id = TestCaseIdentity::canonical_id(
+        project_path,
+        framework,
+        runner,
+        &fully_qualified_name,
+        &fully_qualified_name,
+    );
+    TestCaseIdentity {
+        id,
+        project_path: project_path.to_string(),
+        project_name,
+        framework: framework.to_string(),
+        runner,
+        fully_qualified_name: fully_qualified_name.clone(),
+        display_name: fully_qualified_name,
+        is_parameterized: false,
+        method_name: method_name.to_string(),
+        class_name: class_name.to_string(),
+        parameter_group_key: TestCaseIdentity::canonical_parameter_group(
+            project_path,
+            framework,
+            class_name,
+            method_name,
+        ),
+        source_file: None,
+        source_line: None,
+    }
 }
 
 fn start_run_internal(

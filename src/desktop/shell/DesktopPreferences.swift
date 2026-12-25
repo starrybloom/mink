@@ -21,6 +21,7 @@ public enum DesktopPreferenceDefaults {
     public static let defaultEditorSpellingCustomWords: [String] = []
     // #109: Automatic test discovery is opt-in for each trusted solution.
     public static let defaultTestingAutoDiscoveryEnabled: Bool = false
+    public static let defaultTestingRunTestsAfterBuild: Bool = false
 }
 
 /// Stable identifiers for preferences stored in the user's defaults domain.
@@ -39,6 +40,7 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
     case editorSpellingCustomWords
     // #109: opt-in automatic test discovery.
     case testingAutoDiscoveryEnabled
+    case testingRunTestsAfterBuild
 
     public static let storageKeyPrefix = "mink.preferences."
 
@@ -64,6 +66,8 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
             return "Custom spelling words"
         case .testingAutoDiscoveryEnabled:
             return "Discover tests automatically"
+        case .testingRunTestsAfterBuild:
+            return "Run tests after build"
         }
     }
 
@@ -83,6 +87,8 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
             return DesktopPreferenceDefaults.defaultEditorSpellingCustomWords.isEmpty ? "None" : "Words"
         case .testingAutoDiscoveryEnabled:
             return DesktopPreferenceDefaults.defaultTestingAutoDiscoveryEnabled ? "On" : "Off"
+        case .testingRunTestsAfterBuild:
+            return DesktopPreferenceDefaults.defaultTestingRunTestsAfterBuild ? "On" : "Off"
         }
     }
 
@@ -94,7 +100,7 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
         case .sidebarWidth:
             let range = DesktopPreferenceDefaults.sidebarWidthRange
             return "\(Int(range.lowerBound))–\(Int(range.upperBound)) pt"
-        case .editorSoftWrap, .editorShowWhitespace, .editorSpellingEnabled, .testingAutoDiscoveryEnabled:
+        case .editorSoftWrap, .editorShowWhitespace, .editorSpellingEnabled, .testingAutoDiscoveryEnabled, .testingRunTestsAfterBuild:
             return "On or Off"
         case .editorSpellingCustomWords:
             return "A list of words"
@@ -215,6 +221,7 @@ public final class DesktopPreferencesStore {
     public private(set) var editorSpellingCustomWords: [String]
     // #109: Opt-in automatic test discovery.
     public private(set) var testingAutoDiscoveryEnabled: Bool
+    public private(set) var testingRunTestsAfterBuild: Bool
     public private(set) var issues: [DesktopPreferenceIssue]
     public private(set) var sources: [DesktopPreferenceID: DesktopPreferenceSource]
 
@@ -254,6 +261,11 @@ public final class DesktopPreferencesStore {
             defaultValue: DesktopPreferenceDefaults.defaultTestingAutoDiscoveryEnabled,
             defaults: defaults
         )
+        let testingRunTestsAfterBuild = Self.loadBoolean(
+            .testingRunTestsAfterBuild,
+            defaultValue: DesktopPreferenceDefaults.defaultTestingRunTestsAfterBuild,
+            defaults: defaults
+        )
 
         self.appZoomPercent = appZoom.value
         self.editorZoomPercent = editorZoom.value
@@ -263,6 +275,7 @@ public final class DesktopPreferencesStore {
         self.editorSpellingEnabled = spellingEnabled.value
         self.editorSpellingCustomWords = spellingCustomWords.value
         self.testingAutoDiscoveryEnabled = testingAutoDiscovery.value
+        self.testingRunTestsAfterBuild = testingRunTestsAfterBuild.value
 
         var loadedSources: [DesktopPreferenceID: DesktopPreferenceSource] = [:]
         var loadedIssues: [DesktopPreferenceIssue] = []
@@ -274,6 +287,7 @@ public final class DesktopPreferencesStore {
         loadedSources[.editorSpellingEnabled] = spellingEnabled.source
         loadedSources[.editorSpellingCustomWords] = spellingCustomWords.source
         loadedSources[.testingAutoDiscoveryEnabled] = testingAutoDiscovery.source
+        loadedSources[.testingRunTestsAfterBuild] = testingRunTestsAfterBuild.source
         if let issue = appZoom.issue { loadedIssues.append(issue) }
         if let issue = editorZoom.issue { loadedIssues.append(issue) }
         if let issue = width.issue { loadedIssues.append(issue) }
@@ -282,6 +296,7 @@ public final class DesktopPreferencesStore {
         if let issue = spellingEnabled.issue { loadedIssues.append(issue) }
         if let issue = spellingCustomWords.issue { loadedIssues.append(issue) }
         if let issue = testingAutoDiscovery.issue { loadedIssues.append(issue) }
+        if let issue = testingRunTestsAfterBuild.issue { loadedIssues.append(issue) }
         self.sources = loadedSources
         self.issues = loadedIssues
     }
@@ -352,6 +367,13 @@ public final class DesktopPreferencesStore {
         DesktopPreferenceResolution(
             value: testingAutoDiscoveryEnabled,
             source: source(for: .testingAutoDiscoveryEnabled)
+        )
+    }
+
+    public var testingRunTestsAfterBuildResolution: DesktopPreferenceResolution<Bool> {
+        DesktopPreferenceResolution(
+            value: testingRunTestsAfterBuild,
+            source: source(for: .testingRunTestsAfterBuild)
         )
     }
 
@@ -440,6 +462,14 @@ public final class DesktopPreferencesStore {
         return true
     }
 
+    @discardableResult
+    public func setTestingRunTestsAfterBuild(_ isOn: Bool) -> Bool {
+        defaults.set(isOn, forKey: DesktopPreferenceID.testingRunTestsAfterBuild.storageKey)
+        testingRunTestsAfterBuild = isOn
+        markExplicit(.testingRunTestsAfterBuild)
+        return true
+    }
+
     /// Adds one word after trimming and case-folding. Duplicates and blank
     /// entries leave the dictionary and its saved source untouched.
     @discardableResult
@@ -482,6 +512,8 @@ public final class DesktopPreferencesStore {
             editorSpellingCustomWords = DesktopPreferenceDefaults.defaultEditorSpellingCustomWords
         case .testingAutoDiscoveryEnabled:
             testingAutoDiscoveryEnabled = DesktopPreferenceDefaults.defaultTestingAutoDiscoveryEnabled
+        case .testingRunTestsAfterBuild:
+            testingRunTestsAfterBuild = DesktopPreferenceDefaults.defaultTestingRunTestsAfterBuild
         }
 
         var updatedSources = sources
@@ -524,6 +556,7 @@ public final class DesktopPreferencesStore {
         viewModel.setEditorSpellingCustomWords(editorSpellingCustomWords)
         // #109
         viewModel.setTestingAutoDiscoveryEnabled(testingAutoDiscoveryEnabled)
+        viewModel.setTestingRunTestsAfterBuild(testingRunTestsAfterBuild)
     }
 
     /// Applies one changed preference to the live workbench.
@@ -545,6 +578,8 @@ public final class DesktopPreferencesStore {
             viewModel.setEditorSpellingCustomWords(editorSpellingCustomWords)
         case .testingAutoDiscoveryEnabled:
             viewModel.setTestingAutoDiscoveryEnabled(testingAutoDiscoveryEnabled)
+        case .testingRunTestsAfterBuild:
+            viewModel.setTestingRunTestsAfterBuild(testingRunTestsAfterBuild)
         }
     }
 
@@ -590,6 +625,10 @@ public final class DesktopPreferencesStore {
         // #109
         if viewModel.testingAutoDiscoveryEnabled != testingAutoDiscoveryEnabled,
            setTestingAutoDiscoveryEnabled(viewModel.testingAutoDiscoveryEnabled) {
+            didRecord = true
+        }
+        if viewModel.testingRunTestsAfterBuild != testingRunTestsAfterBuild,
+           setTestingRunTestsAfterBuild(viewModel.testingRunTestsAfterBuild) {
             didRecord = true
         }
         return didRecord

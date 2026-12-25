@@ -18,6 +18,9 @@ public final class TestExplorerController {
 
     public var latestResultsByTestID: [String: TestCaseResult] = [:] {
         didSet {
+            if oldValue != latestResultsByTestID, activeCodeLensPopover != nil {
+                refreshActiveCodeLensPopover()
+            }
             guard !suppressStateUpdates, oldValue != latestResultsByTestID else { return }
             reconcileUnavailableFailedTests()
             invalidateTree()
@@ -27,6 +30,9 @@ public final class TestExplorerController {
 
     public var activeRun: TestRunSnapshot? {
         didSet {
+            if oldValue != activeRun, activeCodeLensPopover != nil {
+                refreshActiveCodeLensPopover()
+            }
             guard !suppressStateUpdates, oldValue != activeRun else { return }
             invalidateTree()
             notifyStateChange()
@@ -92,6 +98,26 @@ public final class TestExplorerController {
         }
     }
 
+    public var activeOutcomeFilters: Set<TestOutcomeFilter> = [] {
+        didSet {
+            guard !suppressStateUpdates, oldValue != activeOutcomeFilters else { return }
+            handleOutcomeFiltersChange(from: oldValue)
+        }
+    }
+
+    public var traitsByTestID: [String: [String]] = [:] {
+        didSet {
+            guard !suppressStateUpdates, oldValue != traitsByTestID else { return }
+            invalidateTree()
+        }
+    }
+
+    public var activeCodeLensPopover: InlineTestLensPopoverState?
+
+    public var runTestsAfterBuild: Bool = false
+
+    public private(set) var lastRunAction: TestExplorerLastRunAction?
+
     public var expandedNodeIDs: Set<String> = [] {
         didSet {
             guard !suppressStateUpdates, oldValue != expandedNodeIDs else { return }
@@ -144,14 +170,17 @@ public final class TestExplorerController {
 
     @ObservationIgnored private var lastAutomaticDiscoverySignature: String?
     @ObservationIgnored private var pendingActionAfterTrust: (() -> Void)?
+    @ObservationIgnored private var pendingPostBuildRunProjectPaths: [String]?
     @ObservationIgnored private var inlineOutlineCache: [String: InlineOutlineCacheEntry] = [:]
     @ObservationIgnored private var inlineOutlineCacheOrder: [String] = []
+    @ObservationIgnored private var pendingSyntaxTests: [String: SourceDetectedTestMethod] = [:]
 
     private struct InlineOutlineCacheEntry {
         let version: Int
         let textCount: Int
         let textHash: Int
         let outline: DocumentOutline
+        let detectedTests: [SourceDetectedTestMethod]
     }
 
     public init() {}
@@ -192,6 +221,12 @@ public final class TestExplorerController {
         selectedTestID = nil
         selectedFailureTab = .failure
         searchQuery = ""
+        activeOutcomeFilters = []
+        traitsByTestID = [:]
+        activeCodeLensPopover = nil
+        lastRunAction = nil
+        pendingPostBuildRunProjectPaths = nil
+        pendingSyntaxTests.removeAll()
         savedSearchState = nil
         expandedNodeIDs = []
         knownGroupNodeIDs = []
@@ -266,6 +301,12 @@ public final class TestExplorerController {
         selectedTestID = nil
         selectedFailureTab = .failure
         searchQuery = ""
+        activeOutcomeFilters = []
+        traitsByTestID = [:]
+        activeCodeLensPopover = nil
+        lastRunAction = nil
+        pendingPostBuildRunProjectPaths = nil
+        pendingSyntaxTests.removeAll()
         savedSearchState = nil
         expandedNodeIDs = []
         knownGroupNodeIDs = []
@@ -317,6 +358,13 @@ public final class TestExplorerController {
         autoDiscoverEnabled = isEnabled
     }
 
+    public func setRunTestsAfterBuild(_ enabled: Bool) {
+        runTestsAfterBuild = enabled
+        if !enabled {
+            pendingPostBuildRunProjectPaths = nil
+        }
+    }
+
     // MARK: - Derived state
 
     public var tree: TestExplorerTree {
@@ -330,7 +378,9 @@ public final class TestExplorerController {
             searchQuery: searchQuery,
             expandedNodeIDs: expandedNodeIDs,
             extraTestBatchesByNodeID: extraTestBatchesByNodeID,
-            extraClassBatchesByNodeID: extraClassBatchesByNodeID
+            extraClassBatchesByNodeID: extraClassBatchesByNodeID,
+            outcomeFilters: activeOutcomeFilters,
+            traitsByTestID: traitsByTestID
         )
         cachedTree = built
         return built
@@ -405,13 +455,22 @@ public final class TestExplorerController {
     // MARK: - Discovery (#107, #109)
 
     public func discoverTests(isAutomatic: Bool = false) {
-        guard !isClosed, let backend else { return }
+        guard !isClosed, backend != nil else { return }
         if !isAutomatic {
             guard ensureTrustOrDefer({ [weak self] in
                 self?.discoverTests(isAutomatic: false)
             }) else { return }
         }
         let targets = discoveryTargetsForRequest()
+        startDiscoveryRequest(isAutomatic: isAutomatic, targets: targets)
+    }
+
+    @discardableResult
+    private func startDiscoveryRequest(
+        isAutomatic: Bool,
+        targets: [TestDiscoveryTarget]
+    ) -> TestDiscoveryStartResult? {
+        guard !isClosed, let backend else { return nil }
         let request = TestDiscoveryRequest(
             targets: targets,
             configuration: buildConfiguration,
@@ -426,6 +485,84 @@ public final class TestExplorerController {
             activeDiscoveryID = result.discoveryID
         } else if let reason = result.rejectionReason {
             statusNotice = reason
+        }
+        return result
+    }
+
+    /// Refreshes discovery after a build succeeds. In trusted workspaces this
+    /// automatically picks up newly compiled tests; when Run tests after build
+    /// is enabled it then runs the affected test project(s).
+    public func notifyBuildSucceeded(targetPath: String, framework: String?) {
+        guard !isClosed, isWorkspaceTrusted, backend != nil else { return }
+        let trimmed = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let matched = matchingTestTargets(for: trimmed, framework: framework)
+        guard !matched.isEmpty else { return }
+        let targets = matched.map { target in
+            TestDiscoveryTarget(
+                targetID: target.id,
+                projectPath: target.path,
+                projectName: target.name,
+                framework: framework ?? target.framework
+            )
+        }
+        if runTestsAfterBuild {
+            pendingPostBuildRunProjectPaths = matched.map(\.path)
+        } else {
+            pendingPostBuildRunProjectPaths = nil
+        }
+        startDiscoveryRequest(isAutomatic: true, targets: targets)
+        maybeRunAfterPostBuildDiscovery()
+    }
+
+    private func matchingTestTargets(
+        for targetPath: String,
+        framework: String?
+    ) -> [DotnetTargetDescriptor] {
+        let canonicalTarget = DiagnosticTargetIdentity.canonicalPath(targetPath)
+        let targetURL = URL(fileURLWithPath: canonicalTarget)
+        let ext = targetURL.pathExtension.lowercased()
+        let isSolution = ext == "sln" || ext == "slnx"
+        let solutionDirectory = targetURL.deletingLastPathComponent().path
+        let solutionPrefix = solutionDirectory.hasSuffix("/")
+            ? solutionDirectory
+            : solutionDirectory + "/"
+        let frameworkFilter = framework?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return availableTargets.filter { target in
+            guard target.isTestProject, target.kind == .project else { return false }
+            let canonicalPath = DiagnosticTargetIdentity.canonicalPath(target.path)
+            let exactMatch = target.path == targetPath
+                || canonicalPath == canonicalTarget
+                || DiagnosticTargetIdentity.pathsMatch(target.path, targetPath)
+            let inSolution = isSolution && canonicalPath.hasPrefix(solutionPrefix)
+            guard exactMatch || inSolution else { return false }
+            if let frameworkFilter, !frameworkFilter.isEmpty {
+                if let descriptorFramework = target.framework,
+                   !descriptorFramework.isEmpty,
+                   descriptorFramework != frameworkFilter {
+                    return false
+                }
+                if target.framework == nil,
+                   !target.frameworks.isEmpty,
+                   !target.frameworks.contains(frameworkFilter) {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    private func maybeRunAfterPostBuildDiscovery() {
+        guard let projectPaths = pendingPostBuildRunProjectPaths else { return }
+        guard discoverySnapshot.state != .discovering,
+              discoverySnapshot.state != .idle else { return }
+        pendingPostBuildRunProjectPaths = nil
+        guard !isClosed, isWorkspaceTrusted, runTestsAfterBuild, backend != nil else { return }
+        if projectPaths.count == 1 {
+            runProject(projectPaths[0])
+        } else if projectPaths.count > 1 {
+            runAllTests()
         }
     }
 
@@ -556,8 +693,12 @@ public final class TestExplorerController {
             selectedTestID = nil
         }
         reconcileUnavailableFailedTests()
+        if activeCodeLensPopover != nil {
+            refreshActiveCodeLensPopover()
+        }
         invalidateTree()
         notifyStateChange()
+        maybeRunAfterPostBuildDiscovery()
     }
 
     private func reconcileUnavailableFailedTests() {
@@ -597,7 +738,8 @@ public final class TestExplorerController {
     ) {
         let current = TestExplorerTreeBuilder.groupNodeIDs(
             tests: tests,
-            groupingMode: groupingMode
+            groupingMode: groupingMode,
+            traitsByTestID: traitsByTestID
         )
         let newIDs = current.subtracting(knownGroupNodeIDs)
         if resetKnown {
@@ -617,26 +759,76 @@ public final class TestExplorerController {
         guard !searchQuery.isEmpty || savedSearchState != nil else { return }
         suppressStateUpdates = true
         searchQuery = ""
+        let hasOutcomeFilters = !activeOutcomeFilters.isEmpty
+        suppressStateUpdates = false
+        if !hasOutcomeFilters {
+            restoreSavedSearchState()
+        }
+        invalidateTree()
+        clearHiddenSelection()
+    }
+
+    public func toggleOutcomeFilter(_ filter: TestOutcomeFilter) {
+        if activeOutcomeFilters.contains(filter) {
+            activeOutcomeFilters.remove(filter)
+        } else {
+            activeOutcomeFilters.insert(filter)
+        }
+    }
+
+    public func clearOutcomeFilters() {
+        guard !activeOutcomeFilters.isEmpty else { return }
+        activeOutcomeFilters = []
+    }
+
+    public func clearAllFilters() {
+        guard !searchQuery.isEmpty || !activeOutcomeFilters.isEmpty || savedSearchState != nil else {
+            return
+        }
+        suppressStateUpdates = true
+        searchQuery = ""
+        activeOutcomeFilters = []
         suppressStateUpdates = false
         restoreSavedSearchState()
         invalidateTree()
     }
 
+    private var isAnyFilterActive: Bool {
+        !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !activeOutcomeFilters.isEmpty
+    }
+
     private func handleSearchQueryChange(from oldValue: String) {
         let wasActive = !oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let isActive = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !activeOutcomeFilters.isEmpty
+        handleFilterStateTransition(wasActive: wasActive)
+    }
+
+    private func handleOutcomeFiltersChange(from oldValue: Set<TestOutcomeFilter>) {
+        let wasActive = !oldValue.isEmpty
+            || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        handleFilterStateTransition(wasActive: wasActive)
+    }
+
+    private func handleFilterStateTransition(wasActive: Bool) {
+        let isActive = isAnyFilterActive
         if !wasActive && isActive {
             savedSearchState = (expandedNodeIDs, selectedTestID)
             invalidateTree()
-            if let selected = selectedTestID,
-               !tree.visibleTests.contains(where: { $0.id == selected }) {
-                selectedTestID = nil
-            }
+            clearHiddenSelection()
         } else if wasActive && !isActive {
             restoreSavedSearchState()
             invalidateTree()
         } else {
             invalidateTree()
+            clearHiddenSelection()
+        }
+    }
+
+    private func clearHiddenSelection() {
+        if let selected = selectedTestID,
+           !tree.visibleTests.contains(where: { $0.id == selected }) {
+            selectedTestID = nil
         }
     }
 
@@ -709,6 +901,67 @@ public final class TestExplorerController {
         selectedTestID = testID
     }
 
+    public func expandAll() {
+        var ids = Set<String>()
+        func collect(_ nodes: [TestExplorerNode]) {
+            for node in nodes where !node.children.isEmpty {
+                ids.insert(node.id)
+                collect(node.children)
+            }
+        }
+        collect(tree.roots)
+        if expandedNodeIDs != ids {
+            expandedNodeIDs = ids
+        }
+    }
+
+    public func collapseAll() {
+        if !expandedNodeIDs.isEmpty {
+            expandedNodeIDs = []
+        }
+    }
+
+    /// Opens Test Explorer on the right inspector, clears blocking filters,
+    /// expands the test's ancestors, and selects it.
+    public func revealTest(_ testID: String, in workbench: WorkbenchViewModel) {
+        workbench.selectedRightRailTab = .tests
+        workbench.isInspectorVisible = true
+        guard discoverySnapshot.tests.contains(where: { $0.id == testID }) else {
+            selectedTestID = testID
+            return
+        }
+        if !tree.visibleTests.contains(where: { $0.id == testID }) {
+            suppressStateUpdates = true
+            searchQuery = ""
+            activeOutcomeFilters = []
+            savedSearchState = nil
+            suppressStateUpdates = false
+            invalidateTree()
+            if !tree.visibleTests.contains(where: { $0.id == testID }) {
+                selectedTargetID = nil
+                invalidateTree()
+            }
+        }
+        if let ancestors = Self.ancestorNodeIDs(containing: testID, in: tree.roots) {
+            expandedNodeIDs.formUnion(ancestors)
+        }
+        selectedTestID = testID
+        invalidateTree()
+    }
+
+    private static func ancestorNodeIDs(
+        containing testID: String,
+        in nodes: [TestExplorerNode]
+    ) -> [String]? {
+        for node in nodes {
+            if node.testID == testID { return [] }
+            if let nested = ancestorNodeIDs(containing: testID, in: node.children) {
+                return [node.id] + nested
+            }
+        }
+        return nil
+    }
+
     // MARK: - Single test runs (#110)
 
     public func runSingleTest(
@@ -729,7 +982,12 @@ public final class TestExplorerController {
             configuration: buildConfiguration,
             allowBroadenedParameterizedRun: allowBroadenedParameterizedRun
         )
-        _ = applyRunStartResult(result)
+        if applyRunStartResult(result) {
+            lastRunAction = .single(
+                testID: testID,
+                allowBroadenedParameterizedRun: allowBroadenedParameterizedRun
+            )
+        }
     }
 
     public func confirmBroadenedParameterizedRun() {
@@ -850,7 +1108,9 @@ public final class TestExplorerController {
             testIDs: notRunIDs,
             configuration: buildConfiguration
         )
-        _ = applyRunStartResult(backend.startGroupRun(request: request))
+        if applyRunStartResult(backend.startGroupRun(request: request)) {
+            lastRunAction = .group(request)
+        }
     }
 
     public func cancelActiveRun() {
@@ -879,7 +1139,36 @@ public final class TestExplorerController {
         pendingAmbiguity = nil
         statusNotice = nil
         let result = backend.startGroupRun(request: request)
-        _ = applyRunStartResult(result)
+        if applyRunStartResult(result) {
+            lastRunAction = .group(request)
+        }
+    }
+
+    public var canRepeatLastRun: Bool {
+        !isClosed && backend != nil && lastRunAction != nil
+    }
+
+    public func repeatLastRun() {
+        guard !isClosed, let action = lastRunAction, let backend else { return }
+        guard ensureTrustOrDefer({ [weak self] in self?.repeatLastRun() }) else { return }
+        pendingAmbiguity = nil
+        statusNotice = nil
+        switch action {
+        case .single(let testID, let allowBroadened):
+            let result = backend.startSingleRun(
+                testID: testID,
+                configuration: buildConfiguration,
+                allowBroadenedParameterizedRun: allowBroadened
+            )
+            _ = applyRunStartResult(result)
+        case .group(let request):
+            let result = backend.startGroupRun(request: request)
+            _ = applyRunStartResult(result)
+        case .rerunFailed(let request):
+            let result = backend.rerunFailed(request: request)
+            applyUnavailableItems(from: result)
+            _ = applyRunStartResult(result)
+        }
     }
 
     public func activateInlineTestLens(_ lens: InlineTestLens) {
@@ -889,19 +1178,51 @@ public final class TestExplorerController {
         }
         switch lens.kind {
         case .singleTest(let testID):
-            runSingleTest(testID)
-        case .classGroup(let className, _):
-            runClass(
-                projectPath: lens.projectPath,
-                framework: lens.framework.isEmpty ? nil : lens.framework,
-                className: className
-            )
+            if discoverySnapshot.tests.contains(where: { $0.id == testID }) {
+                runSingleTest(testID)
+            } else if let method = pendingSyntaxTests[testID] {
+                runMethod(
+                    projectPath: lens.projectPath,
+                    framework: lens.framework.isEmpty ? nil : lens.framework,
+                    className: method.qualifiedClassName,
+                    methodName: method.methodName
+                )
+            }
+        case .classGroup(let className, let testIDs):
+            let syntaxMethods = testIDs.compactMap { pendingSyntaxTests[$0] }
+            if !syntaxMethods.isEmpty, syntaxMethods.count == testIDs.count,
+               let method = syntaxMethods.first {
+                runMethod(
+                    projectPath: lens.projectPath,
+                    framework: lens.framework.isEmpty ? nil : lens.framework,
+                    className: method.qualifiedClassName,
+                    methodName: method.methodName
+                )
+            } else {
+                runClass(
+                    projectPath: lens.projectPath,
+                    framework: lens.framework.isEmpty ? nil : lens.framework,
+                    className: className
+                )
+            }
         case .theoryMethod(let methodName, let testIDs):
+            if testIDs.isEmpty,
+               let method = pendingSyntaxTests[lens.id] ?? pendingSyntaxTests.values.first(where: {
+                   $0.methodName == methodName
+               }) {
+                runMethod(
+                    projectPath: lens.projectPath,
+                    framework: lens.framework.isEmpty ? nil : lens.framework,
+                    className: method.qualifiedClassName,
+                    methodName: method.methodName
+                )
+                return
+            }
             guard !testIDs.isEmpty else { return }
             runMethod(
                 projectPath: lens.projectPath,
                 framework: lens.framework.isEmpty ? nil : lens.framework,
-                className: nil,
+                className: lens.qualifiedClassName,
                 methodName: methodName,
                 testIDs: testIDs
             )
@@ -934,6 +1255,13 @@ public final class TestExplorerController {
         pendingAmbiguity = nil
         statusNotice = nil
         let result = backend.rerunFailed(request: request)
+        applyUnavailableItems(from: result)
+        if applyRunStartResult(result) {
+            lastRunAction = .rerunFailed(request)
+        }
+    }
+
+    private func applyUnavailableItems(from result: TestRunStartResult) {
         let unavailableItems = result.unavailableTestIDs.enumerated().map { index, testID in
             TestUnavailableItem(
                 testID: testID,
@@ -945,7 +1273,6 @@ public final class TestExplorerController {
         if result.started || !unavailableItems.isEmpty {
             unavailableFailedTests = unavailableItems
         }
-        _ = applyRunStartResult(result)
     }
 
     // MARK: - Failure navigation (#112)
@@ -1136,12 +1463,17 @@ public final class TestExplorerController {
         guard let documentPath else { return [] }
         let expandedPath = (documentPath as NSString).expandingTildeInPath
         let canonicalDocumentPath = DiagnosticTargetIdentity.canonicalPath(expandedPath)
-        let outline = cachedOutline(
+        let parsed = cachedSourceParse(
             for: canonicalDocumentPath,
             text: text,
             version: version
         )
-        guard !outline.isEmpty else { return [] }
+        let outline = parsed.outline
+        let detectedTests = parsed.detectedTests
+        guard !outline.isEmpty || !detectedTests.isEmpty else { return [] }
+
+        mergeSourceTraits(detectedTests, canonicalDocumentPath: canonicalDocumentPath)
+        pendingSyntaxTests.removeAll(keepingCapacity: true)
 
         var classes: [(entry: DocumentOutlineEntry, methods: [DocumentOutlineEntry])] = []
         func collectClasses(_ entries: [DocumentOutlineEntry]) {
@@ -1165,7 +1497,6 @@ public final class TestExplorerController {
             }
         }
         collectClasses(outline.entries)
-        guard !classes.isEmpty else { return [] }
 
         var testsByClassMethod: [String: [TestCaseIdentity]] = [:]
         for test in discoverySnapshot.tests {
@@ -1180,59 +1511,122 @@ public final class TestExplorerController {
             guard !classSimple.isEmpty, !test.methodName.isEmpty else { continue }
             testsByClassMethod["\(classSimple)|\(test.methodName)", default: []].append(test)
         }
-        guard !testsByClassMethod.isEmpty else { return [] }
+
+        var syntaxByClassMethod: [String: SourceDetectedTestMethod] = [:]
+        for detected in detectedTests {
+            let key = "\(detected.className)|\(detected.methodName)"
+            if syntaxByClassMethod[key] == nil {
+                syntaxByClassMethod[key] = detected
+            }
+        }
+        let syntaxProject = syntaxLensProject(for: canonicalDocumentPath)
+
+        func shouldEmitSyntaxLens(_ detected: SourceDetectedTestMethod) -> Bool {
+            // A discovered test already owns this declaration line (for
+            // example when the method was renamed before refresh); never
+            // attach a duplicate lens to the stale declaration line.
+            for test in discoverySnapshot.tests where testMatchesDocument(
+                test,
+                canonicalDocumentPath: canonicalDocumentPath
+            ) {
+                if let sourceLine = test.sourceLine, sourceLine == detected.methodLine {
+                    return false
+                }
+            }
+            return true
+        }
+
+        func makeSyntaxLens(
+            _ detected: SourceDetectedTestMethod,
+            line: Int
+        ) -> InlineTestLens {
+            let syntheticID = "syntax|\(syntaxProject.projectPath)|\(syntaxProject.framework)|\(detected.qualifiedClassName)|\(detected.methodName)"
+            pendingSyntaxTests[syntheticID] = detected
+            let kind = InlineTestLensKind.singleTest(testID: syntheticID)
+            let lensID = "testlens|test|\(syntaxProject.projectPath)|\(syntaxProject.framework)|\(detected.className)|\(detected.methodName)|\(line)"
+            return InlineTestLens(
+                id: lensID,
+                declarationLine: line,
+                projectPath: syntaxProject.projectPath,
+                framework: syntaxProject.framework,
+                kind: kind,
+                state: .notRun,
+                statusText: "Not run",
+                actionTitle: "Run",
+                declarationName: detected.methodName,
+                qualifiedClassName: detected.qualifiedClassName
+            )
+        }
 
         var lenses: [InlineTestLens] = []
+        var emittedMethodKeys = Set<String>()
+        var emittedClassNames = Set<String>()
+
         for classEntry in classes {
             let className = classEntry.entry.name
             var classTestIDs: [String] = []
+            var classProject: (path: String, framework: String)?
             var methodLenses: [InlineTestLens] = []
             for methodEntry in classEntry.methods {
-                guard var matched = testsByClassMethod["\(className)|\(methodEntry.name)"],
-                      !matched.isEmpty else {
-                    continue
-                }
-                matched.sort { lhs, rhs in
-                    if lhs.framework != rhs.framework { return lhs.framework < rhs.framework }
-                    if lhs.displayName != rhs.displayName {
-                        return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+                let key = "\(className)|\(methodEntry.name)"
+                // Source remains authoritative for whether the declaration still
+                // carries a test attribute; removing it retires the lens even
+                // while the discovered identity is still cached.
+                let stillDeclaredAsTest = syntaxByClassMethod[key] != nil
+                if var matched = testsByClassMethod[key], !matched.isEmpty, stillDeclaredAsTest {
+                    matched.sort { lhs, rhs in
+                        if lhs.framework != rhs.framework { return lhs.framework < rhs.framework }
+                        if lhs.displayName != rhs.displayName {
+                            return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+                        }
+                        return lhs.id < rhs.id
                     }
-                    return lhs.id < rhs.id
-                }
-                let testIDs = matched.map(\.id)
-                classTestIDs.append(contentsOf: testIDs)
-                let first = matched[0]
-                let line = max(0, methodEntry.line - 1)
-                let kind: InlineTestLensKind
-                let state: InlineTestLensState
-                if testIDs.count == 1 {
-                    kind = .singleTest(testID: testIDs[0])
-                    state = singleLensState(for: latestResultsByTestID[testIDs[0]])
-                } else {
-                    kind = .theoryMethod(methodName: methodEntry.name, testIDs: testIDs)
-                    state = groupLensState(testIDs: testIDs)
-                }
-                let lensID = "testlens|\(kind.isGroup ? "method" : "test")|\(first.projectPath)|\(first.framework)|\(className)|\(methodEntry.name)|\(line)"
-                methodLenses.append(
-                    InlineTestLens(
-                        id: lensID,
-                        declarationLine: line,
-                        projectPath: first.projectPath,
-                        framework: first.framework,
-                        kind: kind,
-                        state: state,
-                        declarationName: methodEntry.name
+                    let testIDs = matched.map(\.id)
+                    classTestIDs.append(contentsOf: testIDs)
+                    let first = matched[0]
+                    if classProject == nil {
+                        classProject = (first.projectPath, first.framework)
+                    }
+                    let line = max(0, methodEntry.line - 1)
+                    let kind: InlineTestLensKind
+                    let state: InlineTestLensState
+                    if testIDs.count == 1 {
+                        kind = .singleTest(testID: testIDs[0])
+                        state = singleLensState(for: latestResultsByTestID[testIDs[0]])
+                    } else {
+                        kind = .theoryMethod(methodName: methodEntry.name, testIDs: testIDs)
+                        state = groupLensState(testIDs: testIDs)
+                    }
+                    let lensID = "testlens|\(kind.isGroup ? "method" : "test")|\(first.projectPath)|\(first.framework)|\(className)|\(methodEntry.name)|\(line)"
+                    methodLenses.append(
+                        InlineTestLens(
+                            id: lensID,
+                            declarationLine: line,
+                            projectPath: first.projectPath,
+                            framework: first.framework,
+                            kind: kind,
+                            state: state,
+                            declarationName: methodEntry.name,
+                            qualifiedClassName: first.className
+                        )
                     )
-                )
+                    emittedMethodKeys.insert(key)
+                } else if let detected = syntaxByClassMethod[key],
+                          shouldEmitSyntaxLens(detected) {
+                    let line = max(0, methodEntry.line - 1)
+                    let lens = makeSyntaxLens(detected, line: line)
+                    classTestIDs.append(contentsOf: lens.testIDs)
+                    if classProject == nil {
+                        classProject = (syntaxProject.projectPath, syntaxProject.framework)
+                    }
+                    methodLenses.append(lens)
+                    emittedMethodKeys.insert(key)
+                }
             }
-            guard !classTestIDs.isEmpty else { continue }
+            guard !classTestIDs.isEmpty, let project = classProject else { continue }
+            emittedClassNames.insert(className)
             var seenClassTestIDs = Set<String>()
             let sortedClassTestIDs = classTestIDs.filter { seenClassTestIDs.insert($0).inserted }
-            let testsByID = Dictionary(
-                uniqueKeysWithValues: discoverySnapshot.tests.map { ($0.id, $0) }
-            )
-            let classTests = sortedClassTestIDs.compactMap { testsByID[$0] }
-            guard let firstClassTest = classTests.first else { continue }
             let classLine = max(0, classEntry.entry.line - 1)
             let classState = groupLensState(testIDs: sortedClassTestIDs)
             let classKind = InlineTestLensKind.classGroup(
@@ -1242,21 +1636,58 @@ public final class TestExplorerController {
             let classActionTitle = isLensActive(kind: classKind, state: classState)
                 ? "Cancel"
                 : "Run all"
-            let classLensID = "testlens|class|\(firstClassTest.projectPath)|\(firstClassTest.framework)|\(className)|\(classLine)"
+            let classLensID = "testlens|class|\(project.path)|\(project.framework)|\(className)|\(classLine)"
+            let qualifiedClass = syntaxByClassMethod.values.first { $0.className == className }?.qualifiedClassName
             lenses.append(
                 InlineTestLens(
                     id: classLensID,
                     declarationLine: classLine,
-                    projectPath: firstClassTest.projectPath,
-                    framework: firstClassTest.framework,
+                    projectPath: project.path,
+                    framework: project.framework,
                     kind: classKind,
                     state: classState,
                     actionTitle: classActionTitle,
-                    declarationName: className
+                    declarationName: className,
+                    qualifiedClassName: qualifiedClass
                 )
             )
             lenses.append(contentsOf: methodLenses)
         }
+
+        // Scanner-only declarations (for example when the outline cannot parse
+        // an unusual declaration) still receive real-time lenses.
+        for detected in detectedTests {
+            let key = "\(detected.className)|\(detected.methodName)"
+            guard !emittedMethodKeys.contains(key), shouldEmitSyntaxLens(detected) else { continue }
+            let methodLine = max(0, detected.methodLine - 1)
+            let lens = makeSyntaxLens(detected, line: methodLine)
+            if !emittedClassNames.contains(detected.className) {
+                emittedClassNames.insert(detected.className)
+                let classLine = max(0, detected.classLine - 1)
+                let classKind = InlineTestLensKind.classGroup(
+                    className: detected.className,
+                    testIDs: lens.testIDs
+                )
+                let classState = groupLensState(testIDs: lens.testIDs)
+                let classLensID = "testlens|class|\(syntaxProject.projectPath)|\(syntaxProject.framework)|\(detected.className)|\(classLine)"
+                lenses.append(
+                    InlineTestLens(
+                        id: classLensID,
+                        declarationLine: classLine,
+                        projectPath: syntaxProject.projectPath,
+                        framework: syntaxProject.framework,
+                        kind: classKind,
+                        state: classState,
+                        actionTitle: "Run all",
+                        declarationName: detected.className,
+                        qualifiedClassName: detected.qualifiedClassName
+                    )
+                )
+            }
+            lenses.append(lens)
+            emittedMethodKeys.insert(key)
+        }
+
         lenses.sort { lhs, rhs in
             if lhs.declarationLine != rhs.declarationLine {
                 return lhs.declarationLine < rhs.declarationLine
@@ -1269,33 +1700,205 @@ public final class TestExplorerController {
         return lenses
     }
 
-    private func cachedOutline(
+    private struct SyntaxLensProject {
+        let projectPath: String
+        let framework: String
+    }
+
+    private func syntaxLensProject(for canonicalDocumentPath: String) -> SyntaxLensProject {
+        for target in availableTargets where target.isTestProject && target.kind == .project {
+            let projectDirectory = DiagnosticTargetIdentity.canonicalPath(
+                projectDirectory(for: target.path)
+            )
+            let prefix = projectDirectory.hasSuffix("/") ? projectDirectory : projectDirectory + "/"
+            if canonicalDocumentPath.hasPrefix(prefix) {
+                return SyntaxLensProject(
+                    projectPath: target.path,
+                    framework: target.framework ?? target.frameworks.first ?? ""
+                )
+            }
+        }
+        for test in discoverySnapshot.tests where testMatchesDocument(
+            test,
+            canonicalDocumentPath: canonicalDocumentPath
+        ) {
+            return SyntaxLensProject(projectPath: test.projectPath, framework: test.framework)
+        }
+        if let target = availableTargets.first(where: { $0.isTestProject && $0.kind == .project }) {
+            return SyntaxLensProject(
+                projectPath: target.path,
+                framework: target.framework ?? target.frameworks.first ?? ""
+            )
+        }
+        let documentURL = URL(fileURLWithPath: canonicalDocumentPath)
+        let directory = documentURL.deletingLastPathComponent()
+        let directoryName = directory.lastPathComponent
+        let inferredName = directoryName.isEmpty
+            ? documentURL.deletingPathExtension().lastPathComponent
+            : directoryName
+        let inferredProject = directory
+            .appendingPathComponent("\(inferredName).csproj")
+            .path
+        return SyntaxLensProject(projectPath: inferredProject, framework: "")
+    }
+
+    private func mergeSourceTraits(
+        _ detected: [SourceDetectedTestMethod],
+        canonicalDocumentPath: String
+    ) {
+        guard !detected.isEmpty else { return }
+        var updates: [String: [String]] = [:]
+        for test in discoverySnapshot.tests where testMatchesDocument(
+            test,
+            canonicalDocumentPath: canonicalDocumentPath
+        ) {
+            let classSimple = test.className
+                .split(separator: ".")
+                .last
+                .map(String.init) ?? test.className
+            guard let match = detected.first(where: {
+                $0.className == classSimple && $0.methodName == test.methodName
+            }), !match.traits.isEmpty else { continue }
+            updates[test.id] = match.traits
+        }
+        guard !updates.isEmpty else { return }
+        var merged = traitsByTestID
+        var changed = false
+        for (id, traits) in updates where merged[id] != traits {
+            merged[id] = traits
+            changed = true
+        }
+        guard changed else { return }
+        suppressStateUpdates = true
+        traitsByTestID = merged
+        suppressStateUpdates = false
+        invalidateTree()
+    }
+
+    private func cachedSourceParse(
         for canonicalPath: String,
         text: String,
         version: Int
-    ) -> DocumentOutline {
+    ) -> InlineOutlineCacheEntry {
         let count = text.utf8.count
         let hash = text.hashValue
         if let cached = inlineOutlineCache[canonicalPath],
            cached.version == version,
            cached.textCount == count,
            cached.textHash == hash {
-            return cached.outline
+            return cached
         }
         let outline = DocumentOutline.parse(text, language: .csharp)
-        inlineOutlineCache[canonicalPath] = InlineOutlineCacheEntry(
+        let detected = CSharpSourceTestScanner.scan(text)
+        let entry = InlineOutlineCacheEntry(
             version: version,
             textCount: count,
             textHash: hash,
-            outline: outline
+            outline: outline,
+            detectedTests: detected
         )
+        inlineOutlineCache[canonicalPath] = entry
         inlineOutlineCacheOrder.removeAll { $0 == canonicalPath }
         inlineOutlineCacheOrder.append(canonicalPath)
         while inlineOutlineCacheOrder.count > 4 {
             let evicted = inlineOutlineCacheOrder.removeFirst()
             inlineOutlineCache.removeValue(forKey: evicted)
         }
-        return outline
+        return entry
+    }
+
+    // MARK: - Inline CodeLens popover
+
+    public func openInlineTestLensPopover(_ lens: InlineTestLens) {
+        activeCodeLensPopover = makeInlineTestLensPopoverState(for: lens)
+    }
+
+    public func dismissInlineTestLensPopover() {
+        activeCodeLensPopover = nil
+    }
+
+    private func refreshActiveCodeLensPopover() {
+        guard let current = activeCodeLensPopover else { return }
+        let rebuilt = makeInlineTestLensPopoverState(for: current.lens)
+        if rebuilt != current {
+            activeCodeLensPopover = rebuilt
+        }
+    }
+
+    private func makeInlineTestLensPopoverState(
+        for lens: InlineTestLens
+    ) -> InlineTestLensPopoverState {
+        let identitiesByID = Dictionary(
+            uniqueKeysWithValues: discoverySnapshot.tests.map { ($0.id, $0) }
+        )
+        let activeResultsByID = Dictionary(
+            (activeRun?.results ?? []).map { ($0.testID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        func effectiveResult(for id: String) -> TestCaseResult? {
+            let latest = latestResultsByTestID[id]
+            let active = activeResultsByID[id]
+            if let latest, let active {
+                return active.runID >= latest.runID ? active : latest
+            }
+            return latest ?? active
+        }
+        let testIDs = lens.testIDs
+        var cases: [InlineTestLensPopoverCase] = []
+        cases.reserveCapacity(testIDs.count)
+        for id in testIDs {
+            let identity = identitiesByID[id]
+            let result = effectiveResult(for: id)
+            let displayName = identity?.displayName
+                ?? result?.displayName
+                ?? pendingSyntaxTests[id]?.methodName
+                ?? lens.declarationName
+            cases.append(
+                InlineTestLensPopoverCase(
+                    id: id,
+                    testID: id,
+                    displayName: displayName,
+                    outcome: result?.outcome ?? .notRun,
+                    durationMs: result?.durationMs,
+                    errorMessage: result?.errorMessage,
+                    skipReason: result?.skipReason
+                )
+            )
+        }
+        let failedResult = testIDs.compactMap { effectiveResult(for: $0) }.first {
+            $0.outcome == .failed
+        }
+        let title: String
+        if case .classGroup(let className, _) = lens.kind {
+            title = className
+        } else {
+            title = lens.declarationName
+        }
+        let sampleIdentity = testIDs.compactMap { identitiesByID[$0] }.first
+        let sampleResult = testIDs.compactMap { effectiveResult(for: $0) }.first
+        let projectName = sampleIdentity?.projectName
+            ?? sampleResult?.projectName
+            ?? ((lens.projectPath as NSString).lastPathComponent as NSString)
+                .deletingPathExtension
+        let framework = sampleIdentity?.framework
+            ?? sampleResult?.framework
+            ?? lens.framework
+        let runner = sampleIdentity?.runner ?? sampleResult?.runner
+        var contextParts: [String] = []
+        if !projectName.isEmpty { contextParts.append(projectName) }
+        let trimmedFramework = framework.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedFramework.isEmpty { contextParts.append(trimmedFramework) }
+        if let runner, runner != .unknown { contextParts.append(runner.displayName) }
+        let contextLabel = contextParts.isEmpty ? lens.projectPath : contextParts.joined(separator: " · ")
+        return InlineTestLensPopoverState(
+            id: lens.id,
+            lens: lens,
+            title: title,
+            contextLabel: contextLabel,
+            cases: cases,
+            failedResult: failedResult,
+            primaryTestID: failedResult?.testID ?? testIDs.first
+        )
     }
 
     private func testMatchesDocument(

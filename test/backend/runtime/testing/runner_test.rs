@@ -1275,6 +1275,53 @@ fi
 }
 
 #[test]
+fn runs_syntax_detected_method_before_discovery_with_exact_filter() {
+    let exec = r#"
+if [ "$filter" = "FullyQualifiedName=Harbor.Tests.SyntaxTests.SyntaxDetected" ]; then
+  echo "  Passed Harbor.Tests.SyntaxTests.SyntaxDetected [9 ms]"
+else
+  echo "  Failed unexpected filter $filter"
+fi
+"#;
+    let harness = Harness::new("syntax", "", exec, None);
+    let project = harness.project(
+        "Harbor.Tests/Harbor.Tests.csproj",
+        &project_xml("net8.0", "xunit"),
+    );
+    let tools = harness.tools();
+    assert!(tools.grant());
+    let start = tools.test_start_group_run(TestRunGroupRequest {
+        kind: TestRunGroupKind::MethodGroup,
+        project_path: Some(project.to_string_lossy().into_owned()),
+        framework: Some("net8.0".into()),
+        class_name: Some("Harbor.Tests.SyntaxTests".into()),
+        method_name: Some("SyntaxDetected".into()),
+        test_ids: Vec::new(),
+        configuration: DotnetConfiguration::Debug,
+    });
+    assert!(start.started, "{start:?}");
+    let completed = wait_run(&tools, start.run_id, Duration::from_secs(5));
+    assert_eq!(completed.state, TestRunState::Completed);
+    assert_eq!(completed.passed_count, 1);
+    assert_eq!(completed.results.len(), 1);
+    assert_eq!(
+        completed.results[0].display_name,
+        "Harbor.Tests.SyntaxTests.SyntaxDetected"
+    );
+    assert_eq!(completed.results[0].outcome, TestOutcomeKind::Passed);
+    let log = harness.log_text();
+    let run_line = log
+        .lines()
+        .find(|line| line.starts_with("test ") && line.contains("--filter"))
+        .expect("run invocation");
+    assert!(run_line.contains(
+        "--filter FullyQualifiedName=Harbor.Tests.SyntaxTests.SyntaxDetected "
+    ));
+    assert!(run_line.contains("--framework net8.0"));
+    assert!(!log.contains("test ") || !log.lines().any(|line| line.contains("--list-tests")));
+}
+
+#[test]
 fn untrusted_workspace_rejects_runs_without_spawning() {
     let list_lines = list_output(&["Harbor.Tests.CheckoutTests.Pay"]);
     let harness = Harness::new("untrusted", &list_lines, "true\n", None);

@@ -1910,3 +1910,86 @@ private func completeControllerRunPrerequisites(
         })
     }
 }
+
+@Suite("Build success callback")
+@MainActor
+struct BuildRunBuildSucceededCallbackTests {
+    @Test("onBuildSucceeded fires once for synchronous and streamed successful builds only")
+    func onBuildSucceededSyncAndStream() async throws {
+        let backend = makeSampleBackend()
+        let controller = BuildRunController(workspacePath: "/work", backend: backend)
+        defer { controller.close() }
+        await controller.loadTargets()
+        var captured: [(String, String?)] = []
+        controller.onBuildSucceeded = { path, framework in
+            captured.append((path, framework))
+        }
+        controller.requestBuild()
+        let buildID = try #require(controller.activeBuildOperation?.id)
+        backend.emitOperationChanged(sampleOperation(
+            id: buildID,
+            kind: .build,
+            state: .running,
+            targetPath: apiTargetID,
+            framework: "net9.0"
+        ))
+        #expect(captured.isEmpty)
+        backend.emitOperationChanged(sampleOperation(
+            id: buildID,
+            kind: .build,
+            state: .succeeded,
+            targetPath: apiTargetID,
+            framework: "net9.0",
+            summary: "Build succeeded."
+        ))
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) {
+            controller.activeBuildOperation == nil
+        })
+        #expect(captured.count == 1)
+        #expect(captured.first?.0 == apiTargetID)
+        #expect(captured.first?.1 == "net9.0")
+        // A late duplicate success event is ignored.
+        backend.emitOperationChanged(sampleOperation(
+            id: buildID,
+            kind: .build,
+            state: .succeeded,
+            targetPath: apiTargetID,
+            framework: "net9.0",
+            summary: "Build succeeded."
+        ))
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(captured.count == 1)
+
+        // Synchronous start result that already succeeded also notifies.
+        let syncBackend = makeSampleBackend()
+        let syncOperation = sampleOperation(
+            id: 900,
+            kind: .build,
+            state: .succeeded,
+            targetPath: apiTargetID,
+            framework: "net9.0",
+            summary: "Build succeeded."
+        )
+        syncBackend.enqueueStartResult(
+            BuildRunStartResult(
+                started: true,
+                operationID: 900,
+                operation: syncOperation,
+                rejectionReason: nil,
+                profileError: nil
+            ),
+            for: .build
+        )
+        let syncController = BuildRunController(workspacePath: "/work", backend: syncBackend)
+        defer { syncController.close() }
+        await syncController.loadTargets()
+        var syncCaptured: [(String, String?)] = []
+        syncController.onBuildSucceeded = { path, framework in
+            syncCaptured.append((path, framework))
+        }
+        syncController.requestBuild()
+        #expect(syncCaptured.count == 1)
+        #expect(syncCaptured.first?.0 == apiTargetID)
+        #expect(syncCaptured.first?.1 == "net9.0")
+    }
+}

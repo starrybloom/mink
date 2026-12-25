@@ -399,3 +399,203 @@ struct TestExplorerCodeLensTests {
         #expect(!controller.annotations.contains { $0.name == "AppliesMemberDiscount" })
     }
 }
+
+@Suite("Real-time Test CodeLens and popover parity")
+@MainActor
+struct TestExplorerCodeLensParityTests {
+    @Test("#115 real-time syntax lens appears before discovery, runs method directly, and retires on edit")
+    func syntaxLensBeforeDiscoveryRunsAndRetires() async throws {
+        let path = "/ws/Harbor.Api.Tests/LiveTests.cs"
+        let project = "/ws/Harbor.Api.Tests/Harbor.Api.Tests.csproj"
+        let source = """
+        using Xunit;
+        namespace Harbor.Api.Tests;
+        public class LiveTests
+        {
+            [Fact]
+            public void RunsImmediately() { }
+        }
+        """
+        let document = try makeWorkbenchDocument(
+            id: "LiveTests.cs",
+            fileName: "LiveTests.cs",
+            source: source,
+            path: path,
+            recoveryRevision: 1
+        )
+        let model = makeWorkbenchModel(documents: [document], active: document.id)
+        let backend = FakeTestExplorerBackend()
+        model.testExplorerController.bind(
+            workspacePath: "/ws",
+            backend: backend,
+            isWorkspaceTrusted: true
+        )
+        model.testExplorerController.notifyWorkspaceTargetsReady([
+            DotnetTargetDescriptor(
+                id: "harbor",
+                name: "Harbor.Api.Tests",
+                path: project,
+                frameworks: ["net9.0"]
+            ),
+        ])
+        model.testExplorerController.discoverySnapshot = makeTestDiscoverySnapshot(
+            workspacePath: "/ws",
+            state: .ready,
+            tests: []
+        )
+
+        let lenses = model.testExplorerController.inlineTestLenses(
+            for: path,
+            text: source,
+            version: 1
+        )
+        let methodLens = try #require(lenses.first {
+            $0.declarationName == "RunsImmediately" && !$0.kind.isGroup
+        })
+        #expect(methodLens.state == .notRun)
+        #expect(methodLens.statusText == "Not run")
+        #expect(methodLens.actionTitle == "Run")
+        #expect(methodLens.projectPath == project)
+        #expect(methodLens.framework == "net9.0")
+        let classLens = try #require(lenses.first { $0.kind.className == "LiveTests" })
+        #expect(classLens.testIDs.contains(where: methodLens.testIDs.contains))
+
+        model.codeLensController.refresh(in: model)
+        let annotation = try #require(model.codeLensController.annotations.first {
+            $0.testLens?.declarationName == "RunsImmediately"
+        })
+        model.codeLensController.activate(
+            annotationId: annotation.id,
+            action: .runTest,
+            in: model
+        )
+        let request = try #require(backend.groupRunRequests.last)
+        #expect(request.kind == .methodGroup)
+        #expect(request.methodName == "RunsImmediately")
+        #expect(request.className == "Harbor.Api.Tests.LiveTests")
+        #expect(request.projectPath == project)
+        #expect(request.framework == "net9.0")
+        #expect(request.testIDs.isEmpty)
+
+        // Removing the test attribute immediately retires the lens and keeps line mapping intact.
+        let edited = source.replacingOccurrences(of: "[Fact]", with: "//   ")
+        #expect(edited != source)
+        model.editDocument(document.id, text: edited)
+        #expect(model.activeDocument?.editableText == edited)
+        #expect(model.codeLensController.currentLineStarts == DocumentEditorText.lineStarts(in: edited))
+        #expect(!model.codeLensController.annotations.contains {
+            $0.testLens?.declarationName == "RunsImmediately"
+        })
+        let refreshed = model.testExplorerController.inlineTestLenses(
+            for: path,
+            text: edited,
+            version: 2
+        )
+        #expect(!refreshed.contains { $0.declarationName == "RunsImmediately" })
+    }
+
+    @Test("#115 popover exposes context, live cases, failure and inspect action updates")
+    func popoverLiveUpdates() async throws {
+        let (model, _, backend, tests) = try makeInlineTestModel()
+        let controller = model.testExplorerController
+        let lenses = controller.inlineTestLenses(
+            for: "/ws/Harbor.Api.Tests/CheckoutTests.cs",
+            text: checkoutTestSource,
+            version: 1
+        )
+        let classLens = try #require(lenses.first {
+            if case .classGroup(let className, _) = $0.kind { return className == "CheckoutTests" }
+            return false
+        })
+        controller.openInlineTestLensPopover(classLens)
+        let initial = try #require(controller.activeCodeLensPopover)
+        #expect(initial.id == classLens.id)
+        #expect(initial.title == "CheckoutTests")
+        #expect(initial.contextLabel == "Harbor.Api.Tests · net9.0 · xUnit")
+        #expect(initial.cases.count == 5)
+        #expect(initial.failedResult?.testID == tests["discount"]!.id)
+        #expect(initial.primaryTestID == tests["discount"]!.id)
+
+        backend.emitCase(
+            makeTestResult(
+                tests["discount"]!,
+                outcome: .passed,
+                runID: 99,
+                durationMs: 5,
+                timestampMs: 500
+            )
+        )
+        await waitUntil {
+            controller.latestResultsByTestID[tests["discount"]!.id]?.outcome == .passed
+        }
+        let afterPass = try #require(controller.activeCodeLensPopover)
+        #expect(afterPass.cases.first { $0.testID == tests["discount"]!.id }?.outcome == .passed)
+        #expect(afterPass.cases.first { $0.testID == tests["discount"]!.id }?.durationMs == 5)
+        #expect(afterPass.failedResult == nil)
+        #expect(afterPass.primaryTestID == classLens.testIDs.first)
+
+        backend.emitRun(
+            makeTestRunSnapshot(
+                runID: 100,
+                state: .running,
+                results: [
+                    makeTestResult(
+                        tests["rejects"]!,
+                        outcome: .failed,
+                        runID: 100,
+                        durationMs: 7,
+                        errorMessage: "boom",
+                        timestampMs: 600
+                    ),
+                ]
+            )
+        )
+        await waitUntil { controller.activeRun?.runID == 100 }
+        let afterFailure = try #require(controller.activeCodeLensPopover)
+        #expect(afterFailure.cases.first { $0.testID == tests["rejects"]!.id }?.outcome == .failed)
+        #expect(afterFailure.failedResult?.testID == tests["rejects"]!.id)
+        #expect(afterFailure.primaryTestID == tests["rejects"]!.id)
+
+        controller.dismissInlineTestLensPopover()
+        #expect(controller.activeCodeLensPopover == nil)
+        model.codeLensController.refresh(in: model)
+        let classAnnotation = try #require(model.codeLensController.annotations.first {
+            if case .classGroup(let className, _) = $0.testLens?.kind { return className == "CheckoutTests" }
+            return false
+        })
+        model.codeLensController.activate(
+            annotationId: classAnnotation.id,
+            action: .inspectTestLens,
+            in: model
+        )
+        #expect(controller.activeCodeLensPopover?.lens.id != nil)
+    }
+
+    @Test("#115 removing a test attribute retires a discovered lens immediately")
+    func removingAttributeRetiresDiscoveredLens() throws {
+        let (model, document, _, tests) = try makeInlineTestModel()
+        let controller = model.codeLensController
+        let discount = try #require(tests["discount"])
+        #expect(controller.annotations.contains { annotation in
+            if case .singleTest(let id) = annotation.testLens?.kind { return id == discount.id }
+            return false
+        })
+        let edited = checkoutTestSource.replacingOccurrences(
+            of: "    [Fact]\n    public void AppliesMemberDiscount() { }",
+            with: "    // removed\n    public void AppliesMemberDiscount() { }"
+        )
+        #expect(edited != checkoutTestSource)
+        model.editDocument(document.id, text: edited)
+        #expect(controller.currentLineStarts == DocumentEditorText.lineStarts(in: edited))
+        #expect(!controller.annotations.contains { annotation in
+            if case .singleTest(let id) = annotation.testLens?.kind { return id == discount.id }
+            return false
+        })
+        #expect(controller.annotations.contains { annotation in
+            if case .singleTest(let id) = annotation.testLens?.kind {
+                return id == tests["accepts"]?.id
+            }
+            return false
+        })
+    }
+}

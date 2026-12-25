@@ -48,6 +48,7 @@ public final class BuildRunController {
     @ObservationIgnored public var saveDocumentHandler: ((String) async -> BuildRunSaveResult)?
     @ObservationIgnored public var openFileHandler: ((String) -> Void)?
     @ObservationIgnored public var onBuildProblemsUpdated: ((BuildRunProblemsUpdate) -> Void)?
+    @ObservationIgnored public var onBuildSucceeded: ((_ targetPath: String, _ framework: String?) -> Void)?
     @ObservationIgnored public var onShowOutputRequested: (() -> Void)?
     @ObservationIgnored public var onShowIssuesRequested: (() -> Void)?
 
@@ -871,6 +872,7 @@ public final class BuildRunController {
     }
 
     private func upsertOperation(_ incoming: BuildRunOperation, select: Bool) {
+        let didTransitionToBuildSuccess = incoming.kind == .build && incoming.state == .succeeded
         if let index = operations.firstIndex(where: { $0.id == incoming.id }) {
             let existing = operations[index]
             // A terminal outcome settles once; late or duplicate snapshots are ignored.
@@ -891,6 +893,9 @@ public final class BuildRunController {
                 recordCompletedOperation(operationID: incoming.id)
                 settleTranscript(for: incoming)
             }
+        }
+        if didTransitionToBuildSuccess {
+            onBuildSucceeded?(incoming.capturedTargetPath, incoming.capturedFramework)
         }
         if activeBuildOperation == nil && activeRestoreOperation == nil {
             pickerChangedDuringActiveBuild = false
