@@ -67,9 +67,13 @@ public final class WorkbenchViewModel {
 
     // MARK: - Navigation state
 
+    public static let testExplorerDefaultWidth: CGFloat = 444
+    public static let testExplorerMaximumWidth: CGFloat = 600
+
     public var explorerMode: WorkspaceExplorerMode = .solutionView
     public var isSidebarVisible: Bool = true
     public var preferredSidebarWidth: CGFloat = MinkMetrics.navigatorWidth
+    public var preferredTestExplorerWidth: CGFloat = WorkbenchViewModel.testExplorerDefaultWidth
     private var widePanels: (sidebar: Bool, inspector: Bool)?
     private var alternateInspectorWidth = WorkbenchPropertiesModel.expandedWidth
     public var selectedRightRailTab: ToolRailTab = .properties {
@@ -505,7 +509,17 @@ public final class WorkbenchViewModel {
     /// without mutating the user's preferred inspector width.
     public func effectiveInspectorWidth(forAvailableWidth availableWidth: CGFloat) -> CGFloat {
         guard isInspectorVisible else { return 0 }
-        return max(0, min(propertiesModel.inspectorWidth, availableWidth))
+        let preferred = selectedRightRailTab == .tests
+            ? preferredTestExplorerWidth
+            : propertiesModel.inspectorWidth
+        return max(0, min(preferred, availableWidth))
+    }
+
+    public func setTestExplorerInspectorWidth(_ width: CGFloat) {
+        preferredTestExplorerWidth = min(
+            Self.testExplorerMaximumWidth,
+            max(WorkbenchPropertiesModel.minimumWidth, round(width))
+        )
     }
 
     public var activeDocument: WorkbenchDocument? {

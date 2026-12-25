@@ -966,6 +966,12 @@ struct WorkbenchPanelDivider: View {
              setSize: model.setInspectorWidth, properties: model)
     }
 
+    static func testExplorerInspector(_ model: WorkbenchViewModel, width: CGFloat) -> Self {
+        Self(kind: .inspector, size: width, preferred: model.preferredTestExplorerWidth,
+             range: WorkbenchPropertiesModel.minimumWidth...WorkbenchViewModel.testExplorerMaximumWidth,
+             setSize: model.setTestExplorerInspectorWidth, properties: model.propertiesModel)
+    }
+
     var body: some View {
         let indicatorThickness: CGFloat = session != nil ? 2 : (focused ? 1 : 0)
         Rectangle()

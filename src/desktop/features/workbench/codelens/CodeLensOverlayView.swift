@@ -27,6 +27,10 @@ public struct CodeLensOverlayView: View {
         let _ = model.editorSoftWrap
         let _ = model.languageStatus.state
         let _ = model.activeDocumentId
+        let _ = model.testExplorerController.discoverySnapshot.discoveryID
+        let _ = model.testExplorerController.latestResultsByTestID
+        let _ = model.testExplorerController.activeRun?.runID
+        let _ = model.testExplorerController.activeRun?.durationMs
 
         let session = model.editorSession(for: document.id)
         let scale = max(0.5, min(3, session.scale))
@@ -111,16 +115,17 @@ public struct CodeLensAnnotationRowView: View {
 
     public var body: some View {
         let s = max(0.5, min(3, scale))
+        let isPendingOnly = annotation.isCalculating && annotation.testLens == nil
         Group {
-            if annotation.isCalculating {
+            if isPendingOnly {
                 pendingRow(scale: s)
             } else {
                 readyRow(scale: s)
             }
         }
         .frame(height: 21 * s, alignment: .leading)
-        .accessibilityElement(children: annotation.isCalculating ? .combine : .contain)
-        .accessibilityIdentifier(annotation.isCalculating
+        .accessibilityElement(children: isPendingOnly ? .combine : .contain)
+        .accessibilityIdentifier(isPendingOnly
             ? "workbench.codelens.pending.\(annotation.id)"
             : "workbench.codelens.row.\(annotation.id)")
     }
@@ -139,8 +144,17 @@ public struct CodeLensAnnotationRowView: View {
     }
 
     private func readyRow(scale: CGFloat) -> some View {
-        let segments = annotation.segments
+        let segments = annotation.isTestLensOnly ? [] : annotation.segments
         return HStack(spacing: 10 * scale) {
+            if let lens = annotation.testLens {
+                testLensStrip(lens, scale: scale)
+            }
+            if annotation.testLens != nil && !segments.isEmpty {
+                Text("·")
+                    .font(MinkTypography.font(size: 12 * scale, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.sub.color)
+                    .accessibilityHidden(true)
+            }
             ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                 if index > 0 {
                     Text("·")
@@ -152,6 +166,92 @@ public struct CodeLensAnnotationRowView: View {
             }
         }
         .frame(height: 21 * scale, alignment: .leading)
+    }
+
+    private func testLensStrip(_ lens: InlineTestLens, scale: CGFloat) -> some View {
+        let action: CodeLensAction = {
+            if lens.isRunning || lens.actionTitle == "Cancel" {
+                return .cancelTestRun
+            }
+            return lens.kind.isGroup ? .runAllTests : .runTest
+        }()
+        let isHovered = hoveredAction == action
+        let isFocused = focusedAction == action
+        let actionColor: Color = (isHovered || isFocused || lens.state == .notRun)
+            ? MinkPalette.link.color
+            : MinkPalette.sub.color
+        let iconSpec = testLensIcon(for: lens.state)
+
+        return HStack(spacing: 6 * scale) {
+            HStack(spacing: 4 * scale) {
+                MinkIcon(iconSpec.icon, size: 12 * scale, tint: iconSpec.tint)
+                    .accessibilityHidden(true)
+                Text(lens.statusText)
+                    .font(MinkTypography.font(size: 11.5 * scale, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.sub.color)
+                    .lineLimit(1)
+            }
+
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .frame(width: 1, height: 11 * scale)
+                .accessibilityHidden(true)
+
+            Button {
+                onAction(action)
+            } label: {
+                Text(lens.actionTitle)
+                    .font(MinkTypography.font(size: 11.5 * scale, weight: .regular, family: .ui))
+                    .foregroundStyle(actionColor)
+                    .lineLimit(1)
+                    .padding(.vertical, 3 * scale)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(
+                                isFocused ? MinkPalette.link.color : Color.clear,
+                                lineWidth: 1
+                            )
+                            .padding(.horizontal, -6 * scale)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focusedAction, equals: action)
+            .onHover { hovering in
+                hoveredAction = hovering ? action : (hoveredAction == action ? nil : hoveredAction)
+            }
+            .accessibilityLabel("\(lens.statusText), \(lens.actionTitle)")
+            .accessibilityIdentifier("workbench.codelens.test.\(lens.id)")
+        }
+        .frame(height: 18 * scale, alignment: .leading)
+    }
+
+    private func testLensIcon(for state: InlineTestLensState) -> (icon: MinkIconName, tint: Color) {
+        switch state {
+        case .passed:
+            return (.circleCheck, MinkPalette.pass.color)
+        case .failed:
+            return (.circleX, MinkPalette.fail.color)
+        case .running, .queued:
+            return (.loaderCircle, MinkPalette.link.color)
+        case .skipped:
+            return (.triangleAlert, MinkPalette.warn.color)
+        case .notRun:
+            return (.circle, MinkPalette.sub.color)
+        case .mixed(_, let failed, let skipped, let running, _):
+            if running > 0 {
+                return (.loaderCircle, MinkPalette.link.color)
+            }
+            if failed > 0 {
+                return (.circleX, MinkPalette.fail.color)
+            }
+            if skipped > 0 {
+                return (.triangleAlert, MinkPalette.warn.color)
+            }
+            return (.circleCheck, MinkPalette.pass.color)
+        }
     }
 
     private func countButton(segment: CodeLensSegment, scale: CGFloat) -> some View {

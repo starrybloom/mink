@@ -101,6 +101,12 @@ public struct PreferencesSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: .minkShowExtensions)) { _ in
             navigation.showExtensions()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .minkShowTestingSettings)) { _ in
+            navigation.showTesting()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .minkShowDotnetSettings)) { _ in
+            navigation.showCSharpDotNet()
+        }
         .alert(resetAlertTitle, isPresented: $showsResetConfirmation) {
             Button("Cancel", role: .cancel) {
                 resetTarget = nil
@@ -381,6 +387,8 @@ public struct PreferencesSettingsView: View {
             )
         case .workspaceTrust:
             WorkspaceTrustSettingsView()
+        case .testing:
+            TestingSettingsView(preferences: preferences)
         case .editor:
             editorSectionHost
         default:
@@ -506,11 +514,7 @@ public struct PreferencesSettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(actionTitle)
-                .accessibilityIdentifier(
-                    navigation.selectedCategory == .extensions
-                        ? "settings.extensions.resetDefaults"
-                        : "settings.editor.resetDefaults"
-                )
+                .accessibilityIdentifier(resetActionIdentifier(for: navigation.selectedCategory))
                 .settingsPlaced(x: 617, y: 18, width: 186, height: 16)
             }
         }
@@ -519,16 +523,31 @@ public struct PreferencesSettingsView: View {
 
     // MARK: - Reset confirmation
 
+    private func resetActionIdentifier(for category: SettingsCategory) -> String {
+        switch category {
+        case .extensions: return "settings.extensions.resetDefaults"
+        case .testing: return "settings.testing.resetDefaults"
+        default: return "settings.editor.resetDefaults"
+        }
+    }
+
     private var resetAlertTitle: String {
-        (resetTarget ?? navigation.selectedCategory) == .extensions
-            ? "Reset Plugin Defaults?"
-            : "Reset Editor Defaults?"
+        switch resetTarget ?? navigation.selectedCategory {
+        case .extensions: return "Reset Plugin Defaults?"
+        case .testing: return "Reset Testing Defaults?"
+        default: return "Reset Editor Defaults?"
+        }
     }
 
     private var resetAlertMessage: String {
-        (resetTarget ?? navigation.selectedCategory) == .extensions
-            ? "C#, Razor and Markdown return to On; TypeScript returns to Off."
-            : "All editor preferences return to their default values."
+        switch resetTarget ?? navigation.selectedCategory {
+        case .extensions:
+            return "C#, Razor and Markdown return to On; TypeScript returns to Off."
+        case .testing:
+            return "Automatic test discovery returns to Off."
+        default:
+            return "All editor preferences return to their default values."
+        }
     }
 
     private func performReset(for category: SettingsCategory) {
@@ -536,8 +555,10 @@ public struct PreferencesSettingsView: View {
         case .extensions:
             plugins.resetToDefaults()
             companionGrammars.resetToDefaults()
+        case .testing:
+            preferences.resetToDefault(.testingAutoDiscoveryEnabled)
         case .editor:
-            for id in DesktopPreferenceID.allCases {
+            for id in DesktopPreferenceID.allCases where id != .testingAutoDiscoveryEnabled {
                 preferences.resetToDefault(id)
             }
             resolvedSpellingEnabled.wrappedValue = true

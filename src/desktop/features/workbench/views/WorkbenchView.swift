@@ -129,7 +129,13 @@ public struct WorkbenchView: View {
                         }
                     }
 
-                    if let activeTransition {
+                    if viewModel.testExplorerController.pendingAmbiguity != nil
+                || viewModel.testExplorerController.pendingDeclarationChooser != nil {
+                TestExplorerOverlaysView(viewModel: viewModel)
+                    .frame(width: width, height: height)
+            }
+
+            if let activeTransition {
                         WorkbenchTransitionDialogHost(
                             transition: activeTransition,
                             actions: resolvedTransitionActions
@@ -155,7 +161,13 @@ public struct WorkbenchView: View {
                         onExitFullScreen: onExitFullScreen
                     )
 
-                    if let activeTransition {
+                    if viewModel.testExplorerController.pendingAmbiguity != nil
+                || viewModel.testExplorerController.pendingDeclarationChooser != nil {
+                TestExplorerOverlaysView(viewModel: viewModel)
+                    .frame(width: width, height: height)
+            }
+
+            if let activeTransition {
                         WorkbenchTransitionDialogHost(
                             transition: activeTransition,
                             actions: resolvedTransitionActions
@@ -185,7 +197,13 @@ public struct WorkbenchView: View {
                         },
                         onExitFullScreen: onExitFullScreen
                     )
-                    if let activeTransition {
+                    if viewModel.testExplorerController.pendingAmbiguity != nil
+                || viewModel.testExplorerController.pendingDeclarationChooser != nil {
+                TestExplorerOverlaysView(viewModel: viewModel)
+                    .frame(width: width, height: height)
+            }
+
+            if let activeTransition {
                         WorkbenchTransitionDialogHost(
                             transition: activeTransition,
                             actions: resolvedTransitionActions
@@ -606,7 +624,9 @@ public struct WorkbenchView: View {
                 }
                 .frame(width: inspectorWidth, height: railHeight)
                 .overlay(alignment: .leading) {
-                    if viewModel.selectedRightRailTab != .properties {
+                    if viewModel.selectedRightRailTab == .tests {
+                        WorkbenchPanelDivider.testExplorerInspector(viewModel, width: inspectorWidth)
+                    } else if viewModel.selectedRightRailTab != .properties {
                         WorkbenchPanelDivider.inspector(viewModel.propertiesModel, width: inspectorWidth)
                     }
                 }
@@ -920,6 +940,12 @@ public struct WorkbenchView: View {
                 }
             }
 
+            if viewModel.testExplorerController.pendingAmbiguity != nil
+                || viewModel.testExplorerController.pendingDeclarationChooser != nil {
+                TestExplorerOverlaysView(viewModel: viewModel)
+                    .frame(width: width, height: height)
+            }
+
             if let activeTransition {
                 WorkbenchTransitionDialogHost(
                     transition: activeTransition,
@@ -968,6 +994,14 @@ public struct WorkbenchView: View {
     /// Escape closes build-run overlays in order (save guard → launch profile →
     /// target picker) before dismissing the workspace trust prompt.
     private func handleWorkbenchExitCommand() {
+        if viewModel.testExplorerController.pendingDeclarationChooser != nil {
+            viewModel.testExplorerController.dismissDeclarationChooser()
+            return
+        }
+        if viewModel.testExplorerController.pendingAmbiguity != nil {
+            viewModel.testExplorerController.dismissAmbiguity()
+            return
+        }
         if let buildRun = viewModel.buildRun {
             if let state = buildRun.saveGuardState {
                 switch state {
@@ -996,6 +1030,8 @@ public struct WorkbenchView: View {
     private func toolPanel(_ tab: ToolRailTab) -> some View {
         if tab == .outline {
             WorkbenchOutlinePanelView(viewModel: viewModel, isWindowActive: isWindowActive)
+        } else if tab == .tests {
+            TestExplorerInspectorView(viewModel: viewModel)
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {

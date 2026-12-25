@@ -7,6 +7,8 @@ import SwiftUI
 @MainActor
 public final class PreferencesSettingsWindowController: NSWindowController {
     public static let showExtensionsNotification = Notification.Name.minkShowExtensions
+    public static let showTestingSettingsNotification = Notification.Name.minkShowTestingSettings
+    public static let showDotnetSettingsNotification = Notification.Name.minkShowDotnetSettings
 
     private let contentView: PreferencesSettingsView
     public let preferences: DesktopPreferencesStore
@@ -40,6 +42,18 @@ public final class PreferencesSettingsWindowController: NSWindowController {
             self,
             selector: #selector(handleShowExtensionsNotification(_:)),
             name: Self.showExtensionsNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleShowTestingSettingsNotification(_:)),
+            name: Self.showTestingSettingsNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleShowDotnetSettingsNotification(_:)),
+            name: Self.showDotnetSettingsNotification,
             object: nil
         )
     }
@@ -77,6 +91,18 @@ public final class PreferencesSettingsWindowController: NSWindowController {
         present()
     }
 
+    /// Selects Testing and presents the Settings window (#109).
+    public func showTesting() {
+        navigation.showTesting()
+        present()
+    }
+
+    /// Selects C# & .NET and presents the Settings window.
+    public func showDotnet() {
+        navigation.showCSharpDotNet()
+        present()
+    }
+
     public func present() {
         if window == nil { window = makeWindow() }
         guard let window else { return }
@@ -90,5 +116,13 @@ public final class PreferencesSettingsWindowController: NSWindowController {
 
     @objc private func handleShowExtensionsNotification(_ notification: Notification) {
         showExtensions()
+    }
+
+    @objc private func handleShowTestingSettingsNotification(_ notification: Notification) {
+        showTesting()
+    }
+
+    @objc private func handleShowDotnetSettingsNotification(_ notification: Notification) {
+        showDotnet()
     }
 }
