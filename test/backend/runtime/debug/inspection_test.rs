@@ -1,2 +1,1561 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use mink_runtime::debug::inspection::*;
+use mink_runtime::debug::model::*;
+
+// ---------------------------------------------------------------------------
+// Test support
+// ---------------------------------------------------------------------------
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn temp_dir(label: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "mink-debug-inspection-{label}-{}-{}-{nanos}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write_file(dir: &Path, name: &str, content: &str) -> String {
+    let path = dir.join(name);
+    fs::write(&path, content).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[derive(Clone)]
+struct MockDapInspector {
+    generation: Arc<AtomicU64>,
+    paused: Arc<AtomicBool>,
+    supports_set_variable: Arc<AtomicBool>,
+    threads: Arc<Mutex<Vec<RawDapThread>>>,
+    stack_traces: Arc<Mutex<HashMap<i64, Result<Vec<RawDapStackFrame>, String>>>>,
+    scopes: Arc<Mutex<HashMap<i64, Vec<RawDapScope>>>>,
+    variables: Arc<Mutex<HashMap<u64, Result<Vec<RawDapVariable>, String>>>>,
+    evaluate_results: Arc<Mutex<HashMap<String, Result<RawDapEvaluateResult, String>>>>,
+    exception_info: Arc<Mutex<Result<Option<RawDapExceptionInfo>, String>>>,
+    set_variable_results: Arc<Mutex<HashMap<(u64, String), Result<RawDapSetVariableResult, String>>>>,
+    evaluate_calls: Arc<Mutex<Vec<(String, Option<i64>, String)>>>,
+    variables_calls: Arc<Mutex<Vec<u64>>>,
+    evaluate_hooks: Arc<Mutex<Vec<Box<dyn Fn(&str) + Send + Sync>>>>,
+    stack_trace_hooks: Arc<Mutex<Vec<Box<dyn Fn(i64) + Send + Sync>>>>,
+    variables_hooks: Arc<Mutex<Vec<Box<dyn Fn(u64) + Send + Sync>>>>,
+}
+
+impl MockDapInspector {
+    fn new(stop_generation: u64) -> Self {
+        Self {
+            generation: Arc::new(AtomicU64::new(stop_generation)),
+            paused: Arc::new(AtomicBool::new(true)),
+            supports_set_variable: Arc::new(AtomicBool::new(true)),
+            threads: Arc::new(Mutex::new(Vec::new())),
+            stack_traces: Arc::new(Mutex::new(HashMap::new())),
+            scopes: Arc::new(Mutex::new(HashMap::new())),
+            variables: Arc::new(Mutex::new(HashMap::new())),
+            evaluate_results: Arc::new(Mutex::new(HashMap::new())),
+            exception_info: Arc::new(Mutex::new(Ok(None))),
+            set_variable_results: Arc::new(Mutex::new(HashMap::new())),
+            evaluate_calls: Arc::new(Mutex::new(Vec::new())),
+            variables_calls: Arc::new(Mutex::new(Vec::new())),
+            evaluate_hooks: Arc::new(Mutex::new(Vec::new())),
+            stack_trace_hooks: Arc::new(Mutex::new(Vec::new())),
+            variables_hooks: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn bump_generation(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn set_generation(&self, generation: u64) {
+        self.generation.store(generation, Ordering::SeqCst);
+    }
+
+    fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    fn set_supports_set_variable(&self, supported: bool) {
+        self.supports_set_variable.store(supported, Ordering::SeqCst);
+    }
+
+    fn set_threads(&self, threads: Vec<RawDapThread>) {
+        *self.threads.lock().unwrap() = threads;
+    }
+
+    fn set_stack_trace(&self, thread_id: i64, frames: Vec<RawDapStackFrame>) {
+        self.stack_traces
+            .lock()
+            .unwrap()
+            .insert(thread_id, Ok(frames));
+    }
+
+    fn set_stack_trace_error(&self, thread_id: i64, error: &str) {
+        self.stack_traces
+            .lock()
+            .unwrap()
+            .insert(thread_id, Err(error.to_string()));
+    }
+
+    fn set_scopes(&self, frame_id: i64, scopes: Vec<RawDapScope>) {
+        self.scopes.lock().unwrap().insert(frame_id, scopes);
+    }
+
+    fn set_variables(&self, variables_reference: u64, variables: Vec<RawDapVariable>) {
+        self.variables
+            .lock()
+            .unwrap()
+            .insert(variables_reference, Ok(variables));
+    }
+
+    fn set_variables_error(&self, variables_reference: u64, error: &str) {
+        self.variables
+            .lock()
+            .unwrap()
+            .insert(variables_reference, Err(error.to_string()));
+    }
+
+    fn set_evaluate(&self, expression: &str, result: Result<RawDapEvaluateResult, String>) {
+        self.evaluate_results
+            .lock()
+            .unwrap()
+            .insert(expression.to_string(), result);
+    }
+
+    fn set_evaluate_ok(
+        &self,
+        expression: &str,
+        value: &str,
+        type_name: Option<&str>,
+        variables_reference: u64,
+    ) {
+        self.set_evaluate(
+            expression,
+            Ok(RawDapEvaluateResult {
+                result: value.to_string(),
+                type_name: type_name.map(str::to_string),
+                variables_reference,
+                named_variables: None,
+                indexed_variables: None,
+            }),
+        );
+    }
+
+    fn set_evaluate_error(&self, expression: &str, error: &str) {
+        self.set_evaluate(expression, Err(error.to_string()));
+    }
+
+    fn set_exception_info(&self, result: Result<Option<RawDapExceptionInfo>, String>) {
+        *self.exception_info.lock().unwrap() = result;
+    }
+
+    fn set_set_variable_result(
+        &self,
+        parent_reference: u64,
+        name: &str,
+        result: Result<RawDapSetVariableResult, String>,
+    ) {
+        self.set_variable_results
+            .lock()
+            .unwrap()
+            .insert((parent_reference, name.to_string()), result);
+    }
+
+    fn on_evaluate(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        self.evaluate_hooks.lock().unwrap().push(Box::new(hook));
+    }
+
+    fn on_stack_trace(&self, hook: impl Fn(i64) + Send + Sync + 'static) {
+        self.stack_trace_hooks.lock().unwrap().push(Box::new(hook));
+    }
+
+    fn on_variables(&self, hook: impl Fn(u64) + Send + Sync + 'static) {
+        self.variables_hooks.lock().unwrap().push(Box::new(hook));
+    }
+
+    fn evaluate_calls(&self) -> Vec<(String, Option<i64>, String)> {
+        self.evaluate_calls.lock().unwrap().clone()
+    }
+
+    fn variables_calls(&self) -> Vec<u64> {
+        self.variables_calls.lock().unwrap().clone()
+    }
+}
+
+impl DapInspector for MockDapInspector {
+    fn current_stop_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    fn threads(&self) -> Result<Vec<RawDapThread>, String> {
+        Ok(self.threads.lock().unwrap().clone())
+    }
+
+    fn stack_trace(
+        &self,
+        thread_id: i64,
+        _start_frame: u32,
+        _levels: u32,
+    ) -> Result<Vec<RawDapStackFrame>, String> {
+        {
+            let hooks = self.stack_trace_hooks.lock().unwrap();
+            for hook in hooks.iter() {
+                hook(thread_id);
+            }
+        }
+        self.stack_traces
+            .lock()
+            .unwrap()
+            .get(&thread_id)
+            .cloned()
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    fn scopes(&self, frame_id: i64) -> Result<Vec<RawDapScope>, String> {
+        Ok(self
+            .scopes
+            .lock()
+            .unwrap()
+            .get(&frame_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn variables(
+        &self,
+        variables_reference: u64,
+        _start: Option<u32>,
+        _count: Option<u32>,
+    ) -> Result<Vec<RawDapVariable>, String> {
+        self.variables_calls.lock().unwrap().push(variables_reference);
+        {
+            let hooks = self.variables_hooks.lock().unwrap();
+            for hook in hooks.iter() {
+                hook(variables_reference);
+            }
+        }
+        self.variables
+            .lock()
+            .unwrap()
+            .get(&variables_reference)
+            .cloned()
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    fn set_variable(
+        &self,
+        variables_reference: u64,
+        name: &str,
+        _value: &str,
+    ) -> Result<RawDapSetVariableResult, String> {
+        self.set_variable_results
+            .lock()
+            .unwrap()
+            .get(&(variables_reference, name.to_string()))
+            .cloned()
+            .unwrap_or_else(|| Err(format!("unexpected set_variable({name})")))
+    }
+
+    fn evaluate(
+        &self,
+        expression: &str,
+        frame_id: Option<i64>,
+        context: &str,
+    ) -> Result<RawDapEvaluateResult, String> {
+        self.evaluate_calls.lock().unwrap().push((
+            expression.to_string(),
+            frame_id,
+            context.to_string(),
+        ));
+        {
+            let hooks = self.evaluate_hooks.lock().unwrap();
+            for hook in hooks.iter() {
+                hook(expression);
+            }
+        }
+        self.evaluate_results
+            .lock()
+            .unwrap()
+            .get(expression)
+            .cloned()
+            .unwrap_or_else(|| Err(format!("unhandled evaluate expression: {expression}")))
+    }
+
+    fn exception_info(&self, _thread_id: i64) -> Result<Option<RawDapExceptionInfo>, String> {
+        self.exception_info.lock().unwrap().clone()
+    }
+
+    fn supports_set_variable(&self) -> bool {
+        self.supports_set_variable.load(Ordering::SeqCst)
+    }
+}
+
+fn raw_thread(id: i64, name: &str) -> RawDapThread {
+    RawDapThread {
+        id,
+        name: name.to_string(),
+    }
+}
+
+fn raw_frame(
+    id: i64,
+    name: &str,
+    source_path: Option<&str>,
+    source_line: Option<u32>,
+    module_name: Option<&str>,
+    presentation_hint: Option<&str>,
+) -> RawDapStackFrame {
+    RawDapStackFrame {
+        id,
+        name: name.to_string(),
+        source_path: source_path.map(str::to_string),
+        source_line,
+        source_column: source_line.map(|_| 5),
+        module_name: module_name.map(str::to_string),
+        presentation_hint: presentation_hint.map(str::to_string),
+    }
+}
+
+fn raw_scope(name: &str, variables_reference: u64) -> RawDapScope {
+    RawDapScope {
+        name: name.to_string(),
+        variables_reference,
+        expensive: false,
+    }
+}
+
+fn raw_var(
+    name: &str,
+    value: &str,
+    type_name: Option<&str>,
+    variables_reference: u64,
+) -> RawDapVariable {
+    RawDapVariable {
+        name: name.to_string(),
+        value: value.to_string(),
+        type_name: type_name.map(str::to_string),
+        evaluate_name: Some(name.to_string()),
+        variables_reference,
+        named_variables: None,
+        indexed_variables: None,
+    }
+}
+
+fn console_entry(
+    session_id: u64,
+    category: DebugConsoleCategory,
+    message: &str,
+) -> DebugConsoleEntry {
+    DebugConsoleEntry {
+        session_id,
+        seq: 0,
+        timestamp_ms: 0,
+        category,
+        message: message.to_string(),
+        variables_reference: 0,
+        has_children: false,
+        type_name: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Threads & call stack (#123)
+// ---------------------------------------------------------------------------
+
 #[test]
-fn placeholder() {}
+fn fetch_threads_lists_threads_with_top_frame_and_active_flag() {
+    let mock = MockDapInspector::new(3);
+    mock.set_threads(vec![raw_thread(1, "Main Thread"), raw_thread(2, "Worker")]);
+    mock.set_stack_trace(
+        1,
+        vec![raw_frame(
+            11,
+            "Program.Main(string[])",
+            Some("/workspace/Program.cs"),
+            Some(10),
+            Some("Program"),
+            None,
+        )],
+    );
+    mock.set_stack_trace_error(2, "no stack available");
+
+    let threads = fetch_threads(1, 3, Some(2), &mock).unwrap();
+    assert_eq!(threads.len(), 2);
+    assert_eq!(threads[0].id, 1);
+    assert_eq!(threads[0].name, "Main Thread");
+    assert!(!threads[0].is_active);
+    let location = threads[0].top_frame_location.as_deref().unwrap();
+    assert!(location.contains("Program.Main"));
+    assert!(location.contains("Program.cs:10"));
+
+    assert_eq!(threads[1].id, 2);
+    assert!(threads[1].is_active);
+    assert!(threads[1].top_frame_location.is_none());
+
+    let stale = fetch_threads(1, 2, Some(2), &mock).unwrap_err();
+    assert!(stale.to_lowercase().contains("stale"));
+}
+
+#[test]
+fn fetch_threads_discards_response_when_generation_changes_mid_call() {
+    let mock = MockDapInspector::new(4);
+    mock.set_threads(vec![raw_thread(1, "Main")]);
+    let hook_mock = mock.clone();
+    mock.on_stack_trace(move |_| {
+        hook_mock.bump_generation();
+    });
+    let error = fetch_threads(1, 4, Some(1), &mock).unwrap_err();
+    assert!(error.to_lowercase().contains("stale"));
+}
+
+#[test]
+fn fetch_call_stack_collapses_external_frames_and_preserves_recursive_identity() {
+    let workspace = temp_dir("callstack");
+    let program = write_file(&workspace, "Program.cs", "class Program {}");
+    let order = write_file(&workspace, "Order.cs", "class Order {}");
+    let mock = MockDapInspector::new(7);
+    mock.set_stack_trace(
+        1,
+        vec![
+            raw_frame(100, "Program.Main(string[])", Some(&program), Some(10), Some("Program"), None),
+            raw_frame(
+                101,
+                "System.Linq.Enumerable.Count<TSource>(IEnumerable<TSource>)",
+                None,
+                None,
+                Some("System.Linq"),
+                None,
+            ),
+            raw_frame(
+                102,
+                "System.Collections.Generic.List<T>.Add(T)",
+                Some("/usr/share/dotnet/System.Private.CoreLib.dll"),
+                Some(1),
+                Some("System.Private.CoreLib"),
+                None,
+            ),
+            raw_frame(
+                103,
+                "OrderService.Compute()",
+                Some(&order),
+                Some(22),
+                Some("OrderService"),
+                Some("subtle"),
+            ),
+            raw_frame(
+                104,
+                "Program.Main(string[])",
+                Some(&program),
+                Some(12),
+                Some("Program"),
+                None,
+            ),
+        ],
+    );
+
+    let collapsed = fetch_call_stack(1, 7, 1, &workspace, true, false, &mock).unwrap();
+    assert_eq!(collapsed.len(), 3);
+    assert_eq!(collapsed[0].frame_id, 100);
+    assert_eq!(collapsed[0].method_signature, "Program.Main(string[])");
+    assert!(collapsed[0].has_source);
+    assert!(!collapsed[0].is_external_code);
+
+    assert_eq!(collapsed[1].method_signature, "[External Code]");
+    assert!(collapsed[1].is_external_code);
+    assert!(!collapsed[1].has_source);
+    assert!(collapsed[1].source_file.is_none());
+    assert!(collapsed[1].source_line.is_none());
+
+    // Recursive frames with identical method names keep distinct frame identities.
+    assert_eq!(collapsed[2].frame_id, 104);
+    assert_eq!(collapsed[2].method_signature, "Program.Main(string[])");
+    assert_ne!(collapsed[0].frame_id, collapsed[2].frame_id);
+    assert!(collapsed.iter().all(|frame| frame.stop_generation == 7 && frame.thread_id == 1));
+
+    let expanded = fetch_call_stack(1, 7, 1, &workspace, true, true, &mock).unwrap();
+    assert_eq!(expanded.len(), 5);
+    assert_eq!(expanded[1].frame_id, 101);
+    assert!(expanded[1].is_external_code);
+    assert!(!expanded[1].has_source);
+    assert_eq!(expanded[2].frame_id, 102);
+    assert!(expanded[2].is_external_code);
+    assert!(!expanded[2].has_source);
+    assert_eq!(expanded[3].frame_id, 103);
+    assert!(expanded[3].is_external_code);
+    assert!(expanded[3].has_source);
+    assert_eq!(expanded[4].frame_id, 104);
+    assert!(!expanded[4].is_external_code);
+    assert!(expanded[4].has_source);
+
+    let full_stack = fetch_call_stack(1, 7, 1, &workspace, false, false, &mock).unwrap();
+    assert_eq!(full_stack.len(), 5);
+}
+
+#[test]
+fn fetch_call_stack_discards_stale_response() {
+    let workspace = temp_dir("callstack-stale");
+    let program = write_file(&workspace, "Program.cs", "class Program {}");
+    let mock = MockDapInspector::new(9);
+    mock.set_stack_trace(
+        1,
+        vec![raw_frame(1, "Program.Main()", Some(&program), Some(1), Some("Program"), None)],
+    );
+    let hook_mock = mock.clone();
+    mock.on_stack_trace(move |_| {
+        hook_mock.bump_generation();
+    });
+    let error = fetch_call_stack(1, 9, 1, &workspace, true, false, &mock).unwrap_err();
+    assert!(error.to_lowercase().contains("stale"));
+}
+
+// ---------------------------------------------------------------------------
+// Autos & locals (#124)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn extract_autos_expressions_extracts_locals_chains_and_skips_side_effecting_calls() {
+    let source = r#"
+// comment with order.Hidden
+var total = order.Customer.Name + items.Count;
+ProcessPayment(order);
+Console.WriteLine("order.Items.Count and secret");
+char marker = 'x';
+/* block order.Secret
+   multi line items.Bogus */
+if (total > 0)
+{
+    summary = order.GetTotal();
+}
+"#;
+
+    let line3 = extract_autos_expressions(source, 3);
+    assert!(line3.contains(&"total".to_string()));
+    assert!(line3.contains(&"order".to_string()));
+    assert!(line3.contains(&"order.Customer.Name".to_string()));
+    assert!(line3.contains(&"items".to_string()));
+    assert!(line3.contains(&"items.Count".to_string()));
+    assert!(!line3.contains(&"var".to_string()));
+    assert!(!line3.contains(&"comment".to_string()));
+    assert!(!line3.contains(&"Hidden".to_string()));
+
+    let line4 = extract_autos_expressions(source, 4);
+    assert!(line4.contains(&"order".to_string()));
+    assert!(!line4.contains(&"ProcessPayment".to_string()));
+
+    let line5 = extract_autos_expressions(source, 5);
+    assert!(!line5.iter().any(|expr| expr.contains("Items")));
+    assert!(!line5.iter().any(|expr| expr.contains("secret")));
+    assert!(!line5.iter().any(|expr| expr.contains("WriteLine")));
+
+    let line6 = extract_autos_expressions(source, 6);
+    assert!(line6.contains(&"marker".to_string()));
+    assert!(!line6.contains(&"x".to_string()));
+
+    // Paused on a brace: falls back to the nearest preceding executable line.
+    let line10 = extract_autos_expressions(source, 10);
+    assert!(line10.contains(&"total".to_string()));
+    assert!(!line10.contains(&"summary".to_string()));
+
+    // Current line plus preceding executable statement (skipping brace).
+    let line11 = extract_autos_expressions(source, 11);
+    assert!(line11.contains(&"summary".to_string()));
+    assert!(line11.contains(&"order".to_string()));
+    assert!(line11.contains(&"total".to_string()));
+    assert!(!line11.contains(&"GetTotal".to_string()));
+    assert!(!line11.iter().any(|expr| expr.contains("Bogus")));
+
+    // `this` and chained member reads are preserved.
+    let this_line = extract_autos_expressions("var x = this.Customer.Name;", 1);
+    assert!(this_line.contains(&"this".to_string()));
+    assert!(this_line.contains(&"this.Customer.Name".to_string()));
+    assert!(this_line.contains(&"x".to_string()));
+}
+
+#[test]
+fn fetch_variables_builds_locals_autos_and_tracks_changed_values() {
+    let workspace = temp_dir("vars");
+    let source_file = write_file(
+        &workspace,
+        "Program.cs",
+        "var summary = order.Customer.Name + items.Count;\nConsole.WriteLine(summary);\n",
+    );
+    let mock = MockDapInspector::new(2);
+    mock.set_scopes(
+        7,
+        vec![
+            raw_scope("Locals", 100),
+            raw_scope("Arguments", 101),
+            raw_scope("Return Value", 102),
+            raw_scope("Registers", 103),
+        ],
+    );
+    mock.set_variables(
+        100,
+        vec![
+            raw_var("order", "Order#1", Some("Order"), 200),
+            raw_var("unrelated", "noise", Some("string"), 0),
+            raw_var("items", "List (3)", Some("List<Item>"), 201),
+            raw_var("summary", "Hello", Some("string"), 0),
+        ],
+    );
+    mock.set_variables(101, vec![raw_var("count", "5", Some("int"), 0)]);
+    mock.set_variables(102, vec![raw_var("$ReturnValue", "42", Some("int"), 0)]);
+    mock.set_variables(103, vec![raw_var("RAX", "0x1", None, 0)]);
+    mock.set_evaluate_ok("order.Customer.Name", "Alice", Some("string"), 0);
+    mock.set_evaluate_ok("items.Count", "3", Some("int"), 0);
+
+    let mut tracker = VariableChangeTracker::new();
+    let snapshot = fetch_variables(
+        1,
+        2,
+        7,
+        Some(&source_file),
+        2,
+        &mut tracker,
+        &mock,
+    )
+    .unwrap();
+
+    assert_eq!(snapshot.session_id, 1);
+    assert_eq!(snapshot.stop_generation, 2);
+    assert_eq!(snapshot.frame_id, 7);
+
+    let local = |name: &str| snapshot.locals.iter().find(|node| node.name == name).unwrap();
+    assert_eq!(local("order").value, "Order#1");
+    assert_eq!(local("order").type_name, "Order");
+    assert_eq!(local("order").variables_reference, 200);
+    assert!(local("order").has_children);
+    assert!(local("order").can_set_value);
+    assert!(!local("order").changed);
+    assert_eq!(local("unrelated").value, "noise");
+    assert_eq!(local("count").value, "5");
+    assert_eq!(local("$ReturnValue").value, "42");
+    assert!(snapshot.locals.iter().all(|node| node.name != "RAX"));
+
+    let auto = |name: &str| snapshot.autos.iter().find(|node| node.name == name).unwrap();
+    assert_eq!(auto("order").value, "Order#1");
+    assert_eq!(auto("items").value, "List (3)");
+    assert_eq!(auto("summary").value, "Hello");
+    assert_eq!(auto("order.Customer.Name").value, "Alice");
+    assert_eq!(auto("order.Customer.Name").evaluate_name.as_deref(), Some("order.Customer.Name"));
+    assert!(!auto("order.Customer.Name").can_set_value);
+    assert_eq!(auto("items.Count").value, "3");
+    assert_eq!(auto("$ReturnValue").value, "42");
+    assert!(snapshot.autos.iter().all(|node| node.name != "unrelated"));
+    assert!(snapshot.autos.iter().all(|node| node.name != "count"));
+
+    // Next stop: order and items.Count change; other values stay the same.
+    mock.set_variables(
+        100,
+        vec![
+            raw_var("order", "Order#2", Some("Order"), 200),
+            raw_var("unrelated", "noise", Some("string"), 0),
+            raw_var("items", "List (3)", Some("List<Item>"), 201),
+            raw_var("summary", "Hello", Some("string"), 0),
+        ],
+    );
+    mock.set_evaluate_ok("items.Count", "4", Some("int"), 0);
+    mock.set_evaluate_ok("order.Customer.Name", "Alice", Some("string"), 0);
+
+    let snapshot2 = fetch_variables(
+        1,
+        2,
+        7,
+        Some(&source_file),
+        2,
+        &mut tracker,
+        &mock,
+    )
+    .unwrap();
+    let local2 = |name: &str| snapshot2.locals.iter().find(|node| node.name == name).unwrap();
+    let auto2 = |name: &str| snapshot2.autos.iter().find(|node| node.name == name).unwrap();
+    assert!(local2("order").changed);
+    assert!(!local2("items").changed);
+    assert!(!local2("unrelated").changed);
+    assert!(auto2("order").changed);
+    assert!(auto2("items.Count").changed);
+    assert!(!auto2("order.Customer.Name").changed);
+    assert!(!auto2("summary").changed);
+}
+
+#[test]
+fn fetch_variables_rejects_stale_generation_mid_call() {
+    let mock = MockDapInspector::new(5);
+    mock.set_scopes(7, vec![raw_scope("Locals", 100)]);
+    mock.set_variables(100, vec![raw_var("x", "1", Some("int"), 0)]);
+    let hook_mock = mock.clone();
+    mock.on_variables(move |_| {
+        hook_mock.bump_generation();
+    });
+    let mut tracker = VariableChangeTracker::new();
+    let error = fetch_variables(1, 5, 7, None, 0, &mut tracker, &mock).unwrap_err();
+    assert!(error.to_lowercase().contains("stale"));
+}
+
+#[test]
+fn expand_variable_children_is_lazy_cycle_safe_and_isolates_errors() {
+    let mock = MockDapInspector::new(2);
+    mock.set_variables(
+        200,
+        vec![
+            raw_var("Name", "Alice", Some("string"), 0),
+            raw_var("Orders", "List (2)", Some("List<Order>"), 300),
+        ],
+    );
+    mock.set_variables_error(999, "adapter blew up on children");
+
+    let mut tracker = VariableChangeTracker::new();
+    let children = expand_variable_children(1, 2, 200, &[100], &mut tracker, &mock).unwrap();
+    assert_eq!(children.len(), 2);
+    assert_eq!(children[0].name, "Name");
+    assert_eq!(children[0].value, "Alice");
+    assert!(!children[0].has_children);
+    assert!(children[0].can_set_value);
+    assert!(!children[0].changed);
+    assert_eq!(children[1].name, "Orders");
+    assert_eq!(children[1].variables_reference, 300);
+    assert!(children[1].has_children);
+
+    mock.set_variables(
+        200,
+        vec![
+            raw_var("Name", "Bob", Some("string"), 0),
+            raw_var("Orders", "List (2)", Some("List<Order>"), 300),
+        ],
+    );
+    let children2 = expand_variable_children(1, 2, 200, &[100], &mut tracker, &mock).unwrap();
+    assert!(children2[0].changed);
+    assert!(!children2[1].changed);
+
+    let calls_before_cycle = mock.variables_calls().len();
+    let cycle = expand_variable_children(1, 2, 200, &[100, 200], &mut tracker, &mock).unwrap();
+    assert_eq!(cycle.len(), 1);
+    assert_eq!(cycle[0].variables_reference, 0);
+    assert!(!cycle[0].has_children);
+    assert!(cycle[0].error_message.as_deref().unwrap().to_lowercase().contains("cycle"));
+    assert_eq!(mock.variables_calls().len(), calls_before_cycle);
+
+    let isolated = expand_variable_children(1, 2, 999, &[], &mut tracker, &mock).unwrap();
+    assert_eq!(isolated.len(), 1);
+    assert_eq!(isolated[0].variables_reference, 0);
+    assert!(!isolated[0].has_children);
+    assert!(isolated[0].error_message.as_deref().unwrap().contains("adapter blew up"));
+    assert!(isolated[0].value.contains("adapter blew up"));
+
+    let stale_before = expand_variable_children(1, 1, 200, &[], &mut tracker, &mock).unwrap_err();
+    assert!(stale_before.to_lowercase().contains("stale"));
+
+    let late_mock = MockDapInspector::new(3);
+    late_mock.set_variables(500, vec![raw_var("late", "1", Some("int"), 0)]);
+    let hook_mock = late_mock.clone();
+    late_mock.on_variables(move |reference| {
+        if reference == 500 {
+            hook_mock.bump_generation();
+        }
+    });
+    let stale_after =
+        expand_variable_children(1, 3, 500, &[], &mut tracker, &late_mock).unwrap_err();
+    assert!(stale_after.to_lowercase().contains("stale"));
+}
+
+#[test]
+fn set_variable_value_validates_support_and_reports_clean_rollback_errors() {
+    let mock = MockDapInspector::new(2);
+    mock.set_supports_set_variable(false);
+    let unsupported = set_variable_value(1, 2, 100, "order", "Order#9", &mock).unwrap_err();
+    assert!(unsupported.to_lowercase().contains("not supported"));
+    assert!(unsupported.to_lowercase().contains("previous value"));
+
+    mock.set_supports_set_variable(true);
+    mock.set_set_variable_result(
+        100,
+        "order",
+        Ok(RawDapSetVariableResult {
+            value: "Order#9".to_string(),
+            type_name: Some("Order".to_string()),
+            variables_reference: Some(300),
+        }),
+    );
+    let node = set_variable_value(1, 2, 100, "order", "Order#9", &mock).unwrap();
+    assert_eq!(node.name, "order");
+    assert_eq!(node.value, "Order#9");
+    assert_eq!(node.type_name, "Order");
+    assert_eq!(node.variables_reference, 300);
+    assert!(node.has_children);
+    assert!(node.can_set_value);
+    assert!(node.error_message.is_none());
+
+    mock.set_set_variable_result(100, "readonly", Err("Read-only property".to_string()));
+    let rejected = set_variable_value(1, 2, 100, "readonly", "1", &mock).unwrap_err();
+    assert!(rejected.contains("Read-only property"));
+    assert!(rejected.to_lowercase().contains("previous value"));
+
+    assert!(set_variable_value(1, 2, 0, "order", "1", &mock).is_err());
+    assert!(set_variable_value(1, 2, 100, "  ", "1", &mock).is_err());
+    let stale = set_variable_value(1, 1, 100, "order", "1", &mock).unwrap_err();
+    assert!(stale.to_lowercase().contains("stale"));
+}
+
+// ---------------------------------------------------------------------------
+// Watch, QuickWatch (#125)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn watch_store_persists_across_reload_and_supports_crud() {
+    let dir = temp_dir("watches");
+    let store = WatchStore::new(&dir);
+    assert!(store.add_watch("   ").is_err());
+
+    let first = store.add_watch("order.Total").unwrap();
+    assert_eq!(first.expression, "order.Total");
+    assert!(first.is_stale);
+    let updated = store.update_watch(&first.id, "order.GrandTotal").unwrap();
+    assert_eq!(updated.expression, "order.GrandTotal");
+    let second = store.add_watch("items.Count").unwrap();
+    assert_ne!(first.id, second.id);
+    assert!(store.update_watch("missing-id", "x").is_err());
+
+    assert!(dir.join("debug-watches.json").exists());
+    let reloaded = WatchStore::new(&dir);
+    let watches = reloaded.list_watches();
+    assert_eq!(watches.len(), 2);
+    assert_eq!(watches[0].id, first.id);
+    assert_eq!(watches[0].expression, "order.GrandTotal");
+    assert_eq!(watches[1].expression, "items.Count");
+
+    assert!(reloaded.remove_watch(&first.id));
+    assert!(!reloaded.remove_watch(&first.id));
+    let reloaded_after_remove = WatchStore::new(&dir);
+    assert_eq!(reloaded_after_remove.list_watches().len(), 1);
+    assert_eq!(reloaded_after_remove.list_watches()[0].id, second.id);
+
+    reloaded_after_remove.clear_watches();
+    let reloaded_empty = WatchStore::new(&dir);
+    assert!(reloaded_empty.list_watches().is_empty());
+}
+
+#[test]
+fn evaluate_watches_isolates_errors_tracks_changes_and_marks_stale_when_running() {
+    let dir = temp_dir("watch-eval");
+    let store = WatchStore::new(&dir);
+    let order = store.add_watch("order.Total").unwrap();
+    let bad = store.add_watch("bad.Var").unwrap();
+    let items = store.add_watch("items.Count").unwrap();
+
+    let mock = MockDapInspector::new(2);
+    mock.set_evaluate_ok("order.Total", "10", Some("decimal"), 0);
+    mock.set_evaluate_error("bad.Var", "CS0103: bad does not exist");
+    mock.set_evaluate_ok("items.Count", "3", Some("int"), 0);
+
+    let mut tracker = VariableChangeTracker::new();
+    let rows = evaluate_watches(1, 2, 7, &store, &mut tracker, &mock);
+    assert_eq!(rows.len(), 3);
+    let row = |id: &str| rows.iter().find(|entry| entry.id == id).unwrap();
+    assert_eq!(row(&order.id).value, "10");
+    assert_eq!(row(&order.id).type_name, "decimal");
+    assert!(!row(&order.id).changed);
+    assert!(!row(&order.id).is_stale);
+    assert!(row(&order.id).error_message.is_none());
+    assert!(row(&bad.id).error_message.as_deref().unwrap().contains("CS0103"));
+    assert_eq!(row(&bad.id).value, "");
+    assert!(!row(&bad.id).is_stale);
+    assert_eq!(row(&items.id).value, "3");
+
+    let calls = mock.evaluate_calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|(_, frame, context)| *frame == Some(7) && context == "watch"));
+
+    mock.set_generation(3);
+    mock.set_evaluate_ok("order.Total", "12", Some("decimal"), 0);
+    let rows2 = evaluate_watches(1, 3, 7, &store, &mut tracker, &mock);
+    let row2 = |id: &str| rows2.iter().find(|entry| entry.id == id).unwrap();
+    assert!(row2(&order.id).changed);
+    assert_eq!(row2(&order.id).value, "12");
+    assert!(!row2(&items.id).changed);
+    assert!(row2(&bad.id).error_message.as_deref().unwrap().contains("CS0103"));
+
+    let mut stale_rows = rows2.clone();
+    mark_watches_stale(&mut stale_rows);
+    assert!(stale_rows.iter().all(|entry| entry.is_stale));
+    assert_eq!(stale_rows.iter().find(|e| e.id == order.id).unwrap().value, "12");
+    assert!(stale_rows.iter().find(|e| e.id == bad.id).unwrap().error_message.is_some());
+
+    let calls_before_running = mock.evaluate_calls().len();
+    mock.set_paused(false);
+    let running_rows = evaluate_watches(1, 3, 7, &store, &mut tracker, &mock);
+    assert_eq!(running_rows.len(), 3);
+    assert!(running_rows.iter().all(|entry| entry.is_stale));
+    assert_eq!(mock.evaluate_calls().len(), calls_before_running);
+
+    mock.set_paused(true);
+    let wrong_generation = evaluate_watches(1, 2, 7, &store, &mut tracker, &mock);
+    assert_eq!(wrong_generation.len(), 3);
+    assert!(wrong_generation.iter().all(|entry| entry.is_stale));
+}
+
+#[test]
+fn evaluate_watches_discards_in_flight_deleted_and_updated_watches() {
+    let dir = temp_dir("watch-race");
+    let store = WatchStore::new(&dir);
+    let doomed = store.add_watch("delete_me").unwrap();
+    let kept = store.add_watch("keep_me").unwrap();
+
+    let mock = MockDapInspector::new(1);
+    mock.set_evaluate_ok("delete_me", "1", Some("int"), 0);
+    mock.set_evaluate_ok("keep_me", "2", Some("int"), 0);
+    let hook_store = store.clone();
+    let doomed_id = doomed.id.clone();
+    mock.on_evaluate(move |expr| {
+        if expr == "delete_me" {
+            hook_store.remove_watch(&doomed_id);
+        }
+    });
+
+    let mut tracker = VariableChangeTracker::new();
+    let rows = evaluate_watches(1, 1, 5, &store, &mut tracker, &mock);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, kept.id);
+    assert_eq!(rows[0].value, "2");
+    assert!(store.list_watches().iter().all(|entry| entry.id != doomed.id));
+
+    // Updating an expression while its old evaluation is in flight discards the
+    // late result and keeps the new expression row pending/stale.
+    let dir2 = temp_dir("watch-update-race");
+    let store2 = WatchStore::new(&dir2);
+    let watch = store2.add_watch("old_expr").unwrap();
+    let mock2 = MockDapInspector::new(1);
+    mock2.set_evaluate_ok("old_expr", "stale value", Some("string"), 0);
+    let hook_store2 = store2.clone();
+    let watch_id = watch.id.clone();
+    mock2.on_evaluate(move |expr| {
+        if expr == "old_expr" {
+            let _ = hook_store2.update_watch(&watch_id, "new_expr");
+        }
+    });
+    let rows2 = evaluate_watches(1, 1, 5, &store2, &mut tracker, &mock2);
+    assert_eq!(rows2.len(), 1);
+    assert_eq!(rows2[0].expression, "new_expr");
+    assert_eq!(rows2[0].value, "");
+    assert!(rows2[0].is_stale);
+    assert_eq!(store2.list_watches()[0].expression, "new_expr");
+}
+
+#[test]
+fn evaluate_quick_watch_reuses_lazy_children_and_rejects_stale() {
+    let mock = MockDapInspector::new(5);
+    mock.set_evaluate_ok("order.Customer", "Alice", Some("string"), 42);
+    mock.set_variables(42, vec![raw_var("Name", "Alice", Some("string"), 0)]);
+
+    let result = evaluate_quick_watch(1, 5, 9, "  order.Customer  ", &mock).unwrap();
+    assert_eq!(result.session_id, 1);
+    assert_eq!(result.stop_generation, 5);
+    assert_eq!(result.frame_id, 9);
+    assert_eq!(result.expression, "order.Customer");
+    assert_eq!(result.value, "Alice");
+    assert_eq!(result.type_name, "string");
+    assert_eq!(result.variables_reference, 42);
+    assert!(result.has_children);
+    assert!(result.error_message.is_none());
+
+    let calls = mock.evaluate_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, Some(9));
+    assert_eq!(calls[0].2, "watch");
+
+    let mut tracker = VariableChangeTracker::new();
+    let children = expand_variable_children(1, 5, 42, &[], &mut tracker, &mock).unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].name, "Name");
+
+    mock.set_evaluate_error("missing", "CS0103: missing does not exist");
+    let failed = evaluate_quick_watch(1, 5, 9, "missing", &mock).unwrap();
+    assert!(failed.error_message.as_deref().unwrap().contains("CS0103"));
+    assert_eq!(failed.value, "");
+
+    assert!(evaluate_quick_watch(1, 5, 9, "   ", &mock).is_err());
+    let stale = evaluate_quick_watch(1, 4, 9, "order.Customer", &mock).unwrap_err();
+    assert!(stale.to_lowercase().contains("stale"));
+}
+
+// ---------------------------------------------------------------------------
+// Editor DataTips & pinned DataTips (#823, #242)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn evaluate_hover_datatip_is_bound_to_generation_and_reports_errors() {
+    let mock = MockDapInspector::new(4);
+    mock.set_evaluate_ok("x", "42", Some("int"), 0);
+    mock.set_evaluate_error("bad", "CS0103: bad does not exist");
+
+    let result = evaluate_hover_datatip(1, 4, 3, "x", &mock).unwrap().unwrap();
+    assert_eq!(result.session_id, 1);
+    assert_eq!(result.stop_generation, 4);
+    assert_eq!(result.frame_id, 3);
+    assert_eq!(result.expression, "x");
+    assert_eq!(result.value, "42");
+    assert_eq!(result.type_name, "int");
+    assert!(result.error_message.is_none());
+
+    let calls = mock.evaluate_calls();
+    assert_eq!(calls[0], ("x".to_string(), Some(3), "hover".to_string()));
+
+    let failed = evaluate_hover_datatip(1, 4, 3, "bad", &mock).unwrap().unwrap();
+    assert!(failed.error_message.as_deref().unwrap().contains("CS0103"));
+
+    assert!(evaluate_hover_datatip(1, 4, 3, "   ", &mock).unwrap().is_none());
+    assert!(evaluate_hover_datatip(1, 3, 3, "x", &mock).unwrap().is_none());
+
+    let late_mock = MockDapInspector::new(8);
+    late_mock.set_evaluate_ok("late", "1", Some("int"), 0);
+    let hook_mock = late_mock.clone();
+    late_mock.on_evaluate(move |expr| {
+        if expr == "late" {
+            hook_mock.bump_generation();
+        }
+    });
+    assert!(evaluate_hover_datatip(1, 8, 3, "late", &late_mock).unwrap().is_none());
+}
+
+#[test]
+fn pinned_datatip_store_persists_anchors_and_supports_operations() {
+    let dir = temp_dir("pinned");
+    let source = write_file(&dir, "Program.cs", "class Program {}");
+    let canonical = fs::canonicalize(&source).unwrap().to_string_lossy().into_owned();
+    let store = PinnedDataTipStore::new(&dir);
+    assert!(store.pin(&source, 12, "   ").is_err());
+    assert!(store.pin(&source, 0, "order.Total").is_err());
+
+    let first = store.pin(&source, 12, "order.Total").unwrap();
+    assert_eq!(first.canonical_path, canonical);
+    assert_eq!(first.line, 12);
+    assert_eq!(first.expression, "order.Total");
+    assert!(!first.is_available);
+    assert_eq!(first.value, "");
+    let second = store.pin(&source, 20, "items.Count").unwrap();
+    assert_ne!(first.id, second.id);
+
+    assert!(store.update_note(&first.id, "watch total"));
+    assert!(store.update_position(&first.id, 12.5, -4.0));
+    assert!(store.set_collapsed(&first.id, true));
+    assert!(!store.update_note("missing", "x"));
+    assert!(!store.update_position("missing", 1.0, 2.0));
+    assert!(!store.set_collapsed("missing", true));
+
+    assert!(dir.join("debug-pinned-datatips.json").exists());
+    let reloaded = PinnedDataTipStore::new(&dir);
+    let all = reloaded.list_all();
+    assert_eq!(all.len(), 2);
+    let stored = all.iter().find(|record| record.id == first.id).unwrap();
+    assert_eq!(stored.note, "watch total");
+    assert_eq!(stored.offset_x, 12.5);
+    assert_eq!(stored.offset_y, -4.0);
+    assert!(stored.collapsed);
+    assert!(!stored.is_available);
+    assert_eq!(stored.value, "");
+
+    let for_file = reloaded.list_for_file(&source);
+    assert_eq!(for_file.len(), 2);
+    assert!(store.unpin(&first.id));
+    assert!(!store.unpin(&first.id));
+    assert_eq!(PinnedDataTipStore::new(&dir).list_all().len(), 1);
+    reloaded.clear_all();
+    assert!(PinnedDataTipStore::new(&dir).list_all().is_empty());
+}
+
+#[test]
+fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
+    let dir = temp_dir("pinned-refresh");
+    let file_a = write_file(&dir, "A.cs", "class A {}");
+    let file_b = write_file(&dir, "B.cs", "class B {}");
+    let store = PinnedDataTipStore::new(&dir);
+    let pin_a = store.pin(&file_a, 10, "order.Total").unwrap();
+    let pin_b = store.pin(&file_b, 5, "items.Count").unwrap();
+
+    let mock = MockDapInspector::new(2);
+    mock.set_evaluate_ok("order.Total", "10", Some("decimal"), 0);
+    mock.set_evaluate_error("items.Count", "not in scope");
+
+    let mut tracker = VariableChangeTracker::new();
+    let rows = store.refresh_pinned_datatips(
+        1,
+        2,
+        7,
+        Some(&file_a),
+        true,
+        &mut tracker,
+        &mock,
+    );
+    assert_eq!(rows.len(), 2);
+    let row = |id: &str| rows.iter().find(|record| record.id == id).unwrap();
+    assert!(row(&pin_a.id).is_available);
+    assert_eq!(row(&pin_a.id).value, "10");
+    assert_eq!(row(&pin_a.id).type_name, "decimal");
+    assert!(!row(&pin_a.id).changed);
+    assert!(row(&pin_a.id).error_message.is_none());
+    assert!(!row(&pin_b.id).is_available);
+    assert_eq!(row(&pin_b.id).value, "");
+    assert!(row(&pin_b.id).error_message.is_none());
+
+    mock.set_evaluate_ok("order.Total", "11", Some("decimal"), 0);
+    let rows2 = store.refresh_pinned_datatips(
+        1,
+        2,
+        7,
+        Some(&file_a),
+        true,
+        &mut tracker,
+        &mock,
+    );
+    let row2 = |id: &str| rows2.iter().find(|record| record.id == id).unwrap();
+    assert!(row2(&pin_a.id).changed);
+    assert_eq!(row2(&pin_a.id).value, "11");
+    assert!(!row2(&pin_b.id).is_available);
+
+    let calls_before_running = mock.evaluate_calls().len();
+    let rows_running = store.refresh_pinned_datatips(
+        1,
+        2,
+        7,
+        Some(&file_a),
+        false,
+        &mut tracker,
+        &mock,
+    );
+    assert_eq!(rows_running.len(), 2);
+    assert!(rows_running.iter().all(|record| !record.is_available && record.value.is_empty()));
+    assert_eq!(mock.evaluate_calls().len(), calls_before_running);
+    for record in &rows_running {
+        let stored = store.list_all().into_iter().find(|s| s.id == record.id).unwrap();
+        assert_eq!(record.note, stored.note);
+        assert_eq!(record.offset_x, stored.offset_x);
+        assert_eq!(record.offset_y, stored.offset_y);
+        assert_eq!(record.collapsed, stored.collapsed);
+        assert_eq!(record.expression, stored.expression);
+        assert_eq!(record.canonical_path, stored.canonical_path);
+        assert_eq!(record.line, stored.line);
+    }
+
+    mock.set_paused(false);
+    let rows_adapter_running = store.refresh_pinned_datatips(
+        1,
+        2,
+        7,
+        Some(&file_a),
+        true,
+        &mut tracker,
+        &mock,
+    );
+    assert!(rows_adapter_running.iter().all(|record| !record.is_available));
+    assert_eq!(store.list_all().len(), 2);
+
+    // Stale response during refresh dims every anchor instead of showing stale values.
+    let stale_mock = MockDapInspector::new(6);
+    stale_mock.set_evaluate_ok("order.Total", "99", Some("decimal"), 0);
+    let hook_mock = stale_mock.clone();
+    stale_mock.on_evaluate(move |expr| {
+        if expr == "order.Total" {
+            hook_mock.bump_generation();
+        }
+    });
+    let rows_stale = store.refresh_pinned_datatips(
+        1,
+        6,
+        7,
+        Some(&file_a),
+        true,
+        &mut tracker,
+        &stale_mock,
+    );
+    assert!(rows_stale.iter().all(|record| !record.is_available && record.value.is_empty()));
+}
+
+// ---------------------------------------------------------------------------
+// Inline Exception Helper (#819)
+// ---------------------------------------------------------------------------
+
+fn raw_exception(
+    exception_id: &str,
+    type_name: Option<&str>,
+    message: Option<&str>,
+    description: Option<&str>,
+    stack_trace: Option<&str>,
+    inner: Option<RawDapExceptionInfo>,
+) -> RawDapExceptionInfo {
+    RawDapExceptionInfo {
+        break_mode: "always".to_string(),
+        exception_id: exception_id.to_string(),
+        description: description.map(str::to_string),
+        type_name: type_name.map(str::to_string),
+        message: message.map(str::to_string),
+        stack_trace: stack_trace.map(str::to_string),
+        inner_exception: inner.map(Box::new),
+    }
+}
+
+#[test]
+fn build_exception_helper_combines_adapter_info_and_variable_inner_exception_chain() {
+    let mock = MockDapInspector::new(2);
+    mock.set_exception_info(Ok(Some(raw_exception(
+        "System.InvalidOperationException",
+        Some("System.InvalidOperationException"),
+        Some("Outer failed"),
+        Some("An exception occurred"),
+        Some("at App.Run()"),
+        Some(raw_exception(
+            "System.ArgumentException",
+            Some("System.ArgumentException"),
+            Some("Raw inner"),
+            None,
+            Some("at Raw()"),
+            None,
+        )),
+    ))));
+    mock.set_evaluate_ok(
+        "$exception",
+        "Outer failed",
+        Some("System.InvalidOperationException"),
+        500,
+    );
+    mock.set_variables(
+        500,
+        vec![
+            raw_var("Message", "\"Outer failed\"", Some("string"), 0),
+            raw_var(
+                "InnerException",
+                "System.ArgumentException: Inner failed",
+                Some("System.ArgumentException"),
+                600,
+            ),
+        ],
+    );
+    mock.set_variables(
+        600,
+        vec![
+            raw_var("Message", "\"Inner failed\"", Some("string"), 0),
+            raw_var("StackTrace", "\"at Inner()\"", Some("string"), 0),
+            raw_var("InnerException", "Root cause", Some("System.Exception"), 0),
+        ],
+    );
+
+    let helper = build_exception_helper(
+        1,
+        2,
+        9,
+        7,
+        Some("/workspace/Program.cs"),
+        Some(42),
+        true,
+        &mock,
+    )
+    .unwrap();
+    assert_eq!(helper.session_id, 1);
+    assert_eq!(helper.stop_generation, 2);
+    assert_eq!(helper.thread_id, 9);
+    assert_eq!(helper.break_status, "always");
+    assert_eq!(helper.exception_type, "System.InvalidOperationException");
+    assert_eq!(helper.message, "Outer failed");
+    assert_eq!(helper.failure_detail.as_deref(), Some("An exception occurred"));
+    assert_eq!(helper.source_file.as_deref(), Some("/workspace/Program.cs"));
+    assert_eq!(helper.source_line, Some(42));
+    assert_eq!(helper.exception_variables_ref, 500);
+    assert!(helper.break_when_thrown_enabled);
+
+    assert_eq!(helper.inner_exceptions.len(), 2);
+    assert_eq!(helper.inner_exceptions[0].exception_type, "System.ArgumentException");
+    assert_eq!(helper.inner_exceptions[0].message, "Inner failed");
+    assert_eq!(helper.inner_exceptions[0].stack_trace.as_deref(), Some("at Inner()"));
+    assert_eq!(helper.inner_exceptions[0].variables_reference, 600);
+    assert_eq!(helper.inner_exceptions[1].exception_type, "System.Exception");
+    assert_eq!(helper.inner_exceptions[1].message, "Root cause");
+    assert!(helper.inner_exceptions[1].stack_trace.is_none());
+    assert_eq!(helper.inner_exceptions[1].variables_reference, 0);
+
+    let calls = mock.evaluate_calls();
+    assert_eq!(calls[0], ("$exception".to_string(), Some(7), "watch".to_string()));
+}
+
+#[test]
+fn build_exception_helper_handles_partial_adapter_and_raw_fallback() {
+    let mock = MockDapInspector::new(1);
+    mock.set_exception_info(Ok(Some(raw_exception(
+        "Custom.Boom",
+        None,
+        None,
+        Some("Old text"),
+        None,
+        Some(raw_exception("Inner.Type", Some("Inner.Type"), Some("Inner text"), None, None, None)),
+    ))));
+    mock.set_evaluate_error("$exception", "not supported by adapter");
+
+    let helper = build_exception_helper(1, 1, 2, 3, None, None, false, &mock).unwrap();
+    assert_eq!(helper.break_status, "always");
+    assert_eq!(helper.exception_type, "Custom.Boom");
+    assert_eq!(helper.message, "Old text");
+    assert_eq!(helper.failure_detail.as_deref(), Some("Old text"));
+    assert_eq!(helper.exception_variables_ref, 0);
+    assert_eq!(helper.inner_exceptions.len(), 1);
+    assert_eq!(helper.inner_exceptions[0].exception_type, "Inner.Type");
+    assert_eq!(helper.inner_exceptions[0].message, "Inner text");
+
+    let fallback_mock = MockDapInspector::new(1);
+    fallback_mock.set_exception_info(Err("exceptionInfo not supported".to_string()));
+    fallback_mock.set_evaluate_ok(
+        "$exception",
+        "Boom occurred",
+        Some("System.NullReferenceException"),
+        0,
+    );
+    let fallback =
+        build_exception_helper(1, 1, 2, 3, None, None, false, &fallback_mock).unwrap();
+    assert_eq!(fallback.break_status, "userUnhandled");
+    assert_eq!(fallback.exception_type, "System.NullReferenceException");
+    assert_eq!(fallback.message, "Boom occurred");
+    assert!(fallback.failure_detail.is_none());
+    assert_eq!(fallback.exception_variables_ref, 0);
+    assert!(fallback.inner_exceptions.is_empty());
+}
+
+#[test]
+fn build_exception_helper_bounds_inner_exception_depth_and_cycles() {
+    let mock = MockDapInspector::new(1);
+    mock.set_exception_info(Ok(Some(raw_exception(
+        "System.Exception",
+        Some("System.Exception"),
+        Some("Outer"),
+        None,
+        None,
+        None,
+    ))));
+    mock.set_evaluate_ok("$exception", "Outer", Some("System.Exception"), 1000);
+    mock.set_variables(
+        1000,
+        vec![raw_var("InnerException", "T1", Some("T1"), 1001)],
+    );
+    for level in 1..=12u64 {
+        let reference = 1000 + level;
+        let next_reference = if level < 12 { reference + 1 } else { 1001 };
+        mock.set_variables(
+            reference,
+            vec![
+                raw_var("Message", &format!("\"m{level}\""), Some("string"), 0),
+                raw_var(
+                    "InnerException",
+                    &format!("T{}", level + 1),
+                    Some(&format!("T{}", level + 1)),
+                    next_reference,
+                ),
+            ],
+        );
+    }
+
+    let helper = build_exception_helper(1, 1, 2, 3, None, None, true, &mock).unwrap();
+    assert_eq!(helper.inner_exceptions.len(), 10);
+    assert_eq!(helper.inner_exceptions[0].message, "m1");
+    assert_eq!(helper.inner_exceptions[9].message, "m10");
+    assert_eq!(helper.inner_exceptions[9].variables_reference, 1010);
+
+    // Self-cycle terminates safely after a single summary.
+    let cycle_mock = MockDapInspector::new(1);
+    cycle_mock.set_exception_info(Ok(None));
+    cycle_mock.set_evaluate_ok("$exception", "Outer", Some("System.Exception"), 2000);
+    cycle_mock.set_variables(
+        2000,
+        vec![raw_var("InnerException", "loop", Some("LoopException"), 2001)],
+    );
+    cycle_mock.set_variables(
+        2001,
+        vec![
+            raw_var("Message", "\"loop message\"", Some("string"), 0),
+            raw_var("InnerException", "loop", Some("LoopException"), 2001),
+        ],
+    );
+    let cycle = build_exception_helper(1, 1, 2, 3, None, None, true, &cycle_mock).unwrap();
+    assert_eq!(cycle.inner_exceptions.len(), 1);
+    assert_eq!(cycle.inner_exceptions[0].message, "loop message");
+    assert_eq!(cycle.inner_exceptions[0].variables_reference, 2001);
+    assert_eq!(
+        cycle_mock
+            .variables_calls()
+            .iter()
+            .filter(|reference| **reference == 2001)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn build_exception_helper_discards_stale_generation() {
+    let mock = MockDapInspector::new(3);
+    mock.set_exception_info(Ok(Some(raw_exception(
+        "System.Exception",
+        Some("System.Exception"),
+        Some("Outer"),
+        None,
+        None,
+        None,
+    ))));
+    mock.set_evaluate_ok("$exception", "Outer", Some("System.Exception"), 0);
+    let hook_mock = mock.clone();
+    mock.on_evaluate(move |_| {
+        hook_mock.bump_generation();
+    });
+    let error = build_exception_helper(1, 3, 2, 3, None, None, true, &mock).unwrap_err();
+    assert!(error.to_lowercase().contains("stale"));
+}
+
+// ---------------------------------------------------------------------------
+// Debug Console & Immediate Window (#824)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn debug_console_store_bounds_ring_buffer_filters_and_tracks_history() {
+    let mut store = DebugConsoleStore::with_capacity(3);
+    let mut seqs = Vec::new();
+    for (index, message) in ["one", "two", "three", "four", "five"].iter().enumerate() {
+        let category = match index {
+            1 => DebugConsoleCategory::Stderr,
+            2 => DebugConsoleCategory::DebugWrite,
+            _ => DebugConsoleCategory::Stdout,
+        };
+        let appended = store.append(console_entry(1, category, message));
+        seqs.push(appended.seq);
+        assert!(appended.timestamp_ms > 0);
+    }
+    assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
+
+    let all = store.query(1, None, None);
+    assert_eq!(all.len(), 3);
+    assert_eq!(
+        all.iter().map(|entry| entry.message.as_str()).collect::<Vec<_>>(),
+        vec!["three", "four", "five"]
+    );
+    assert_eq!(all.iter().map(|entry| entry.seq).collect::<Vec<_>>(), vec![3, 4, 5]);
+
+    let stderr = store.query(1, Some(DebugConsoleCategory::Stderr), None);
+    assert!(stderr.is_empty());
+    let debug_write = store.query(1, Some(DebugConsoleCategory::DebugWrite), None);
+    assert_eq!(debug_write.len(), 1);
+    assert_eq!(debug_write[0].message, "three");
+    let searched = store.query(1, None, Some("FOUR"));
+    assert_eq!(searched.len(), 1);
+    assert_eq!(searched[0].message, "four");
+
+    // Sessions have independent ring buffers and monotonic sequence numbers.
+    let other = store.append(console_entry(2, DebugConsoleCategory::Stdout, "other"));
+    assert_eq!(other.seq, 1);
+    store.clear(1);
+    assert!(store.query(1, None, None).is_empty());
+    assert_eq!(store.query(2, None, None).len(), 1);
+    let after_clear = store.append(console_entry(1, DebugConsoleCategory::Stdout, "six"));
+    assert_eq!(after_clear.seq, 6);
+    store.remove_session(1);
+    assert!(store.query(1, None, None).is_empty());
+    let after_remove = store.append(console_entry(1, DebugConsoleCategory::Stdout, "fresh"));
+    assert_eq!(after_remove.seq, 1);
+
+    // Up/Down recall history deduplicates consecutive commands.
+    store.record_command(1, "x");
+    store.record_command(1, "? y");
+    store.record_command(1, "? y");
+    store.record_command(1, "  ? y  ");
+    store.record_command(1, "z");
+    assert_eq!(store.history(1), vec!["x", "? y", "z"]);
+    assert_eq!(store.recall_previous(1).as_deref(), Some("z"));
+    assert_eq!(store.recall_previous(1).as_deref(), Some("? y"));
+    assert_eq!(store.recall_previous(1).as_deref(), Some("x"));
+    assert_eq!(store.recall_previous(1).as_deref(), Some("x"));
+    assert_eq!(store.recall_next(1).as_deref(), Some("? y"));
+    assert_eq!(store.recall_next(1).as_deref(), Some("z"));
+    assert!(store.recall_next(1).is_none());
+    assert!(store.recall_next(1).is_none());
+}
+
+#[test]
+fn normalize_immediate_expression_handles_question_mark_shorthand() {
+    assert_eq!(normalize_immediate_expression("? order.Items.Count"), "order.Items.Count");
+    assert_eq!(normalize_immediate_expression("  ?  x = 42  "), "x = 42");
+    assert_eq!(normalize_immediate_expression("order.Items.Count"), "order.Items.Count");
+    assert_eq!(normalize_immediate_expression("?x"), "x");
+    assert_eq!(normalize_immediate_expression("?"), "");
+    assert_eq!(normalize_immediate_expression("   "), "");
+}
+
+#[test]
+fn evaluate_immediate_appends_entries_history_and_handles_errors_and_running() {
+    let mock = MockDapInspector::new(2);
+    mock.set_evaluate_ok("order.Items.Count", "3", Some("int"), 0);
+    mock.set_evaluate_error("bad", "CS0103: bad does not exist");
+    let mut store = DebugConsoleStore::new();
+
+    let output = evaluate_immediate(1, 2, 5, "? order.Items.Count", &mut store, &mock).unwrap();
+    assert_eq!(output.category, DebugConsoleCategory::ReplOutput);
+    assert_eq!(output.message, "3");
+    assert_eq!(output.type_name.as_deref(), Some("int"));
+    assert_eq!(output.variables_reference, 0);
+    assert!(!output.has_children);
+
+    let logged = store.query(1, None, None);
+    assert_eq!(logged.len(), 2);
+    assert_eq!(logged[0].category, DebugConsoleCategory::ReplInput);
+    assert_eq!(logged[0].message, "? order.Items.Count");
+    assert_eq!(logged[1].category, DebugConsoleCategory::ReplOutput);
+    assert_eq!(logged[1].message, "3");
+    assert_eq!(store.history(1), vec!["? order.Items.Count"]);
+    let calls = mock.evaluate_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "order.Items.Count");
+    assert_eq!(calls[0].1, Some(5));
+    assert_eq!(calls[0].2, "repl");
+
+    let error = evaluate_immediate(1, 2, 5, "bad", &mut store, &mock).unwrap();
+    assert_eq!(error.category, DebugConsoleCategory::ReplError);
+    assert!(error.message.contains("CS0103"));
+    assert_eq!(store.history(1), vec!["? order.Items.Count", "bad"]);
+    assert_eq!(store.query(1, Some(DebugConsoleCategory::ReplError), None).len(), 1);
+    assert_eq!(store.query(1, Some(DebugConsoleCategory::ReplOutput), None).len(), 1);
+
+    let entries_before_empty = store.query(1, None, None).len();
+    assert!(evaluate_immediate(1, 2, 5, "   ", &mut store, &mock).is_err());
+    assert_eq!(store.query(1, None, None).len(), entries_before_empty);
+
+    let calls_before_running = mock.evaluate_calls().len();
+    mock.set_paused(false);
+    let running = evaluate_immediate(1, 2, 5, "? x", &mut store, &mock).unwrap();
+    assert_eq!(running.category, DebugConsoleCategory::ReplError);
+    assert!(running.message.to_lowercase().contains("paused"));
+    assert_eq!(mock.evaluate_calls().len(), calls_before_running);
+}
+
+#[test]
+fn evaluate_immediate_discards_stale_response_without_output_entry() {
+    let mock = MockDapInspector::new(7);
+    mock.set_evaluate_ok("late", "1", Some("int"), 0);
+    let hook_mock = mock.clone();
+    mock.on_evaluate(move |expr| {
+        if expr == "late" {
+            hook_mock.bump_generation();
+        }
+    });
+    let mut store = DebugConsoleStore::new();
+    let error = evaluate_immediate(1, 7, 5, "? late", &mut store, &mock).unwrap_err();
+    assert!(error.to_lowercase().contains("stale"));
+    let entries = store.query(1, None, None);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].category, DebugConsoleCategory::ReplInput);
+    assert!(store.query(1, Some(DebugConsoleCategory::ReplOutput), None).is_empty());
+    assert!(store.query(1, Some(DebugConsoleCategory::ReplError), None).is_empty());
+}

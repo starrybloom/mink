@@ -1,2 +1,1344 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use mink_runtime::debug::diagnostics_ipc::{
+    DecodedCounterSample, DecodedGcEvent, EVENTPIPE_COLLECT_TRACING2, EVENTPIPE_COMMAND_SET,
+    EVENTPIPE_STOP_TRACING, EventPipeProviderConfig, GcEventKind, IpcResponse,
+    NETTRACE_FORMAT, NettraceStreamParser, TelemetryCollector, build_collect_tracing2_payload,
+    build_ipc_header, build_stop_tracing_payload, decode_event_counters, decode_gc_events,
+    find_diagnostic_socket, find_diagnostic_socket_in, parse_nettrace, read_ipc_response,
+};
+use mink_runtime::debug::events_timeline::{EventsTimelineStore, TimelineQueryResult};
+use mink_runtime::debug::memory_snapshot::{
+    HeapSnapshotEdge, HeapSnapshotObject, HeapSnapshotRoot, MemorySnapshotManager,
+};
+use mink_runtime::debug::model::{DiagnosticEventCategory, DiagnosticTelemetrySample};
+use mink_runtime::debug::profiler::{
+    CpuProfiler, RawCpuSample, RawProfileFrame, UNRESOLVED_FRAME_LABEL,
+};
+
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "mink-diag-test-{label}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
 #[test]
-fn placeholder() {}
+fn events_timeline_bounds_eviction_filters_and_sessions() {
+    let mut store = EventsTimelineStore::new(5);
+    assert_eq!(store.max_capacity(), 5);
+    store.start_session(1, 1_000);
+    for index in 0..8u64 {
+        let category = match index % 4 {
+            0 => DiagnosticEventCategory::Breakpoint,
+            1 => DiagnosticEventCategory::Step,
+            2 => DiagnosticEventCategory::Exception,
+            _ => DiagnosticEventCategory::Output,
+        };
+        let event = store.record_event_with_context(
+            1,
+            1_000 + index * 100,
+            category,
+            format!("Event {index}"),
+            if index == 7 {
+                "Debug.WriteLine highlighted".to_string()
+            } else {
+                format!("detail {index}")
+            },
+            Some("/workspace/Program.cs".to_string()),
+            Some((index as u32) + 1),
+            if index == 7 { Some(42) } else { None },
+            Some(index * 10),
+        );
+        assert_eq!(event.id, index + 1);
+        assert_eq!(event.relative_ms, index * 100);
+    }
+
+    assert_eq!(store.session_event_count(1), 5);
+    assert_eq!(store.session_evicted_count(1), 3);
+    assert_eq!(store.session_retained_from_ms(1), Some(300));
+
+    let all = store.query(1, None, None, None);
+    assert_eq!(all.events.len(), 5);
+    assert_eq!(all.evicted_count, 3);
+    assert_eq!(all.retained_from_ms, Some(300));
+    assert_eq!(
+        all.events.iter().map(|event| event.id).collect::<Vec<_>>(),
+        vec![4, 5, 6, 7, 8]
+    );
+    assert!(all.events.windows(2).all(|pair| pair[0].timestamp_ms <= pair[1].timestamp_ms));
+
+    let filtered = store.query(
+        1,
+        Some(&[DiagnosticEventCategory::Output]),
+        Some("DEBUG.WRITE"),
+        None,
+    );
+    assert_eq!(filtered.events.len(), 1);
+    assert_eq!(filtered.events[0].id, 8);
+    assert_eq!(filtered.evicted_count, 3);
+
+    let ranged = store.query(1, None, None, Some((400, 600)));
+    assert_eq!(
+        ranged.events.iter().map(|event| event.id).collect::<Vec<_>>(),
+        vec![5, 6, 7]
+    );
+    assert_eq!(store.query(1, Some(&[]), None, None).events.len(), 0);
+
+    // Session partitioning: another session starts empty and has its own ids.
+    assert_eq!(store.query(2, None, None, None), TimelineQueryResult::default());
+    store.start_session(2, 5_000);
+    let other = store.record_event(
+        2,
+        5_050,
+        DiagnosticEventCategory::Lifecycle,
+        "Start",
+        "Launched",
+    );
+    assert_eq!(other.id, 1);
+    assert_eq!(other.relative_ms, 50);
+    assert_eq!(store.query(2, None, None, None).events.len(), 1);
+    assert_eq!(store.query(1, None, None, None).events.len(), 5);
+
+    store.clear_session(1);
+    assert_eq!(store.query(1, None, None, None), TimelineQueryResult::default());
+    assert_eq!(store.query(2, None, None, None).events.len(), 1);
+}
+
+#[test]
+fn timeline_preserves_chronological_order_for_late_events_and_all_categories() {
+    let mut store = EventsTimelineStore::new(10);
+    store.start_session(9, 1_000);
+    for category in [
+        DiagnosticEventCategory::Lifecycle,
+        DiagnosticEventCategory::GarbageCollection,
+        DiagnosticEventCategory::MemorySnapshot,
+        DiagnosticEventCategory::HotReload,
+    ] {
+        store.record_event(9, 1_100, category, "t", "d");
+    }
+    // Late event with an earlier timestamp is inserted in chronological order.
+    let late = store.record_event_with_context(
+        9,
+        1_050,
+        DiagnosticEventCategory::Breakpoint,
+        "late",
+        "d",
+        None,
+        None,
+        Some(7),
+        None,
+    );
+    assert_eq!(late.relative_ms, 50);
+    let result = store.query(9, None, None, None);
+    assert_eq!(result.events[0].id, late.id);
+    assert_eq!(
+        result
+            .events
+            .iter()
+            .filter(|event| matches!(
+                event.category,
+                DiagnosticEventCategory::HotReload
+                    | DiagnosticEventCategory::MemorySnapshot
+                    | DiagnosticEventCategory::GarbageCollection
+                    | DiagnosticEventCategory::Lifecycle
+            ))
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn ipc_framing_payloads_and_response_parsing() {
+    assert_eq!(EVENTPIPE_COMMAND_SET, 0x02);
+    assert_eq!(EVENTPIPE_STOP_TRACING, 0x01);
+    assert_eq!(EVENTPIPE_COLLECT_TRACING2, 0x03);
+    assert_eq!(NETTRACE_FORMAT, 1);
+
+    let header = build_ipc_header(EVENTPIPE_COMMAND_SET, EVENTPIPE_STOP_TRACING, 8).unwrap();
+    assert_eq!(&header[..14], b"DOTNET_IPC_V1\0");
+    assert_eq!(u16::from_le_bytes([header[14], header[15]]), 28);
+    assert_eq!(header[16], 0x02);
+    assert_eq!(header[17], 0x01);
+    assert_eq!([header[18], header[19]], [0, 0]);
+    assert!(build_ipc_header(0x02, 0x01, u16::MAX as usize).is_err());
+
+    assert_eq!(
+        build_stop_tracing_payload(0x0102_0304_0506_0708),
+        0x0102_0304_0506_0708u64.to_le_bytes()
+    );
+
+    let providers = vec![
+        EventPipeProviderConfig::new("System.Runtime", u64::MAX, 5, "EventCounterIntervalSec=1"),
+        EventPipeProviderConfig::new("Microsoft-Windows-DotNETRuntime", 0x1980001, 5, ""),
+    ];
+    let payload = build_collect_tracing2_payload(64, NETTRACE_FORMAT, true, &providers);
+    assert_eq!(&payload[0..4], &64u32.to_le_bytes());
+    assert_eq!(&payload[4..8], &1u32.to_le_bytes());
+    assert_eq!(payload[8], 1);
+    assert_eq!(&payload[9..13], &2u32.to_le_bytes());
+    // First provider keywords + level.
+    assert_eq!(&payload[13..21], &u64::MAX.to_le_bytes());
+    assert_eq!(&payload[21..25], &5u32.to_le_bytes());
+    // "System.Runtime" is length-prefixed UTF-16LE including NUL terminator.
+    let name_units = 14u32 + 1;
+    assert_eq!(&payload[25..29], &name_units.to_le_bytes());
+    assert_eq!(&payload[29..31], &("S".encode_utf16().next().unwrap()).to_le_bytes());
+    let filter = "EventCounterIntervalSec=1";
+    let expected_units = filter.encode_utf16().count() as u32 + 1;
+    let filter_len_offset = 29 + name_units as usize * 2;
+    assert_eq!(
+        &payload[filter_len_offset..filter_len_offset + 4],
+        &expected_units.to_le_bytes()
+    );
+    let filter_len = u32::from_le_bytes(
+        payload[filter_len_offset..filter_len_offset + 4]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    assert_eq!(
+        &payload[filter_len_offset + 4 + filter_len * 2 - 2..filter_len_offset + 4 + filter_len * 2],
+        &0u16.to_le_bytes()
+    );
+
+    // OK response.
+    let mut ok = Vec::new();
+    ok.extend_from_slice(&build_ipc_header(0xFF, 0x00, 8).unwrap());
+    ok.extend_from_slice(&1234u64.to_le_bytes());
+    let parsed = read_ipc_response(&mut ok.as_slice()).unwrap();
+    assert!(parsed.is_ok());
+    assert_eq!(parsed.payload, 1234u64.to_le_bytes());
+
+    // Error response with HRESULT.
+    let mut err = Vec::new();
+    err.extend_from_slice(&build_ipc_header(0xFF, 0xFF, 4).unwrap());
+    err.extend_from_slice(&0x80131384u32.to_le_bytes());
+    let parsed = read_ipc_response(&mut err.as_slice()).unwrap();
+    assert!(!parsed.is_ok());
+    assert_eq!(parsed.error_hresult(), Some(0x80131384));
+    assert_eq!(
+        parsed,
+        IpcResponse {
+            command_set: 0xFF,
+            command_id: 0xFF,
+            payload: 0x80131384u32.to_le_bytes().to_vec(),
+        }
+    );
+
+    let mut bad = vec![0u8; 20];
+    bad[..14].copy_from_slice(b"NOT_DOTNET_IPC");
+    assert!(read_ipc_response(&mut bad.as_slice()).is_err());
+
+    // Socket discovery helper scans candidate directories.
+    let temp = TempDir::new("sockets");
+    let socket_file = temp.path().join("dotnet-diagnostic-4321-999-socket");
+    fs::write(&socket_file, b"").unwrap();
+    assert_eq!(
+        find_diagnostic_socket_in(4321, &[temp.path().join("missing"), temp.path().to_path_buf()]),
+        Some(socket_file)
+    );
+    assert_eq!(find_diagnostic_socket_in(9999, &[temp.path().to_path_buf()]), None);
+}
+
+fn write_varuint(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let mut byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if value == 0 {
+            break;
+        }
+    }
+}
+
+fn write_utf16z(out: &mut Vec<u8>, value: &str) {
+    for unit in value.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out.extend_from_slice(&0u16.to_le_bytes());
+}
+
+fn write_object_header(out: &mut Vec<u8>, version: i32, type_name: &str) {
+    out.push(5); // BeginPrivateObject
+    out.push(5); // type object
+    out.push(1); // NullReference type
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&4i32.to_le_bytes());
+    out.extend_from_slice(&(type_name.len() as i32).to_le_bytes());
+    out.extend_from_slice(type_name.as_bytes());
+    out.push(6); // end type object
+}
+
+fn write_block_object(out: &mut Vec<u8>, version: i32, type_name: &str, payload: &[u8]) {
+    write_object_header(out, version, type_name);
+    out.extend_from_slice(&(payload.len() as i32).to_le_bytes());
+    let pad = (4 - (out.len() & 3)) & 3;
+    out.extend(std::iter::repeat_n(0u8, pad));
+    out.extend_from_slice(payload);
+    out.push(6);
+}
+
+fn write_trace_object(out: &mut Vec<u8>) {
+    write_object_header(out, 4, "Trace");
+    for _ in 0..8 {
+        out.extend_from_slice(&0i16.to_le_bytes());
+    }
+    out.extend_from_slice(&1_000_000_000i64.to_le_bytes()); // sync QPC
+    out.extend_from_slice(&1_000_000_000i64.to_le_bytes()); // 1e9 ticks/sec
+    out.extend_from_slice(&8i32.to_le_bytes());
+    out.extend_from_slice(&4242i32.to_le_bytes());
+    out.extend_from_slice(&4i32.to_le_bytes());
+    out.extend_from_slice(&1_000_000i32.to_le_bytes());
+    out.push(6);
+}
+
+fn write_compressed_event(
+    out: &mut Vec<u8>,
+    state_timestamp: &mut u64,
+    metadata_id: u32,
+    thread_id: u64,
+    stack_id: u32,
+    timestamp_ticks: u64,
+    payload: &[u8],
+) {
+    let delta = timestamp_ticks.saturating_sub(*state_timestamp);
+    *state_timestamp = timestamp_ticks;
+    if metadata_id == 0 {
+        out.push(0x80);
+        write_varuint(out, 0);
+        write_varuint(out, payload.len() as u64);
+    } else {
+        out.push(0x01 | 0x04 | 0x08 | 0x80);
+        write_varuint(out, metadata_id as u64);
+        write_varuint(out, thread_id);
+        write_varuint(out, stack_id as u64);
+        write_varuint(out, delta);
+        write_varuint(out, payload.len() as u64);
+    }
+    out.extend_from_slice(payload);
+}
+
+fn metadata_payload(
+    id: u32,
+    provider: &str,
+    event_id: i32,
+    name: &str,
+    keywords: u64,
+    version: i32,
+    level: i32,
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&(id as i32).to_le_bytes());
+    write_utf16z(&mut payload, provider);
+    payload.extend_from_slice(&event_id.to_le_bytes());
+    write_utf16z(&mut payload, name);
+    payload.extend_from_slice(&(keywords as i64).to_le_bytes());
+    payload.extend_from_slice(&version.to_le_bytes());
+    payload.extend_from_slice(&level.to_le_bytes());
+    payload.extend_from_slice(&0i32.to_le_bytes()); // no V1 fields
+    payload
+}
+
+fn event_counters_mean_payload(name: &str, display: &str, value: f64, interval: f32) -> Vec<u8> {
+    let mut payload = Vec::new();
+    write_utf16z(&mut payload, name);
+    write_utf16z(&mut payload, display);
+    payload.extend_from_slice(&value.to_le_bytes());
+    payload.extend_from_slice(&0.0f64.to_le_bytes()); // stddev
+    payload.extend_from_slice(&1i32.to_le_bytes()); // count
+    payload.extend_from_slice(&value.to_le_bytes()); // min
+    payload.extend_from_slice(&value.to_le_bytes()); // max
+    payload.extend_from_slice(&interval.to_le_bytes());
+    write_utf16z(&mut payload, "Interval=1000");
+    write_utf16z(&mut payload, "Mean");
+    write_utf16z(&mut payload, "");
+    write_utf16z(&mut payload, "%");
+    payload
+}
+
+fn event_counters_increment_payload(
+    name: &str,
+    display: &str,
+    value: f64,
+    interval: f32,
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    write_utf16z(&mut payload, name);
+    write_utf16z(&mut payload, display);
+    write_utf16z(&mut payload, "00:00:01");
+    payload.extend_from_slice(&value.to_le_bytes());
+    payload.extend_from_slice(&interval.to_le_bytes());
+    write_utf16z(&mut payload, "");
+    write_utf16z(&mut payload, "Interval=1000");
+    write_utf16z(&mut payload, "Sum");
+    write_utf16z(&mut payload, "B");
+    payload
+}
+
+fn build_synthetic_nettrace() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"Nettrace");
+    let fast_header = b"!FastSerialization.1";
+    out.extend_from_slice(&(fast_header.len() as i32).to_le_bytes());
+    out.extend_from_slice(fast_header);
+    write_trace_object(&mut out);
+
+    // MetadataBlock with four metadata definitions.
+    let mut metadata_block = Vec::new();
+    metadata_block.extend_from_slice(&20u16.to_le_bytes()); // header size
+    metadata_block.extend_from_slice(&1u16.to_le_bytes()); // compressed
+    metadata_block.extend_from_slice(&[0u8; 16]);
+    let mut metadata_ts = 0u64;
+    for payload in [
+        metadata_payload(1, "System.Runtime", 155, "EventCounters", 0, 0, 0),
+        metadata_payload(2, "System.Runtime", 156, "EventCounters", 0, 0, 0),
+        metadata_payload(3, "Microsoft-Windows-DotNETRuntime", 1, "", 1, 2, 5),
+        metadata_payload(4, "Microsoft-Windows-DotNETRuntime", 2, "", 1, 2, 5),
+    ] {
+        write_compressed_event(
+            &mut metadata_block,
+            &mut metadata_ts,
+            0,
+            0,
+            0,
+            0,
+            &payload,
+        );
+    }
+    write_block_object(&mut out, 2, "MetadataBlock", &metadata_block);
+
+    // StackBlock with one stack of two IPs (leaf first).
+    let mut stack_payload = Vec::new();
+    stack_payload.extend_from_slice(&1i32.to_le_bytes());
+    stack_payload.extend_from_slice(&1i32.to_le_bytes());
+    stack_payload.extend_from_slice(&16i32.to_le_bytes());
+    stack_payload.extend_from_slice(&0x1111u64.to_le_bytes());
+    stack_payload.extend_from_slice(&0x2222u64.to_le_bytes());
+    write_block_object(&mut out, 2, "StackBlock", &stack_payload);
+
+    // EventBlock with counter and GC events.
+    let mut event_block = Vec::new();
+    event_block.extend_from_slice(&20u16.to_le_bytes());
+    event_block.extend_from_slice(&1u16.to_le_bytes());
+    event_block.extend_from_slice(&[0u8; 16]);
+    let mut event_ts = 0u64;
+    let sync = 1_000_000_000u64;
+    let ms = 1_000_000u64;
+    let counters: Vec<(u32, Vec<u8>, u64)> = vec![
+        (
+            1,
+            event_counters_mean_payload("working-set", "Working Set", 42.5, 1.0),
+            sync + 100 * ms,
+        ),
+        (
+            1,
+            event_counters_mean_payload("gc-heap-size", "GC Heap Size", 1.25, 1.0),
+            sync + 101 * ms,
+        ),
+        (
+            2,
+            event_counters_increment_payload("alloc-rate", "Allocation Rate", 65536.0, 1.0),
+            sync + 102 * ms,
+        ),
+        (
+            3,
+            {
+                let mut p = Vec::new();
+                p.extend_from_slice(&7u32.to_le_bytes()); // count
+                p.extend_from_slice(&2u32.to_le_bytes()); // generation (depth)
+                p.extend_from_slice(&1u32.to_le_bytes()); // reason
+                p.extend_from_slice(&0u32.to_le_bytes()); // type
+                p.extend_from_slice(&0u16.to_le_bytes()); // clr instance
+                p.extend_from_slice(&0i64.to_le_bytes());
+                p
+            },
+            sync + 103 * ms,
+        ),
+        (
+            4,
+            {
+                let mut p = Vec::new();
+                p.extend_from_slice(&7u32.to_le_bytes());
+                p.extend_from_slice(&2u32.to_le_bytes());
+                p.extend_from_slice(&0u16.to_le_bytes());
+                p
+            },
+            sync + 104 * ms,
+        ),
+    ];
+    for (metadata_id, payload, timestamp) in counters {
+        write_compressed_event(
+            &mut event_block,
+            &mut event_ts,
+            metadata_id,
+            77,
+            1,
+            timestamp,
+            &payload,
+        );
+    }
+    write_block_object(&mut out, 2, "EventBlock", &event_block);
+
+    // SPBlock is parsed and ignored.
+    let mut sp_block = Vec::new();
+    sp_block.extend_from_slice(&0i64.to_le_bytes());
+    sp_block.extend_from_slice(&0i32.to_le_bytes());
+    write_block_object(&mut out, 2, "SPBlock", &sp_block);
+
+    out.push(1); // NullReference end of trace
+    out
+}
+
+#[test]
+fn nettrace_fastserialization_parser_decodes_counters_gc_and_streams_chunks() {
+    let trace_bytes = build_synthetic_nettrace();
+
+    // Parse in one shot.
+    let parsed = parse_nettrace(&trace_bytes).expect("parse synthetic nettrace");
+    assert_eq!(parsed.header.process_id, 4242);
+    assert_eq!(parsed.header.pointer_size, 8);
+    assert_eq!(parsed.header.qpc_frequency, 1_000_000_000);
+    assert_eq!(parsed.metadata.len(), 4);
+    assert_eq!(parsed.metadata.get(&1).unwrap().provider, "System.Runtime");
+    assert_eq!(parsed.metadata.get(&1).unwrap().name, "EventCounters");
+    assert_eq!(parsed.stacks.get(&1).unwrap(), &vec![0x1111, 0x2222]);
+    assert_eq!(parsed.events.len(), 5);
+    assert_eq!(parsed.events[0].metadata_id, 1);
+    assert_eq!(parsed.events[0].thread_id, 77);
+    assert_eq!(parsed.events[0].stack_id, 1);
+    assert_eq!(parsed.events[0].timestamp_ticks, 1_100_000_000);
+
+    let counters: Vec<DecodedCounterSample> = decode_event_counters(&parsed);
+    assert_eq!(counters.len(), 3);
+    assert_eq!(counters[0].name, "working-set");
+    assert!((counters[0].value - 42.5).abs() < 1e-9);
+    assert_eq!(counters[0].relative_ms, 100);
+    assert_eq!(counters[1].name, "gc-heap-size");
+    assert!((counters[1].value - 1.25).abs() < 1e-9);
+    assert_eq!(counters[1].relative_ms, 101);
+    assert_eq!(counters[2].name, "alloc-rate");
+    assert!((counters[2].value - 65536.0).abs() < 1e-9);
+    assert_eq!(counters[2].relative_ms, 102);
+
+    let gc_events: Vec<DecodedGcEvent> = decode_gc_events(&parsed);
+    assert_eq!(gc_events.len(), 2);
+    assert_eq!(gc_events[0].kind, GcEventKind::Start);
+    assert_eq!(gc_events[0].count, 7);
+    assert_eq!(gc_events[0].generation, 2);
+    assert_eq!(gc_events[0].relative_ms, 103);
+    assert_eq!(gc_events[1].kind, GcEventKind::End);
+    assert_eq!(gc_events[1].generation, 2);
+    assert_eq!(gc_events[1].relative_ms, 104);
+
+    // Incremental parser handles arbitrary chunk boundaries.
+    let mut incremental = NettraceStreamParser::new();
+    let mut collected = Vec::new();
+    for chunk in trace_bytes.chunks(7) {
+        collected.extend(incremental.push(chunk).expect("incremental push"));
+    }
+    assert_eq!(collected, parsed.events);
+    assert!(incremental.is_complete());
+    assert_eq!(incremental.metadata().len(), 4);
+    assert_eq!(incremental.stacks().get(&1).unwrap().len(), 2);
+
+    // Malformed header fails explicitly.
+    assert!(parse_nettrace(b"NotNettrace").is_err());
+}
+
+#[test]
+fn telemetry_collector_ring_bounds_ranges_pause_gaps_and_sessions() {
+    let collector = TelemetryCollector::with_interval(Duration::from_millis(50), 4);
+    assert_eq!(collector.max_samples(), 4);
+    for index in 0..6u64 {
+        collector.push_sample(
+            1,
+            DiagnosticTelemetrySample {
+                session_id: 1,
+                timestamp_ms: 10_000 + index * 10,
+                relative_ms: index * 10,
+                process_memory_bytes: 1_000 + index,
+                gc_heap_bytes: 500 + index,
+                cpu_percent_hundredths: 100 + index as u32,
+                is_gap: false,
+                gc_generation: Some(0),
+            },
+        );
+    }
+    // Bounded ring keeps the newest four samples.
+    let all = collector.samples_in_range(1, 0, u64::MAX);
+    assert_eq!(all.len(), 4);
+    assert_eq!(
+        all.iter().map(|sample| sample.relative_ms).collect::<Vec<_>>(),
+        vec![20, 30, 40, 50]
+    );
+    assert_eq!(collector.samples_in_range(1, 25, 45).len(), 2);
+    assert_eq!(collector.samples_in_range(1, 50, 50).len(), 1);
+    assert!(collector.samples_in_range(1, 60, 70).is_empty());
+    assert!(collector.samples_in_range(1, 40, 30).is_empty());
+    assert_eq!(
+        collector.latest_sample(1).unwrap().relative_ms,
+        50
+    );
+
+    // Strict session partition.
+    collector.push_sample(
+        2,
+        DiagnosticTelemetrySample {
+            session_id: 2,
+            timestamp_ms: 20_000,
+            relative_ms: 5,
+            process_memory_bytes: 9,
+            gc_heap_bytes: 0,
+            cpu_percent_hundredths: 0,
+            is_gap: false,
+            gc_generation: None,
+        },
+    );
+    assert_eq!(collector.samples_in_range(2, 0, u64::MAX).len(), 1);
+    assert_eq!(collector.samples_in_range(1, 0, u64::MAX).len(), 4);
+
+    // Pause and recording pause emit explicit gap markers instead of zeros.
+    collector.set_paused(1, true);
+    let gaps_after_pause = collector
+        .samples_in_range(1, 0, u64::MAX)
+        .into_iter()
+        .filter(|sample| sample.is_gap)
+        .count();
+    assert_eq!(gaps_after_pause, 1);
+    collector.set_paused(1, true); // unchanged -> no duplicate gap
+    let still_one = collector
+        .samples_in_range(1, 0, u64::MAX)
+        .into_iter()
+        .filter(|sample| sample.is_gap)
+        .count();
+    assert_eq!(still_one, 1);
+    collector.set_paused(1, false);
+    collector.set_recording_paused(1, true);
+    collector.set_recording_paused(1, false);
+    let gaps = collector
+        .samples_in_range(1, 0, u64::MAX)
+        .into_iter()
+        .filter(|sample| sample.is_gap)
+        .count();
+    assert_eq!(gaps, 4);
+    let gap_sample = collector
+        .samples_in_range(1, 0, u64::MAX)
+        .into_iter()
+        .find(|sample| sample.is_gap)
+        .unwrap();
+    assert_eq!(gap_sample.process_memory_bytes, 0);
+    assert_eq!(gap_sample.cpu_percent_hundredths, 0);
+
+    collector.clear_session(1);
+    assert!(collector.samples_in_range(1, 0, u64::MAX).is_empty());
+    assert_eq!(collector.samples_in_range(2, 0, u64::MAX).len(), 1);
+}
+
+fn find_node<'a>(
+    nodes: &'a [mink_runtime::debug::model::CpuProfileNode],
+    name: &str,
+) -> Option<&'a mink_runtime::debug::model::CpuProfileNode> {
+    for node in nodes {
+        if node.function_name == name {
+            return Some(node);
+        }
+        if let Some(found) = find_node(&node.children, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[test]
+fn cpu_profiler_call_tree_self_inclusive_range_external_and_unresolved() {
+    let profiler = CpuProfiler::with_capacity(100);
+    assert!(!profiler.is_recording(1));
+    assert!(profiler.start_recording(1, 0).is_err());
+    profiler.stop_recording(999); // no-op
+
+    let work = || RawProfileFrame::resolved("MyApp.Work", "MyApp");
+    let main = || RawProfileFrame::resolved("MyApp.Main", "MyApp");
+    let helper = || RawProfileFrame::resolved("MyApp.Helper", "MyApp");
+    let select = || RawProfileFrame::resolved("System.Linq.Enumerable.Select", "System.Linq");
+
+    // Frames are leaf-first.
+    profiler.record_sample(
+        1,
+        RawCpuSample::new(10, 10.0, vec![work(), main()]),
+    );
+    profiler.record_sample(
+        1,
+        RawCpuSample::new(20, 30.0, vec![work(), main()]),
+    );
+    profiler.record_sample(
+        1,
+        RawCpuSample::new(50, 20.0, vec![select(), main()]),
+    );
+    profiler.record_sample(
+        1,
+        RawCpuSample::new(80, 40.0, vec![helper(), main()]),
+    );
+    profiler.record_sample(
+        1,
+        RawCpuSample::new(200, 100.0, vec![helper(), main()]),
+    );
+
+    let no_resolver = |_: &str, _: &str| None;
+    let resolver = |_: &str, function: &str| -> Option<(Option<String>, Option<u32>)> {
+        if function == "MyApp.Work" {
+            Some((Some("/workspace/Work.cs".to_string()), Some(42)))
+        } else {
+            None
+        }
+    };
+
+    let snapshot = profiler.build_snapshot(1, 0, 100, false, true, &resolver);
+    assert_eq!(snapshot.session_id, 1);
+    assert_eq!(snapshot.range_start_ms, 0);
+    assert_eq!(snapshot.range_end_ms, 100);
+    assert_eq!(snapshot.total_samples, 4);
+
+    let main_node = find_node(&snapshot.call_tree, "MyApp.Main").expect("Main node");
+    assert!((main_node.total_cpu_ms - 100.0).abs() < 1e-9);
+    assert!((main_node.total_cpu_percent - 100.0).abs() < 1e-9);
+    assert!((main_node.self_cpu_ms - 0.0).abs() < 1e-9);
+
+    let work_node = find_node(&snapshot.call_tree, "MyApp.Work").expect("Work node");
+    assert!((work_node.self_cpu_ms - 40.0).abs() < 1e-9);
+    assert!((work_node.total_cpu_ms - 40.0).abs() < 1e-9);
+    assert!((work_node.self_cpu_percent - 40.0).abs() < 1e-9);
+    assert_eq!(work_node.source_file.as_deref(), Some("/workspace/Work.cs"));
+    assert_eq!(work_node.source_line, Some(42));
+    assert!(!work_node.is_external_code);
+
+    let select_node = find_node(&snapshot.call_tree, "System.Linq.Enumerable.Select")
+        .expect("external node shown");
+    assert!(select_node.is_external_code);
+    assert!((select_node.self_cpu_ms - 20.0).abs() < 1e-9);
+    // Out-of-range sample at 200ms is excluded.
+    let helper_node = find_node(&snapshot.call_tree, "MyApp.Helper").expect("Helper node");
+    assert!((helper_node.self_cpu_ms - 40.0).abs() < 1e-9);
+
+    assert!(!snapshot.hot_paths.is_empty());
+    assert!(snapshot.hot_paths.windows(2).all(|pair| {
+        pair[0].self_cpu_ms >= pair[1].self_cpu_ms
+            && (pair[0].self_cpu_ms > pair[1].self_cpu_ms
+                || pair[0].total_cpu_ms >= pair[1].total_cpu_ms)
+    }));
+    let hot_work = snapshot
+        .hot_paths
+        .iter()
+        .find(|node| node.function_name == "MyApp.Work")
+        .expect("Work hot path");
+    assert!((hot_work.self_cpu_ms - 40.0).abs() < 1e-9);
+    let hot_select = snapshot
+        .hot_paths
+        .iter()
+        .find(|node| node.function_name == "System.Linq.Enumerable.Select")
+        .expect("Select hot path");
+    assert!(hot_select.is_external_code);
+
+    // Time-range recalculation: only the first two samples fall in [0, 35].
+    let ranged = profiler.build_snapshot(1, 0, 35, false, true, &no_resolver);
+    assert_eq!(ranged.total_samples, 2);
+    let ranged_work = find_node(&ranged.call_tree, "MyApp.Work").expect("ranged Work");
+    assert!((ranged_work.self_cpu_ms - 40.0).abs() < 1e-9);
+    assert!((ranged_work.self_cpu_percent - 100.0).abs() < 1e-9);
+    assert!((ranged_work.total_cpu_percent - 100.0).abs() < 1e-9);
+    assert!(find_node(&ranged.call_tree, "System.Linq.Enumerable.Select").is_none());
+    assert!(find_node(&ranged.call_tree, "MyApp.Helper").is_none());
+
+    // Hiding external code collapses Sample 3's external leaf into its user
+    // parent while preserving inclusive CPU totals.
+    let collapsed = profiler.build_snapshot(1, 0, 100, false, false, &no_resolver);
+    assert!(find_node(&collapsed.call_tree, "System.Linq.Enumerable.Select").is_none());
+    let collapsed_main = find_node(&collapsed.call_tree, "MyApp.Main").expect("Main");
+    assert!((collapsed_main.total_cpu_ms - 100.0).abs() < 1e-9);
+    // The external leaf's 20ms self time rolls to the nearest kept frame.
+    assert!((collapsed_main.self_cpu_ms - 20.0).abs() < 1e-9);
+    assert!(!collapsed
+        .hot_paths
+        .iter()
+        .any(|node| node.function_name == "System.Linq.Enumerable.Select"));
+
+    // Just My Code hides both external and unresolved frames.
+    let jmc = profiler.build_snapshot(1, 0, 100, true, true, &no_resolver);
+    assert!(find_node(&jmc.call_tree, "System.Linq.Enumerable.Select").is_none());
+    let jmc_main = find_node(&jmc.call_tree, "MyApp.Main").expect("Main");
+    assert!((jmc_main.total_cpu_ms - 100.0).abs() < 1e-9);
+
+    // Unresolved frame marking never fabricates a symbol.
+    profiler.record_sample(
+        2,
+        RawCpuSample::new(
+            10,
+            10.0,
+            vec![
+                RawProfileFrame::unresolved(Some(0xdead)),
+                RawProfileFrame::resolved("MyApp.Main", "MyApp"),
+            ],
+        ),
+    );
+    let unresolved_snapshot = profiler.build_snapshot(2, 0, 50, false, true, &no_resolver);
+    let unresolved_node = find_node(&unresolved_snapshot.call_tree, UNRESOLVED_FRAME_LABEL)
+        .expect("unresolved node present");
+    assert!(unresolved_node.is_unresolved);
+    assert_eq!(unresolved_node.module_name, "0xdead");
+    assert!((unresolved_node.self_cpu_ms - 10.0).abs() < 1e-9);
+    let unresolved_hot = unresolved_snapshot
+        .hot_paths
+        .iter()
+        .find(|node| node.is_unresolved)
+        .expect("unresolved in hot paths");
+    assert_eq!(unresolved_hot.function_name, UNRESOLVED_FRAME_LABEL);
+    let unresolved_jmc = profiler.build_snapshot(2, 0, 50, true, true, &no_resolver);
+    assert!(find_node(&unresolved_jmc.call_tree, UNRESOLVED_FRAME_LABEL).is_none());
+    let unresolved_jmc_main =
+        find_node(&unresolved_jmc.call_tree, "MyApp.Main").expect("Main after collapse");
+    assert!((unresolved_jmc_main.self_cpu_ms - 10.0).abs() < 1e-9);
+
+    profiler.clear_session(1);
+    let empty = profiler.build_snapshot(1, 0, 100, false, true, &no_resolver);
+    assert_eq!(empty.total_samples, 0);
+    assert!(empty.hot_paths.is_empty());
+    assert!(empty.call_tree.is_empty());
+}
+
+fn row_for<'a>(
+    comparison: &'a mink_runtime::debug::model::MemorySnapshotComparison,
+    type_name: &str,
+) -> Option<&'a mink_runtime::debug::model::MemoryHeapTypeRow> {
+    comparison
+        .rows
+        .iter()
+        .find(|row| row.type_name == type_name)
+}
+
+#[test]
+fn memory_snapshots_graph_cycles_paths_diffs_and_incompatibility() {
+    let manager = MemorySnapshotManager::new();
+
+    let root = 0x1000u64;
+    let b1 = 0x2000u64;
+    let b2 = 0x3000u64;
+    let c1 = 0x4000u64;
+    let c2 = 0x5000u64;
+    let string = 0x6000u64;
+    let objects1 = vec![
+        HeapSnapshotObject::new(root, "MyApp.Root", 20),
+        HeapSnapshotObject::new(b1, "MyApp.Node", 10),
+        HeapSnapshotObject::new(b2, "MyApp.Node", 10),
+        HeapSnapshotObject::new(c1, "MyApp.Cycle", 5),
+        HeapSnapshotObject::new(c2, "MyApp.Cycle", 5),
+        HeapSnapshotObject::new(string, "System.String", 8),
+    ];
+    let edges1 = vec![
+        HeapSnapshotEdge::new(root, b1),
+        HeapSnapshotEdge::new(root, string),
+        HeapSnapshotEdge::new(b1, b2),
+        HeapSnapshotEdge::new(b2, b1),
+        HeapSnapshotEdge::new(c1, c2),
+        HeapSnapshotEdge::new(c2, c1),
+    ];
+    let roots1 = vec![HeapSnapshotRoot::new(root, "Stack")];
+    let snap1 = manager.record_parsed_heap_snapshot(
+        1,
+        4242,
+        100,
+        objects1.clone(),
+        edges1.clone(),
+        roots1.clone(),
+    );
+    assert_eq!(snap1.snapshot_id, 1);
+    assert_eq!(snap1.status, "complete");
+    assert_eq!(snap1.error_message, None);
+    assert_eq!(snap1.total_objects, 6);
+    assert_eq!(snap1.total_heap_bytes, 58);
+    assert_eq!(snap1.objects_diff, 0);
+    assert_eq!(snap1.heap_bytes_diff, 0);
+
+    let base_comparison = manager.compare_snapshots(1, snap1.snapshot_id, None, None, false);
+    assert_eq!(base_comparison.error_message, None);
+    assert_eq!(base_comparison.baseline_snapshot_id, None);
+    let root_row = row_for(&base_comparison, "MyApp.Root").unwrap();
+    assert_eq!(root_row.count, 1);
+    assert_eq!(root_row.shallow_size_bytes, 20);
+    assert_eq!(root_row.inclusive_size_bytes, 48);
+    assert!(!root_row.is_system_type);
+    assert_eq!(
+        root_row.paths_to_root,
+        vec!["Root(Stack) -> MyApp.Root".to_string()]
+    );
+
+    let node_row = row_for(&base_comparison, "MyApp.Node").unwrap();
+    assert_eq!(node_row.count, 2);
+    assert_eq!(node_row.shallow_size_bytes, 20);
+    assert_eq!(node_row.inclusive_size_bytes, 20);
+    assert!(node_row.paths_to_root.len() >= 2);
+    assert!(node_row.paths_to_root[0]
+        .starts_with("Root(Stack) -> MyApp.Root -> MyApp.Node"));
+
+    // Cycle-safe inclusive size bounded even though Cycle objects reference each other.
+    let cycle_row = row_for(&base_comparison, "MyApp.Cycle").unwrap();
+    assert_eq!(cycle_row.count, 2);
+    assert_eq!(cycle_row.shallow_size_bytes, 10);
+    assert_eq!(cycle_row.inclusive_size_bytes, 10);
+    assert!(cycle_row.paths_to_root.is_empty());
+
+    let string_row = row_for(&base_comparison, "System.String").unwrap();
+    assert!(string_row.is_system_type);
+    assert_eq!(string_row.inclusive_size_bytes, 8);
+    assert_eq!(
+        string_row.paths_to_root,
+        vec!["Root(Stack) -> MyApp.Root -> System.String".to_string()]
+    );
+
+    // Second snapshot: grow Node count, add a new type, keep process identity.
+    let b3 = 0x7000u64;
+    let new_type = 0x8000u64;
+    let objects2 = vec![
+        HeapSnapshotObject::new(root, "MyApp.Root", 20),
+        HeapSnapshotObject::new(b1, "MyApp.Node", 10),
+        HeapSnapshotObject::new(b2, "MyApp.Node", 10),
+        HeapSnapshotObject::new(b3, "MyApp.Node", 10),
+        HeapSnapshotObject::new(c1, "MyApp.Cycle", 5),
+        HeapSnapshotObject::new(c2, "MyApp.Cycle", 5),
+        HeapSnapshotObject::new(string, "System.String", 8),
+        HeapSnapshotObject::new(new_type, "MyApp.NewType", 16),
+    ];
+    let edges2 = vec![
+        HeapSnapshotEdge::new(root, b1),
+        HeapSnapshotEdge::new(root, string),
+        HeapSnapshotEdge::new(b1, b2),
+        HeapSnapshotEdge::new(b2, b1),
+        HeapSnapshotEdge::new(b2, b3),
+        HeapSnapshotEdge::new(c1, c2),
+        HeapSnapshotEdge::new(c2, c1),
+        HeapSnapshotEdge::new(new_type, string),
+    ];
+    let snap2 = manager.record_parsed_heap_snapshot(
+        1,
+        4242,
+        200,
+        objects2,
+        edges2,
+        roots1,
+    );
+    assert_eq!(snap2.snapshot_id, 2);
+    assert_eq!(snap2.total_objects, 8);
+    assert_eq!(snap2.total_heap_bytes, 84);
+    assert_eq!(snap2.objects_diff, 2);
+    assert_eq!(snap2.heap_bytes_diff, 26);
+
+    let list = manager.list_snapshots(1);
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].snapshot_id, 1);
+    assert_eq!(list[1].snapshot_id, 2);
+    assert_eq!(list[1].objects_diff, 2);
+    assert_eq!(list[1].heap_bytes_diff, 26);
+
+    let diff = manager.compare_snapshots(1, snap2.snapshot_id, Some(snap1.snapshot_id), None, false);
+    assert_eq!(diff.error_message, None);
+    let node_diff = row_for(&diff, "MyApp.Node").unwrap();
+    assert_eq!(node_diff.count, 3);
+    assert_eq!(node_diff.count_diff, 1);
+    assert_eq!(node_diff.size_diff, 10);
+    assert!(!node_diff.is_new_type);
+    let new_row = row_for(&diff, "MyApp.NewType").unwrap();
+    assert_eq!(new_row.count, 1);
+    assert_eq!(new_row.count_diff, 1);
+    assert_eq!(new_row.size_diff, 16);
+    assert!(new_row.is_new_type);
+    assert_eq!(new_row.inclusive_size_bytes, 24);
+    let string_diff = row_for(&diff, "System.String").unwrap();
+    assert_eq!(string_diff.count_diff, 0);
+    assert_eq!(string_diff.size_diff, 0);
+    assert!(!string_diff.is_new_type);
+
+    let filtered = manager.compare_snapshots(
+        1,
+        snap2.snapshot_id,
+        Some(snap1.snapshot_id),
+        Some("node"),
+        false,
+    );
+    assert_eq!(filtered.rows.len(), 1);
+    assert_eq!(filtered.rows[0].type_name, "MyApp.Node");
+
+    let no_system = manager.compare_snapshots(
+        1,
+        snap2.snapshot_id,
+        Some(snap1.snapshot_id),
+        None,
+        true,
+    );
+    assert!(row_for(&no_system, "System.String").is_none());
+    assert!(row_for(&no_system, "MyApp.Node").is_some());
+
+    // Incompatible process identity is rejected rather than producing a misleading diff.
+    let snap_other_process = manager.record_parsed_heap_snapshot(
+        1,
+        9999,
+        250,
+        vec![HeapSnapshotObject::new(0x9000, "MyApp.Node", 10)],
+        vec![],
+        vec![],
+    );
+    let incompatible = manager.compare_snapshots(
+        1,
+        snap_other_process.snapshot_id,
+        Some(snap2.snapshot_id),
+        None,
+        false,
+    );
+    assert!(incompatible.rows.is_empty());
+    assert!(incompatible
+        .error_message
+        .as_deref()
+        .is_some_and(|message| message.contains("different processes")));
+
+    // Session snapshot tables are strictly partitioned and unknown ids are rejected.
+    let session2_snap = manager.record_parsed_heap_snapshot(
+        2,
+        4242,
+        300,
+        vec![HeapSnapshotObject::new(0xa000, "MyApp.Root", 1)],
+        vec![],
+        vec![],
+    );
+    assert_eq!(manager.list_snapshots(2).len(), 1);
+    let session2_compare =
+        manager.compare_snapshots(2, session2_snap.snapshot_id, None, None, false);
+    assert_eq!(session2_compare.error_message, None);
+    assert_eq!(session2_compare.rows.len(), 1);
+    assert_eq!(session2_compare.rows[0].type_name, "MyApp.Root");
+    let unknown_baseline = manager.compare_snapshots(
+        2,
+        session2_snap.snapshot_id,
+        Some(999),
+        None,
+        false,
+    );
+    assert!(unknown_baseline.rows.is_empty());
+    assert!(unknown_baseline.error_message.is_some());
+    let unknown_current = manager.compare_snapshots(
+        1,
+        999,
+        Some(snap1.snapshot_id),
+        None,
+        false,
+    );
+    assert!(unknown_current.rows.is_empty());
+    assert!(unknown_current.error_message.is_some());
+
+    // Failed capture is reported honestly and cannot be compared.
+    let failed = manager.take_snapshot(1, 9_999_999, 400);
+    assert_eq!(failed.status, "failed");
+    assert!(failed.error_message.is_some());
+    assert_eq!(failed.total_objects, 0);
+    assert_eq!(failed.total_heap_bytes, 0);
+    let from_failed = manager.compare_snapshots(1, snap2.snapshot_id, Some(failed.snapshot_id), None, false);
+    assert!(from_failed.rows.is_empty());
+    assert!(from_failed.error_message.is_some());
+    let failed_self = manager.compare_snapshots(1, failed.snapshot_id, None, None, false);
+    assert!(failed_self.rows.is_empty());
+    assert!(failed_self.error_message.is_some());
+    assert_eq!(manager.list_snapshots(1).len(), 4);
+}
+
+struct DotnetFixture {
+    temp: TempDir,
+    app_dll: PathBuf,
+    child: Option<Child>,
+    stdout_rx: Option<mpsc::Receiver<String>>,
+}
+
+impl DotnetFixture {
+    fn build_and_start(label: &str) -> Self {
+        let temp = TempDir::new(label);
+        fs::write(
+            temp.path().join("App.csproj"),
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+"#,
+        )
+        .unwrap();
+        fs::write(
+            temp.path().join("NuGet.config"),
+            "<configuration><packageSources><clear /></packageSources></configuration>",
+        )
+        .unwrap();
+        fs::write(
+            temp.path().join("Program.cs"),
+            r#"using System;
+using System.Collections.Generic;
+using System.Threading;
+class LeakyNode {
+    public string Name;
+    public LeakyNode Next;
+    public LeakyNode(string name) { Name = name; }
+}
+class Program {
+    static int HotPath(int x) {
+        int acc = 0;
+        for (int i = 0; i < 20000; i++) { acc += (x ^ i) * 3; }
+        return acc;
+    }
+    static void Main() {
+        var keep = new List<LeakyNode>();
+        for (int i = 0; i < 200; i++) {
+            var node = new LeakyNode("node-" + i);
+            if (i > 0) keep[i - 1].Next = node;
+            keep.Add(node);
+        }
+        Console.WriteLine("READY");
+        Console.Out.Flush();
+        int x = 1;
+        while (true) {
+            for (int j = 0; j < 10; j++) x = HotPath(x + j);
+            Thread.Sleep(40);
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let build = Command::new("dotnet")
+            .args(["build", "-c", "Release", "--nologo", "-v:q", "-p:RestoreIgnoreFailedSources=true"])
+            .current_dir(temp.path())
+            .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+            .env("DOTNET_NOLOGO", "1")
+            .env("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")
+            .output()
+            .expect("run dotnet build");
+        assert!(
+            build.status.success(),
+            "dotnet build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let app_dll = temp.path().join("bin/Release/net9.0/App.dll");
+        assert!(app_dll.is_file(), "missing built app at {}", app_dll.display());
+        let mut child = Command::new("dotnet")
+            .arg(&app_dll)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn dotnet app");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            use std::io::BufRead;
+            let reader = std::io::BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let started = Instant::now();
+        let mut ready = false;
+        while started.elapsed() < Duration::from_secs(10) {
+            if let Ok(line) = rx.try_recv() {
+                if line.contains("READY") {
+                    ready = true;
+                    break;
+                }
+            }
+            if child.try_wait().ok().flatten().is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(ready, ".NET probe app did not print READY");
+        Self {
+            temp,
+            app_dll,
+            child: Some(child),
+            stdout_rx: Some(rx),
+        }
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.as_ref().expect("child present").id()
+    }
+
+    fn is_alive(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .and_then(|child| child.try_wait().ok())
+            .map(|status| status.is_none())
+            .unwrap_or(false)
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for DotnetFixture {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = &self.temp;
+        let _ = &self.app_dll;
+        let _ = self.stdout_rx.take();
+    }
+}
+
+fn wait_for_socket(pid: u32, timeout: Duration) -> PathBuf {
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        if let Some(path) = find_diagnostic_socket(pid) {
+            return path;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("diagnostic socket for pid {pid} did not appear within {timeout:?}");
+}
+
+#[test]
+fn live_dotnet_process_socket_telemetry_profiler_and_memory_snapshot() {
+    let mut fixture = DotnetFixture::build_and_start("live");
+    let pid = fixture.pid();
+    let socket_path = wait_for_socket(pid, Duration::from_secs(10));
+    assert!(socket_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(&format!("dotnet-diagnostic-{pid}-"))
+            && name.ends_with("-socket")));
+
+    // Live telemetry collection with EventPipe counters + OS fallback.
+    let collector = TelemetryCollector::with_interval(Duration::from_millis(150), 100);
+    collector
+        .start_collector(7, pid)
+        .expect("start live telemetry collector");
+    thread::sleep(Duration::from_millis(1_700));
+    collector.set_paused(7, true);
+    thread::sleep(Duration::from_millis(250));
+    collector.set_paused(7, false);
+    thread::sleep(Duration::from_millis(500));
+    collector.stop_collector(7);
+
+    let samples = collector.samples_in_range(7, 0, u64::MAX);
+    assert!(
+        samples.iter().filter(|sample| !sample.is_gap).count() >= 2,
+        "expected live telemetry samples, got {samples:?}"
+    );
+    assert!(
+        samples
+            .iter()
+            .any(|sample| !sample.is_gap && sample.process_memory_bytes > 1_000_000),
+        "expected live process memory > 1MB, got {samples:?}"
+    );
+    assert!(
+        samples
+            .iter()
+            .any(|sample| !sample.is_gap && sample.gc_heap_bytes > 0),
+        "expected EventPipe GC heap counter samples, got {samples:?}"
+    );
+    assert!(
+        samples.iter().any(|sample| sample.is_gap),
+        "expected explicit gap sample after pause, got {samples:?}"
+    );
+    assert!(
+        samples
+            .iter()
+            .filter(|sample| !sample.is_gap)
+            .all(|sample| sample.cpu_percent_hundredths < 10_000_000),
+        "CPU percent should be bounded"
+    );
+    assert!(fixture.is_alive(), "stopping collector must never kill target");
+
+    // Live CPU profiler capture over the diagnostic socket.
+    let profiler = CpuProfiler::with_capacity(10_000);
+    profiler
+        .start_recording(8, pid)
+        .expect("start live CPU profiler");
+    assert!(profiler.is_recording(8));
+    thread::sleep(Duration::from_millis(900));
+    profiler.stop_recording(8);
+    assert!(!profiler.is_recording(8));
+    let no_resolver = |_: &str, _: &str| None;
+    let profile = profiler.build_snapshot(8, 0, u64::MAX, false, true, &no_resolver);
+    assert!(
+        profile.total_samples > 0,
+        "expected live CPU profiler samples"
+    );
+    assert!(
+        !profile.hot_paths.is_empty(),
+        "expected live CPU profiler hot paths"
+    );
+    assert!(
+        profile.hot_paths.iter().any(|node| !node.is_unresolved),
+        "expected resolved live profiler symbols, got {:?}",
+        profile.hot_paths
+    );
+    assert!(fixture.is_alive(), "stopping profiler must never kill target");
+
+    // Live managed heap snapshot capture over EventPipe.
+    let memory = MemorySnapshotManager::new();
+    let snapshot = memory.take_snapshot(9, pid, 250);
+    assert_eq!(
+        snapshot.status, "complete",
+        "live heap snapshot failed: {:?}",
+        snapshot.error_message
+    );
+    assert_eq!(snapshot.error_message, None);
+    assert!(snapshot.total_objects > 50, "unexpected object count {}", snapshot.total_objects);
+    assert!(snapshot.total_heap_bytes > 10_000);
+    let comparison = memory.compare_snapshots(
+        9,
+        snapshot.snapshot_id,
+        None,
+        Some("LeakyNode"),
+        false,
+    );
+    assert_eq!(comparison.error_message, None);
+    assert!(
+        comparison.rows.iter().any(|row| row.type_name.contains("LeakyNode") && row.count >= 200),
+        "expected LeakyNode rows, got {:?}",
+        comparison.rows
+    );
+    assert!(fixture.is_alive(), "heap snapshot must never kill target");
+    fixture.stop();
+}
