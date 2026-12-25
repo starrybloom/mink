@@ -173,6 +173,7 @@ public struct CodeLensAnnotationRowView: View {
                 readyRow(scale: s)
             }
         }
+        .fixedSize(horizontal: true, vertical: false)
         .frame(height: 21 * s, alignment: .leading)
         .accessibilityElement(children: isPendingOnly ? .combine : .contain)
         .accessibilityIdentifier(isPendingOnly
@@ -188,6 +189,7 @@ public struct CodeLensAnnotationRowView: View {
                 .font(MinkTypography.font(size: 12 * scale, weight: .regular, family: .ui))
                 .foregroundStyle(MinkPalette.sub.color)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .frame(height: 21 * scale, alignment: .leading)
         .accessibilityLabel("Calculating…")
@@ -249,7 +251,9 @@ public struct CodeLensAnnotationRowView: View {
                                 : MinkPalette.sub.color
                         )
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.vertical, 2 * scale)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -285,6 +289,7 @@ public struct CodeLensAnnotationRowView: View {
                     .font(MinkTypography.font(size: 11.5 * scale, weight: .regular, family: .ui))
                     .foregroundStyle(actionColor)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.vertical, 3 * scale)
                     .background(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -349,6 +354,7 @@ public struct CodeLensAnnotationRowView: View {
                 .font(MinkTypography.font(size: 12 * scale, weight: .regular, family: .ui))
                 .foregroundStyle(isHovered ? MinkPalette.link.color : MinkPalette.sub.color)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 0)
                 .padding(.vertical, 3 * scale)
                 .background(
