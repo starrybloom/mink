@@ -38,7 +38,7 @@ pub fn revoke_workspace_trust(storage_dir: String, entry: TrustedWorkspace) -> b
 }
 
 pub(super) fn revoke(storage_dir: &Path, scope: &Path) -> Revocation {
-    let (result, claimed, dotnet_claimed) = {
+    let (result, claimed, dotnet_claimed, testing_shutdowns) = {
         let sessions = lock(&SESSIONS);
         let visits: Vec<_> = sessions
             .get(&(storage_dir.to_owned(), scope.to_owned()))
@@ -50,6 +50,7 @@ pub(super) fn revoke(storage_dir: &Path, scope: &Path) -> Revocation {
         let mut interrupted = Vec::new();
         let mut claimed = Vec::new();
         let mut dotnet_claimed = Vec::new();
+        let mut testing_shutdowns = Vec::new();
         for inner in &mut windows {
             inner.trusted = false;
             stop_probe(inner);
@@ -73,6 +74,12 @@ pub(super) fn revoke(storage_dir: &Path, scope: &Path) -> Revocation {
                     .into_iter()
                     .map(str::to_string),
             );
+            let shutdown = crate::testing::shutdown_locked(
+                inner,
+                " because workspace trust was revoked",
+            );
+            interrupted.extend(shutdown.interrupted.iter().cloned());
+            testing_shutdowns.push(shutdown);
         }
         drop(windows);
         for op in &claimed {
@@ -86,6 +93,7 @@ pub(super) fn revoke(storage_dir: &Path, scope: &Path) -> Revocation {
             },
             claimed,
             dotnet_claimed,
+            testing_shutdowns,
         )
     };
 
@@ -100,6 +108,9 @@ pub(super) fn revoke(storage_dir: &Path, scope: &Path) -> Revocation {
     }
     for op in dotnet_claimed {
         op.finish_interrupted(" because workspace trust was revoked");
+    }
+    for shutdown in testing_shutdowns {
+        crate::testing::finish_shutdown(shutdown);
     }
     result
 }

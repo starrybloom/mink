@@ -1221,6 +1221,61 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
      */
     func stopOperation(id: UInt64) 
     
+    /**
+     * Cancels an in-flight discovery and its process group.
+     */
+    func testCancelDiscovery(discoveryId: UInt64) 
+    
+    /**
+     * Cancels an active run and its process group.
+     */
+    func testCancelRun(runId: UInt64) 
+    
+    /**
+     * Returns the current Test Explorer discovery snapshot.
+     */
+    func testGetDiscoverySnapshot()  -> TestDiscoverySnapshot
+    
+    /**
+     * Returns the latest outcomes keyed by test id.
+     */
+    func testGetLatestResults()  -> [TestCaseResult]
+    
+    /**
+     * Returns the latest snapshot for a test run.
+     */
+    func testGetRunSnapshot(runId: UInt64)  -> TestRunSnapshot?
+    
+    /**
+     * Reads the cached discovery snapshot and outcomes without starting any tool.
+     */
+    func testLoadCached()  -> TestDiscoverySnapshot
+    
+    /**
+     * Reruns only tests whose latest completed outcome failed.
+     */
+    func testRerunFailed(request: TestRerunFailedRequest)  -> TestRunStartResult
+    
+    /**
+     * Resolves a discovered test to its source declaration inside its project.
+     */
+    func testResolveDeclaration(testId: String)  -> TestDeclarationResolution
+    
+    /**
+     * Starts test discovery for the requested target set.
+     */
+    func testStartDiscovery(request: TestDiscoveryRequest)  -> TestDiscoveryStartResult
+    
+    /**
+     * Starts a class, project, method, explicit, or all-targets test group run.
+     */
+    func testStartGroupRun(request: TestRunGroupRequest)  -> TestRunStartResult
+    
+    /**
+     * Starts a run for one selected test, guarding ambiguous parameterized rows.
+     */
+    func testStartSingleRun(request: TestRunSingleRequest)  -> TestRunStartResult
+    
 }
 /**
  * Handle to one workspace's trust state and tool operations.
@@ -1697,6 +1752,144 @@ open func stopOperation(id: UInt64)  {try! rustCall() {
         FfiConverterUInt64.lower(id),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Cancels an in-flight discovery and its process group.
+     */
+open func testCancelDiscovery(discoveryId: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_test_cancel_discovery(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(discoveryId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Cancels an active run and its process group.
+     */
+open func testCancelRun(runId: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_test_cancel_run(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(runId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Returns the current Test Explorer discovery snapshot.
+     */
+open func testGetDiscoverySnapshot() -> TestDiscoverySnapshot  {
+    return try!  FfiConverterTypeTestDiscoverySnapshot_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_test_get_discovery_snapshot(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns the latest outcomes keyed by test id.
+     */
+open func testGetLatestResults() -> [TestCaseResult]  {
+    return try!  FfiConverterSequenceTypeTestCaseResult.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_test_get_latest_results(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns the latest snapshot for a test run.
+     */
+open func testGetRunSnapshot(runId: UInt64) -> TestRunSnapshot?  {
+    return try!  FfiConverterOptionTypeTestRunSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_test_get_run_snapshot(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(runId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Reads the cached discovery snapshot and outcomes without starting any tool.
+     */
+open func testLoadCached() -> TestDiscoverySnapshot  {
+    return try!  FfiConverterTypeTestDiscoverySnapshot_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_test_load_cached(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Reruns only tests whose latest completed outcome failed.
+     */
+open func testRerunFailed(request: TestRerunFailedRequest) -> TestRunStartResult  {
+    return try!  FfiConverterTypeTestRunStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_test_rerun_failed(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeTestRerunFailedRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Resolves a discovered test to its source declaration inside its project.
+     */
+open func testResolveDeclaration(testId: String) -> TestDeclarationResolution  {
+    return try!  FfiConverterTypeTestDeclarationResolution_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_test_resolve_declaration(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(testId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Starts test discovery for the requested target set.
+     */
+open func testStartDiscovery(request: TestDiscoveryRequest) -> TestDiscoveryStartResult  {
+    return try!  FfiConverterTypeTestDiscoveryStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_test_start_discovery(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeTestDiscoveryRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Starts a class, project, method, explicit, or all-targets test group run.
+     */
+open func testStartGroupRun(request: TestRunGroupRequest) -> TestRunStartResult  {
+    return try!  FfiConverterTypeTestRunStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_test_start_group_run(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeTestRunGroupRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Starts a run for one selected test, guarding ambiguous parameterized rows.
+     */
+open func testStartSingleRun(request: TestRunSingleRequest) -> TestRunStartResult  {
+    return try!  FfiConverterTypeTestRunStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_test_start_single_run(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeTestRunSingleRequest_lower(request),uniffiCallStatus
+    )
+})
 }
     
 
@@ -5297,6 +5490,1303 @@ public func FfiConverterTypeRevocation_lift(_ buf: RustBuffer) throws -> Revocat
 
 
 /**
+ * One test case identity captured together with its project, framework, and
+ * runner so multi-targeted projects keep distinct entries.
+ */
+public struct TestCaseIdentity: Equatable, Hashable {
+    public var id: String
+    public var projectPath: String
+    public var projectName: String
+    public var framework: String
+    public var runner: TestRunnerKind
+    public var fullyQualifiedName: String
+    public var displayName: String
+    public var isParameterized: Bool
+    public var methodName: String
+    public var className: String
+    public var parameterGroupKey: String
+    public var sourceFile: String?
+    public var sourceLine: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, projectPath: String, projectName: String, framework: String, runner: TestRunnerKind, fullyQualifiedName: String, displayName: String, isParameterized: Bool, methodName: String, className: String, parameterGroupKey: String, sourceFile: String?, sourceLine: UInt32?) {
+        self.id = id
+        self.projectPath = projectPath
+        self.projectName = projectName
+        self.framework = framework
+        self.runner = runner
+        self.fullyQualifiedName = fullyQualifiedName
+        self.displayName = displayName
+        self.isParameterized = isParameterized
+        self.methodName = methodName
+        self.className = className
+        self.parameterGroupKey = parameterGroupKey
+        self.sourceFile = sourceFile
+        self.sourceLine = sourceLine
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestCaseIdentity: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestCaseIdentity: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestCaseIdentity {
+        return
+            try TestCaseIdentity(
+                id: FfiConverterString.read(from: &buf), 
+                projectPath: FfiConverterString.read(from: &buf), 
+                projectName: FfiConverterString.read(from: &buf), 
+                framework: FfiConverterString.read(from: &buf), 
+                runner: FfiConverterTypeTestRunnerKind.read(from: &buf), 
+                fullyQualifiedName: FfiConverterString.read(from: &buf), 
+                displayName: FfiConverterString.read(from: &buf), 
+                isParameterized: FfiConverterBool.read(from: &buf), 
+                methodName: FfiConverterString.read(from: &buf), 
+                className: FfiConverterString.read(from: &buf), 
+                parameterGroupKey: FfiConverterString.read(from: &buf), 
+                sourceFile: FfiConverterOptionString.read(from: &buf), 
+                sourceLine: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestCaseIdentity, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.projectPath, into: &buf)
+        FfiConverterString.write(value.projectName, into: &buf)
+        FfiConverterString.write(value.framework, into: &buf)
+        FfiConverterTypeTestRunnerKind.write(value.runner, into: &buf)
+        FfiConverterString.write(value.fullyQualifiedName, into: &buf)
+        FfiConverterString.write(value.displayName, into: &buf)
+        FfiConverterBool.write(value.isParameterized, into: &buf)
+        FfiConverterString.write(value.methodName, into: &buf)
+        FfiConverterString.write(value.className, into: &buf)
+        FfiConverterString.write(value.parameterGroupKey, into: &buf)
+        FfiConverterOptionString.write(value.sourceFile, into: &buf)
+        FfiConverterOptionUInt32.write(value.sourceLine, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestCaseIdentity_lift(_ buf: RustBuffer) throws -> TestCaseIdentity {
+    return try FfiConverterTypeTestCaseIdentity.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestCaseIdentity_lower(_ value: TestCaseIdentity) -> RustBuffer {
+    return FfiConverterTypeTestCaseIdentity.lower(value)
+}
+
+
+/**
+ * Live/final outcome and failure details for one test case in a run.
+ */
+public struct TestCaseResult: Equatable, Hashable {
+    public var workspacePath: String
+    public var runId: UInt64
+    public var testId: String
+    public var projectPath: String
+    public var projectName: String
+    public var framework: String
+    public var runner: TestRunnerKind
+    public var fullyQualifiedName: String
+    public var displayName: String
+    public var className: String
+    public var methodName: String
+    public var outcome: TestOutcomeKind
+    public var durationMs: UInt64?
+    public var errorMessage: String?
+    public var expected: String?
+    public var actual: String?
+    public var stdout: String?
+    public var stderr: String?
+    public var skipReason: String?
+    public var stackFrames: [TestStackFrame]
+    public var timestampMs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(workspacePath: String, runId: UInt64, testId: String, projectPath: String, projectName: String, framework: String, runner: TestRunnerKind, fullyQualifiedName: String, displayName: String, className: String, methodName: String, outcome: TestOutcomeKind, durationMs: UInt64?, errorMessage: String?, expected: String?, actual: String?, stdout: String?, stderr: String?, skipReason: String?, stackFrames: [TestStackFrame], timestampMs: UInt64) {
+        self.workspacePath = workspacePath
+        self.runId = runId
+        self.testId = testId
+        self.projectPath = projectPath
+        self.projectName = projectName
+        self.framework = framework
+        self.runner = runner
+        self.fullyQualifiedName = fullyQualifiedName
+        self.displayName = displayName
+        self.className = className
+        self.methodName = methodName
+        self.outcome = outcome
+        self.durationMs = durationMs
+        self.errorMessage = errorMessage
+        self.expected = expected
+        self.actual = actual
+        self.stdout = stdout
+        self.stderr = stderr
+        self.skipReason = skipReason
+        self.stackFrames = stackFrames
+        self.timestampMs = timestampMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestCaseResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestCaseResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestCaseResult {
+        return
+            try TestCaseResult(
+                workspacePath: FfiConverterString.read(from: &buf), 
+                runId: FfiConverterUInt64.read(from: &buf), 
+                testId: FfiConverterString.read(from: &buf), 
+                projectPath: FfiConverterString.read(from: &buf), 
+                projectName: FfiConverterString.read(from: &buf), 
+                framework: FfiConverterString.read(from: &buf), 
+                runner: FfiConverterTypeTestRunnerKind.read(from: &buf), 
+                fullyQualifiedName: FfiConverterString.read(from: &buf), 
+                displayName: FfiConverterString.read(from: &buf), 
+                className: FfiConverterString.read(from: &buf), 
+                methodName: FfiConverterString.read(from: &buf), 
+                outcome: FfiConverterTypeTestOutcomeKind.read(from: &buf), 
+                durationMs: FfiConverterOptionUInt64.read(from: &buf), 
+                errorMessage: FfiConverterOptionString.read(from: &buf), 
+                expected: FfiConverterOptionString.read(from: &buf), 
+                actual: FfiConverterOptionString.read(from: &buf), 
+                stdout: FfiConverterOptionString.read(from: &buf), 
+                stderr: FfiConverterOptionString.read(from: &buf), 
+                skipReason: FfiConverterOptionString.read(from: &buf), 
+                stackFrames: FfiConverterSequenceTypeTestStackFrame.read(from: &buf), 
+                timestampMs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestCaseResult, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.workspacePath, into: &buf)
+        FfiConverterUInt64.write(value.runId, into: &buf)
+        FfiConverterString.write(value.testId, into: &buf)
+        FfiConverterString.write(value.projectPath, into: &buf)
+        FfiConverterString.write(value.projectName, into: &buf)
+        FfiConverterString.write(value.framework, into: &buf)
+        FfiConverterTypeTestRunnerKind.write(value.runner, into: &buf)
+        FfiConverterString.write(value.fullyQualifiedName, into: &buf)
+        FfiConverterString.write(value.displayName, into: &buf)
+        FfiConverterString.write(value.className, into: &buf)
+        FfiConverterString.write(value.methodName, into: &buf)
+        FfiConverterTypeTestOutcomeKind.write(value.outcome, into: &buf)
+        FfiConverterOptionUInt64.write(value.durationMs, into: &buf)
+        FfiConverterOptionString.write(value.errorMessage, into: &buf)
+        FfiConverterOptionString.write(value.expected, into: &buf)
+        FfiConverterOptionString.write(value.actual, into: &buf)
+        FfiConverterOptionString.write(value.stdout, into: &buf)
+        FfiConverterOptionString.write(value.stderr, into: &buf)
+        FfiConverterOptionString.write(value.skipReason, into: &buf)
+        FfiConverterSequenceTypeTestStackFrame.write(value.stackFrames, into: &buf)
+        FfiConverterUInt64.write(value.timestampMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestCaseResult_lift(_ buf: RustBuffer) throws -> TestCaseResult {
+    return try FfiConverterTypeTestCaseResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestCaseResult_lower(_ value: TestCaseResult) -> RustBuffer {
+    return FfiConverterTypeTestCaseResult.lower(value)
+}
+
+
+/**
+ * One source declaration candidate.
+ */
+public struct TestDeclarationCandidate: Equatable, Hashable {
+    public var filePath: String
+    public var displayLocation: String
+    public var line: UInt32
+    public var column: UInt32
+    public var signature: String
+    public var previewLines: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(filePath: String, displayLocation: String, line: UInt32, column: UInt32, signature: String, previewLines: [String]) {
+        self.filePath = filePath
+        self.displayLocation = displayLocation
+        self.line = line
+        self.column = column
+        self.signature = signature
+        self.previewLines = previewLines
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestDeclarationCandidate: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestDeclarationCandidate: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestDeclarationCandidate {
+        return
+            try TestDeclarationCandidate(
+                filePath: FfiConverterString.read(from: &buf), 
+                displayLocation: FfiConverterString.read(from: &buf), 
+                line: FfiConverterUInt32.read(from: &buf), 
+                column: FfiConverterUInt32.read(from: &buf), 
+                signature: FfiConverterString.read(from: &buf), 
+                previewLines: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestDeclarationCandidate, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.filePath, into: &buf)
+        FfiConverterString.write(value.displayLocation, into: &buf)
+        FfiConverterUInt32.write(value.line, into: &buf)
+        FfiConverterUInt32.write(value.column, into: &buf)
+        FfiConverterString.write(value.signature, into: &buf)
+        FfiConverterSequenceString.write(value.previewLines, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestDeclarationCandidate_lift(_ buf: RustBuffer) throws -> TestDeclarationCandidate {
+    return try FfiConverterTypeTestDeclarationCandidate.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestDeclarationCandidate_lower(_ value: TestDeclarationCandidate) -> RustBuffer {
+    return FfiConverterTypeTestDeclarationCandidate.lower(value)
+}
+
+
+/**
+ * Result of resolving a test at its source declaration (#114).
+ */
+public struct TestDeclarationResolution: Equatable, Hashable {
+    public var testId: String
+    public var state: TestDeclarationResolutionState
+    public var candidates: [TestDeclarationCandidate]
+    public var reason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(testId: String, state: TestDeclarationResolutionState, candidates: [TestDeclarationCandidate], reason: String?) {
+        self.testId = testId
+        self.state = state
+        self.candidates = candidates
+        self.reason = reason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestDeclarationResolution: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestDeclarationResolution: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestDeclarationResolution {
+        return
+            try TestDeclarationResolution(
+                testId: FfiConverterString.read(from: &buf), 
+                state: FfiConverterTypeTestDeclarationResolutionState.read(from: &buf), 
+                candidates: FfiConverterSequenceTypeTestDeclarationCandidate.read(from: &buf), 
+                reason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestDeclarationResolution, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.testId, into: &buf)
+        FfiConverterTypeTestDeclarationResolutionState.write(value.state, into: &buf)
+        FfiConverterSequenceTypeTestDeclarationCandidate.write(value.candidates, into: &buf)
+        FfiConverterOptionString.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestDeclarationResolution_lift(_ buf: RustBuffer) throws -> TestDeclarationResolution {
+    return try FfiConverterTypeTestDeclarationResolution.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestDeclarationResolution_lower(_ value: TestDeclarationResolution) -> RustBuffer {
+    return FfiConverterTypeTestDeclarationResolution.lower(value)
+}
+
+
+/**
+ * Request to discover tests for a selected target set.
+ */
+public struct TestDiscoveryRequest: Equatable, Hashable {
+    public var targets: [TestDiscoveryTarget]
+    public var configuration: DotnetConfiguration
+    public var isAutomatic: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(targets: [TestDiscoveryTarget], configuration: DotnetConfiguration, isAutomatic: Bool) {
+        self.targets = targets
+        self.configuration = configuration
+        self.isAutomatic = isAutomatic
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestDiscoveryRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestDiscoveryRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestDiscoveryRequest {
+        return
+            try TestDiscoveryRequest(
+                targets: FfiConverterSequenceTypeTestDiscoveryTarget.read(from: &buf), 
+                configuration: FfiConverterTypeDotnetConfiguration.read(from: &buf), 
+                isAutomatic: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestDiscoveryRequest, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeTestDiscoveryTarget.write(value.targets, into: &buf)
+        FfiConverterTypeDotnetConfiguration.write(value.configuration, into: &buf)
+        FfiConverterBool.write(value.isAutomatic, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestDiscoveryRequest_lift(_ buf: RustBuffer) throws -> TestDiscoveryRequest {
+    return try FfiConverterTypeTestDiscoveryRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestDiscoveryRequest_lower(_ value: TestDiscoveryRequest) -> RustBuffer {
+    return FfiConverterTypeTestDiscoveryRequest.lower(value)
+}
+
+
+/**
+ * Immutable snapshot of the Test Explorer discovery state.
+ */
+public struct TestDiscoverySnapshot: Equatable, Hashable {
+    public var workspacePath: String
+    public var discoveryId: UInt64
+    public var state: TestDiscoveryState
+    public var isStale: Bool
+    public var isUnverifiedCache: Bool
+    public var isAutomatic: Bool
+    public var completedTargets: UInt32
+    public var totalTargets: UInt32
+    public var executedCount: UInt32
+    public var currentProject: String?
+    public var tests: [TestCaseIdentity]
+    public var lastSucceededTimestampMs: UInt64?
+    public var cachedTimestampMs: UInt64?
+    public var errorMessage: String?
+    public var requiredRuntime: String?
+    public var detectedRuntime: String?
+    public var targetStatuses: [TestTargetStatus]
+    public var cachedResults: [TestCaseResult]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(workspacePath: String, discoveryId: UInt64, state: TestDiscoveryState, isStale: Bool, isUnverifiedCache: Bool, isAutomatic: Bool, completedTargets: UInt32, totalTargets: UInt32, executedCount: UInt32, currentProject: String?, tests: [TestCaseIdentity], lastSucceededTimestampMs: UInt64?, cachedTimestampMs: UInt64?, errorMessage: String?, requiredRuntime: String?, detectedRuntime: String?, targetStatuses: [TestTargetStatus], cachedResults: [TestCaseResult]) {
+        self.workspacePath = workspacePath
+        self.discoveryId = discoveryId
+        self.state = state
+        self.isStale = isStale
+        self.isUnverifiedCache = isUnverifiedCache
+        self.isAutomatic = isAutomatic
+        self.completedTargets = completedTargets
+        self.totalTargets = totalTargets
+        self.executedCount = executedCount
+        self.currentProject = currentProject
+        self.tests = tests
+        self.lastSucceededTimestampMs = lastSucceededTimestampMs
+        self.cachedTimestampMs = cachedTimestampMs
+        self.errorMessage = errorMessage
+        self.requiredRuntime = requiredRuntime
+        self.detectedRuntime = detectedRuntime
+        self.targetStatuses = targetStatuses
+        self.cachedResults = cachedResults
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestDiscoverySnapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestDiscoverySnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestDiscoverySnapshot {
+        return
+            try TestDiscoverySnapshot(
+                workspacePath: FfiConverterString.read(from: &buf), 
+                discoveryId: FfiConverterUInt64.read(from: &buf), 
+                state: FfiConverterTypeTestDiscoveryState.read(from: &buf), 
+                isStale: FfiConverterBool.read(from: &buf), 
+                isUnverifiedCache: FfiConverterBool.read(from: &buf), 
+                isAutomatic: FfiConverterBool.read(from: &buf), 
+                completedTargets: FfiConverterUInt32.read(from: &buf), 
+                totalTargets: FfiConverterUInt32.read(from: &buf), 
+                executedCount: FfiConverterUInt32.read(from: &buf), 
+                currentProject: FfiConverterOptionString.read(from: &buf), 
+                tests: FfiConverterSequenceTypeTestCaseIdentity.read(from: &buf), 
+                lastSucceededTimestampMs: FfiConverterOptionUInt64.read(from: &buf), 
+                cachedTimestampMs: FfiConverterOptionUInt64.read(from: &buf), 
+                errorMessage: FfiConverterOptionString.read(from: &buf), 
+                requiredRuntime: FfiConverterOptionString.read(from: &buf), 
+                detectedRuntime: FfiConverterOptionString.read(from: &buf), 
+                targetStatuses: FfiConverterSequenceTypeTestTargetStatus.read(from: &buf), 
+                cachedResults: FfiConverterSequenceTypeTestCaseResult.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestDiscoverySnapshot, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.workspacePath, into: &buf)
+        FfiConverterUInt64.write(value.discoveryId, into: &buf)
+        FfiConverterTypeTestDiscoveryState.write(value.state, into: &buf)
+        FfiConverterBool.write(value.isStale, into: &buf)
+        FfiConverterBool.write(value.isUnverifiedCache, into: &buf)
+        FfiConverterBool.write(value.isAutomatic, into: &buf)
+        FfiConverterUInt32.write(value.completedTargets, into: &buf)
+        FfiConverterUInt32.write(value.totalTargets, into: &buf)
+        FfiConverterUInt32.write(value.executedCount, into: &buf)
+        FfiConverterOptionString.write(value.currentProject, into: &buf)
+        FfiConverterSequenceTypeTestCaseIdentity.write(value.tests, into: &buf)
+        FfiConverterOptionUInt64.write(value.lastSucceededTimestampMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.cachedTimestampMs, into: &buf)
+        FfiConverterOptionString.write(value.errorMessage, into: &buf)
+        FfiConverterOptionString.write(value.requiredRuntime, into: &buf)
+        FfiConverterOptionString.write(value.detectedRuntime, into: &buf)
+        FfiConverterSequenceTypeTestTargetStatus.write(value.targetStatuses, into: &buf)
+        FfiConverterSequenceTypeTestCaseResult.write(value.cachedResults, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestDiscoverySnapshot_lift(_ buf: RustBuffer) throws -> TestDiscoverySnapshot {
+    return try FfiConverterTypeTestDiscoverySnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestDiscoverySnapshot_lower(_ value: TestDiscoverySnapshot) -> RustBuffer {
+    return FfiConverterTypeTestDiscoverySnapshot.lower(value)
+}
+
+
+/**
+ * Result of requesting a discovery start.
+ */
+public struct TestDiscoveryStartResult: Equatable, Hashable {
+    public var started: Bool
+    public var discoveryId: UInt64
+    public var snapshot: TestDiscoverySnapshot?
+    public var rejectionReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(started: Bool, discoveryId: UInt64, snapshot: TestDiscoverySnapshot?, rejectionReason: String?) {
+        self.started = started
+        self.discoveryId = discoveryId
+        self.snapshot = snapshot
+        self.rejectionReason = rejectionReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestDiscoveryStartResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestDiscoveryStartResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestDiscoveryStartResult {
+        return
+            try TestDiscoveryStartResult(
+                started: FfiConverterBool.read(from: &buf), 
+                discoveryId: FfiConverterUInt64.read(from: &buf), 
+                snapshot: FfiConverterOptionTypeTestDiscoverySnapshot.read(from: &buf), 
+                rejectionReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestDiscoveryStartResult, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.started, into: &buf)
+        FfiConverterUInt64.write(value.discoveryId, into: &buf)
+        FfiConverterOptionTypeTestDiscoverySnapshot.write(value.snapshot, into: &buf)
+        FfiConverterOptionString.write(value.rejectionReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestDiscoveryStartResult_lift(_ buf: RustBuffer) throws -> TestDiscoveryStartResult {
+    return try FfiConverterTypeTestDiscoveryStartResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestDiscoveryStartResult_lower(_ value: TestDiscoveryStartResult) -> RustBuffer {
+    return FfiConverterTypeTestDiscoveryStartResult.lower(value)
+}
+
+
+/**
+ * One project/framework target requested for discovery.
+ */
+public struct TestDiscoveryTarget: Equatable, Hashable {
+    public var targetId: String
+    public var projectPath: String
+    public var projectName: String
+    public var framework: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(targetId: String, projectPath: String, projectName: String, framework: String?) {
+        self.targetId = targetId
+        self.projectPath = projectPath
+        self.projectName = projectName
+        self.framework = framework
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestDiscoveryTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestDiscoveryTarget: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestDiscoveryTarget {
+        return
+            try TestDiscoveryTarget(
+                targetId: FfiConverterString.read(from: &buf), 
+                projectPath: FfiConverterString.read(from: &buf), 
+                projectName: FfiConverterString.read(from: &buf), 
+                framework: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestDiscoveryTarget, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.targetId, into: &buf)
+        FfiConverterString.write(value.projectPath, into: &buf)
+        FfiConverterString.write(value.projectName, into: &buf)
+        FfiConverterOptionString.write(value.framework, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestDiscoveryTarget_lift(_ buf: RustBuffer) throws -> TestDiscoveryTarget {
+    return try FfiConverterTypeTestDiscoveryTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestDiscoveryTarget_lower(_ value: TestDiscoveryTarget) -> RustBuffer {
+    return FfiConverterTypeTestDiscoveryTarget.lower(value)
+}
+
+
+/**
+ * Request to rerun only tests whose latest completed outcome failed.
+ */
+public struct TestRerunFailedRequest: Equatable, Hashable {
+    public var projectPath: String?
+    public var framework: String?
+    public var className: String?
+    public var visibleTestIds: [String]
+    public var configuration: DotnetConfiguration
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(projectPath: String?, framework: String?, className: String?, visibleTestIds: [String], configuration: DotnetConfiguration) {
+        self.projectPath = projectPath
+        self.framework = framework
+        self.className = className
+        self.visibleTestIds = visibleTestIds
+        self.configuration = configuration
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestRerunFailedRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestRerunFailedRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestRerunFailedRequest {
+        return
+            try TestRerunFailedRequest(
+                projectPath: FfiConverterOptionString.read(from: &buf), 
+                framework: FfiConverterOptionString.read(from: &buf), 
+                className: FfiConverterOptionString.read(from: &buf), 
+                visibleTestIds: FfiConverterSequenceString.read(from: &buf), 
+                configuration: FfiConverterTypeDotnetConfiguration.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestRerunFailedRequest, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.projectPath, into: &buf)
+        FfiConverterOptionString.write(value.framework, into: &buf)
+        FfiConverterOptionString.write(value.className, into: &buf)
+        FfiConverterSequenceString.write(value.visibleTestIds, into: &buf)
+        FfiConverterTypeDotnetConfiguration.write(value.configuration, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestRerunFailedRequest_lift(_ buf: RustBuffer) throws -> TestRerunFailedRequest {
+    return try FfiConverterTypeTestRerunFailedRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestRerunFailedRequest_lower(_ value: TestRerunFailedRequest) -> RustBuffer {
+    return FfiConverterTypeTestRerunFailedRequest.lower(value)
+}
+
+
+/**
+ * Ambiguity guard payload when a single parameterized row cannot be isolated.
+ */
+public struct TestRunAmbiguity: Equatable, Hashable {
+    public var selectedTestId: String
+    public var selectedDisplayName: String
+    public var methodName: String
+    public var runner: TestRunnerKind
+    public var matchingTestIds: [String]
+    public var matchingDisplayNames: [String]
+    public var explanation: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(selectedTestId: String, selectedDisplayName: String, methodName: String, runner: TestRunnerKind, matchingTestIds: [String], matchingDisplayNames: [String], explanation: String) {
+        self.selectedTestId = selectedTestId
+        self.selectedDisplayName = selectedDisplayName
+        self.methodName = methodName
+        self.runner = runner
+        self.matchingTestIds = matchingTestIds
+        self.matchingDisplayNames = matchingDisplayNames
+        self.explanation = explanation
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestRunAmbiguity: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestRunAmbiguity: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestRunAmbiguity {
+        return
+            try TestRunAmbiguity(
+                selectedTestId: FfiConverterString.read(from: &buf), 
+                selectedDisplayName: FfiConverterString.read(from: &buf), 
+                methodName: FfiConverterString.read(from: &buf), 
+                runner: FfiConverterTypeTestRunnerKind.read(from: &buf), 
+                matchingTestIds: FfiConverterSequenceString.read(from: &buf), 
+                matchingDisplayNames: FfiConverterSequenceString.read(from: &buf), 
+                explanation: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestRunAmbiguity, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.selectedTestId, into: &buf)
+        FfiConverterString.write(value.selectedDisplayName, into: &buf)
+        FfiConverterString.write(value.methodName, into: &buf)
+        FfiConverterTypeTestRunnerKind.write(value.runner, into: &buf)
+        FfiConverterSequenceString.write(value.matchingTestIds, into: &buf)
+        FfiConverterSequenceString.write(value.matchingDisplayNames, into: &buf)
+        FfiConverterString.write(value.explanation, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestRunAmbiguity_lift(_ buf: RustBuffer) throws -> TestRunAmbiguity {
+    return try FfiConverterTypeTestRunAmbiguity.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestRunAmbiguity_lower(_ value: TestRunAmbiguity) -> RustBuffer {
+    return FfiConverterTypeTestRunAmbiguity.lower(value)
+}
+
+
+/**
+ * Request to run a class, project, method, explicit, or all-targets group.
+ */
+public struct TestRunGroupRequest: Equatable, Hashable {
+    public var kind: TestRunGroupKind
+    public var projectPath: String?
+    public var framework: String?
+    public var className: String?
+    public var methodName: String?
+    public var testIds: [String]
+    public var configuration: DotnetConfiguration
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: TestRunGroupKind, projectPath: String?, framework: String?, className: String?, methodName: String?, testIds: [String], configuration: DotnetConfiguration) {
+        self.kind = kind
+        self.projectPath = projectPath
+        self.framework = framework
+        self.className = className
+        self.methodName = methodName
+        self.testIds = testIds
+        self.configuration = configuration
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestRunGroupRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestRunGroupRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestRunGroupRequest {
+        return
+            try TestRunGroupRequest(
+                kind: FfiConverterTypeTestRunGroupKind.read(from: &buf), 
+                projectPath: FfiConverterOptionString.read(from: &buf), 
+                framework: FfiConverterOptionString.read(from: &buf), 
+                className: FfiConverterOptionString.read(from: &buf), 
+                methodName: FfiConverterOptionString.read(from: &buf), 
+                testIds: FfiConverterSequenceString.read(from: &buf), 
+                configuration: FfiConverterTypeDotnetConfiguration.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestRunGroupRequest, into buf: inout [UInt8]) {
+        FfiConverterTypeTestRunGroupKind.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.projectPath, into: &buf)
+        FfiConverterOptionString.write(value.framework, into: &buf)
+        FfiConverterOptionString.write(value.className, into: &buf)
+        FfiConverterOptionString.write(value.methodName, into: &buf)
+        FfiConverterSequenceString.write(value.testIds, into: &buf)
+        FfiConverterTypeDotnetConfiguration.write(value.configuration, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestRunGroupRequest_lift(_ buf: RustBuffer) throws -> TestRunGroupRequest {
+    return try FfiConverterTypeTestRunGroupRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestRunGroupRequest_lower(_ value: TestRunGroupRequest) -> RustBuffer {
+    return FfiConverterTypeTestRunGroupRequest.lower(value)
+}
+
+
+/**
+ * Request to run exactly one selected test.
+ */
+public struct TestRunSingleRequest: Equatable, Hashable {
+    public var testId: String
+    public var configuration: DotnetConfiguration
+    public var allowBroadenedParameterizedRun: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(testId: String, configuration: DotnetConfiguration, allowBroadenedParameterizedRun: Bool) {
+        self.testId = testId
+        self.configuration = configuration
+        self.allowBroadenedParameterizedRun = allowBroadenedParameterizedRun
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestRunSingleRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestRunSingleRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestRunSingleRequest {
+        return
+            try TestRunSingleRequest(
+                testId: FfiConverterString.read(from: &buf), 
+                configuration: FfiConverterTypeDotnetConfiguration.read(from: &buf), 
+                allowBroadenedParameterizedRun: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestRunSingleRequest, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.testId, into: &buf)
+        FfiConverterTypeDotnetConfiguration.write(value.configuration, into: &buf)
+        FfiConverterBool.write(value.allowBroadenedParameterizedRun, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestRunSingleRequest_lift(_ buf: RustBuffer) throws -> TestRunSingleRequest {
+    return try FfiConverterTypeTestRunSingleRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestRunSingleRequest_lower(_ value: TestRunSingleRequest) -> RustBuffer {
+    return FfiConverterTypeTestRunSingleRequest.lower(value)
+}
+
+
+/**
+ * Immutable snapshot of one test run and its per-case states/counts.
+ */
+public struct TestRunSnapshot: Equatable, Hashable {
+    public var workspacePath: String
+    public var runId: UInt64
+    public var state: TestRunState
+    public var groupKind: TestRunGroupKind
+    public var scopeLabel: String
+    public var results: [TestCaseResult]
+    public var passedCount: UInt32
+    public var failedCount: UInt32
+    public var skippedCount: UInt32
+    public var runningCount: UInt32
+    public var queuedCount: UInt32
+    public var notRunCount: UInt32
+    public var startedAtMs: UInt64
+    public var finishedAtMs: UInt64?
+    public var durationMs: UInt64
+    public var message: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(workspacePath: String, runId: UInt64, state: TestRunState, groupKind: TestRunGroupKind, scopeLabel: String, results: [TestCaseResult], passedCount: UInt32, failedCount: UInt32, skippedCount: UInt32, runningCount: UInt32, queuedCount: UInt32, notRunCount: UInt32, startedAtMs: UInt64, finishedAtMs: UInt64?, durationMs: UInt64, message: String?) {
+        self.workspacePath = workspacePath
+        self.runId = runId
+        self.state = state
+        self.groupKind = groupKind
+        self.scopeLabel = scopeLabel
+        self.results = results
+        self.passedCount = passedCount
+        self.failedCount = failedCount
+        self.skippedCount = skippedCount
+        self.runningCount = runningCount
+        self.queuedCount = queuedCount
+        self.notRunCount = notRunCount
+        self.startedAtMs = startedAtMs
+        self.finishedAtMs = finishedAtMs
+        self.durationMs = durationMs
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestRunSnapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestRunSnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestRunSnapshot {
+        return
+            try TestRunSnapshot(
+                workspacePath: FfiConverterString.read(from: &buf), 
+                runId: FfiConverterUInt64.read(from: &buf), 
+                state: FfiConverterTypeTestRunState.read(from: &buf), 
+                groupKind: FfiConverterTypeTestRunGroupKind.read(from: &buf), 
+                scopeLabel: FfiConverterString.read(from: &buf), 
+                results: FfiConverterSequenceTypeTestCaseResult.read(from: &buf), 
+                passedCount: FfiConverterUInt32.read(from: &buf), 
+                failedCount: FfiConverterUInt32.read(from: &buf), 
+                skippedCount: FfiConverterUInt32.read(from: &buf), 
+                runningCount: FfiConverterUInt32.read(from: &buf), 
+                queuedCount: FfiConverterUInt32.read(from: &buf), 
+                notRunCount: FfiConverterUInt32.read(from: &buf), 
+                startedAtMs: FfiConverterUInt64.read(from: &buf), 
+                finishedAtMs: FfiConverterOptionUInt64.read(from: &buf), 
+                durationMs: FfiConverterUInt64.read(from: &buf), 
+                message: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestRunSnapshot, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.workspacePath, into: &buf)
+        FfiConverterUInt64.write(value.runId, into: &buf)
+        FfiConverterTypeTestRunState.write(value.state, into: &buf)
+        FfiConverterTypeTestRunGroupKind.write(value.groupKind, into: &buf)
+        FfiConverterString.write(value.scopeLabel, into: &buf)
+        FfiConverterSequenceTypeTestCaseResult.write(value.results, into: &buf)
+        FfiConverterUInt32.write(value.passedCount, into: &buf)
+        FfiConverterUInt32.write(value.failedCount, into: &buf)
+        FfiConverterUInt32.write(value.skippedCount, into: &buf)
+        FfiConverterUInt32.write(value.runningCount, into: &buf)
+        FfiConverterUInt32.write(value.queuedCount, into: &buf)
+        FfiConverterUInt32.write(value.notRunCount, into: &buf)
+        FfiConverterUInt64.write(value.startedAtMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.finishedAtMs, into: &buf)
+        FfiConverterUInt64.write(value.durationMs, into: &buf)
+        FfiConverterOptionString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestRunSnapshot_lift(_ buf: RustBuffer) throws -> TestRunSnapshot {
+    return try FfiConverterTypeTestRunSnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestRunSnapshot_lower(_ value: TestRunSnapshot) -> RustBuffer {
+    return FfiConverterTypeTestRunSnapshot.lower(value)
+}
+
+
+/**
+ * Result of requesting a single, group, or rerun-failed test run.
+ */
+public struct TestRunStartResult: Equatable, Hashable {
+    public var started: Bool
+    public var runId: UInt64
+    public var snapshot: TestRunSnapshot?
+    public var rejectionReason: String?
+    public var ambiguity: TestRunAmbiguity?
+    public var unavailableTestIds: [String]
+    public var unavailableDisplayNames: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(started: Bool, runId: UInt64, snapshot: TestRunSnapshot?, rejectionReason: String?, ambiguity: TestRunAmbiguity?, unavailableTestIds: [String], unavailableDisplayNames: [String]) {
+        self.started = started
+        self.runId = runId
+        self.snapshot = snapshot
+        self.rejectionReason = rejectionReason
+        self.ambiguity = ambiguity
+        self.unavailableTestIds = unavailableTestIds
+        self.unavailableDisplayNames = unavailableDisplayNames
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestRunStartResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestRunStartResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestRunStartResult {
+        return
+            try TestRunStartResult(
+                started: FfiConverterBool.read(from: &buf), 
+                runId: FfiConverterUInt64.read(from: &buf), 
+                snapshot: FfiConverterOptionTypeTestRunSnapshot.read(from: &buf), 
+                rejectionReason: FfiConverterOptionString.read(from: &buf), 
+                ambiguity: FfiConverterOptionTypeTestRunAmbiguity.read(from: &buf), 
+                unavailableTestIds: FfiConverterSequenceString.read(from: &buf), 
+                unavailableDisplayNames: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestRunStartResult, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.started, into: &buf)
+        FfiConverterUInt64.write(value.runId, into: &buf)
+        FfiConverterOptionTypeTestRunSnapshot.write(value.snapshot, into: &buf)
+        FfiConverterOptionString.write(value.rejectionReason, into: &buf)
+        FfiConverterOptionTypeTestRunAmbiguity.write(value.ambiguity, into: &buf)
+        FfiConverterSequenceString.write(value.unavailableTestIds, into: &buf)
+        FfiConverterSequenceString.write(value.unavailableDisplayNames, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestRunStartResult_lift(_ buf: RustBuffer) throws -> TestRunStartResult {
+    return try FfiConverterTypeTestRunStartResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestRunStartResult_lower(_ value: TestRunStartResult) -> RustBuffer {
+    return FfiConverterTypeTestRunStartResult.lower(value)
+}
+
+
+/**
+ * One parsed stack frame from a test failure.
+ */
+public struct TestStackFrame: Equatable, Hashable {
+    public var filePath: String?
+    public var fileName: String?
+    public var line: UInt32?
+    public var symbol: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(filePath: String?, fileName: String?, line: UInt32?, symbol: String) {
+        self.filePath = filePath
+        self.fileName = fileName
+        self.line = line
+        self.symbol = symbol
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestStackFrame: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestStackFrame: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestStackFrame {
+        return
+            try TestStackFrame(
+                filePath: FfiConverterOptionString.read(from: &buf), 
+                fileName: FfiConverterOptionString.read(from: &buf), 
+                line: FfiConverterOptionUInt32.read(from: &buf), 
+                symbol: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestStackFrame, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.filePath, into: &buf)
+        FfiConverterOptionString.write(value.fileName, into: &buf)
+        FfiConverterOptionUInt32.write(value.line, into: &buf)
+        FfiConverterString.write(value.symbol, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestStackFrame_lift(_ buf: RustBuffer) throws -> TestStackFrame {
+    return try FfiConverterTypeTestStackFrame.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestStackFrame_lower(_ value: TestStackFrame) -> RustBuffer {
+    return FfiConverterTypeTestStackFrame.lower(value)
+}
+
+
+/**
+ * Per-target discovery status shown alongside stale or partial results.
+ */
+public struct TestTargetStatus: Equatable, Hashable {
+    public var projectPath: String
+    public var projectName: String
+    public var framework: String
+    public var state: TestTargetRefreshState
+    public var testCount: UInt32
+    public var errorMessage: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(projectPath: String, projectName: String, framework: String, state: TestTargetRefreshState, testCount: UInt32, errorMessage: String?) {
+        self.projectPath = projectPath
+        self.projectName = projectName
+        self.framework = framework
+        self.state = state
+        self.testCount = testCount
+        self.errorMessage = errorMessage
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TestTargetStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestTargetStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestTargetStatus {
+        return
+            try TestTargetStatus(
+                projectPath: FfiConverterString.read(from: &buf), 
+                projectName: FfiConverterString.read(from: &buf), 
+                framework: FfiConverterString.read(from: &buf), 
+                state: FfiConverterTypeTestTargetRefreshState.read(from: &buf), 
+                testCount: FfiConverterUInt32.read(from: &buf), 
+                errorMessage: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TestTargetStatus, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.projectPath, into: &buf)
+        FfiConverterString.write(value.projectName, into: &buf)
+        FfiConverterString.write(value.framework, into: &buf)
+        FfiConverterTypeTestTargetRefreshState.write(value.state, into: &buf)
+        FfiConverterUInt32.write(value.testCount, into: &buf)
+        FfiConverterOptionString.write(value.errorMessage, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestTargetStatus_lift(_ buf: RustBuffer) throws -> TestTargetStatus {
+    return try FfiConverterTypeTestTargetStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestTargetStatus_lower(_ value: TestTargetStatus) -> RustBuffer {
+    return FfiConverterTypeTestTargetStatus.lower(value)
+}
+
+
+/**
  * Result of probing an external tool.
  */
 public struct ToolStatus: Equatable, Hashable {
@@ -6007,6 +7497,12 @@ public enum Event: Equatable, Hashable {
     )
     case nugetPackageDetailsLoaded(NugetPackageDetailsEvent
     )
+    case testDiscoveryUpdated(TestDiscoverySnapshot
+    )
+    case testRunUpdated(TestRunSnapshot
+    )
+    case testCaseUpdated(TestCaseResult
+    )
 
 
 
@@ -6068,6 +7564,15 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         )
         
         case 14: return .nugetPackageDetailsLoaded(try FfiConverterTypeNugetPackageDetailsEvent.read(from: &buf)
+        )
+        
+        case 15: return .testDiscoveryUpdated(try FfiConverterTypeTestDiscoverySnapshot.read(from: &buf)
+        )
+        
+        case 16: return .testRunUpdated(try FfiConverterTypeTestRunSnapshot.read(from: &buf)
+        )
+        
+        case 17: return .testCaseUpdated(try FfiConverterTypeTestCaseResult.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -6146,6 +7651,21 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         case let .nugetPackageDetailsLoaded(v1):
             writeInt(&buf, Int32(14))
             FfiConverterTypeNugetPackageDetailsEvent.write(v1, into: &buf)
+            
+        
+        case let .testDiscoveryUpdated(v1):
+            writeInt(&buf, Int32(15))
+            FfiConverterTypeTestDiscoverySnapshot.write(v1, into: &buf)
+            
+        
+        case let .testRunUpdated(v1):
+            writeInt(&buf, Int32(16))
+            FfiConverterTypeTestRunSnapshot.write(v1, into: &buf)
+            
+        
+        case let .testCaseUpdated(v1):
+            writeInt(&buf, Int32(17))
+            FfiConverterTypeTestCaseResult.write(v1, into: &buf)
             
         }
     }
@@ -7067,6 +8587,650 @@ public func FfiConverterTypeOutputStreamKind_lift(_ buf: RustBuffer) throws -> O
 }
 
 
+
+/**
+ * State of declaration resolution.
+ */
+
+public enum TestDeclarationResolutionState: Equatable, Hashable {
+    
+    case resolved
+    case ambiguous
+    case missing
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TestDeclarationResolutionState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestDeclarationResolutionState: FfiConverterRustBuffer {
+    typealias SwiftType = TestDeclarationResolutionState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestDeclarationResolutionState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .resolved
+        
+        case 2: return .ambiguous
+        
+        case 3: return .missing
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TestDeclarationResolutionState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .resolved:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .ambiguous:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .missing:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestDeclarationResolutionState_lift(_ buf: RustBuffer) throws -> TestDeclarationResolutionState {
+    return try FfiConverterTypeTestDeclarationResolutionState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestDeclarationResolutionState_lower(_ value: TestDeclarationResolutionState) -> RustBuffer {
+    return FfiConverterTypeTestDeclarationResolutionState.lower(value)
+}
+
+
+
+/**
+ * Lifecycle state of Test Explorer discovery.
+ */
+
+public enum TestDiscoveryState: Equatable, Hashable {
+    
+    case idle
+    case discovering
+    case ready
+    case noTests
+    case missingRuntime
+    case failedStale
+    case restrictedCached
+    case cancelled
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TestDiscoveryState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestDiscoveryState: FfiConverterRustBuffer {
+    typealias SwiftType = TestDiscoveryState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestDiscoveryState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .idle
+        
+        case 2: return .discovering
+        
+        case 3: return .ready
+        
+        case 4: return .noTests
+        
+        case 5: return .missingRuntime
+        
+        case 6: return .failedStale
+        
+        case 7: return .restrictedCached
+        
+        case 8: return .cancelled
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TestDiscoveryState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .idle:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .discovering:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .ready:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .noTests:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .missingRuntime:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .failedStale:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .restrictedCached:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .cancelled:
+            writeInt(&buf, Int32(8))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestDiscoveryState_lift(_ buf: RustBuffer) throws -> TestDiscoveryState {
+    return try FfiConverterTypeTestDiscoveryState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestDiscoveryState_lower(_ value: TestDiscoveryState) -> RustBuffer {
+    return FfiConverterTypeTestDiscoveryState.lower(value)
+}
+
+
+
+/**
+ * Per-test execution state.
+ */
+
+public enum TestOutcomeKind: Equatable, Hashable {
+    
+    case notRun
+    case queued
+    case running
+    case passed
+    case failed
+    case skipped
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TestOutcomeKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestOutcomeKind: FfiConverterRustBuffer {
+    typealias SwiftType = TestOutcomeKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestOutcomeKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .notRun
+        
+        case 2: return .queued
+        
+        case 3: return .running
+        
+        case 4: return .passed
+        
+        case 5: return .failed
+        
+        case 6: return .skipped
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TestOutcomeKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .notRun:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .queued:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .running:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .passed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .skipped:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestOutcomeKind_lift(_ buf: RustBuffer) throws -> TestOutcomeKind {
+    return try FfiConverterTypeTestOutcomeKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestOutcomeKind_lower(_ value: TestOutcomeKind) -> RustBuffer {
+    return FfiConverterTypeTestOutcomeKind.lower(value)
+}
+
+
+
+/**
+ * Group selection kind for a test run.
+ */
+
+public enum TestRunGroupKind: Equatable, Hashable {
+    
+    case classGroup
+    case projectGroup
+    case allTargets
+    case explicitList
+    case methodGroup
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TestRunGroupKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestRunGroupKind: FfiConverterRustBuffer {
+    typealias SwiftType = TestRunGroupKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestRunGroupKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .classGroup
+        
+        case 2: return .projectGroup
+        
+        case 3: return .allTargets
+        
+        case 4: return .explicitList
+        
+        case 5: return .methodGroup
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TestRunGroupKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .classGroup:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .projectGroup:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .allTargets:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .explicitList:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .methodGroup:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestRunGroupKind_lift(_ buf: RustBuffer) throws -> TestRunGroupKind {
+    return try FfiConverterTypeTestRunGroupKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestRunGroupKind_lower(_ value: TestRunGroupKind) -> RustBuffer {
+    return FfiConverterTypeTestRunGroupKind.lower(value)
+}
+
+
+
+/**
+ * Lifecycle state of one test run.
+ */
+
+public enum TestRunState: Equatable, Hashable {
+    
+    case queued
+    case running
+    case completed
+    case failed
+    case cancelled
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TestRunState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestRunState: FfiConverterRustBuffer {
+    typealias SwiftType = TestRunState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestRunState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .queued
+        
+        case 2: return .running
+        
+        case 3: return .completed
+        
+        case 4: return .failed
+        
+        case 5: return .cancelled
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TestRunState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .queued:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .running:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .completed:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .cancelled:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestRunState_lift(_ buf: RustBuffer) throws -> TestRunState {
+    return try FfiConverterTypeTestRunState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestRunState_lower(_ value: TestRunState) -> RustBuffer {
+    return FfiConverterTypeTestRunState.lower(value)
+}
+
+
+
+/**
+ * Test framework identity detected offline from project package references.
+ */
+
+public enum TestRunnerKind: Equatable, Hashable {
+    
+    case xUnit
+    case nUnit
+    case msTest
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TestRunnerKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestRunnerKind: FfiConverterRustBuffer {
+    typealias SwiftType = TestRunnerKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestRunnerKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .xUnit
+        
+        case 2: return .nUnit
+        
+        case 3: return .msTest
+        
+        case 4: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TestRunnerKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .xUnit:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .nUnit:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .msTest:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestRunnerKind_lift(_ buf: RustBuffer) throws -> TestRunnerKind {
+    return try FfiConverterTypeTestRunnerKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestRunnerKind_lower(_ value: TestRunnerKind) -> RustBuffer {
+    return FfiConverterTypeTestRunnerKind.lower(value)
+}
+
+
+
+/**
+ * Refresh status of one discovery target.
+ */
+
+public enum TestTargetRefreshState: Equatable, Hashable {
+    
+    case pending
+    case refreshed
+    case noTests
+    case notRefreshed
+    case missingRuntime
+    case failed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TestTargetRefreshState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTestTargetRefreshState: FfiConverterRustBuffer {
+    typealias SwiftType = TestTargetRefreshState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TestTargetRefreshState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .pending
+        
+        case 2: return .refreshed
+        
+        case 3: return .noTests
+        
+        case 4: return .notRefreshed
+        
+        case 5: return .missingRuntime
+        
+        case 6: return .failed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TestTargetRefreshState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .pending:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .refreshed:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .noTests:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .notRefreshed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .missingRuntime:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTestTargetRefreshState_lift(_ buf: RustBuffer) throws -> TestTargetRefreshState {
+    return try FfiConverterTypeTestTargetRefreshState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTestTargetRefreshState_lower(_ value: TestTargetRefreshState) -> RustBuffer {
+    return FfiConverterTypeTestTargetRefreshState.lower(value)
+}
+
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -7374,6 +9538,78 @@ fileprivate struct FfiConverterOptionTypeParsedBuildDiagnostic: FfiConverterRust
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeParsedBuildDiagnostic.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTestDiscoverySnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = TestDiscoverySnapshot?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTestDiscoverySnapshot.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTestDiscoverySnapshot.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTestRunAmbiguity: FfiConverterRustBuffer {
+    typealias SwiftType = TestRunAmbiguity?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTestRunAmbiguity.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTestRunAmbiguity.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTestRunSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = TestRunSnapshot?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTestRunSnapshot.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTestRunSnapshot.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -7849,6 +10085,156 @@ fileprivate struct FfiConverterSequenceTypeParsedBuildDiagnostic: FfiConverterRu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeParsedBuildDiagnostic.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTestCaseIdentity: FfiConverterRustBuffer {
+    typealias SwiftType = [TestCaseIdentity]
+
+    public static func write(_ value: [TestCaseIdentity], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTestCaseIdentity.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TestCaseIdentity] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TestCaseIdentity]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTestCaseIdentity.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTestCaseResult: FfiConverterRustBuffer {
+    typealias SwiftType = [TestCaseResult]
+
+    public static func write(_ value: [TestCaseResult], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTestCaseResult.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TestCaseResult] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TestCaseResult]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTestCaseResult.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTestDeclarationCandidate: FfiConverterRustBuffer {
+    typealias SwiftType = [TestDeclarationCandidate]
+
+    public static func write(_ value: [TestDeclarationCandidate], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTestDeclarationCandidate.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TestDeclarationCandidate] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TestDeclarationCandidate]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTestDeclarationCandidate.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTestDiscoveryTarget: FfiConverterRustBuffer {
+    typealias SwiftType = [TestDiscoveryTarget]
+
+    public static func write(_ value: [TestDiscoveryTarget], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTestDiscoveryTarget.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TestDiscoveryTarget] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TestDiscoveryTarget]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTestDiscoveryTarget.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTestStackFrame: FfiConverterRustBuffer {
+    typealias SwiftType = [TestStackFrame]
+
+    public static func write(_ value: [TestStackFrame], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTestStackFrame.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TestStackFrame] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TestStackFrame]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTestStackFrame.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTestTargetStatus: FfiConverterRustBuffer {
+    typealias SwiftType = [TestTargetStatus]
+
+    public static func write(_ value: [TestTargetStatus], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTestTargetStatus.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TestTargetStatus] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TestTargetStatus]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTestTargetStatus.read(from: &buf))
         }
         return seq
     }

@@ -43,6 +43,7 @@ use crate::nuget::mutations::{
     production_restore_runner,
 };
 use crate::nuget::{NugetOperationTag, NugetState};
+use crate::testing::*;
 
 mod trust;
 pub use trust::{TrustedWorkspace, revoke_workspace_trust, trusted_workspaces};
@@ -92,6 +93,7 @@ pub(crate) struct Inner {
     ops: BTreeMap<u64, Arc<Operation>>,
     pub(crate) dotnet: runner::DotnetState,
     pub(crate) nuget: NugetState,
+    pub(crate) testing: crate::testing::TestingState,
 }
 
 impl Inner {
@@ -146,6 +148,10 @@ impl WorkspaceTools {
             ops: BTreeMap::new(),
             dotnet: runner::DotnetState::new(),
             nuget: NugetState::new(),
+            testing: crate::testing::TestingState::new(
+                crate::nuget::path_to_string(&workspace),
+                storage_dir.clone(),
+            ),
         }));
         sessions
             .entry((storage_dir.clone(), scope.clone()))
@@ -191,7 +197,7 @@ impl WorkspaceTools {
     /// Stops all owned processes and ignores late output. The trust decision
     /// is left untouched; reopening the workspace reads the persisted value.
     pub fn close(&self) {
-        let (ops, claimed, dotnet_ops, dotnet_claimed) = {
+        let (ops, claimed, dotnet_ops, dotnet_claimed, testing_shutdown) = {
             let mut inner = lock(&self.inner);
             if inner.closed {
                 return;
@@ -218,7 +224,11 @@ impl WorkspaceTools {
             inner.ops.clear();
             inner.dotnet.operations.clear();
             inner.nuget.cancel_all();
-            (ops, claimed, dotnet_ops, dotnet_claimed)
+            let testing_shutdown = crate::testing::shutdown_locked(
+                &mut inner,
+                " because the workspace was closed",
+            );
+            (ops, claimed, dotnet_ops, dotnet_claimed, testing_shutdown)
         };
 
         for op in &ops {
@@ -233,6 +243,7 @@ impl WorkspaceTools {
         for op in dotnet_claimed {
             op.finish_interrupted(" because the workspace was closed");
         }
+        crate::testing::finish_shutdown(testing_shutdown);
     }
 
     /// Cancels a single operation and its entire process group.
@@ -1019,6 +1030,73 @@ impl WorkspaceTools {
         }
         id
     }
+
+    /// Reads the cached discovery snapshot and outcomes without starting any tool.
+    pub fn test_load_cached(&self) -> TestDiscoverySnapshot {
+        crate::testing::discovery::load_cached(self)
+    }
+
+    /// Returns the current Test Explorer discovery snapshot.
+    pub fn test_get_discovery_snapshot(&self) -> TestDiscoverySnapshot {
+        crate::testing::discovery::get_discovery_snapshot(self)
+    }
+
+    /// Returns the latest outcomes keyed by test id.
+    pub fn test_get_latest_results(&self) -> Vec<TestCaseResult> {
+        crate::testing::runner::get_latest_results(self)
+    }
+
+    /// Starts test discovery for the requested target set.
+    pub fn test_start_discovery(
+        &self,
+        request: TestDiscoveryRequest,
+    ) -> TestDiscoveryStartResult {
+        crate::testing::discovery::start_discovery(self, request)
+    }
+
+    /// Cancels an in-flight discovery and its process group.
+    pub fn test_cancel_discovery(&self, discovery_id: u64) {
+        crate::testing::discovery::cancel_discovery(self, discovery_id);
+    }
+
+    /// Starts a run for one selected test, guarding ambiguous parameterized rows.
+    pub fn test_start_single_run(
+        &self,
+        request: TestRunSingleRequest,
+    ) -> TestRunStartResult {
+        crate::testing::runner::start_single_run(self, request)
+    }
+
+    /// Starts a class, project, method, explicit, or all-targets test group run.
+    pub fn test_start_group_run(
+        &self,
+        request: TestRunGroupRequest,
+    ) -> TestRunStartResult {
+        crate::testing::runner::start_group_run(self, request)
+    }
+
+    /// Reruns only tests whose latest completed outcome failed.
+    pub fn test_rerun_failed(
+        &self,
+        request: TestRerunFailedRequest,
+    ) -> TestRunStartResult {
+        crate::testing::runner::rerun_failed(self, request)
+    }
+
+    /// Cancels an active run and its process group.
+    pub fn test_cancel_run(&self, run_id: u64) {
+        crate::testing::runner::cancel_run(self, run_id);
+    }
+
+    /// Returns the latest snapshot for a test run.
+    pub fn test_get_run_snapshot(&self, run_id: u64) -> Option<TestRunSnapshot> {
+        crate::testing::runner::get_run_snapshot(self, run_id)
+    }
+
+    /// Resolves a discovered test to its source declaration inside its project.
+    pub fn test_resolve_declaration(&self, test_id: String) -> TestDeclarationResolution {
+        crate::testing::source::resolve_declaration(self, test_id)
+    }
 }
 
 impl WorkspaceTools {
@@ -1609,12 +1687,12 @@ fn describe_exit(status: std::process::ExitStatus) -> String {
 // ---------------------------------------------------------------------------
 
 #[cfg(unix)]
-const SIGKILL: i32 = libc::SIGKILL;
+pub(crate) const SIGKILL: i32 = libc::SIGKILL;
 #[cfg(not(unix))]
-const SIGKILL: i32 = 9;
+pub(crate) const SIGKILL: i32 = 9;
 
 #[cfg(unix)]
-fn notify_process_group(pgid: i32, signal: i32) {
+pub(crate) fn notify_process_group(pgid: i32, signal: i32) {
     if pgid <= 0 {
         return;
     }
@@ -1627,7 +1705,7 @@ fn notify_process_group(pgid: i32, signal: i32) {
 fn notify_process_group(_pgid: i32, _signal: i32) {}
 
 #[cfg(unix)]
-fn wait_group_gone(pgid: i32, timeout: Duration) {
+pub(crate) fn wait_group_gone(pgid: i32, timeout: Duration) {
     if pgid <= 0 {
         return;
     }

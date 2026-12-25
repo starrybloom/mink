@@ -7,6 +7,7 @@ use crate::dotnet::transcript::OutputStreamKind;
 pub use crate::nuget::metadata::{
     NugetDependencyGroup, NugetPackageDependency, NugetPackageMetadata,
 };
+use crate::testing::{TestCaseResult, TestDiscoverySnapshot, TestRunSnapshot};
 
 /// Payload for [`Event::WorkspaceOpened`].
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -325,6 +326,9 @@ pub enum Event {
     NugetUpdateCheckUpdated(NugetUpdateCheckEvent),
     NugetMutationUpdated(NugetMutationEvent),
     NugetPackageDetailsLoaded(NugetPackageDetailsEvent),
+    TestDiscoveryUpdated(TestDiscoverySnapshot),
+    TestRunUpdated(TestRunSnapshot),
+    TestCaseUpdated(TestCaseResult),
 }
 
 /// Converts a typed payload into an [`Event`] for dispatching.
@@ -419,6 +423,24 @@ impl IntoEvent for NugetMutationEvent {
 impl IntoEvent for NugetPackageDetailsEvent {
     fn into_event(self) -> Event {
         Event::NugetPackageDetailsLoaded(self)
+    }
+}
+
+impl IntoEvent for TestDiscoverySnapshot {
+    fn into_event(self) -> Event {
+        Event::TestDiscoveryUpdated(self)
+    }
+}
+
+impl IntoEvent for TestRunSnapshot {
+    fn into_event(self) -> Event {
+        Event::TestRunUpdated(self)
+    }
+}
+
+impl IntoEvent for TestCaseResult {
+    fn into_event(self) -> Event {
+        Event::TestCaseUpdated(self)
     }
 }
 

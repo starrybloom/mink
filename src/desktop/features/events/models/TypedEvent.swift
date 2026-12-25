@@ -19,6 +19,9 @@ public typealias DotnetOperationState = MinkRuntime.DotnetOperationState
 public typealias DotnetOperationSnapshot = MinkRuntime.DotnetOperationSnapshot
 public typealias DotnetOutputAppended = MinkRuntime.DotnetOutputAppended
 public typealias DotnetBuildProblemsUpdated = MinkRuntime.DotnetBuildProblemsUpdated
+public typealias TestDiscoverySnapshot = MinkRuntime.TestDiscoverySnapshot
+public typealias TestRunSnapshot = MinkRuntime.TestRunSnapshot
+public typealias TestCaseResult = MinkRuntime.TestCaseResult
 
 /// A typed payload that maps to one variant of the generated `Event` enum.
 /// Enables generic `dispatch<T>` / `subscribe(T.self)` ergonomics on top of
@@ -116,4 +119,31 @@ extension MinkRuntime.DotnetBuildProblemsUpdated: TypedEventPayload {
     }
 
     public var event: BackendEvent { .dotnetBuildProblemsUpdated(self) }
+}
+
+extension MinkRuntime.TestDiscoverySnapshot: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .testDiscoveryUpdated(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .testDiscoveryUpdated(self) }
+}
+
+extension MinkRuntime.TestRunSnapshot: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .testRunUpdated(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .testRunUpdated(self) }
+}
+
+extension MinkRuntime.TestCaseResult: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .testCaseUpdated(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .testCaseUpdated(self) }
 }

@@ -7,6 +7,7 @@ pub mod dotnet;
 pub mod events;
 pub mod info;
 pub mod nuget;
+pub mod testing;
 pub mod tools;
 
 use std::sync::Arc;

@@ -69,3 +69,15 @@ path = "../../../test/backend/runtime/nuget/client_test.rs"
 [[test]]
 name = "nuget_mutations"
 path = "../../../test/backend/runtime/nuget/mutations_test.rs"
+
+[[test]]
+name = "testing_discovery"
+path = "../../../test/backend/runtime/testing/discovery_test.rs"
+
+[[test]]
+name = "testing_runner"
+path = "../../../test/backend/runtime/testing/runner_test.rs"
+
+[[test]]
+name = "testing_source"
+path = "../../../test/backend/runtime/testing/source_test.rs"
