@@ -186,17 +186,6 @@ public struct TestExplorerInspectorView: View {
         return stem.isEmpty ? "All targets" : stem
     }
 
-    private var allGroupNodeIDs: Set<String> {
-        TestExplorerTreeBuilder.groupNodeIDs(
-            tests: snapshot.tests,
-            groupingMode: controller.groupingMode
-        )
-    }
-
-    private var hasAnyExpandedGroup: Bool {
-        !controller.expandedNodeIDs.intersection(allGroupNodeIDs).isEmpty
-    }
-
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
@@ -254,16 +243,21 @@ public struct TestExplorerInspectorView: View {
             }
 
             headerIconButton(
-                icon: hasAnyExpandedGroup ? .chevronsDownUp : .unfoldVertical,
-                label: hasAnyExpandedGroup ? "Collapse all" : "Expand all",
-                identifier: "workbench.tests.collapseAll",
+                icon: .unfoldVertical,
+                label: "Expand all",
+                identifier: "workbench.tests.header.expandAll",
                 disabled: snapshot.tests.isEmpty
             ) {
-                if hasAnyExpandedGroup {
-                    controller.expandedNodeIDs = []
-                } else {
-                    controller.expandedNodeIDs = allGroupNodeIDs
-                }
+                controller.expandAll()
+            }
+
+            headerIconButton(
+                icon: .chevronsDownUp,
+                label: "Collapse all",
+                identifier: "workbench.tests.header.collapseAll",
+                disabled: snapshot.tests.isEmpty
+            ) {
+                controller.collapseAll()
             }
 
             headerIconButton(
@@ -377,10 +371,10 @@ public struct TestExplorerInspectorView: View {
                         }
                     }
                 }
-                if !controller.searchQuery.isEmpty {
+                if !controller.searchQuery.isEmpty || !controller.activeOutcomeFilters.isEmpty {
                     Divider()
                     Button("Clear Filter") {
-                        controller.clearSearch()
+                        controller.clearAllFilters()
                     }
                 }
             } label: {
@@ -428,8 +422,67 @@ public struct TestExplorerInspectorView: View {
         return "Rerun failed (0)"
     }
 
+    private var canRunNotRun: Bool {
+        canRunAll && summary.totalNotRunCount > 0
+    }
+
+    private var moreRunActionsMenu: some View {
+        Menu {
+            Button("Run All Tests") {
+                controller.runAllTests()
+            }
+            .disabled(!canRunAll)
+
+            Button("Rerun Failed Tests") {
+                controller.rerunFailedTests()
+            }
+            .disabled(!controller.canRerunFailed)
+
+            Button("Run Not Run Tests") {
+                controller.rerunNotRunTests()
+            }
+            .disabled(!canRunNotRun)
+
+            Button("Repeat Last Run") {
+                controller.repeatLastRun()
+            }
+            .disabled(!controller.canRepeatLastRun)
+
+            Divider()
+
+            Button {
+                viewModel.setTestingRunTestsAfterBuild(!viewModel.testingRunTestsAfterBuild)
+            } label: {
+                HStack {
+                    Text("Run Tests After Build")
+                    if viewModel.testingRunTestsAfterBuild {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+        } label: {
+            MinkIcon(.ellipsis, size: 13, tint: MinkPalette.sub.color)
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MinkPalette.canvas.color)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More run actions")
+        .accessibilityLabel("More run actions")
+        .accessibilityIdentifier("workbench.tests.runMenu")
+    }
+
     private var actionBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button {
                 controller.runAllTests()
             } label: {
@@ -519,6 +572,8 @@ public struct TestExplorerInspectorView: View {
                 .accessibilityLabel(rerunFailedLabel)
                 .accessibilityIdentifier("workbench.tests.rerunFailed")
             }
+
+            moreRunActionsMenu
 
             Spacer(minLength: 4)
 
@@ -864,7 +919,7 @@ public struct TestExplorerInspectorView: View {
            !summary.isFiltered {
             return cancelled.scopeLabel
         }
-        if summary.isFiltered && !summary.query.isEmpty {
+        if summary.isFiltered && (!summary.query.isEmpty || !summary.outcomeFilters.isEmpty) {
             let formattedVisible = TestExplorerViewSupport.formatCount(summary.visibleCount)
             return "\(formattedVisible) of \(formattedTotal) tests"
         }
@@ -912,6 +967,13 @@ public struct TestExplorerInspectorView: View {
         }
         if !summary.query.isEmpty {
             return "Filtered: \(summary.query)"
+        }
+        if !summary.outcomeFilters.isEmpty {
+            let activeNames = TestOutcomeFilter.allCases
+                .filter { summary.outcomeFilters.contains($0) }
+                .map(\.displayName)
+                .joined(separator: ", ")
+            return "Filtered: \(activeNames)"
         }
         if let lastRun = controller.lastCompletedRun, lastRun.durationMs > 0 {
             return TestExplorerViewSupport.formatDuration(milliseconds: lastRun.durationMs)
@@ -992,59 +1054,110 @@ public struct TestExplorerInspectorView: View {
             }
         } else {
             let subdued = isCachedUnverified || showsFullBodyNoTests || showsFullBodyFilterEmpty
-            HStack(spacing: 10) {
-                summaryCounter(
-                    text: "\(TestExplorerViewSupport.formatCount(summary.passedCount)) passed",
+            HStack(spacing: 6) {
+                outcomeFilterPill(
+                    filter: .passed,
+                    count: summary.totalPassedCount,
+                    suffix: "passed",
                     dotColor: MinkPalette.pass.color,
-                    emphasized: !subdued && summary.passedCount > 0
+                    subdued: subdued
                 )
-                summaryCounter(
-                    text: "\(TestExplorerViewSupport.formatCount(summary.failedCount)) failed",
+                outcomeFilterPill(
+                    filter: .failed,
+                    count: summary.totalFailedCount,
+                    suffix: "failed",
                     dotColor: MinkPalette.fail.color,
-                    emphasized: !subdued && summary.failedCount > 0
+                    subdued: subdued
                 )
-                summaryCounter(
-                    text: "\(TestExplorerViewSupport.formatCount(summary.skippedCount)) skipped",
+                outcomeFilterPill(
+                    filter: .skipped,
+                    count: summary.totalSkippedCount,
+                    suffix: "skipped",
                     dotColor: MinkPalette.warn.color,
-                    emphasized: !subdued && summary.skippedCount > 0
+                    subdued: subdued
                 )
+                outcomeFilterPill(
+                    filter: .notRun,
+                    count: summary.totalNotRunCount,
+                    suffix: "not run",
+                    dotColor: MinkPalette.sub.color,
+                    subdued: subdued
+                )
+
+                if !controller.activeOutcomeFilters.isEmpty {
+                    Button {
+                        controller.clearAllFilters()
+                    } label: {
+                        Text("Clear")
+                            .font(MinkTypography.font(size: 11, weight: .medium, family: .ui))
+                            .foregroundStyle(MinkPalette.link.color)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear all filters")
+                    .accessibilityLabel("Clear")
+                    .accessibilityIdentifier("workbench.tests.filter.clear")
+                }
+
                 if let activeRun = controller.activeRun, !activeRun.state.isTerminal {
                     let remaining = max(0, activeRun.queuedCount + activeRun.runningCount)
                     let total = max(1, activeRun.completedCount + remaining)
-                    if remaining > 0 {
-                        Text("\(TestExplorerViewSupport.formatCount(remaining)) remaining")
-                            .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
-                            .foregroundStyle(MinkPalette.sub.color)
-                    }
                     Spacer(minLength: 4)
                     Text("\(activeRun.completedCount) / \(total)")
                         .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
                         .monospacedDigit()
                         .foregroundStyle(MinkPalette.sub.color)
-                } else if !controller.isRunning,
-                          controller.lastCompletedRun?.state == .cancelled,
-                          controller.notRunCountFromLastCancelledRun > 0 {
-                    Text("\(TestExplorerViewSupport.formatCount(controller.notRunCountFromLastCancelledRun)) not run")
-                        .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
-                        .foregroundStyle(MinkPalette.sub.color)
-                    Spacer(minLength: 0)
                 } else {
-                    if summary.runningCount > 0 {
-                        summaryCounter(
-                            text: "\(TestExplorerViewSupport.formatCount(summary.runningCount)) running",
-                            dotColor: MinkPalette.link.color,
-                            emphasized: true
-                        )
-                    }
-                    if summary.notRunCount > 0 && summary.runningCount > 0 {
-                        Text("\(TestExplorerViewSupport.formatCount(summary.notRunCount)) not run")
-                            .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
-                            .foregroundStyle(MinkPalette.sub.color)
-                    }
                     Spacer(minLength: 0)
                 }
             }
         }
+    }
+
+    private func outcomeFilterPill(
+        filter: TestOutcomeFilter,
+        count: Int,
+        suffix: String,
+        dotColor: Color,
+        subdued: Bool
+    ) -> some View {
+        let isActive = controller.activeOutcomeFilters.contains(filter)
+        let labelText = "\(TestExplorerViewSupport.formatCount(count)) \(suffix)"
+        let emphasized = isActive || (!subdued && count > 0 && filter != .notRun)
+        return Button {
+            controller.toggleOutcomeFilter(filter)
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Text(labelText)
+                    .font(MinkTypography.font(
+                        size: 11.5,
+                        weight: emphasized ? .medium : .regular,
+                        family: .ui
+                    ))
+                    .foregroundStyle(emphasized ? MinkPalette.ink.color : MinkPalette.sub.color)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(isActive ? MinkPalette.selection.color : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(isActive ? MinkPalette.link.color : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isActive ? "Remove \(filter.displayName) filter" : "Filter by \(filter.displayName) tests")
+        .accessibilityLabel(labelText)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityIdentifier("workbench.tests.filter.\(filter.rawValue)")
     }
 
     private func summaryCounter(text: String, dotColor: Color, emphasized: Bool) -> some View {
@@ -1215,13 +1328,14 @@ public struct TestExplorerInspectorView: View {
                         .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
                         .foregroundStyle(MinkPalette.ink.color)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     MinkIcon(.chevronDown, size: 11, tint: MinkPalette.sub.color)
                         .accessibilityHidden(true)
                 }
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .fixedSize()
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel("Group by: \(controller.groupingMode.title)")
             .accessibilityIdentifier("workbench.tests.groupBy")
 
@@ -1468,7 +1582,7 @@ public struct TestExplorerInspectorView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Button {
-                controller.clearSearch()
+                controller.clearAllFilters()
             } label: {
                 Text("Clear Filter")
                     .font(MinkTypography.font(size: 13, weight: .medium, family: .ui))
@@ -1637,7 +1751,8 @@ public struct TestExplorerInspectorView: View {
                         row: row,
                         isSelected: row.node.kind == .test && row.node.testID == controller.selectedTestID,
                         isCachedUnverified: isCachedUnverified,
-                        isFiltered: !summary.query.isEmpty,
+                        isStaleDiscovery: isStaleDiscovery,
+                        isFiltered: !summary.query.isEmpty || !summary.outcomeFilters.isEmpty,
                         isRunning: controller.isRunning,
                         projectTargetStatuses: row.node.projectPath.flatMap { targetStatusByProject[$0] } ?? [],
                         onToggleExpand: { controller.toggleExpanded(row.node.id) },
@@ -1658,6 +1773,9 @@ public struct TestExplorerInspectorView: View {
                                 className: cls,
                                 methodName: method
                             )
+                        },
+                        onRunExplicitTests: { ids, projectPath, framework in
+                            controller.runExplicitTests(ids, projectPath: projectPath, framework: framework)
                         },
                         onRevealMoreTests: { controller.revealMoreTests(in: row.node) },
                         onRevealMoreClasses: { controller.revealMoreClasses(in: row.node) }
@@ -1827,6 +1945,7 @@ private struct TestExplorerTreeRowView: View {
     let row: TestExplorerRow
     let isSelected: Bool
     let isCachedUnverified: Bool
+    let isStaleDiscovery: Bool
     let isFiltered: Bool
     let isRunning: Bool
     let projectTargetStatuses: [TestTargetStatus]
@@ -1838,6 +1957,7 @@ private struct TestExplorerTreeRowView: View {
     let onRunFramework: (String, String) -> Void
     let onRunClass: (String, String?, String) -> Void
     let onRunMethod: (String, String?, String?, String) -> Void
+    let onRunExplicitTests: ([String], String?, String?) -> Void
     let onRevealMoreTests: () -> Void
     let onRevealMoreClasses: () -> Void
 
@@ -1905,12 +2025,16 @@ private struct TestExplorerTreeRowView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(node.isExpanded ? "Collapse \(node.title)" : "Expand \(node.title)")
 
+            if node.kind != .outcomeGroup {
+                groupAggregateOutcomeIcon
+            }
+
             groupIcon
 
             highlightedTitle(
-                weight: node.kind == .project || node.kind == .theoryMethod
+                weight: node.kind == .project || node.kind == .theoryMethod || node.kind == .traitGroup
                     ? .semibold
-                    : (node.kind == .framework ? .medium : .regular),
+                    : (node.kind == .framework || node.kind == .namespaceGroup ? .medium : .regular),
                 color: MinkPalette.ink.color
             )
 
@@ -1951,6 +2075,30 @@ private struct TestExplorerTreeRowView: View {
     }
 
     @ViewBuilder
+    private var groupAggregateOutcomeIcon: some View {
+        let aggregate = node.counts.aggregateOutcome
+        let spec: (icon: MinkIconName, tint: Color) = {
+            let base: (MinkIconName, Color) = {
+                switch aggregate {
+                case .running, .queued: return (.loaderCircle, MinkPalette.link.color)
+                case .failed: return (.circleX, MinkPalette.fail.color)
+                case .skipped: return (.triangleAlert, MinkPalette.warn.color)
+                case .passed: return (.circleCheck, MinkPalette.pass.color)
+                case .notRun: return (.circle, MinkPalette.sub.color)
+                }
+            }()
+            return (base.0, isCachedUnverified ? MinkPalette.sub.color : base.1)
+        }()
+        MinkIcon(
+            spec.icon,
+            size: 13,
+            accessibilityLabel: aggregate.displayName,
+            tint: spec.tint
+        )
+        .accessibilityIdentifier("workbench.tests.node.outcome.\(node.id)")
+    }
+
+    @ViewBuilder
     private var groupIcon: some View {
         switch node.kind {
         case .project:
@@ -1961,11 +2109,18 @@ private struct TestExplorerTreeRowView: View {
             let tint = isCachedUnverified ? MinkPalette.sub.color : MinkPalette.link.color
             MinkIcon(.layers, size: 14, tint: tint)
                 .accessibilityHidden(true)
+        case .namespaceGroup:
+            MinkIcon(.braces, size: 14, tint: MinkPalette.sub.color)
+                .accessibilityHidden(true)
         case .classGroup:
             MinkIcon(.box, size: 14, tint: MinkPalette.sub.color)
                 .accessibilityHidden(true)
         case .theoryMethod:
             MinkIcon(.flaskConical, size: 14, tint: MinkPalette.link.color)
+                .accessibilityHidden(true)
+        case .traitGroup:
+            let tint = isCachedUnverified ? MinkPalette.sub.color : MinkPalette.link.color
+            MinkIcon(.tag, size: 14, tint: tint)
                 .accessibilityHidden(true)
         case .outcomeGroup:
             outcomeGroupIcon
@@ -1973,6 +2128,20 @@ private struct TestExplorerTreeRowView: View {
         default:
             EmptyView()
         }
+    }
+
+    private func descendantTestIDs(in root: TestExplorerNode) -> [String] {
+        var ids: [String] = []
+        func walk(_ current: TestExplorerNode) {
+            if let testID = current.testID {
+                ids.append(testID)
+            }
+            for child in current.children {
+                walk(child)
+            }
+        }
+        walk(root)
+        return ids
     }
 
     @ViewBuilder
@@ -2013,6 +2182,24 @@ private struct TestExplorerTreeRowView: View {
                     onRunMethod(path, node.framework, node.className, method)
                 }
             }
+        case .namespaceGroup:
+            let testIDs = descendantTestIDs(in: node)
+            if !testIDs.isEmpty {
+                rowActionIcon(.play, label: "Run namespace \(node.title)", identifier: "workbench.tests.run.namespace.\(node.id)") {
+                    onRunExplicitTests(testIDs, node.projectPath, node.framework)
+                }
+            } else {
+                groupRightMeta
+            }
+        case .traitGroup:
+            let testIDs = descendantTestIDs(in: node)
+            if !testIDs.isEmpty {
+                rowActionIcon(.play, label: "Run trait \(node.title)", identifier: "workbench.tests.run.trait.\(node.id)") {
+                    onRunExplicitTests(testIDs, nil, nil)
+                }
+            } else {
+                groupRightMeta
+            }
         default:
             groupRightMeta
         }
@@ -2029,6 +2216,13 @@ private struct TestExplorerTreeRowView: View {
             if let path = node.projectPath, let fw = node.framework {
                 Button("Run \(fw) Tests") { onRunFramework(path, fw) }
             }
+        case .namespaceGroup:
+            let testIDs = descendantTestIDs(in: node)
+            if !testIDs.isEmpty {
+                Button("Run Namespace Tests") {
+                    onRunExplicitTests(testIDs, node.projectPath, node.framework)
+                }
+            }
         case .classGroup:
             if let path = node.projectPath, let cls = node.className {
                 Button("Run Class Tests") { onRunClass(path, node.framework, cls) }
@@ -2039,11 +2233,37 @@ private struct TestExplorerTreeRowView: View {
                     onRunMethod(path, node.framework, node.className, method)
                 }
             }
+        case .traitGroup:
+            let testIDs = descendantTestIDs(in: node)
+            if !testIDs.isEmpty {
+                Button("Run Trait Tests") {
+                    onRunExplicitTests(testIDs, nil, nil)
+                }
+            }
         default:
             EmptyView()
         }
         Button(node.isExpanded ? "Collapse" : "Expand") {
             onToggleExpand()
+        }
+    }
+
+    private var shouldShowGroupDuration: Bool {
+        node.counts.totalDurationMs > 0
+            && !isCachedUnverified
+            && !isStaleDiscovery
+            && !(isRunning && (node.runningCount + node.queuedCount) > 0)
+    }
+
+    @ViewBuilder
+    private var groupDurationLabel: some View {
+        if shouldShowGroupDuration {
+            Text(TestExplorerViewSupport.formatDuration(milliseconds: node.counts.totalDurationMs))
+                .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                .monospacedDigit()
+                .foregroundStyle(MinkPalette.sub.color)
+                .lineLimit(1)
+                .accessibilityIdentifier("workbench.tests.node.duration.\(node.id)")
         }
     }
 
@@ -2064,10 +2284,12 @@ private struct TestExplorerTreeRowView: View {
                         .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
                         .foregroundStyle(MinkPalette.link.color)
                 } else if isFiltered {
+                    groupDurationLabel
                     Text("\(TestExplorerViewSupport.formatCount(node.visibleCount)) visible")
                         .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
                         .foregroundStyle(MinkPalette.sub.color)
                 } else {
+                    groupDurationLabel
                     Text(TestExplorerViewSupport.formatCount(node.visibleCount))
                         .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
                         .monospacedDigit()
@@ -2085,12 +2307,14 @@ private struct TestExplorerTreeRowView: View {
                         .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
                         .foregroundStyle(MinkPalette.warn.color)
                 } else {
+                    groupDurationLabel
                     Text("\(TestExplorerViewSupport.formatCount(node.visibleCount)) \(node.visibleCount == 1 ? "test" : "tests")")
                         .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
                         .monospacedDigit()
                         .foregroundStyle(MinkPalette.sub.color)
                 }
             } else if node.kind == .theoryMethod {
+                groupDurationLabel
                 Text("\(node.visibleCount) cases")
                     .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
                     .foregroundStyle(MinkPalette.sub.color)
@@ -2102,6 +2326,7 @@ private struct TestExplorerTreeRowView: View {
                         .monospacedDigit()
                         .foregroundStyle(MinkPalette.sub.color)
                 } else {
+                    groupDurationLabel
                     Text(TestExplorerViewSupport.formatCount(node.visibleCount))
                         .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
                         .monospacedDigit()

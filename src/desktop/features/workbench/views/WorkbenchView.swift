@@ -989,11 +989,16 @@ public struct WorkbenchView: View {
         viewModel.dismissOverflowMenu()
         viewModel.dismissDocumentChooser()
         isLanguageServicePopoverOpen = false
+        viewModel.testExplorerController.dismissInlineTestLensPopover()
     }
 
     /// Escape closes build-run overlays in order (save guard → launch profile →
     /// target picker) before dismissing the workspace trust prompt.
     private func handleWorkbenchExitCommand() {
+        if viewModel.testExplorerController.activeCodeLensPopover != nil {
+            viewModel.testExplorerController.dismissInlineTestLensPopover()
+            return
+        }
         if viewModel.testExplorerController.pendingDeclarationChooser != nil {
             viewModel.testExplorerController.dismissDeclarationChooser()
             return

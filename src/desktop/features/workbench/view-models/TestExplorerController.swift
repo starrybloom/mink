@@ -1086,6 +1086,26 @@ public final class TestExplorerController {
         )
     }
 
+    public func runExplicitTests(
+        _ testIDs: [String],
+        projectPath: String? = nil,
+        framework: String? = nil
+    ) {
+        let uniqueIDs = Array(NSOrderedSet(array: testIDs).compactMap { $0 as? String })
+        guard !uniqueIDs.isEmpty else { return }
+        runGroup(
+            TestRunGroupRequest(
+                kind: .explicitList,
+                projectPath: projectPath,
+                framework: framework,
+                className: nil,
+                methodName: nil,
+                testIDs: uniqueIDs,
+                configuration: buildConfiguration
+            )
+        )
+    }
+
     public func rerunNotRunTests() {
         guard !isClosed, let backend else { return }
         guard ensureTrustOrDefer({ [weak self] in
@@ -1250,6 +1270,30 @@ public final class TestExplorerController {
             framework: scope.framework,
             className: nil,
             visibleTestIDs: visibleIDs.sorted(),
+            configuration: buildConfiguration
+        )
+        pendingAmbiguity = nil
+        statusNotice = nil
+        let result = backend.rerunFailed(request: request)
+        applyUnavailableItems(from: result)
+        if applyRunStartResult(result) {
+            lastRunAction = .rerunFailed(request)
+        }
+    }
+
+    /// Reruns only the failed test cases belonging to a specific inline Test
+    /// CodeLens class or theory group.
+    public func rerunFailedTests(for lens: InlineTestLens) {
+        let failedIDs = lens.testIDs.filter { latestResultsByTestID[$0]?.outcome == .failed }
+        guard !isClosed, !failedIDs.isEmpty, let backend else { return }
+        guard ensureTrustOrDefer({ [weak self] in
+            self?.rerunFailedTests(for: lens)
+        }) else { return }
+        let request = TestRerunFailedRequest(
+            projectPath: lens.projectPath.isEmpty ? nil : lens.projectPath,
+            framework: lens.framework.isEmpty ? nil : lens.framework,
+            className: lens.qualifiedClassName ?? lens.className,
+            visibleTestIDs: failedIDs.sorted(),
             configuration: buildConfiguration
         )
         pendingAmbiguity = nil

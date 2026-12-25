@@ -41,6 +41,7 @@ public struct PreferencesSettingsView: View {
     public let onOpenSettingsJSON: (() -> Void)?
     public let spellingEnabled: Binding<Bool>?
     public let spellingCustomWords: Binding<[String]>?
+    private let initialTestingSection: TestingSettingsView.Section
 
     @State private var selectedEditorSection: EditorSection
     @State private var showsResetConfirmation = false
@@ -54,6 +55,7 @@ public struct PreferencesSettingsView: View {
         showsTrafficLights: Bool = true,
         availability: [LanguagePluginID: LanguagePluginAvailability] = [:],
         initialEditorSection: EditorSection = .general,
+        initialTestingSection: TestingSettingsView.Section = .discovery,
         spellingEnabled: Binding<Bool>? = nil,
         spellingCustomWords: Binding<[String]>? = nil,
         onRestartServer: (() -> Void)? = nil,
@@ -66,6 +68,7 @@ public struct PreferencesSettingsView: View {
         self.showsTrafficLights = showsTrafficLights
         self.availability = availability
         self._selectedEditorSection = State(initialValue: initialEditorSection)
+        self.initialTestingSection = initialTestingSection
         self.spellingEnabled = spellingEnabled
         self.spellingCustomWords = spellingCustomWords
         self.onRestartServer = onRestartServer
@@ -388,7 +391,10 @@ public struct PreferencesSettingsView: View {
         case .workspaceTrust:
             WorkspaceTrustSettingsView()
         case .testing:
-            TestingSettingsView(preferences: preferences)
+            TestingSettingsView(
+                preferences: preferences,
+                initialSection: initialTestingSection
+            )
         case .editor:
             editorSectionHost
         default:
@@ -544,21 +550,23 @@ public struct PreferencesSettingsView: View {
         case .extensions:
             return "C#, Razor and Markdown return to On; TypeScript returns to Off."
         case .testing:
-            return "Automatic test discovery returns to Off."
+            return "Automatic test discovery and Run tests after build return to Off."
         default:
             return "All editor preferences return to their default values."
         }
     }
 
-    private func performReset(for category: SettingsCategory) {
+    func performReset(for category: SettingsCategory) {
         switch category {
         case .extensions:
             plugins.resetToDefaults()
             companionGrammars.resetToDefaults()
         case .testing:
             preferences.resetToDefault(.testingAutoDiscoveryEnabled)
+            preferences.resetToDefault(.testingRunTestsAfterBuild)
         case .editor:
-            for id in DesktopPreferenceID.allCases where id != .testingAutoDiscoveryEnabled {
+            for id in DesktopPreferenceID.allCases
+                where id != .testingAutoDiscoveryEnabled && id != .testingRunTestsAfterBuild {
                 preferences.resetToDefault(id)
             }
             resolvedSpellingEnabled.wrappedValue = true

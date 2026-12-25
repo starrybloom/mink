@@ -31,6 +31,7 @@ public struct CodeLensOverlayView: View {
         let _ = model.testExplorerController.latestResultsByTestID
         let _ = model.testExplorerController.activeRun?.runID
         let _ = model.testExplorerController.activeRun?.durationMs
+        let activePopover = model.testExplorerController.activeCodeLensPopover
 
         let session = model.editorSession(for: document.id)
         let scale = max(0.5, min(3, session.scale))
@@ -50,26 +51,50 @@ public struct CodeLensOverlayView: View {
         )
         let visibleSignature = geometry.rangeSignature
         let documentTaskKey = "\(document.id)|\(document.fileURL?.path ?? "")|\(model.languageStatus.state)"
-
-        ZStack(alignment: .topLeading) {
-            ForEach(geometry.placements) { placement in
-                CodeLensAnnotationRowView(
-                    annotation: placement.annotation,
-                    scale: scale,
-                    onAction: { action in
-                        controller.activate(
-                            annotationId: placement.annotation.id,
-                            action: action,
-                            in: model
-                        )
-                    }
-                )
-                .offset(x: placement.x, y: placement.y)
+        let matchedPopoverPlacement: CodeLensPlacement? = activePopover.flatMap { popover in
+            geometry.placements.first { placement in
+                placement.annotation.testLens?.id == popover.lens.id
+                    || placement.annotation.id == popover.id
             }
+        }
+
+        GeometryReader { proxy in
+            ZStack(alignment: .topLeading) {
+                ForEach(geometry.placements) { placement in
+                    CodeLensAnnotationRowView(
+                        annotation: placement.annotation,
+                        scale: scale,
+                        onAction: { action in
+                            controller.activate(
+                                annotationId: placement.annotation.id,
+                                action: action,
+                                in: model
+                            )
+                        }
+                    )
+                    .offset(x: placement.x, y: placement.y)
+                }
+
+                if let popover = activePopover, let placement = matchedPopoverPlacement {
+                    let origin = Self.clampedPopoverOrigin(
+                        anchorX: placement.x,
+                        anchorY: placement.y,
+                        rowHeight: CodeLensViewportGeometry.rowHeight * scale,
+                        viewportSize: proxy.size
+                    )
+                    TestCodeLensPopoverView(
+                        popover: popover,
+                        viewModel: model
+                    )
+                    .offset(x: origin.x, y: origin.y)
+                    .zIndex(10)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
-        .allowsHitTesting(!geometry.placements.isEmpty)
+        .allowsHitTesting(!geometry.placements.isEmpty || (activePopover != nil && matchedPopoverPlacement != nil))
         .onChange(of: offsets, initial: true) { _, value in
             let manager = session.textView.layoutManager as? DocumentEditorLayoutManager
             manager?.setLensSpacing(at: value, height: CodeLensViewportGeometry.rowHeight * scale)
@@ -88,6 +113,31 @@ public struct CodeLensOverlayView: View {
         .onChange(of: visibleSignature, initial: true) { _, _ in
             controller.updateVisibleLines(geometry.visibleLines, in: model)
         }
+    }
+
+    static func clampedPopoverOrigin(
+        anchorX: CGFloat,
+        anchorY: CGFloat,
+        rowHeight: CGFloat,
+        viewportSize: CGSize
+    ) -> CGPoint {
+        let padding: CGFloat = 8
+        let cardWidth = TestCodeLensPopoverView.cardWidth
+        let estimatedHeight: CGFloat = 260
+        let maxX = max(padding, viewportSize.width - cardWidth - padding)
+        let x = min(max(padding, anchorX), maxX)
+
+        let belowY = anchorY + rowHeight + 4
+        let maxY = max(padding, viewportSize.height - estimatedHeight - padding)
+        let y: CGFloat
+        if belowY + estimatedHeight <= viewportSize.height - padding {
+            y = max(padding, belowY)
+        } else if anchorY - estimatedHeight - 4 >= padding {
+            y = anchorY - estimatedHeight - 4
+        } else {
+            y = min(max(padding, belowY), maxY)
+        }
+        return CGPoint(x: x, y: y)
     }
 }
 
@@ -175,22 +225,53 @@ public struct CodeLensAnnotationRowView: View {
             }
             return lens.kind.isGroup ? .runAllTests : .runTest
         }()
+        let isInspectHovered = hoveredAction == .inspectTestLens
+        let isInspectFocused = focusedAction == .inspectTestLens
         let isHovered = hoveredAction == action
         let isFocused = focusedAction == action
         let actionColor: Color = (isHovered || isFocused || lens.state == .notRun)
             ? MinkPalette.link.color
             : MinkPalette.sub.color
-        let iconSpec = testLensIcon(for: lens.state)
+        let iconSpec = Self.testLensIcon(for: lens.state)
 
         return HStack(spacing: 6 * scale) {
-            HStack(spacing: 4 * scale) {
-                MinkIcon(iconSpec.icon, size: 12 * scale, tint: iconSpec.tint)
-                    .accessibilityHidden(true)
-                Text(lens.statusText)
-                    .font(MinkTypography.font(size: 11.5 * scale, weight: .regular, family: .ui))
-                    .foregroundStyle(MinkPalette.sub.color)
-                    .lineLimit(1)
+            Button {
+                onAction(.inspectTestLens)
+            } label: {
+                HStack(spacing: 4 * scale) {
+                    MinkIcon(iconSpec.icon, size: 12 * scale, tint: iconSpec.tint)
+                        .accessibilityHidden(true)
+                    Text(lens.statusText)
+                        .font(MinkTypography.font(size: 11.5 * scale, weight: .regular, family: .ui))
+                        .foregroundStyle(
+                            (isInspectHovered || isInspectFocused)
+                                ? MinkPalette.link.color
+                                : MinkPalette.sub.color
+                        )
+                        .lineLimit(1)
+                }
+                .padding(.vertical, 2 * scale)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(
+                            isInspectFocused ? MinkPalette.link.color : Color.clear,
+                            lineWidth: 1
+                        )
+                        .padding(.horizontal, -5 * scale)
+                )
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focusedAction, equals: .inspectTestLens)
+            .onHover { hovering in
+                hoveredAction = hovering
+                    ? .inspectTestLens
+                    : (hoveredAction == .inspectTestLens ? nil : hoveredAction)
+            }
+            .accessibilityLabel("Inspect \(lens.statusText)")
+            .accessibilityIdentifier("workbench.codelens.test.inspect.\(lens.id)")
 
             Rectangle()
                 .fill(MinkPalette.line.color)
@@ -228,7 +309,7 @@ public struct CodeLensAnnotationRowView: View {
         .frame(height: 18 * scale, alignment: .leading)
     }
 
-    private func testLensIcon(for state: InlineTestLensState) -> (icon: MinkIconName, tint: Color) {
+    static func testLensIcon(for state: InlineTestLensState) -> (icon: MinkIconName, tint: Color) {
         switch state {
         case .passed:
             return (.circleCheck, MinkPalette.pass.color)
@@ -293,6 +374,355 @@ public struct CodeLensAnnotationRowView: View {
                 ? "workbench.codelens.references.\(annotation.id)"
                 : "workbench.codelens.implementations.\(annotation.id)"
         )
+    }
+}
+
+// MARK: - VS-style Test CodeLens Popover Card
+
+@MainActor
+public struct TestCodeLensPopoverView: View {
+    public static let cardWidth: CGFloat = 340
+
+    public let popover: InlineTestLensPopoverState
+    @Bindable private var viewModel: WorkbenchViewModel
+    @State private var hoveredCaseID: String?
+
+    public init(
+        popover: InlineTestLensPopoverState,
+        viewModel: WorkbenchViewModel
+    ) {
+        self.popover = popover
+        self.viewModel = viewModel
+    }
+
+    private var controller: TestExplorerController {
+        viewModel.testExplorerController
+    }
+
+    private var failedCaseCount: Int {
+        popover.cases.filter { $0.outcome == .failed }.count
+    }
+
+    private var showsRerunFailedButton: Bool {
+        (popover.lens.kind.isGroup || popover.cases.count > 1) && failedCaseCount > 0 && !popover.lens.isRunning
+    }
+
+    private var primaryButtonTitle: String {
+        if popover.lens.isRunning { return "Cancel" }
+        return popover.lens.kind.isGroup ? "Run all" : "Run"
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            headerSection
+            actionBarSection
+
+            if popover.cases.count > 1 {
+                hairline
+                memberCasesSection
+            }
+
+            if let failed = popover.failedResult {
+                hairline
+                failureSummarySection(failed)
+            }
+        }
+        .padding(12)
+        .frame(width: Self.cardWidth, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(MinkPalette.dialogSurface.color)
+                .shadow(color: .black.opacity(0.24), radius: 12, y: 6)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(MinkPalette.dialogBorder.color, lineWidth: 1)
+        )
+        .onExitCommand {
+            controller.dismissInlineTestLensPopover()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Test CodeLens details for \(popover.title)")
+        .accessibilityIdentifier("workbench.codelens.test.popover")
+    }
+
+    private var hairline: some View {
+        Rectangle()
+            .fill(MinkPalette.line.color)
+            .frame(height: 1)
+            .accessibilityHidden(true)
+    }
+
+    private var headerSection: some View {
+        let iconSpec = CodeLensAnnotationRowView.testLensIcon(for: popover.lens.state)
+        return HStack(alignment: .top, spacing: 8) {
+            MinkIcon(iconSpec.icon, size: 15, tint: iconSpec.tint)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(popover.title)
+                    .font(MinkTypography.font(size: 13, weight: .semibold, family: .ui))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .accessibilityIdentifier("workbench.codelens.test.popover.title")
+
+                Text(popover.contextLabel)
+                    .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.sub.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .accessibilityIdentifier("workbench.codelens.test.popover.context")
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                controller.dismissInlineTestLensPopover()
+            } label: {
+                MinkIcon(.x, size: 13, tint: MinkPalette.sub.color)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Close")
+            .accessibilityLabel("Close")
+            .accessibilityIdentifier("workbench.codelens.test.popover.close")
+        }
+    }
+
+    private var actionBarSection: some View {
+        HStack(spacing: 6) {
+            Button {
+                controller.activateInlineTestLens(popover.lens)
+            } label: {
+                HStack(spacing: 4) {
+                    MinkIcon(
+                        popover.lens.isRunning ? .square : .play,
+                        size: 11,
+                        tint: MinkPalette.canvas.color
+                    )
+                    Text(primaryButtonTitle)
+                        .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                        .foregroundStyle(MinkPalette.canvas.color)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(MinkPalette.link.color)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(primaryButtonTitle)
+            .accessibilityIdentifier("workbench.codelens.test.popover.primaryAction")
+
+            if showsRerunFailedButton {
+                Button {
+                    controller.rerunFailedTests(for: popover.lens)
+                } label: {
+                    HStack(spacing: 4) {
+                        MinkIcon(.rotateCcw, size: 11, tint: MinkPalette.ink.color)
+                        Text("Rerun failed")
+                            .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                            .foregroundStyle(MinkPalette.ink.color)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(MinkPalette.canvas.color)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Rerun failed")
+                .accessibilityIdentifier("workbench.codelens.test.popover.rerunFailed")
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                if let id = popover.primaryTestID {
+                    controller.revealTest(id, in: viewModel)
+                }
+                controller.dismissInlineTestLensPopover()
+            } label: {
+                Text("Open in Test Explorer")
+                    .font(MinkTypography.font(size: 11.5, weight: .medium, family: .ui))
+                    .foregroundStyle(MinkPalette.link.color)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open in Test Explorer")
+            .accessibilityIdentifier("workbench.codelens.test.popover.openInExplorer")
+        }
+    }
+
+    private var memberCasesSection: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(popover.cases) { caseItem in
+                    popoverCaseRow(caseItem)
+                }
+            }
+        }
+        .frame(maxHeight: 180)
+    }
+
+    private func popoverCaseRow(_ caseItem: InlineTestLensPopoverCase) -> some View {
+        let iconSpec = outcomeIcon(for: caseItem.outcome)
+        let isRowHovered = hoveredCaseID == caseItem.id
+        let statusOrDuration: String = {
+            if let durationMs = caseItem.durationMs {
+                return TestExplorerViewSupport.formatDuration(milliseconds: durationMs)
+            }
+            return caseItem.outcome.displayName
+        }()
+
+        return HStack(spacing: 6) {
+            MinkIcon(iconSpec.icon, size: 12, tint: iconSpec.tint)
+                .accessibilityHidden(true)
+
+            Text(caseItem.displayName)
+                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                .foregroundStyle(MinkPalette.ink.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 4)
+
+            Text(statusOrDuration)
+                .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                .monospacedDigit()
+                .foregroundStyle(MinkPalette.sub.color)
+                .lineLimit(1)
+
+            Button {
+                controller.runSingleTest(caseItem.testID)
+            } label: {
+                MinkIcon(.play, size: 11, tint: isRowHovered ? MinkPalette.link.color : MinkPalette.sub.color)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Run \(caseItem.displayName)")
+            .accessibilityLabel("Run \(caseItem.displayName)")
+            .accessibilityIdentifier("workbench.codelens.test.popover.case.run.\(caseItem.testID)")
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 24)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isRowHovered ? MinkPalette.hoverHighlightFill.color : Color.clear)
+        )
+        .onHover { hovering in
+            hoveredCaseID = hovering ? caseItem.id : (hoveredCaseID == caseItem.id ? nil : hoveredCaseID)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("workbench.codelens.test.popover.case.\(caseItem.testID)")
+    }
+
+    @ViewBuilder
+    private func failureSummarySection(_ failed: TestCaseResult) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let message = failed.errorMessage, !message.isEmpty {
+                Text(message)
+                    .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                    .foregroundStyle(MinkPalette.fail.color)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("workbench.codelens.test.popover.error")
+            }
+
+            if (failed.expected?.isEmpty == false) || (failed.actual?.isEmpty == false) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let expected = failed.expected, !expected.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("Expected:")
+                                .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                                .foregroundStyle(MinkPalette.sub.color)
+                                .frame(width: 54, alignment: .leading)
+                            Text(expected)
+                                .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))
+                                .foregroundStyle(MinkPalette.pass.color)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .accessibilityIdentifier("workbench.codelens.test.popover.expected")
+                    }
+                    if let actual = failed.actual, !actual.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("Actual:")
+                                .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                                .foregroundStyle(MinkPalette.sub.color)
+                                .frame(width: 54, alignment: .leading)
+                            Text(actual)
+                                .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))
+                                .foregroundStyle(MinkPalette.fail.color)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .accessibilityIdentifier("workbench.codelens.test.popover.actual")
+                    }
+                }
+                .padding(7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MinkPalette.canvas.color)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+                )
+            }
+
+            if let frame = failed.stackFrames.first {
+                let isClickable = !(frame.filePath?.isEmpty ?? true)
+                Button {
+                    guard isClickable else { return }
+                    Task { await controller.openStackFrame(frame, in: viewModel) }
+                    controller.dismissInlineTestLensPopover()
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(frame.displayLocation)
+                            .font(MinkTypography.font(size: 11.5, weight: .medium, family: .ui))
+                            .foregroundStyle(isClickable ? MinkPalette.link.color : MinkPalette.sub.color)
+                            .lineLimit(1)
+                        if !frame.symbol.isEmpty {
+                            Text(frame.symbol)
+                                .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                                .foregroundStyle(MinkPalette.sub.color)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!isClickable)
+                .accessibilityLabel(frame.displayLocation)
+                .accessibilityIdentifier("workbench.codelens.test.popover.frame")
+            }
+        }
+    }
+
+    private func outcomeIcon(for outcome: TestOutcomeKind) -> (icon: MinkIconName, tint: Color) {
+        switch outcome {
+        case .passed: return (.circleCheck, MinkPalette.pass.color)
+        case .failed: return (.circleX, MinkPalette.fail.color)
+        case .skipped: return (.triangleAlert, MinkPalette.warn.color)
+        case .running, .queued: return (.loaderCircle, MinkPalette.link.color)
+        case .notRun: return (.circle, MinkPalette.sub.color)
+        }
     }
 }
 

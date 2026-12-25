@@ -1,3 +1,4 @@
+import AppKit
 import MinkDesignSystem
 import SwiftUI
 
@@ -7,9 +8,69 @@ import SwiftUI
 @MainActor
 public struct TestExplorerFailureDetailView: View {
     @Bindable private var viewModel: WorkbenchViewModel
+    @State private var copiedTestID: String?
+    @State private var copiedResetTask: Task<Void, Never>?
 
     public init(viewModel: WorkbenchViewModel) {
         self.viewModel = viewModel
+    }
+
+    /// Formats a plain-text report of the selected test's failure, output, and
+    /// stack trace for clipboard copy.
+    public static func formattedFailureDetails(
+        test: TestCaseIdentity,
+        result: TestCaseResult
+    ) -> String {
+        var lines: [String] = []
+        lines.append(test.displayName)
+        let contextParts = [
+            test.projectName.isEmpty ? nil : test.projectName,
+            test.framework.isEmpty ? nil : test.framework,
+            test.runner == .unknown ? nil : test.runner.displayName,
+            test.className.isEmpty ? nil : test.className,
+        ].compactMap { $0 }
+        if !contextParts.isEmpty {
+            lines.append("Target: \(contextParts.joined(separator: " · "))")
+        }
+        if let durationMs = result.durationMs {
+            lines.append("Duration: \(TestExplorerViewSupport.formatDuration(milliseconds: durationMs))")
+        }
+        if result.outcome == .skipped {
+            let reason = result.skipReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            lines.append(reason.isEmpty ? "Outcome: Skipped" : "Outcome: Skipped · \(reason)")
+        }
+        if let message = result.errorMessage, !message.isEmpty {
+            lines.append("")
+            lines.append("Error:")
+            lines.append(message)
+        }
+        if let expected = result.expected, !expected.isEmpty {
+            lines.append("Expected: \(expected)")
+        }
+        if let actual = result.actual, !actual.isEmpty {
+            lines.append("Actual: \(actual)")
+        }
+        let output = result.outputText
+        if !output.isEmpty {
+            lines.append("")
+            lines.append("Output:")
+            lines.append(output)
+        }
+        if !result.stackFrames.isEmpty {
+            lines.append("")
+            lines.append("Stack trace:")
+            for frame in result.stackFrames {
+                let location = frame.displayLocation
+                if frame.symbol.isEmpty {
+                    lines.append("  at \(location)")
+                } else if location.isEmpty {
+                    lines.append("  at \(frame.symbol)")
+                } else {
+                    lines.append("  at \(frame.symbol) in \(location)")
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     private var controller: TestExplorerController {
@@ -115,6 +176,8 @@ public struct TestExplorerFailureDetailView: View {
                         )
                         .accessibilityIdentifier("workbench.tests.detail.duration")
                 }
+
+                copyDetailsButton(test: test, result: result)
 
                 detailIconButton(
                     icon: .play,
@@ -392,6 +455,49 @@ public struct TestExplorerFailureDetailView: View {
         .disabled(!isClickable)
         .accessibilityLabel("\(frame.displayLocation) \(frame.symbol)")
         .accessibilityIdentifier("workbench.tests.detail.frame.\(index)")
+    }
+
+    private func copyDetailsButton(
+        test: TestCaseIdentity,
+        result: TestCaseResult
+    ) -> some View {
+        let isCopied = copiedTestID == test.id
+        return Button {
+            let formatted = Self.formattedFailureDetails(test: test, result: result)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(formatted, forType: .string)
+            copiedTestID = test.id
+            copiedResetTask?.cancel()
+            copiedResetTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(1_500))
+                guard !Task.isCancelled else { return }
+                if copiedTestID == test.id {
+                    copiedTestID = nil
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                MinkIcon(
+                    isCopied ? .check : .copy,
+                    size: 13,
+                    tint: isCopied ? MinkPalette.pass.color : MinkPalette.sub.color
+                )
+                if isCopied {
+                    Text("Copied")
+                        .font(MinkTypography.font(size: 11, weight: .medium, family: .ui))
+                        .foregroundStyle(MinkPalette.pass.color)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, isCopied ? 5 : 0)
+            .frame(minWidth: 22, minHeight: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isCopied ? "Copied failure details" : "Copy failure details")
+        .accessibilityLabel("Copy failure details")
+        .accessibilityValue(isCopied ? "Copied" : "")
+        .accessibilityIdentifier("workbench.tests.failure.copy")
     }
 
     private func detailIconButton(

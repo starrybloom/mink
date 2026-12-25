@@ -135,17 +135,7 @@ public struct TestingSettingsView: View {
                 footnote: "Use the Discovery tab to control opt-in automatic test discovery for trusted solutions."
             )
         case .execution:
-            summarySectionContent(
-                heading: "Test execution",
-                description: "Run single tests, classes, frameworks, projects, or rerun only failed tests in the current scope.",
-                cardTitle: "Execution safeguards",
-                rows: [
-                    ("Parameterized tests", "Single data rows that cannot be isolated prompt before running the whole method"),
-                    ("Cancellation", "Cancelling a run clears queued tests as Not run and keeps completed outcomes"),
-                    ("Rerun failed", "Disabled when the current scope has no failed tests; disappeared tests are flagged Unavailable"),
-                ],
-                footnote: "Test runs always use the active build configuration selected in the workbench toolbar."
-            )
+            executionSectionContent
         case .codeLens:
             summarySectionContent(
                 heading: "Inline test CodeLens",
@@ -180,6 +170,119 @@ public struct TestingSettingsView: View {
             get: { preferences.testingAutoDiscoveryEnabled },
             set: { _ = preferences.setTestingAutoDiscoveryEnabled($0) }
         )
+    }
+
+    private var runTestsAfterBuildBinding: Binding<Bool> {
+        Binding(
+            get: { preferences.testingRunTestsAfterBuild },
+            set: { _ = preferences.setTestingRunTestsAfterBuild($0) }
+        )
+    }
+
+    private var executionSectionContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Test execution")
+                    .font(MinkTypography.font(size: 18, weight: .bold, family: .ui))
+                    .foregroundStyle(SettingsTheme.ink.color)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("settings.testing.execution.title")
+
+                Text("Run single tests, classes, frameworks, projects, or rerun only failed tests in the current scope.")
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.sub.color)
+                    .accessibilityIdentifier("settings.testing.execution.description")
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Run tests after build")
+                            .font(MinkTypography.font(size: 14, weight: .semibold, family: .ui))
+                            .foregroundStyle(SettingsTheme.ink.color)
+                        Text("Automatically run affected tests in Test Explorer whenever a local build succeeds in a trusted solution.")
+                            .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                            .foregroundStyle(SettingsTheme.sub.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    Toggle(isOn: runTestsAfterBuildBinding) {
+                        Text("Run tests after build")
+                    }
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .accessibilityLabel("Run tests after build")
+                    .accessibilityValue(preferences.testingRunTestsAfterBuild ? "On" : "Off")
+                    .accessibilityIdentifier("settings.testing.runTestsAfterBuild.toggle")
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 16)
+
+                cardDivider
+
+                detailRow(label: "Applies to", value: "Trusted solutions only")
+
+                cardDivider
+
+                detailRow(
+                    label: "When off",
+                    value: "Builds refresh test discovery without executing tests automatically"
+                )
+            }
+            .frame(width: SettingsMetrics.pluginCardWidth, alignment: .leading)
+            .background(SettingsTheme.cardSurface.color)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(SettingsTheme.line.color, lineWidth: 1)
+            )
+
+            HStack(spacing: 8) {
+                MinkIcon(.info, size: 15, tint: SettingsTheme.link.color)
+                    .accessibilityHidden(true)
+                Text("Applies to trusted solutions only. Restricted workspaces never execute tests automatically.")
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.sub.color)
+                    .accessibilityIdentifier("settings.testing.execution.footnote")
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Execution safeguards")
+                    .font(MinkTypography.font(size: 13, weight: .semibold, family: .ui))
+                    .foregroundStyle(SettingsTheme.ink.color)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 14)
+                    .padding(.bottom, 10)
+
+                detailRow(
+                    label: "Parameterized tests",
+                    value: "Single data rows that cannot be isolated prompt before running the whole method"
+                )
+
+                cardDivider
+
+                detailRow(
+                    label: "Cancellation",
+                    value: "Cancelling a run clears queued tests as Not run and keeps completed outcomes"
+                )
+
+                cardDivider
+
+                detailRow(
+                    label: "Rerun failed",
+                    value: "Disabled when the current scope has no failed tests; disappeared tests are flagged Unavailable"
+                )
+            }
+            .frame(width: SettingsMetrics.pluginCardWidth, alignment: .leading)
+            .background(SettingsTheme.cardSurface.color)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(SettingsTheme.line.color, lineWidth: 1)
+            )
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 20)
     }
 
     private var discoverySectionContent: some View {

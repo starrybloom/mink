@@ -615,5 +615,428 @@ extension DesktopAppKitTestSuite {
             nav.showCSharpDotNet()
             #expect(nav.selectedCategory == .csharpDotNet)
         }
+
+        // MARK: - Accessibility Press Helper
+
+        @discardableResult
+        private func pressElement(
+            withIdentifier identifier: String,
+            in helper: AccessibilityAuditHelper
+        ) -> Bool {
+            func find(in object: NSObject, visited: inout Set<ObjectIdentifier>) -> NSObject? {
+                let id = ObjectIdentifier(object)
+                guard visited.insert(id).inserted else { return nil }
+                if object.responds(to: NSSelectorFromString("accessibilityIdentifier")),
+                   let value = object.value(forKey: "accessibilityIdentifier") as? String,
+                   value == identifier {
+                    return object
+                }
+                let children: [Any]
+                if let accessible = object as? any NSAccessibilityProtocol {
+                    children = accessible.accessibilityChildren()
+                        ?? accessible.accessibilityChildrenInNavigationOrder()
+                        ?? []
+                } else if object.responds(to: NSSelectorFromString("accessibilityChildren")),
+                          let found = object.value(forKey: "accessibilityChildren") as? [Any] {
+                    children = found
+                } else {
+                    children = []
+                }
+                for child in children {
+                    if let childObj = child as? NSObject,
+                       let match = find(in: childObj, visited: &visited) {
+                        return match
+                    }
+                }
+                return nil
+            }
+
+            _ = helper.snapshotElements()
+            var visited = Set<ObjectIdentifier>()
+            guard let target = find(in: helper.hostingView, visited: &visited) else {
+                return false
+            }
+            let pressSelector = NSSelectorFromString("accessibilityPerformPress")
+            guard target.responds(to: pressSelector) else { return false }
+            _ = target.perform(pressSelector)
+            _ = helper.snapshotElements()
+            return true
+        }
+
+        // MARK: - Wave 4B: Visual Studio Parity Outcome Filter Pills
+
+        @Test("Outcome filter pills filter rows while retaining unfiltered counts and Clear Filter clears text and outcome filters in Dark & Light")
+        func outcomeFilterPillsFilterRowsPreserveCountsAndClearAll() {
+            let (model, _, _) = makePopulatedModel()
+
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                model.testExplorerController.clearAllFilters()
+                let helper = AccessibilityAuditHelper(
+                    rootView: TestExplorerInspectorView(viewModel: model),
+                    size: inspectorSize,
+                    appearance: appearance
+                )
+                defer {
+                    helper.window.orderOut(nil)
+                    helper.window.close()
+                    AccessibilityAuditHelper.drainMainRunLoopStop()
+                }
+
+                let initial = helper.snapshotElements()
+                let initialIDs = Set(initial.compactMap(\.identifier))
+                let initialText = allText(in: initial)
+                #expect(initialIDs.contains("workbench.tests.filter.passed"))
+                #expect(initialIDs.contains("workbench.tests.filter.failed"))
+                #expect(initialIDs.contains("workbench.tests.filter.skipped"))
+                #expect(initialIDs.contains("workbench.tests.filter.notRun"))
+                #expect(initialText.contains("3 passed"))
+                #expect(initialText.contains("1 failed"))
+                #expect(initialText.contains("1 skipped"))
+                #expect(initialText.contains("0 not run"))
+
+                // Click Failed filter pill
+                #expect(pressElement(withIdentifier: "workbench.tests.filter.failed", in: helper))
+                #expect(model.testExplorerController.activeOutcomeFilters == [.failed])
+                #expect(model.testExplorerController.tree.visibleTests.map(\.id) == ["t2"])
+
+                let failedElements = helper.snapshotElements()
+                let failedIDs = Set(failedElements.compactMap(\.identifier))
+                let failedText = allText(in: failedElements)
+                #expect(failedIDs.contains("workbench.tests.filter.clear"))
+                // Unfiltered scope pill counts remain intact
+                #expect(failedText.contains("3 passed"))
+                #expect(failedText.contains("1 failed"))
+                #expect(failedText.contains("1 skipped"))
+                #expect(failedText.contains("0 not run"))
+                #expect(failedText.contains("1 of 5 tests"))
+                #expect(failedText.contains("AppliesMemberDiscount"))
+                #expect(!failedText.contains("AcceptsValidPayment"))
+
+                // Combine search query with outcome filter -> empty filter state
+                model.testExplorerController.searchQuery = "OrderService"
+                let emptyElements = helper.snapshotElements()
+                let emptyIDs = Set(emptyElements.compactMap(\.identifier))
+                #expect(emptyIDs.contains("workbench.tests.clearFilter"))
+
+                // Click Clear Filter -> clears BOTH search query and outcome filters
+                #expect(pressElement(withIdentifier: "workbench.tests.clearFilter", in: helper))
+                #expect(model.testExplorerController.searchQuery.isEmpty)
+                #expect(model.testExplorerController.activeOutcomeFilters.isEmpty)
+                #expect(model.testExplorerController.tree.visibleTests.count == 5)
+            }
+        }
+
+        // MARK: - Wave 4B: VS Grouping, Aggregate Status/Duration, Expand/Collapse & Copy Failure
+
+        @Test("VS namespace/trait grouping, aggregate parent icons and durations, Expand/Collapse All, and Copy failure details work in Dark & Light")
+        func vsGroupingAggregateIconsDurationsExpandCollapseAndCopyFailure() {
+            let (model, _, tests) = makePopulatedModel()
+            model.testExplorerController.traitsByTestID = [
+                tests[0].id: ["Category=Checkout"],
+                tests[1].id: ["Category=Checkout"],
+            ]
+
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                model.testExplorerController.groupingMode = .projectFrameworkNamespaceClass
+                model.testExplorerController.expandAll()
+                let helper = AccessibilityAuditHelper(
+                    rootView: TestExplorerInspectorView(viewModel: model),
+                    size: inspectorSize,
+                    appearance: appearance
+                )
+                defer {
+                    helper.window.orderOut(nil)
+                    helper.window.close()
+                    AccessibilityAuditHelper.drainMainRunLoopStop()
+                }
+
+                let elements = helper.snapshotElements()
+                let ids = Set(elements.compactMap(\.identifier))
+                let text = allText(in: elements)
+
+                #expect(ids.contains("workbench.tests.header.expandAll"))
+                #expect(ids.contains("workbench.tests.header.collapseAll"))
+                #expect(ids.contains("workbench.tests.runMenu"))
+                #expect(ids.contains("workbench.tests.failure.copy"))
+
+                // Namespace grouping + aggregate outcome icons + parent total durations
+                #expect(ids.contains { $0.hasPrefix("workbench.tests.node.namespace|") })
+                let projectOutcomeIcon = elements.first {
+                    $0.identifier == "workbench.tests.node.outcome.project|/ws/Harbor.Api.Tests/Harbor.Api.Tests.csproj"
+                }
+                #expect(projectOutcomeIcon?.label == "Failed")
+                let coreOutcomeIcon = elements.first {
+                    $0.identifier == "workbench.tests.node.outcome.project|/ws/Harbor.Core.Tests/Harbor.Core.Tests.csproj"
+                }
+                #expect(coreOutcomeIcon?.label == "Passed")
+                #expect(ids.contains { $0.hasPrefix("workbench.tests.node.duration.project|") })
+                // Harbor.Api.Tests total duration: 15 + 18 + 14 = 47 ms; Harbor.Core.Tests: 21 ms
+                #expect(text.contains("47 ms"))
+                #expect(text.contains("21 ms"))
+
+                // Collapse All & Expand All buttons
+                let expandedRowCount = model.testExplorerController.tree.rows.count
+                #expect(pressElement(withIdentifier: "workbench.tests.header.collapseAll", in: helper))
+                #expect(model.testExplorerController.expandedNodeIDs.isEmpty)
+                #expect(model.testExplorerController.tree.rows.count < expandedRowCount)
+
+                #expect(pressElement(withIdentifier: "workbench.tests.header.expandAll", in: helper))
+                #expect(model.testExplorerController.tree.rows.count == expandedRowCount)
+
+                // Traits grouping renders trait groups
+                model.testExplorerController.groupingMode = .traits
+                model.testExplorerController.expandAll()
+                let traitElements = helper.snapshotElements()
+                let traitIDs = Set(traitElements.compactMap(\.identifier))
+                let traitText = allText(in: traitElements)
+                #expect(traitIDs.contains("workbench.tests.node.trait|Category=Checkout"))
+                #expect(traitText.contains("Category=Checkout"))
+                #expect(traitText.contains("No traits"))
+
+                // Copy failure details writes formatted report to NSPasteboard.general
+                NSPasteboard.general.clearContents()
+                #expect(pressElement(withIdentifier: "workbench.tests.failure.copy", in: helper))
+                let copied = NSPasteboard.general.string(forType: .string) ?? ""
+                #expect(copied.contains("AppliesMemberDiscount"))
+                #expect(copied.contains("Harbor.Api.Tests"))
+                #expect(copied.contains("18 ms"))
+                #expect(copied.contains("Assert.Equal() Failure: Values differ"))
+                #expect(copied.contains("Expected: 90.00"))
+                #expect(copied.contains("Actual: 100.00"))
+                #expect(copied.contains("Applying member discount for VIP tier"))
+                #expect(copied.contains("CheckoutTests.cs:24"))
+            }
+        }
+
+        // MARK: - Wave 4B: Interactive Test CodeLens Status Button & Popover Card
+
+        @Test("Interactive Test CodeLens status button and TestCodeLensPopoverView support cases, failure frame, Rerun failed, Reveal, and Escape in Dark & Light")
+        func interactiveTestCodeLensAndPopoverInDarkAndLight() throws {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mink-codelens-popover-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let sourceFile = tempDir.appendingPathComponent("CheckoutTests.cs")
+            let sourceLines = (1...30).map { "// line \($0)" }.joined(separator: "\n")
+            try sourceLines.write(to: sourceFile, atomically: true, encoding: .utf8)
+
+            let (model, backend, tests) = makePopulatedModel()
+            let t1 = tests[0]
+            let t2 = tests[1]
+            model.testExplorerController.latestResultsByTestID[t2.id] = makeTestResult(
+                t2,
+                outcome: .failed,
+                durationMs: 18,
+                errorMessage: "Assert.Equal() Failure: Values differ",
+                expected: "90.00",
+                actual: "100.00",
+                stackFrames: [
+                    TestStackFrame(
+                        filePath: sourceFile.path,
+                        fileName: "CheckoutTests.cs",
+                        line: 24,
+                        symbol: "CheckoutTests.AppliesMemberDiscount()"
+                    ),
+                ],
+                timestampMs: 10
+            )
+
+            let classLens = InlineTestLens(
+                id: "class-checkout",
+                declarationLine: 4,
+                projectPath: t1.projectPath,
+                framework: "net9.0",
+                kind: .classGroup(className: "CheckoutTests", testIDs: [t1.id, t2.id]),
+                state: .mixed(passed: 1, failed: 1, skipped: 0, running: 0, total: 2),
+                declarationName: "CheckoutTests",
+                qualifiedClassName: t1.className
+            )
+            let annotation = CodeLensAnnotation(
+                id: classLens.id,
+                path: sourceFile.path,
+                name: "CheckoutTests",
+                kind: .type,
+                range: LspRange(
+                    start: LspPosition(line: 4, character: 0),
+                    end: LspPosition(line: 4, character: 13)
+                ),
+                documentVersion: 1,
+                references: .unsupported,
+                implementations: .unsupported,
+                testLens: classLens,
+                isTestLensOnly: true
+            )
+
+            // 1. Clicking left status indicator invokes .inspectTestLens
+            var receivedActions: [CodeLensAction] = []
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let rowHelper = AccessibilityAuditHelper(
+                    rootView: CodeLensAnnotationRowView(
+                        annotation: annotation,
+                        onAction: { receivedActions.append($0) }
+                    ),
+                    size: CGSize(width: 420, height: 32),
+                    appearance: appearance
+                )
+                let rowElements = rowHelper.snapshotElements()
+                let rowIDs = Set(rowElements.compactMap(\.identifier))
+                #expect(rowIDs.contains("workbench.codelens.test.inspect.class-checkout"))
+                #expect(rowIDs.contains("workbench.codelens.test.class-checkout"))
+                #expect(pressElement(withIdentifier: "workbench.codelens.test.inspect.class-checkout", in: rowHelper))
+                rowHelper.window.orderOut(nil)
+                rowHelper.window.close()
+                AccessibilityAuditHelper.drainMainRunLoopStop()
+            }
+            #expect(receivedActions == [.inspectTestLens, .inspectTestLens])
+
+            // 2. Popover renders header, actions, member cases, failure summary & frame in Dark & Light
+            model.testExplorerController.openInlineTestLensPopover(classLens)
+            let popover = try #require(model.testExplorerController.activeCodeLensPopover)
+
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let popoverElements = audit(
+                    TestCodeLensPopoverView(popover: popover, viewModel: model),
+                    size: CGSize(width: 400, height: 460),
+                    appearance: appearance
+                )
+                let ids = Set(popoverElements.compactMap(\.identifier))
+                let text = allText(in: popoverElements)
+
+                #expect(ids.contains("workbench.codelens.test.popover"))
+                #expect(ids.contains("workbench.codelens.test.popover.primaryAction"))
+                #expect(ids.contains("workbench.codelens.test.popover.rerunFailed"))
+                #expect(ids.contains("workbench.codelens.test.popover.openInExplorer"))
+                #expect(ids.contains("workbench.codelens.test.popover.close"))
+                #expect(ids.contains("workbench.codelens.test.popover.case.\(t1.id)"))
+                #expect(ids.contains("workbench.codelens.test.popover.case.\(t2.id)"))
+                #expect(ids.contains("workbench.codelens.test.popover.case.run.\(t1.id)"))
+                #expect(ids.contains("workbench.codelens.test.popover.frame"))
+
+                #expect(text.contains("CheckoutTests"))
+                #expect(text.contains("Run all"))
+                #expect(text.contains("Rerun failed"))
+                #expect(text.contains("Open in Test Explorer"))
+                #expect(text.contains("AcceptsValidPayment"))
+                #expect(text.contains("AppliesMemberDiscount"))
+                #expect(text.contains("Assert.Equal() Failure: Values differ"))
+                #expect(text.contains("90.00"))
+                #expect(text.contains("100.00"))
+                #expect(text.contains("CheckoutTests.cs:24"))
+            }
+
+            // 3. Interactive actions on the popover
+            let popHelper = AccessibilityAuditHelper(
+                rootView: TestCodeLensPopoverView(popover: popover, viewModel: model),
+                size: CGSize(width: 400, height: 460),
+                appearance: .darkAqua
+            )
+            defer {
+                popHelper.window.orderOut(nil)
+                popHelper.window.close()
+                AccessibilityAuditHelper.drainMainRunLoopStop()
+            }
+
+            // Rerun failed runs ONLY failed cases in this class
+            #expect(pressElement(withIdentifier: "workbench.codelens.test.popover.rerunFailed", in: popHelper))
+            let rerunRequest = try #require(backend.rerunRequests.last)
+            #expect(rerunRequest.visibleTestIDs == [t2.id])
+
+            // Per-case Run button runs single case
+            #expect(pressElement(withIdentifier: "workbench.codelens.test.popover.case.run.\(t1.id)", in: popHelper))
+            #expect(backend.singleRunCalls.last?.testID == t1.id)
+
+            // Open in Test Explorer reveals test and dismisses popover
+            model.isInspectorVisible = false
+            model.selectedRightRailTab = .outline
+            #expect(pressElement(withIdentifier: "workbench.codelens.test.popover.openInExplorer", in: popHelper))
+            #expect(model.isInspectorVisible == true)
+            #expect(model.selectedRightRailTab == .tests)
+            #expect(model.testExplorerController.selectedTestID == t2.id)
+            #expect(model.testExplorerController.activeCodeLensPopover == nil)
+
+            // Re-open and dismiss via Close button & Escape dismissal path
+            model.testExplorerController.openInlineTestLensPopover(classLens)
+            #expect(model.testExplorerController.activeCodeLensPopover != nil)
+            #expect(pressElement(withIdentifier: "workbench.codelens.test.popover.close", in: popHelper))
+            #expect(model.testExplorerController.activeCodeLensPopover == nil)
+
+            // Clamping keeps popover safely inside viewport bounds
+            let clamped = CodeLensOverlayView.clampedPopoverOrigin(
+                anchorX: 760,
+                anchorY: 580,
+                rowHeight: 21,
+                viewportSize: CGSize(width: 800, height: 600)
+            )
+            #expect(clamped.x >= 8 && clamped.x + TestCodeLensPopoverView.cardWidth <= 800)
+            #expect(clamped.y >= 8 && clamped.y < 580)
+        }
+
+        // MARK: - Wave 4B: Settings -> Testing -> Execution & Reset Defaults
+
+        @Test("Settings -> Testing -> Execution renders Run tests after build toggle, persists value, and Reset Testing Defaults resets both preferences in Dark & Light")
+        func testingExecutionRunTestsAfterBuildSettingAndReset() throws {
+            let (defaults, suiteName) = makeTestViewsDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let preferences = DesktopPreferencesStore(defaults: defaults)
+            let navigation = SettingsNavigationModel(selectedCategory: .testing)
+            #expect(preferences.testingRunTestsAfterBuild == false)
+
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let view = PreferencesSettingsView(
+                    preferences: preferences,
+                    navigation: navigation,
+                    initialTestingSection: .execution
+                )
+                let elements = audit(view, size: settingsSize, appearance: appearance)
+                let ids = Set(elements.compactMap(\.identifier))
+                let text = allText(in: elements)
+
+                #expect(ids.contains("settings.testing.runTestsAfterBuild.toggle"))
+                #expect(ids.contains("settings.testing.resetDefaults"))
+                #expect(text.contains("Run tests after build"))
+                #expect(text.contains("Automatically run affected tests in Test Explorer whenever a local build succeeds in a trusted solution."))
+                #expect(text.contains("Applies to trusted solutions only. Restricted workspaces never execute tests automatically."))
+
+                let toggle = try #require(elements.first { $0.identifier == "settings.testing.runTestsAfterBuild.toggle" })
+                #expect(toggle.value == "0" || toggle.value == "Off")
+            }
+
+            // Persist toggle & reflect live On value
+            #expect(preferences.setTestingAutoDiscoveryEnabled(true))
+            #expect(preferences.setTestingRunTestsAfterBuild(true))
+
+            let onElements = audit(
+                PreferencesSettingsView(
+                    preferences: preferences,
+                    navigation: navigation,
+                    initialTestingSection: .execution
+                ),
+                size: settingsSize,
+                appearance: .darkAqua
+            )
+            let onToggle = try #require(onElements.first { $0.identifier == "settings.testing.runTestsAfterBuild.toggle" })
+            #expect(onToggle.value == "1" || onToggle.value == "On")
+
+            let reloaded = DesktopPreferencesStore(defaults: defaults)
+            #expect(reloaded.testingAutoDiscoveryEnabled == true)
+            #expect(reloaded.testingRunTestsAfterBuild == true)
+
+            // Reset Editor defaults must not clobber Testing preferences
+            let settingsView = PreferencesSettingsView(
+                preferences: preferences,
+                navigation: navigation,
+                initialTestingSection: .execution
+            )
+            settingsView.performReset(for: .editor)
+            #expect(preferences.testingAutoDiscoveryEnabled == true)
+            #expect(preferences.testingRunTestsAfterBuild == true)
+
+            // Reset Testing Defaults resets BOTH testingAutoDiscoveryEnabled and testingRunTestsAfterBuild
+            settingsView.performReset(for: .testing)
+            #expect(preferences.testingAutoDiscoveryEnabled == false)
+            #expect(preferences.testingRunTestsAfterBuild == false)
+        }
     }
 }
