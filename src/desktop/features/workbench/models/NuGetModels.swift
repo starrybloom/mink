@@ -704,6 +704,8 @@ public struct NuGetUpdateProgress: Sendable, Equatable {
     public let targetVersion: String
     public let sourceKey: String
     public let declarationFileName: String
+    public let affectedProjectPaths: [String]
+    public let batchItems: [NuGetUpdatePreview]
     public var readStep: NuGetOperationStepStatus
     public var writeStep: NuGetOperationStepStatus
     public var restoreStep: NuGetOperationStepStatus
@@ -717,6 +719,8 @@ public struct NuGetUpdateProgress: Sendable, Equatable {
         targetVersion: String,
         sourceKey: String,
         declarationFileName: String,
+        affectedProjectPaths: [String] = [],
+        batchItems: [NuGetUpdatePreview] = [],
         readStep: NuGetOperationStepStatus = .pending,
         writeStep: NuGetOperationStepStatus = .pending,
         restoreStep: NuGetOperationStepStatus = .pending
@@ -729,6 +733,8 @@ public struct NuGetUpdateProgress: Sendable, Equatable {
         self.targetVersion = targetVersion
         self.sourceKey = sourceKey
         self.declarationFileName = declarationFileName
+        self.affectedProjectPaths = affectedProjectPaths
+        self.batchItems = batchItems
         self.readStep = readStep
         self.writeStep = writeStep
         self.restoreStep = restoreStep
@@ -919,6 +925,55 @@ public struct NuGetUpdatePreview: Sendable, Equatable {
     }
 }
 
+public struct NuGetBatchUpdatePreview: Sendable, Equatable {
+    public let items: [NuGetUpdatePreview]
+    public let affectedProjectPaths: [String]
+    public let affectedProjectNames: [String]
+    public let hasSharedCentralEdits: Bool
+    public let declarationFileNames: [String]
+
+    public init(
+        items: [NuGetUpdatePreview],
+        affectedProjectPaths: [String],
+        affectedProjectNames: [String],
+        hasSharedCentralEdits: Bool,
+        declarationFileNames: [String]
+    ) {
+        self.items = items
+        self.affectedProjectPaths = affectedProjectPaths
+        self.affectedProjectNames = affectedProjectNames
+        self.hasSharedCentralEdits = hasSharedCentralEdits
+        self.declarationFileNames = declarationFileNames
+    }
+
+    public init(items: [NuGetUpdatePreview]) {
+        var paths: [String] = []
+        var names: [String] = []
+        var files: [String] = []
+        func appendUnique(_ value: String, to array: inout [String]) {
+            guard !value.isEmpty else { return }
+            if !array.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+                array.append(value)
+            }
+        }
+        for item in items {
+            appendUnique(item.projectPath, to: &paths)
+            appendUnique(item.projectName, to: &names)
+            for name in item.affectedProjectNames {
+                appendUnique(name, to: &names)
+            }
+            appendUnique(item.declarationFileName, to: &files)
+        }
+        self.init(
+            items: items,
+            affectedProjectPaths: paths,
+            affectedProjectNames: names,
+            hasSharedCentralEdits: items.contains(where: \.isSharedCentral),
+            declarationFileNames: files
+        )
+    }
+}
+
 public struct NuGetUpdateRequest: Sendable, Equatable {
     public let packageID: String
     public let projectPath: String
@@ -969,6 +1024,8 @@ public struct NuGetUpdateFailure: Sendable, Equatable {
     public let summary: String
     public let detail: String
     public let declarationFileName: String
+    public let affectedProjectPaths: [String]
+    public let batchItems: [NuGetUpdatePreview]
 
     public init(
         packageID: String,
@@ -979,7 +1036,9 @@ public struct NuGetUpdateFailure: Sendable, Equatable {
         fileModified: Bool,
         summary: String,
         detail: String,
-        declarationFileName: String
+        declarationFileName: String,
+        affectedProjectPaths: [String] = [],
+        batchItems: [NuGetUpdatePreview] = []
     ) {
         self.packageID = packageID
         self.projectPath = projectPath
@@ -990,6 +1049,8 @@ public struct NuGetUpdateFailure: Sendable, Equatable {
         self.summary = NuGetSanitizer.sanitizeMessage(summary)
         self.detail = NuGetSanitizer.sanitizeMessage(detail)
         self.declarationFileName = declarationFileName
+        self.affectedProjectPaths = affectedProjectPaths
+        self.batchItems = batchItems
     }
 }
 
@@ -1263,6 +1324,7 @@ public protocol NuGetBackend: AnyObject, Sendable {
     func cancelCheckUpdates(requestID: UInt64)
     func startInstall(request: NuGetInstallRequest) -> UInt64
     func startUpdate(request: NuGetUpdateRequest) -> UInt64
+    func startBatchUpdate(requests: [NuGetUpdateRequest]) -> UInt64
     func startRemove(request: NuGetRemoveRequest) -> UInt64
     func fetchPackageDetails(sourceKey: String, packageID: String, version: String) -> UInt64
     func cancelPackageDetails(requestID: UInt64)
@@ -1273,4 +1335,8 @@ public protocol NuGetBackend: AnyObject, Sendable {
 public extension NuGetBackend {
     func fetchPackageDetails(sourceKey: String, packageID: String, version: String) -> UInt64 { 0 }
     func cancelPackageDetails(requestID: UInt64) {}
+    func startBatchUpdate(requests: [NuGetUpdateRequest]) -> UInt64 {
+        guard requests.count == 1 else { return 0 }
+        return startUpdate(request: requests[0])
+    }
 }

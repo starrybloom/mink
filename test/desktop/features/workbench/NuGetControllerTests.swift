@@ -56,6 +56,7 @@ final class FakeNuGetBackend: NuGetBackend, @unchecked Sendable {
     private(set) var cancelledCheckIDs: [UInt64] = []
     private(set) var installRequests: [NuGetInstallRequest] = []
     private(set) var updateRequests: [NuGetUpdateRequest] = []
+    private(set) var batchUpdateRequests: [[NuGetUpdateRequest]] = []
     private(set) var removeRequests: [NuGetRemoveRequest] = []
     private(set) var fetchDetailsCalls: [FetchDetailsCall] = []
     private(set) var cancelledDetailsIDs: [UInt64] = []
@@ -182,6 +183,13 @@ final class FakeNuGetBackend: NuGetBackend, @unchecked Sendable {
     func startUpdate(request: NuGetUpdateRequest) -> UInt64 {
         lock.withLock {
             updateRequests.append(request)
+            return allocateOperationID()
+        }
+    }
+
+    func startBatchUpdate(requests: [NuGetUpdateRequest]) -> UInt64 {
+        lock.withLock {
+            batchUpdateRequests.append(requests)
             return allocateOperationID()
         }
     }
@@ -1943,6 +1951,555 @@ struct NuGetControllerTests {
         #expect(controller.referencesByProjectPath[apiProjectPath]?.directReferences.first?.resolvedVersion == "13.0.3")
         #expect(controller.updateCheckReport?.items.first?.installedVersion == "13.0.3")
         #expect(controller.updateCheckReport?.items.first?.status == .upToDate)
+    }
+
+    @Test("Update selection toggles items, selects only updatable items, and clears on project change or new report")
+    func updateSelectionState() async {
+        let backend = FakeNuGetBackend(sourcesReport: sampleSources())
+        let controller = makeController(backend: backend)
+        defer { controller.close() }
+        controller.loadSourcesOffline()
+        controller.selectedProjectPath = apiProjectPath
+        let alpha = makeUpdateItem(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            packageID: "Alpha",
+            installedVersion: "1.0.0",
+            latestVersion: "1.1.0",
+            status: .updateAvailable
+        )
+        let beta = makeUpdateItem(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            packageID: "Beta",
+            installedVersion: "2.0.0",
+            latestVersion: "2.1.0",
+            status: .updateAvailable
+        )
+        let current = makeUpdateItem(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            packageID: "Serilog",
+            installedVersion: "4.0.0",
+            latestVersion: "4.0.0",
+            status: .upToDate
+        )
+        let items = [alpha, beta, current]
+        #expect(controller.selectedUpdateItemIDs.isEmpty)
+
+        controller.toggleUpdateSelection(itemID: alpha.id)
+        #expect(controller.selectedUpdateItemIDs == Set([alpha.id]))
+        #expect(controller.selectedUpdatableItems(in: items).map(\.id) == [alpha.id])
+        controller.toggleUpdateSelection(itemID: alpha.id)
+        #expect(controller.selectedUpdateItemIDs.isEmpty)
+
+        controller.selectAllUpdates(in: items)
+        #expect(controller.selectedUpdatableItems(in: items).map(\.id) == [alpha.id, beta.id])
+        controller.deselectAllUpdates()
+        #expect(controller.selectedUpdateItemIDs.isEmpty)
+
+        controller.setAllUpdatesSelected(true, in: items)
+        #expect(controller.selectedUpdatableItems(in: items).count == 2)
+        controller.setAllUpdatesSelected(false, in: items)
+        #expect(controller.selectedUpdateItemIDs.isEmpty)
+
+        controller.selectAllUpdates(in: items)
+        #expect(controller.selectedUpdateItemIDs.count == 2)
+        controller.selectedProjectPath = coreProjectPath
+        #expect(controller.selectedUpdateItemIDs.isEmpty)
+        controller.selectedProjectPath = apiProjectPath
+
+        controller.selectAllUpdates(in: items)
+        #expect(controller.selectedUpdateItemIDs.count == 2)
+        controller.checkForUpdates()
+        let checkID = try! #require(controller.activeUpdateCheckRequestID)
+        backend.emitUpdateCheck(
+            requestID: checkID,
+            report: makeUpdateCheckReport(projectPath: apiProjectPath, items: items)
+        )
+        #expect(await waitForWorkspaceToolsCondition { controller.activeUpdateCheckRequestID == nil })
+        #expect(controller.selectedUpdateItemIDs.isEmpty)
+    }
+
+    @Test("Batch update delegates single-item confirmations, previews multi-item batches with shared central scope, and cancel touches nothing")
+    func batchConfirmationPreviewAndCancel() async throws {
+        let backend = FakeNuGetBackend(sourcesReport: sampleSources())
+        let centralPreview = makePreview(
+            packageID: "Newtonsoft.Json",
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            declarationFileName: "Directory.Packages.props",
+            declarationLine: 12,
+            isSharedCentral: true,
+            affectedProjectNames: ["Harbor.Api", "Harbor.Core"]
+        )
+        backend.setPreview(centralPreview)
+        let controller = makeController(backend: backend)
+        defer { controller.close() }
+        controller.loadSourcesOffline()
+        controller.selectedProjectPath = apiProjectPath
+
+        let centralApi = makeUpdateItem(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            packageID: "Newtonsoft.Json",
+            installedVersion: "12.0.3",
+            latestVersion: "13.0.3",
+            status: .updateAvailable,
+            sourceKey: "nuget.org"
+        )
+        let coreSerilog = makeUpdateItem(
+            projectPath: coreProjectPath,
+            projectName: "Harbor.Core",
+            packageID: "Serilog",
+            installedVersion: "3.1.1",
+            latestVersion: "4.0.0",
+            status: .updateAvailable,
+            sourceKey: "internal"
+        )
+        let upToDate = makeUpdateItem(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            packageID: "Polly",
+            installedVersion: "8.0.0",
+            latestVersion: "8.0.0",
+            status: .upToDate
+        )
+        let unknownLatest = makeUpdateItem(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            packageID: "Mystery.Lib",
+            installedVersion: "1.0.0",
+            latestVersion: nil,
+            status: .updateAvailable
+        )
+
+        // Empty or non-updatable selection returns false without opening anything.
+        #expect(!controller.requestBatchUpdate(items: [upToDate, unknownLatest]))
+        #expect(controller.pendingBatchUpdateConfirmation == nil)
+        #expect(controller.pendingUpdateConfirmation == nil)
+        #expect(backend.batchUpdateRequests.isEmpty)
+
+        // Exactly one item preserves the single-package confirmation flow.
+        #expect(controller.requestBatchUpdate(items: [centralApi]))
+        #expect(controller.pendingUpdateConfirmation == centralPreview)
+        #expect(controller.pendingBatchUpdateConfirmation == nil)
+        controller.cancelUpdateConfirmation()
+
+        let previewCallsBeforeMulti = backend.previewUpdateCalls.count
+        #expect(controller.requestBatchUpdate(items: [centralApi, coreSerilog, upToDate, unknownLatest]))
+        let batch = try! #require(controller.pendingBatchUpdateConfirmation)
+        #expect(controller.pendingUpdateConfirmation == nil)
+        #expect(batch.items.count == 2)
+        #expect(batch.items[0] == centralPreview)
+        let fallback = batch.items[1]
+        #expect(fallback.packageID == "Serilog")
+        #expect(fallback.projectPath == coreProjectPath)
+        #expect(fallback.projectName == "Harbor.Core")
+        #expect(fallback.currentVersion == "3.1.1")
+        #expect(fallback.targetVersion == "4.0.0")
+        #expect(fallback.sourceKey == "internal")
+        #expect(fallback.declarationFileName == "Harbor.Core.csproj")
+        #expect(fallback.isSharedCentral == false)
+        #expect(fallback.affectedProjectNames == ["Harbor.Core"])
+        #expect(batch.affectedProjectPaths == [apiProjectPath, coreProjectPath])
+        #expect(batch.affectedProjectNames == ["Harbor.Api", "Harbor.Core"])
+        #expect(batch.hasSharedCentralEdits == true)
+        #expect(batch.declarationFileNames == ["Directory.Packages.props", "Harbor.Core.csproj"])
+        #expect(Array(backend.previewUpdateCalls.suffix(2)) == [
+            FakeNuGetBackend.PreviewUpdateCall(
+                projectPath: apiProjectPath,
+                packageID: "Newtonsoft.Json",
+                targetVersion: "13.0.3",
+                sourceKey: "nuget.org"
+            ),
+            FakeNuGetBackend.PreviewUpdateCall(
+                projectPath: coreProjectPath,
+                packageID: "Serilog",
+                targetVersion: "4.0.0",
+                sourceKey: "internal"
+            ),
+        ])
+        #expect(backend.previewUpdateCalls.count == previewCallsBeforeMulti + 2)
+        #expect(backend.batchUpdateRequests.isEmpty)
+        #expect(backend.updateRequests.isEmpty)
+        #expect(controller.updateFailure == nil)
+
+        controller.cancelBatchUpdateConfirmation()
+        #expect(controller.pendingBatchUpdateConfirmation == nil)
+        #expect(backend.batchUpdateRequests.isEmpty)
+        #expect(controller.updateFailure == nil)
+    }
+
+    @Test("Batch update save guard covers every affected project, starts one batch, and refreshes all projects plus selection on verified success")
+    func batchUpdateSaveGuardAndVerifiedSuccess() async throws {
+        let backend = FakeNuGetBackend(sourcesReport: sampleSources())
+        let oldApi = makeDirectReference(
+            projectPath: apiProjectPath,
+            packageID: "Newtonsoft.Json",
+            declaredVersion: "12.0.3",
+            resolvedVersion: "12.0.3",
+            provenance: .centralInherited,
+            declaredFileName: "Directory.Packages.props",
+            isCentrallyManaged: true,
+            sharedProjectNames: ["Harbor.Api", "Harbor.Core"]
+        )
+        let oldCore = makeDirectReference(
+            projectPath: coreProjectPath,
+            packageID: "Newtonsoft.Json",
+            declaredVersion: "12.0.3",
+            resolvedVersion: "12.0.3",
+            provenance: .centralInherited,
+            declaredFileName: "Directory.Packages.props",
+            isCentrallyManaged: true,
+            sharedProjectNames: ["Harbor.Api", "Harbor.Core"]
+        )
+        backend.setReferencesReport(makeReferencesReport(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            direct: [oldApi]
+        ))
+        backend.setReferencesReport(makeReferencesReport(
+            projectPath: coreProjectPath,
+            projectName: "Harbor.Core",
+            direct: [oldCore]
+        ))
+        let apiPreview = makePreview(
+            packageID: "Newtonsoft.Json",
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            declarationFileName: "Directory.Packages.props",
+            declarationLine: 12,
+            isSharedCentral: true,
+            affectedProjectNames: ["Harbor.Api", "Harbor.Core"]
+        )
+        let corePreview = makePreview(
+            packageID: "Newtonsoft.Json",
+            projectPath: coreProjectPath,
+            projectName: "Harbor.Core",
+            declarationFileName: "Directory.Packages.props",
+            declarationLine: 12,
+            isSharedCentral: true,
+            affectedProjectNames: ["Harbor.Core", "Harbor.Api"]
+        )
+        backend.setPreview(apiPreview)
+        backend.setPreview(corePreview)
+
+        let controller = makeController(backend: backend)
+        defer { controller.close() }
+        controller.loadSourcesOffline()
+        controller.loadReferencesOffline(forProjectPath: apiProjectPath)
+        controller.loadReferencesOffline(forProjectPath: coreProjectPath)
+
+        controller.checkForUpdates()
+        let checkID = try! #require(controller.activeUpdateCheckRequestID)
+        let apiItem = makeUpdateItem(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            packageID: "Newtonsoft.Json",
+            installedVersion: "12.0.3",
+            latestVersion: "13.0.3"
+        )
+        let coreItem = makeUpdateItem(
+            projectPath: coreProjectPath,
+            projectName: "Harbor.Core",
+            packageID: "Newtonsoft.Json",
+            installedVersion: "12.0.3",
+            latestVersion: "13.0.3"
+        )
+        backend.emitUpdateCheck(
+            requestID: checkID,
+            report: makeUpdateCheckReport(
+                projectPath: workspacePath,
+                items: [apiItem, coreItem]
+            )
+        )
+        #expect(await waitForWorkspaceToolsCondition { controller.activeUpdateCheckRequestID == nil })
+        let reportItems = try! #require(controller.updateCheckReport?.items)
+        controller.selectAllUpdates(in: reportItems)
+        #expect(controller.selectedUpdateItemIDs.count == 2)
+        #expect(controller.requestBatchUpdate(items: controller.selectedUpdatableItems(in: reportItems)))
+        let batch = try! #require(controller.pendingBatchUpdateConfirmation)
+        #expect(batch.affectedProjectPaths == [apiProjectPath, coreProjectPath])
+        #expect(batch.declarationFileNames == ["Directory.Packages.props"])
+
+        controller.dirtyDocumentsProvider = {
+            [
+                BuildRunDirtyDocument(
+                    id: "core-program",
+                    path: "/work/Harbor.Core/Program.cs",
+                    displayName: "Program.cs",
+                    relativeDetail: "Harbor.Core · unsaved changes",
+                    isUntitled: false
+                ),
+            ]
+        }
+        controller.confirmBatchUpdate()
+        #expect(backend.batchUpdateRequests.isEmpty)
+        guard case let .confirm(action, affectedFiles, _, _) = controller.saveGuardState else {
+            Issue.record("Expected batch update save guard, got \(String(describing: controller.saveGuardState))")
+            return
+        }
+        #expect(action == .update)
+        #expect(affectedFiles.map(\.path) == ["/work/Harbor.Core/Program.cs"])
+
+        // Cancelling the batch confirmation also clears a pending save guard.
+        controller.cancelBatchUpdateConfirmation()
+        #expect(controller.pendingBatchUpdateConfirmation == nil)
+        #expect(controller.saveGuardState == nil)
+        #expect(backend.batchUpdateRequests.isEmpty)
+
+        #expect(controller.requestBatchUpdate(items: controller.selectedUpdatableItems(in: reportItems)))
+        #expect(controller.pendingBatchUpdateConfirmation != nil)
+        controller.confirmBatchUpdate()
+        guard case .confirm(.update, _, _, _) = controller.saveGuardState else {
+            Issue.record("Expected batch update save guard again, got \(String(describing: controller.saveGuardState))")
+            return
+        }
+        var savedPaths: [String] = []
+        controller.saveDocumentHandler = { path in
+            savedPaths.append(path)
+            return .saved
+        }
+        await controller.confirmSaveAffectedAndContinue()
+        #expect(savedPaths == ["/work/Harbor.Core/Program.cs"])
+        #expect(controller.saveGuardState == nil)
+        #expect(backend.batchUpdateRequests.count == 1)
+        let requests = backend.batchUpdateRequests[0]
+        #expect(requests.map(\.projectPath) == [apiProjectPath, coreProjectPath])
+        #expect(requests.map(\.packageID) == ["Newtonsoft.Json", "Newtonsoft.Json"])
+        #expect(requests.map(\.targetVersion) == ["13.0.3", "13.0.3"])
+        #expect(requests.map(\.sourceKey) == ["nuget.org", "nuget.org"])
+        #expect(controller.pendingBatchUpdateConfirmation == nil)
+        let active = try! #require(controller.activeUpdateOperation)
+        #expect(active.affectedProjectPaths == [apiProjectPath, coreProjectPath])
+        #expect(active.batchItems == batch.items)
+        let operationID = active.operationID
+
+        let newApi = makeDirectReference(
+            projectPath: apiProjectPath,
+            packageID: "Newtonsoft.Json",
+            declaredVersion: "13.0.3",
+            resolvedVersion: "13.0.3",
+            provenance: .centralInherited,
+            declaredFileName: "Directory.Packages.props",
+            isCentrallyManaged: true,
+            sharedProjectNames: ["Harbor.Api", "Harbor.Core"]
+        )
+        let newCore = makeDirectReference(
+            projectPath: coreProjectPath,
+            packageID: "Newtonsoft.Json",
+            declaredVersion: "13.0.3",
+            resolvedVersion: "13.0.3",
+            provenance: .centralInherited,
+            declaredFileName: "Directory.Packages.props",
+            isCentrallyManaged: true,
+            sharedProjectNames: ["Harbor.Api", "Harbor.Core"]
+        )
+        backend.setReferencesReport(makeReferencesReport(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            direct: [newApi]
+        ))
+        backend.setReferencesReport(makeReferencesReport(
+            projectPath: coreProjectPath,
+            projectName: "Harbor.Core",
+            direct: [newCore]
+        ))
+        let inspectBeforeSuccess = backend.inspectReferencesCalls.count
+        backend.emitMutation(NuGetMutationUpdate(
+            operationID: operationID,
+            kind: .update,
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            packageID: "Newtonsoft.Json",
+            version: "13.0.3",
+            sourceKey: "nuget.org",
+            readStep: .done,
+            writeStep: .done,
+            restoreStep: .done,
+            outcome: .succeeded
+        ))
+        #expect(await waitForWorkspaceToolsCondition { controller.activeUpdateOperation == nil })
+        #expect(backend.inspectReferencesCalls.count == inspectBeforeSuccess + 2)
+        #expect(Set(backend.inspectReferencesCalls.suffix(2)) == Set([apiProjectPath, coreProjectPath]))
+        #expect(controller.updateFailure == nil)
+        #expect(controller.referencesByProjectPath[apiProjectPath]?.directReferences.first?.resolvedVersion == "13.0.3")
+        #expect(controller.referencesByProjectPath[coreProjectPath]?.directReferences.first?.resolvedVersion == "13.0.3")
+        #expect(controller.updateCheckReport?.updateAvailableItems.isEmpty == true)
+        #expect(controller.updateCheckReport?.upToDateItems.count == 2)
+        #expect(controller.updateCheckReport?.items.allSatisfy {
+            $0.installedVersion == "13.0.3" && $0.status == .upToDate
+        } == true)
+        #expect(controller.selectedUpdateItemIDs.isEmpty)
+    }
+
+    @Test("Batch update failure preserves prior verified versions across projects until refresh reloads every affected project")
+    func batchUpdateFailurePreservesAndRefreshesAllProjects() async throws {
+        let backend = FakeNuGetBackend(sourcesReport: sampleSources())
+        let oldApi = makeDirectReference(
+            projectPath: apiProjectPath,
+            packageID: "Newtonsoft.Json",
+            declaredVersion: "12.0.3",
+            resolvedVersion: "12.0.3",
+            provenance: .centralInherited,
+            declaredFileName: "Directory.Packages.props",
+            isCentrallyManaged: true,
+            sharedProjectNames: ["Harbor.Api", "Harbor.Core"]
+        )
+        let oldCore = makeDirectReference(
+            projectPath: coreProjectPath,
+            packageID: "Newtonsoft.Json",
+            declaredVersion: "12.0.3",
+            resolvedVersion: "12.0.3",
+            provenance: .centralInherited,
+            declaredFileName: "Directory.Packages.props",
+            isCentrallyManaged: true,
+            sharedProjectNames: ["Harbor.Api", "Harbor.Core"]
+        )
+        backend.setReferencesReport(makeReferencesReport(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            direct: [oldApi]
+        ))
+        backend.setReferencesReport(makeReferencesReport(
+            projectPath: coreProjectPath,
+            projectName: "Harbor.Core",
+            direct: [oldCore]
+        ))
+        let apiPreview = makePreview(
+            packageID: "Newtonsoft.Json",
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            declarationFileName: "Directory.Packages.props",
+            declarationLine: 12,
+            isSharedCentral: true,
+            affectedProjectNames: ["Harbor.Api", "Harbor.Core"]
+        )
+        let corePreview = makePreview(
+            packageID: "Newtonsoft.Json",
+            projectPath: coreProjectPath,
+            projectName: "Harbor.Core",
+            declarationFileName: "Directory.Packages.props",
+            declarationLine: 12,
+            isSharedCentral: true,
+            affectedProjectNames: ["Harbor.Core", "Harbor.Api"]
+        )
+        backend.setPreview(apiPreview)
+        backend.setPreview(corePreview)
+
+        let controller = makeController(backend: backend)
+        defer { controller.close() }
+        controller.loadSourcesOffline()
+        controller.loadReferencesOffline(forProjectPath: apiProjectPath)
+        controller.loadReferencesOffline(forProjectPath: coreProjectPath)
+
+        controller.checkForUpdates()
+        let checkID = try! #require(controller.activeUpdateCheckRequestID)
+        let apiItem = makeUpdateItem(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            packageID: "Newtonsoft.Json",
+            installedVersion: "12.0.3",
+            latestVersion: "13.0.3"
+        )
+        let coreItem = makeUpdateItem(
+            projectPath: coreProjectPath,
+            projectName: "Harbor.Core",
+            packageID: "Newtonsoft.Json",
+            installedVersion: "12.0.3",
+            latestVersion: "13.0.3"
+        )
+        backend.emitUpdateCheck(
+            requestID: checkID,
+            report: makeUpdateCheckReport(
+                projectPath: workspacePath,
+                items: [apiItem, coreItem]
+            )
+        )
+        #expect(await waitForWorkspaceToolsCondition { controller.activeUpdateCheckRequestID == nil })
+        let reportItems = try! #require(controller.updateCheckReport?.items)
+        #expect(controller.requestBatchUpdate(items: reportItems))
+        let batch = try! #require(controller.pendingBatchUpdateConfirmation)
+        controller.confirmBatchUpdate()
+        #expect(backend.batchUpdateRequests.count == 1)
+        let operationID = try! #require(controller.activeUpdateOperation?.operationID)
+
+        backend.emitMutation(NuGetMutationUpdate(
+            operationID: operationID,
+            kind: .update,
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            packageID: "Newtonsoft.Json",
+            version: "13.0.3",
+            sourceKey: "nuget.org",
+            readStep: .done,
+            writeStep: .done,
+            restoreStep: .failed,
+            outcome: .failed(
+                summary: "Update failed while writing https://user:secret@feed.example.com/v3/index.json?api_key=abc123",
+                detail: "Restore did not verify https://user:secret@feed.example.com/v3/index.json",
+                fileWasWritten: true,
+                priorVerifiedVersion: "12.0.3"
+            )
+        ))
+        #expect(await waitForWorkspaceToolsCondition { controller.activeUpdateOperation == nil })
+
+        let failure = try! #require(controller.updateFailure)
+        #expect(failure.packageID == "Newtonsoft.Json")
+        #expect(failure.projectPath == apiProjectPath)
+        #expect(failure.affectedProjectPaths == [apiProjectPath, coreProjectPath])
+        #expect(failure.batchItems == batch.items)
+        #expect(failure.fileModified == true)
+        #expect(failure.summary.contains("secret") == false)
+        #expect(failure.summary.contains("abc123") == false)
+        #expect(failure.detail.contains("secret") == false)
+        #expect(controller.referencesByProjectPath[apiProjectPath]?.directReferences.first?.resolvedVersion == "12.0.3")
+        #expect(controller.referencesByProjectPath[coreProjectPath]?.directReferences.first?.resolvedVersion == "12.0.3")
+        #expect(controller.updateCheckReport?.items.allSatisfy {
+            $0.installedVersion == "12.0.3" && $0.status == .updateAvailable
+        } == true)
+
+        let newApi = makeDirectReference(
+            projectPath: apiProjectPath,
+            packageID: "Newtonsoft.Json",
+            declaredVersion: "13.0.3",
+            resolvedVersion: "13.0.3",
+            provenance: .centralInherited,
+            declaredFileName: "Directory.Packages.props",
+            isCentrallyManaged: true,
+            sharedProjectNames: ["Harbor.Api", "Harbor.Core"]
+        )
+        let newCore = makeDirectReference(
+            projectPath: coreProjectPath,
+            packageID: "Newtonsoft.Json",
+            declaredVersion: "13.0.3",
+            resolvedVersion: "13.0.3",
+            provenance: .centralInherited,
+            declaredFileName: "Directory.Packages.props",
+            isCentrallyManaged: true,
+            sharedProjectNames: ["Harbor.Api", "Harbor.Core"]
+        )
+        backend.setReferencesReport(makeReferencesReport(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            direct: [newApi]
+        ))
+        backend.setReferencesReport(makeReferencesReport(
+            projectPath: coreProjectPath,
+            projectName: "Harbor.Core",
+            direct: [newCore]
+        ))
+        let inspectBeforeRefresh = backend.inspectReferencesCalls.count
+        controller.refreshResolvedStateAfterFailure()
+        #expect(backend.inspectReferencesCalls.count == inspectBeforeRefresh + 2)
+        #expect(Set(backend.inspectReferencesCalls.suffix(2)) == Set([apiProjectPath, coreProjectPath]))
+        #expect(controller.updateFailure == nil)
+        #expect(controller.referencesByProjectPath[apiProjectPath]?.directReferences.first?.resolvedVersion == "13.0.3")
+        #expect(controller.referencesByProjectPath[coreProjectPath]?.directReferences.first?.resolvedVersion == "13.0.3")
+        #expect(controller.updateCheckReport?.items.allSatisfy {
+            $0.installedVersion == "13.0.3" && $0.status == .upToDate
+        } == true)
     }
 
     // MARK: #106

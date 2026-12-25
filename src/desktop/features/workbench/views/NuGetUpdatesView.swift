@@ -174,38 +174,56 @@ public struct NuGetUpdatesView: View {
                 )
             } else {
                 NuGetSplitPane {
-                    ScrollView(.vertical) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            if !available.isEmpty {
-                                listSectionHeader(
-                                    "UPDATES AVAILABLE (\(available.count))",
-                                    color: MinkPalette.link.color,
-                                    identifier: "nuget.updates.section.available"
-                                )
-                                ForEach(available) { item in
-                                    updateListRow(item, isSelected: activeItem?.id == item.id)
-                                }
-                            }
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !available.isEmpty {
+                            selectAllToolbar(available: available)
+                        }
 
-                            if !upToDate.isEmpty {
-                                listSectionHeader(
-                                    "UP TO DATE (\(upToDate.count))",
-                                    color: MinkPalette.pass.color,
-                                    identifier: "nuget.updates.section.upToDate"
-                                )
-                                ForEach(upToDate) { item in
-                                    updateListRow(item, isSelected: activeItem?.id == item.id)
+                        ScrollView(.vertical) {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                if !available.isEmpty {
+                                    listSectionHeader(
+                                        "UPDATES AVAILABLE (\(available.count))",
+                                        color: MinkPalette.link.color,
+                                        identifier: "nuget.updates.section.available"
+                                    )
+                                    ForEach(available) { item in
+                                        updateListRow(
+                                            item,
+                                            isSelected: activeItem?.id == item.id,
+                                            showsCheckbox: true
+                                        )
+                                    }
                                 }
-                            }
 
-                            if !unknown.isEmpty {
-                                listSectionHeader(
-                                    "UNKNOWN (\(unknown.count))",
-                                    color: MinkPalette.warn.color,
-                                    identifier: "nuget.updates.unknownSection"
-                                )
-                                ForEach(unknown) { item in
-                                    updateListRow(item, isSelected: activeItem?.id == item.id)
+                                if !upToDate.isEmpty {
+                                    listSectionHeader(
+                                        "UP TO DATE (\(upToDate.count))",
+                                        color: MinkPalette.pass.color,
+                                        identifier: "nuget.updates.section.upToDate"
+                                    )
+                                    ForEach(upToDate) { item in
+                                        updateListRow(
+                                            item,
+                                            isSelected: activeItem?.id == item.id,
+                                            showsCheckbox: false
+                                        )
+                                    }
+                                }
+
+                                if !unknown.isEmpty {
+                                    listSectionHeader(
+                                        "UNKNOWN (\(unknown.count))",
+                                        color: MinkPalette.warn.color,
+                                        identifier: "nuget.updates.unknownSection"
+                                    )
+                                    ForEach(unknown) { item in
+                                        updateListRow(
+                                            item,
+                                            isSelected: activeItem?.id == item.id,
+                                            showsCheckbox: false
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -219,6 +237,92 @@ public struct NuGetUpdatesView: View {
                 }
             }
         }
+    }
+
+    private func selectAllToolbar(available: [NuGetPackageUpdateItem]) -> some View {
+        let selectedItems = controller.selectedUpdatableItems(in: available)
+        let selectedCount = selectedItems.count
+        let allSelected = !available.isEmpty && selectedCount == available.count
+        let isIndeterminate = selectedCount > 0 && selectedCount < available.count
+        let labelText = selectedCount > 0 && !allSelected
+            ? "Select all packages (\(selectedCount) of \(available.count) selected)"
+            : "Select all packages"
+        let buttonTitle = selectedCount > 1 ? "Update (\(selectedCount))" : "Update"
+
+        return HStack(spacing: 8) {
+            Button {
+                controller.setAllUpdatesSelected(!allSelected, in: available)
+            } label: {
+                HStack(spacing: 8) {
+                    updateCheckboxGlyph(isChecked: allSelected, isIndeterminate: isIndeterminate)
+                    MinkCrispText(
+                        labelText,
+                        size: 12,
+                        weight: .medium,
+                        color: MinkPalette.ink.color,
+                        lineLimit: 1,
+                        accessibilityHidden: true
+                    )
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(allSelected ? "Deselect all packages" : "Select all packages")
+            .accessibilityIdentifier("nuget.updates.selectAll")
+
+            Spacer(minLength: 8)
+
+            NuGetActionButton(
+                title: buttonTitle,
+                role: selectedCount > 0 ? .primary : .secondary,
+                identifier: "nuget.updates.batchUpdate",
+                isEnabled: selectedCount > 0 && controller.activeUpdateOperation == nil,
+                compact: true,
+                helpText: selectedCount > 0
+                    ? "Review and update \(selectedCount) selected package\(selectedCount == 1 ? "" : "s")"
+                    : "Select one or more packages to update"
+            ) {
+                _ = controller.requestBatchUpdate(items: selectedItems)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .frame(maxWidth: .infinity)
+        .background(MinkPalette.bar.color)
+        .overlay(alignment: .bottom) {
+            MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("nuget.updates.selectAllBar")
+    }
+
+    private func updateCheckboxGlyph(isChecked: Bool, isIndeterminate: Bool = false) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(isChecked || isIndeterminate ? MinkPalette.link.color : MinkPalette.controlFace.color)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .strokeBorder(
+                            isChecked || isIndeterminate ? MinkPalette.link.color : MinkPalette.controlBorder.color,
+                            lineWidth: 1
+                        )
+                )
+            if isChecked {
+                MinkIcon(
+                    .check,
+                    size: 10,
+                    accessibilityLabel: nil,
+                    appliesBakedRotation: false,
+                    tint: MinkPalette.onPrimary.color
+                )
+            } else if isIndeterminate {
+                Rectangle()
+                    .fill(MinkPalette.onPrimary.color)
+                    .frame(width: 8, height: 1.5)
+            }
+        }
+        .frame(width: 15, height: 15)
+        .accessibilityHidden(true)
     }
 
     private func listSectionHeader(_ title: String, color: Color, identifier: String) -> some View {
@@ -240,11 +344,16 @@ public struct NuGetUpdatesView: View {
         .accessibilityIdentifier(identifier)
     }
 
-    private func updateListRow(_ item: NuGetPackageUpdateItem, isSelected: Bool) -> some View {
+    private func updateListRow(
+        _ item: NuGetPackageUpdateItem,
+        isSelected: Bool,
+        showsCheckbox: Bool
+    ) -> some View {
         let isUnknown = item.status == .unknown
         let rowID = isUnknown
             ? "nuget.updates.unknownRow.\(item.packageID)"
             : "nuget.updates.row.\(item.packageID)"
+        let isChecked = controller.selectedUpdateItemIDs.contains(item.id)
         let metadata = controller.resolvedMetadata(
             forPackageID: item.packageID,
             version: item.latestVersion ?? item.installedVersion
@@ -294,24 +403,42 @@ public struct NuGetUpdatesView: View {
             }
         }()
 
-        return NuGetPackageListRow(
-            packageID: item.packageID,
-            ownersOrAuthors: metadata?.owners ?? cached?.owners ?? item.authors,
-            downloadsText: NuGetFormatters.formatDownloads(cached?.totalDownloads),
-            verified: cached?.verified ?? false,
-            descriptionText: descriptionText,
-            localIconPath: metadata?.iconPath,
-            iconURL: cached?.iconURL,
-            iconBadge: iconBadge,
-            isPrerelease: item.isPrerelease || NuGetFormatters.isPrerelease(item.latestVersion),
-            provenancePill: nil,
-            trailingVersion: trailingVersion,
-            isSelected: isSelected,
-            accessibilityLabel: "\(item.packageID), \(accessibilityDetail)",
-            identifier: rowID
-        ) {
-            selectedItemID = item.id
+        return HStack(spacing: 0) {
+            if showsCheckbox {
+                Button {
+                    controller.toggleUpdateSelection(itemID: item.id)
+                } label: {
+                    updateCheckboxGlyph(isChecked: isChecked)
+                        .frame(width: 30, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 4)
+                .accessibilityLabel(isChecked ? "Deselect \(item.packageID)" : "Select \(item.packageID)")
+                .accessibilityAddTraits(isChecked ? .isSelected : [])
+                .accessibilityIdentifier("nuget.updates.checkbox.\(item.packageID)")
+            }
+
+            NuGetPackageListRow(
+                packageID: item.packageID,
+                ownersOrAuthors: metadata?.owners ?? cached?.owners ?? item.authors,
+                downloadsText: NuGetFormatters.formatDownloads(cached?.totalDownloads),
+                verified: cached?.verified ?? false,
+                descriptionText: descriptionText,
+                localIconPath: metadata?.iconPath,
+                iconURL: cached?.iconURL,
+                iconBadge: iconBadge,
+                isPrerelease: item.isPrerelease || NuGetFormatters.isPrerelease(item.latestVersion),
+                provenancePill: nil,
+                trailingVersion: trailingVersion,
+                isSelected: isSelected,
+                accessibilityLabel: "\(item.packageID), \(accessibilityDetail)",
+                identifier: rowID
+            ) {
+                selectedItemID = item.id
+            }
         }
+        .background(isSelected ? MinkPalette.selection.color : Color.clear)
     }
 
     // MARK: - Right Detail & Action Pane

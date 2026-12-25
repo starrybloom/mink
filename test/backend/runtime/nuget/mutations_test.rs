@@ -10,8 +10,9 @@ use mink_runtime::events::{
     Event, NugetMutationKind, NugetMutationState, NugetMutationStep, NugetUpdateCheckState,
 };
 use mink_runtime::nuget::mutations::{
-    NugetInstallRequest, NugetRemoveRequest, NugetUpdateRequest, RestoreOutcome, nuget_preview_update,
-    perform_install, perform_remove, perform_update,
+    NugetBatchUpdateRequest, NugetInstallRequest, NugetRemoveRequest, NugetUpdateRequest,
+    RestoreOutcome, nuget_preview_update, perform_batch_update, perform_install, perform_remove,
+    perform_update,
 };
 use mink_runtime::nuget::references::NugetVersionProvenance;
 use mink_runtime::tools::WorkspaceTools;
@@ -100,6 +101,20 @@ fn collect_update(
     let final_event = perform_update(workspace, request, 8, &cancel, restore, &mut |event| {
         events.push(event.clone())
     });
+    (events, final_event)
+}
+
+fn collect_batch_update(
+    workspace: &Path,
+    request: &NugetBatchUpdateRequest,
+    restore: &dyn Fn(&Path, &Path, &AtomicBool) -> RestoreOutcome,
+) -> (Vec<mink_runtime::events::NugetMutationEvent>, mink_runtime::events::NugetMutationEvent) {
+    let cancel = AtomicBool::new(false);
+    let mut events = Vec::new();
+    let final_event =
+        perform_batch_update(workspace, request, 12, &cancel, restore, &mut |event| {
+            events.push(event.clone())
+        });
     (events, final_event)
 }
 
@@ -1259,4 +1274,390 @@ fn restore_failure_formatter_surfaces_nu1301_auth_errors_beyond_noisy_warnings()
             .count(),
         1
     );
+}
+
+#[test]
+fn batch_update_edits_inline_packages_across_projects_and_restores_each_project_once() {
+    let (root, workspace, _feed) = setup_workspace("batch-inline");
+    let project_a = workspace.join("src/App/App.csproj");
+    let project_b = workspace.join("src/Other/Other.csproj");
+    let project_a_xml = TWO_PACKAGE_PROJECT.replace('\n', "\r\n");
+    let project_b_xml = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Gamma" Version="3.0.0" />
+  </ItemGroup>
+</Project>
+"#;
+    write(&project_a, &project_a_xml);
+    write(&project_b, project_b_xml);
+    let restore_calls = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::clone(&restore_calls);
+    let restore = move |ws: &Path, proj: &Path, _: &AtomicBool| {
+        calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((ws.to_path_buf(), proj.to_path_buf()));
+        RestoreOutcome::Succeeded
+    };
+    let request = NugetBatchUpdateRequest {
+        items: vec![
+            NugetUpdateRequest {
+                project_path: project_a.to_string_lossy().into_owned(),
+                package_id: "Alpha".into(),
+                current_version: "1.0.0".into(),
+                target_version: "1.1.0".into(),
+                source_key: "local".into(),
+            },
+            NugetUpdateRequest {
+                project_path: project_a.to_string_lossy().into_owned(),
+                package_id: "Beta".into(),
+                current_version: "2.0.0".into(),
+                target_version: "2.1.0".into(),
+                source_key: "local".into(),
+            },
+            NugetUpdateRequest {
+                project_path: project_b.to_string_lossy().into_owned(),
+                package_id: "Gamma".into(),
+                current_version: "3.0.0".into(),
+                target_version: "3.2.0".into(),
+                source_key: "local".into(),
+            },
+        ],
+    };
+    let (events, final_event) = collect_batch_update(&workspace, &request, &restore);
+    assert_eq!(final_event.kind, NugetMutationKind::Update);
+    assert_eq!(final_event.state, NugetMutationState::Succeeded);
+    assert_eq!(final_event.step, NugetMutationStep::Done);
+    assert_eq!(final_event.operation_id, 12);
+    assert_eq!(final_event.package_id, "3 packages");
+    assert_eq!(final_event.project_path, canonical(&workspace));
+    assert_eq!(final_event.summary, "Updated 3 packages.");
+    assert!(final_event.file_modified);
+    assert!(final_event.verified);
+    assert_eq!(events.last(), Some(&final_event));
+    assert!(events.iter().any(|event| {
+        event.state == NugetMutationState::Running && event.step == NugetMutationStep::ReadConfig
+    }));
+    assert!(events.iter().any(|event| {
+        event.state == NugetMutationState::Running && event.step == NugetMutationStep::WriteFile
+    }));
+    assert!(events.iter().any(|event| {
+        event.state == NugetMutationState::Running && event.step == NugetMutationStep::RestoreVerify
+    }));
+    assert!(events
+        .iter()
+        .all(|event| event.state != NugetMutationState::Succeeded || event == &final_event));
+
+    let updated_a = fs::read_to_string(&project_a).unwrap();
+    assert!(updated_a.contains(r#"<PackageReference Include="Alpha" Version="1.1.0" />"#));
+    assert!(updated_a.contains(r#"<PackageReference Include="Beta" Version="2.1.0" />"#));
+    assert!(updated_a.contains("\r\n"));
+    assert!(!updated_a.replace("\r\n", "").contains('\n'));
+    let updated_b = fs::read_to_string(&project_b).unwrap();
+    assert!(updated_b.contains(r#"<PackageReference Include="Gamma" Version="3.2.0" />"#));
+
+    let restored = restore_calls.lock().unwrap();
+    assert_eq!(restored.len(), 2, "restore must run once per unique project");
+    let mut actual: Vec<String> = restored.iter().map(|(_, proj)| canonical(proj)).collect();
+    actual.sort();
+    let mut expected = vec![canonical(&project_a), canonical(&project_b)];
+    expected.sort();
+    assert_eq!(actual, expected);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn batch_update_central_packages_dedupes_shared_targets_and_keeps_xml_clean() {
+    let (root, workspace, _feed) = setup_workspace("batch-central");
+    let props = workspace.join("Directory.Packages.props");
+    let props_xml = r#"<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Newtonsoft.Json" Version="12.0.3" />
+    <PackageVersion Include="Serilog" Version="3.1.1" />
+    <PackageVersion Include="Dapper" Version="2.0.0" />
+  </ItemGroup>
+</Project>
+"#
+    .replace('\n', "\r\n");
+    write(&props, &props_xml);
+    let api = workspace.join("src/Api/Api.csproj");
+    let core = workspace.join("src/Core/Core.csproj");
+    let api_xml = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" />
+    <PackageReference Include="Serilog" />
+  </ItemGroup>
+</Project>
+"#;
+    let core_xml = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" />
+    <PackageReference Include="Dapper" />
+  </ItemGroup>
+</Project>
+"#;
+    write(&api, api_xml);
+    write(&core, core_xml);
+    let restore_projects = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::clone(&restore_projects);
+    let restore = move |_: &Path, proj: &Path, _: &AtomicBool| {
+        calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(proj.to_path_buf());
+        RestoreOutcome::Succeeded
+    };
+    let request = NugetBatchUpdateRequest {
+        items: vec![
+            NugetUpdateRequest {
+                project_path: api.to_string_lossy().into_owned(),
+                package_id: "Newtonsoft.Json".into(),
+                current_version: "12.0.3".into(),
+                target_version: "13.0.3".into(),
+                source_key: "local".into(),
+            },
+            NugetUpdateRequest {
+                project_path: core.to_string_lossy().into_owned(),
+                package_id: "Newtonsoft.Json".into(),
+                current_version: "12.0.3".into(),
+                target_version: "13.0.3".into(),
+                source_key: "local".into(),
+            },
+            NugetUpdateRequest {
+                project_path: api.to_string_lossy().into_owned(),
+                package_id: "Serilog".into(),
+                current_version: "3.1.1".into(),
+                target_version: "4.0.0".into(),
+                source_key: "local".into(),
+            },
+            NugetUpdateRequest {
+                project_path: core.to_string_lossy().into_owned(),
+                package_id: "Dapper".into(),
+                current_version: "2.0.0".into(),
+                target_version: "2.1.0".into(),
+                source_key: "local".into(),
+            },
+        ],
+    };
+    let (_, final_event) = collect_batch_update(&workspace, &request, &restore);
+    assert_eq!(final_event.state, NugetMutationState::Succeeded);
+    assert_eq!(final_event.summary, "Updated 4 packages.");
+    assert_eq!(
+        final_event.declaration_file_name.as_deref(),
+        Some("Directory.Packages.props")
+    );
+    assert!(final_event.file_modified);
+    assert!(final_event.verified);
+
+    let updated_props = fs::read_to_string(&props).unwrap();
+    assert_eq!(
+        updated_props
+            .matches(r#"<PackageVersion Include="Newtonsoft.Json" Version="13.0.3" />"#)
+            .count(),
+        1
+    );
+    assert!(updated_props.contains(r#"<PackageVersion Include="Serilog" Version="4.0.0" />"#));
+    assert!(updated_props.contains(r#"<PackageVersion Include="Dapper" Version="2.1.0" />"#));
+    assert!(!updated_props.contains("12.0.3"));
+    assert!(!updated_props.contains("3.1.1"));
+    assert!(!updated_props.contains("2.0.0"));
+    assert!(updated_props.contains("\r\n"));
+    assert!(!updated_props.replace("\r\n", "").contains('\n'));
+    assert_eq!(fs::read_to_string(&api).unwrap(), api_xml);
+    assert_eq!(fs::read_to_string(&core).unwrap(), core_xml);
+
+    let restored = restore_projects.lock().unwrap();
+    assert_eq!(restored.len(), 2);
+    let mut actual: Vec<String> = restored.iter().map(|proj| canonical(proj)).collect();
+    actual.sort();
+    let mut expected = vec![canonical(&api), canonical(&core)];
+    expected.sort();
+    assert_eq!(actual, expected);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn batch_update_single_item_delegates_and_empty_request_fails_without_touching_disk() {
+    let (root, workspace, _feed) = setup_workspace("batch-single-empty");
+    let project = workspace.join("src/App/App.csproj");
+    let xml = TWO_PACKAGE_PROJECT;
+    write(&project, xml);
+    let before = fs::read(&project).unwrap();
+
+    let empty = NugetBatchUpdateRequest { items: Vec::new() };
+    let restore_calls = Arc::new(Mutex::new(0usize));
+    let calls = Arc::clone(&restore_calls);
+    let restore = move |_: &Path, _: &Path, _: &AtomicBool| {
+        *calls.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        RestoreOutcome::Succeeded
+    };
+    let (_, empty_event) = collect_batch_update(&workspace, &empty, &restore);
+    assert_eq!(empty_event.kind, NugetMutationKind::Update);
+    assert_eq!(empty_event.state, NugetMutationState::Failed);
+    assert_eq!(empty_event.summary, "No packages selected to update.");
+    assert!(!empty_event.file_modified);
+    assert!(!empty_event.verified);
+    assert_eq!(fs::read(&project).unwrap(), before);
+    assert_eq!(*restore_calls.lock().unwrap(), 0);
+
+    let single = NugetBatchUpdateRequest {
+        items: vec![NugetUpdateRequest {
+            project_path: project.to_string_lossy().into_owned(),
+            package_id: "Alpha".into(),
+            current_version: "1.0.0".into(),
+            target_version: "3.0.0".into(),
+            source_key: "local".into(),
+        }],
+    };
+    let (_, single_event) = collect_batch_update(&workspace, &single, &restore);
+    assert_eq!(single_event.state, NugetMutationState::Succeeded);
+    assert_eq!(single_event.package_id, "Alpha");
+    assert_eq!(single_event.project_path, canonical(&project));
+    assert_eq!(single_event.summary, "Updated Alpha to 3.0.0.");
+    assert_eq!(
+        single_event.declaration_file_name.as_deref(),
+        Some("App.csproj")
+    );
+    assert_eq!(*restore_calls.lock().unwrap(), 1);
+    assert!(fs::read_to_string(&project)
+        .unwrap()
+        .contains(r#"<PackageReference Include="Alpha" Version="3.0.0" />"#));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn batch_update_restore_failure_reports_modified_unverified_and_sanitizes_details() {
+    let (root, workspace, _feed) = setup_workspace("batch-fail");
+    let api = workspace.join("src/Api/Api.csproj");
+    let core = workspace.join("src/Core/Core.csproj");
+    write(&api, TWO_PACKAGE_PROJECT);
+    write(&core, TWO_PACKAGE_PROJECT);
+    let restore_calls = Arc::new(Mutex::new(0usize));
+    let calls = Arc::clone(&restore_calls);
+    let failing = move |_: &Path, _: &Path, _: &AtomicBool| {
+        *calls.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        RestoreOutcome::Failed {
+            summary: "Restore failed (exit code 1).".into(),
+            detail: Some(
+                "error NU1301 https://user:pass@feed.test/v3?token=secret".into(),
+            ),
+        }
+    };
+    let request = NugetBatchUpdateRequest {
+        items: vec![
+            NugetUpdateRequest {
+                project_path: api.to_string_lossy().into_owned(),
+                package_id: "Alpha".into(),
+                current_version: "1.0.0".into(),
+                target_version: "2.0.0".into(),
+                source_key: "local".into(),
+            },
+            NugetUpdateRequest {
+                project_path: core.to_string_lossy().into_owned(),
+                package_id: "Alpha".into(),
+                current_version: "1.0.0".into(),
+                target_version: "2.0.0".into(),
+                source_key: "local".into(),
+            },
+        ],
+    };
+    let (events, final_event) = collect_batch_update(&workspace, &request, &failing);
+    assert_eq!(final_event.state, NugetMutationState::Failed);
+    assert_eq!(final_event.step, NugetMutationStep::RestoreVerify);
+    assert!(final_event.file_modified);
+    assert!(!final_event.verified);
+    let detail = final_event.detail.clone().unwrap_or_default();
+    assert!(!detail.contains("secret"));
+    assert!(!detail.contains("user:pass"));
+    assert!(!final_event.summary.contains("secret"));
+    assert!(events
+        .iter()
+        .all(|event| event.state != NugetMutationState::Succeeded));
+    assert_eq!(*restore_calls.lock().unwrap(), 1, "stop at first failed restore");
+    // Both declaration files were written before restore ran.
+    assert!(fs::read_to_string(&api)
+        .unwrap()
+        .contains(r#"<PackageReference Include="Alpha" Version="2.0.0" />"#));
+    assert!(fs::read_to_string(&core)
+        .unwrap()
+        .contains(r#"<PackageReference Include="Alpha" Version="2.0.0" />"#));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn batch_update_untrusted_workspace_rejects_without_touching_disk() {
+    let (root, workspace, _feed) = setup_workspace("batch-untrusted");
+    let project = workspace.join("src/App/App.csproj");
+    write(&project, TWO_PACKAGE_PROJECT);
+    let storage = temp_dir("batch-untrusted-storage");
+    let untrusted = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        storage.to_string_lossy().into_owned(),
+    );
+    assert!(!untrusted.is_trusted());
+    let before = fs::read(&project).unwrap();
+    let workspace_string = canonical(&workspace);
+    let (sender, receiver) = mpsc::channel();
+    let subscription = mink_runtime::events::subscribe(move |event| {
+        let _ = sender.send(event.clone());
+    });
+    let request_id = untrusted.nuget_start_batch_update(NugetBatchUpdateRequest {
+        items: vec![
+            NugetUpdateRequest {
+                project_path: project.to_string_lossy().into_owned(),
+                package_id: "Alpha".into(),
+                current_version: "1.0.0".into(),
+                target_version: "2.0.0".into(),
+                source_key: "local".into(),
+            },
+            NugetUpdateRequest {
+                project_path: project.to_string_lossy().into_owned(),
+                package_id: "Beta".into(),
+                current_version: "2.0.0".into(),
+                target_version: "3.0.0".into(),
+                source_key: "local".into(),
+            },
+        ],
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let event = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(remaining) {
+            Ok(Event::NugetMutationUpdated(mutation))
+                if mutation.workspace_path == workspace_string
+                    && mutation.operation_id == request_id =>
+            {
+                break mutation;
+            }
+            Ok(_) => {}
+            Err(_) => panic!("timed out waiting for untrusted batch rejection"),
+        }
+    };
+    assert_eq!(event.kind, NugetMutationKind::Update);
+    assert_eq!(event.state, NugetMutationState::Failed);
+    assert!(!event.file_modified);
+    assert!(!event.verified);
+    assert!(format!(
+        "{} {}",
+        event.summary,
+        event.detail.unwrap_or_default()
+    )
+    .to_lowercase()
+    .contains("trust"));
+    assert_eq!(fs::read(&project).unwrap(), before);
+    assert!(mink_runtime::events::unsubscribe(subscription));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&storage);
 }

@@ -38,8 +38,9 @@ use crate::events::{
 };
 use crate::nuget::client::{perform_fetch_package_details, perform_search, perform_update_check};
 use crate::nuget::mutations::{
-    NugetInstallRequest, NugetRemoveRequest, NugetUpdateRequest, perform_install, perform_remove,
-    perform_update, preview_update, production_restore_runner,
+    NugetBatchUpdateRequest, NugetInstallRequest, NugetRemoveRequest, NugetUpdateRequest,
+    perform_batch_update, perform_install, perform_remove, perform_update, preview_update,
+    production_restore_runner,
 };
 use crate::nuget::{NugetOperationTag, NugetState};
 
@@ -858,6 +859,89 @@ impl WorkspaceTools {
                 &request.project_path,
                 Some(&request.source_key),
                 Some(&request.target_version),
+                &error,
+            ));
+        }
+        id
+    }
+
+    /// Starts updating multiple package references in one reviewed batch.
+    pub fn nuget_start_batch_update(&self, request: NugetBatchUpdateRequest) -> u64 {
+        let batch_label = format!("{} packages", request.items.len());
+        let first = request.items.first();
+        let first_project = first
+            .map(|item| crate::nuget::canonicalize_best(Path::new(item.project_path.trim())))
+            .unwrap_or_else(|| self.workspace.clone());
+        let primary_project = if request.items.len() > 1 {
+            crate::nuget::path_to_string(&self.workspace)
+        } else {
+            crate::nuget::path_to_string(&first_project)
+        };
+        let (id, active) = {
+            let mut inner = lock(&self.inner);
+            let id = inner.allocate_id();
+            if inner.closed || !inner.trusted || !self.valid_workspace() {
+                let message = if inner.closed {
+                    self.closed_message(Some("nuget update"))
+                } else {
+                    self.restricted_message(Some("nuget update"))
+                };
+                (id, Err(message))
+            } else {
+                let cancel = inner.nuget.register(
+                    id,
+                    NugetOperationTag::Mutation,
+                    "nuget batch update",
+                );
+                (id, Ok(cancel))
+            }
+        };
+        let cancel = match active {
+            Ok(cancel) => cancel,
+            Err(message) => {
+                crate::events::dispatch(untrusted_mutation_event(
+                    &self.workspace,
+                    id,
+                    NugetMutationKind::Update,
+                    &batch_label,
+                    &primary_project,
+                    first.map(|item| item.source_key.as_str()),
+                    first.map(|item| item.current_version.as_str()),
+                    first.map(|item| item.target_version.as_str()),
+                    &message,
+                ));
+                return id;
+            }
+        };
+        let inner = Arc::clone(&self.inner);
+        let workspace = self.workspace.clone();
+        let thread_request = request.clone();
+        let spawn = thread::Builder::new()
+            .name(format!("mink-nuget-batch-update-{id}"))
+            .spawn(move || {
+                let restore = production_restore_runner();
+                let _ = perform_batch_update(
+                    &workspace,
+                    &thread_request,
+                    id,
+                    &cancel,
+                    restore.as_ref(),
+                    &mut |event| {
+                        crate::events::dispatch(event);
+                    },
+                );
+                lock(&inner).nuget.finish(id);
+            });
+        if let Err(error) = spawn {
+            lock(&self.inner).nuget.finish(id);
+            crate::events::dispatch(mutation_spawn_failure_event(
+                &self.workspace,
+                id,
+                NugetMutationKind::Update,
+                &batch_label,
+                &primary_project,
+                first.map(|item| item.source_key.as_str()),
+                first.map(|item| item.target_version.as_str()),
                 &error,
             ));
         }

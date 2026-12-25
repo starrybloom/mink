@@ -55,6 +55,7 @@ public struct NuGetSheetsView: View {
             || controller.activeInstallProgress != nil
             || controller.installFailure != nil
             || controller.pendingUpdateConfirmation != nil
+            || controller.pendingBatchUpdateConfirmation != nil
             || controller.activeUpdateOperation != nil
             || controller.updateFailure != nil
             || controller.pendingRemoveConfirmation != nil
@@ -94,6 +95,8 @@ public struct NuGetSheetsView: View {
             installFailedSheet(failure)
         } else if let preview = controller.pendingUpdateConfirmation {
             updateConfirmSheet(preview)
+        } else if let batch = controller.pendingBatchUpdateConfirmation {
+            batchUpdateConfirmSheet(batch)
         } else if let progress = controller.activeUpdateOperation {
             updateProgressSheet(progress)
         } else if let failure = controller.updateFailure {
@@ -121,6 +124,8 @@ public struct NuGetSheetsView: View {
             controller.dismissInstallFailure()
         } else if controller.pendingUpdateConfirmation != nil {
             controller.cancelUpdateConfirmation()
+        } else if controller.pendingBatchUpdateConfirmation != nil {
+            controller.cancelBatchUpdateConfirmation()
         } else if controller.updateFailure != nil {
             controller.dismissUpdateFailure()
         } else if controller.pendingRemoveConfirmation != nil {
@@ -431,6 +436,130 @@ public struct NuGetSheetsView: View {
         .modifier(NuGetSheetSurfaceModifier())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("nuget.sheet.updateConfirm")
+    }
+
+    private func batchUpdateConfirmSheet(_ batch: NuGetBatchUpdatePreview) -> some View {
+        let count = batch.items.count
+        let affectedText = formatProjectList(batch.affectedProjectNames)
+        let filesSummary = batch.declarationFileNames.joined(separator: ", ")
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 10) {
+                MinkIcon(
+                    .circleArrowUp,
+                    size: 18,
+                    accessibilityLabel: nil,
+                    appliesBakedRotation: false,
+                    tint: MinkPalette.link.color
+                )
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    MinkCrispText(
+                        "Update \(count) packages?",
+                        size: 15,
+                        weight: .semibold,
+                        color: MinkPalette.ink.color,
+                        horizontalAlignment: .leading,
+                        lineLimit: nil
+                    )
+                    MinkCrispText(
+                        "\(affectedText) · \(filesSummary)",
+                        size: 12,
+                        weight: .regular,
+                        color: MinkPalette.sub.color,
+                        lineLimit: 1,
+                        truncationMode: .tail
+                    )
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(batch.items.enumerated()), id: \.offset) { index, item in
+                        if index > 0 {
+                            MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
+                        }
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                MinkCrispText(
+                                    item.packageID,
+                                    size: 12.5,
+                                    weight: .semibold,
+                                    color: MinkPalette.ink.color,
+                                    lineLimit: 1
+                                )
+                                MinkCrispText(
+                                    item.isSharedCentral
+                                        ? "\(item.declarationFileName) · shared central"
+                                        : "\(item.projectName) · \(item.declarationFileName)",
+                                    size: 11,
+                                    weight: .regular,
+                                    color: MinkPalette.sub.color,
+                                    lineLimit: 1
+                                )
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            MinkCrispText(
+                                "\(item.currentVersion) → \(item.targetVersion)",
+                                size: 12,
+                                weight: .semibold,
+                                color: MinkPalette.link.color,
+                                lineLimit: 1
+                            )
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                    }
+                }
+            }
+            .frame(minHeight: 72, maxHeight: 210)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(MinkPalette.console.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+            )
+
+            if batch.hasSharedCentralEdits {
+                MinkCrispText(
+                    "Shared central versions affect \(affectedText).",
+                    size: 12,
+                    weight: .medium,
+                    color: MinkPalette.link.color,
+                    horizontalAlignment: .leading,
+                    lineLimit: nil
+                )
+            }
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                NuGetActionButton(
+                    title: "Cancel",
+                    role: .secondary,
+                    identifier: "nuget.sheet.batchUpdateConfirm.cancel"
+                ) {
+                    controller.cancelBatchUpdateConfirmation()
+                }
+                NuGetActionButton(
+                    title: "Update \(count) Packages",
+                    role: .primary,
+                    identifier: "nuget.sheet.batchUpdateConfirm.confirm"
+                ) {
+                    controller.confirmBatchUpdate()
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 480, alignment: .topLeading)
+        .modifier(NuGetSheetSurfaceModifier())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("nuget.sheet.batchUpdateConfirm")
     }
 
     private func updateProgressSheet(_ progress: NuGetUpdateProgress) -> some View {

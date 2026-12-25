@@ -30,6 +30,7 @@ public final class NuGetController {
             guard oldValue != selectedProjectPath else { return }
             selectedTransitivePackageID = nil
             postRemovalNotice = nil
+            selectedUpdateItemIDs.removeAll()
             if let active = activeUpdateCheckRequestID {
                 backend.cancelCheckUpdates(requestID: active)
                 activeUpdateCheckRequestID = nil
@@ -85,6 +86,7 @@ public final class NuGetController {
     private enum PendingGuardedMutation {
         case install(NuGetInstallConfirmation)
         case update(NuGetUpdatePreview)
+        case batchUpdate(NuGetBatchUpdatePreview)
         case remove(NuGetRemoveConfirmation)
     }
 
@@ -107,7 +109,9 @@ public final class NuGetController {
 
     // MARK: - Update mutation (#105)
 
+    public var selectedUpdateItemIDs: Set<String> = []
     public private(set) var pendingUpdateConfirmation: NuGetUpdatePreview?
+    public private(set) var pendingBatchUpdateConfirmation: NuGetBatchUpdatePreview?
     public private(set) var activeUpdateOperation: NuGetUpdateProgress?
     public private(set) var updateFailure: NuGetUpdateFailure?
 
@@ -829,8 +833,19 @@ public final class NuGetController {
                 recheckedSourceKey: recheckedSourceKey
             )
         } else {
+            selectedUpdateItemIDs.removeAll()
             updateCheckReport = report
         }
+        pruneStaleUpdateSelection()
+    }
+
+    private func pruneStaleUpdateSelection() {
+        guard let report = updateCheckReport else {
+            selectedUpdateItemIDs.removeAll()
+            return
+        }
+        let activeIDs = Set(report.items.filter { $0.status == .updateAvailable }.map(\.id))
+        selectedUpdateItemIDs.formIntersection(activeIDs)
     }
 
     private func handleUpdateCheckCancelled(requestID: UInt64) {
@@ -1113,6 +1128,157 @@ public final class NuGetController {
         beginUpdate(preview)
     }
 
+    public func toggleUpdateSelection(itemID: String) {
+        guard !isClosed else { return }
+        if selectedUpdateItemIDs.contains(itemID) {
+            selectedUpdateItemIDs.remove(itemID)
+        } else {
+            selectedUpdateItemIDs.insert(itemID)
+        }
+    }
+
+    public func selectAllUpdates(in items: [NuGetPackageUpdateItem]) {
+        guard !isClosed else { return }
+        selectedUpdateItemIDs = Set(
+            items.filter { $0.status == .updateAvailable }.map(\.id)
+        )
+    }
+
+    public func deselectAllUpdates() {
+        guard !isClosed else { return }
+        selectedUpdateItemIDs.removeAll()
+    }
+
+    public func setAllUpdatesSelected(_ selected: Bool, in items: [NuGetPackageUpdateItem]) {
+        guard !isClosed else { return }
+        if selected {
+            selectAllUpdates(in: items)
+        } else {
+            deselectAllUpdates()
+        }
+    }
+
+    public func selectedUpdatableItems(
+        in items: [NuGetPackageUpdateItem]
+    ) -> [NuGetPackageUpdateItem] {
+        items.filter { $0.status == .updateAvailable && selectedUpdateItemIDs.contains($0.id) }
+    }
+
+    @discardableResult
+    public func requestBatchUpdate(items: [NuGetPackageUpdateItem]) -> Bool {
+        guard !isClosed else { return false }
+        updateFailure = nil
+        lastError = nil
+        pendingBatchUpdateConfirmation = nil
+        let updatable = items.filter { item in
+            guard item.status == .updateAvailable,
+                  let latest = item.latestVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !latest.isEmpty else { return false }
+            return true
+        }
+        guard !updatable.isEmpty else { return false }
+        if updatable.count == 1 {
+            let item = updatable[0]
+            let targetVersion = item.latestVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return requestUpdate(
+                packageID: item.packageID,
+                projectPath: item.projectPath,
+                targetVersion: targetVersion,
+                sourceKey: effectiveSourceKey(for: item)
+            )
+        }
+        let previews = updatable.map { item -> NuGetUpdatePreview in
+            let targetVersion = item.latestVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let sourceKey = effectiveSourceKey(for: item)
+            if let preview = backend.previewUpdate(
+                projectPath: item.projectPath,
+                packageID: item.packageID,
+                targetVersion: targetVersion,
+                sourceKey: sourceKey
+            ) {
+                return preview
+            }
+            return fallbackUpdatePreview(
+                for: item,
+                targetVersion: targetVersion,
+                sourceKey: sourceKey
+            )
+        }
+        pendingUpdateConfirmation = nil
+        pendingBatchUpdateConfirmation = NuGetBatchUpdatePreview(items: previews)
+        return true
+    }
+
+    public func cancelBatchUpdateConfirmation() {
+        guard !isClosed else { return }
+        pendingBatchUpdateConfirmation = nil
+        if case .batchUpdate = pendingGuardedMutation {
+            pendingGuardedMutation = nil
+            saveGuardState = nil
+        }
+    }
+
+    public func confirmBatchUpdate() {
+        guard !isClosed, let batch = pendingBatchUpdateConfirmation else { return }
+        lastError = nil
+        if installBatchSaveGuardIfNeeded(
+            action: .update,
+            pending: .batchUpdate(batch),
+            relevantProjectPaths: batch.affectedProjectPaths
+        ) {
+            return
+        }
+        beginBatchUpdate(batch)
+    }
+
+    private func effectiveSourceKey(for item: NuGetPackageUpdateItem) -> String {
+        if let sourceKey = item.sourceKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !sourceKey.isEmpty {
+            return sourceKey
+        }
+        return selectedSourceKey ?? ""
+    }
+
+    private func fallbackUpdatePreview(
+        for item: NuGetPackageUpdateItem,
+        targetVersion: String,
+        sourceKey: String
+    ) -> NuGetUpdatePreview {
+        let packageID = item.packageID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reference = referencesByProjectPath[item.projectPath]?.directReferences.first {
+            $0.packageID.caseInsensitiveCompare(packageID) == .orderedSame
+        }
+        var affectedProjectNames = [item.projectName]
+        if let reference {
+            for name in reference.sharedProjectNames
+            where !affectedProjectNames.contains(where: {
+                $0.caseInsensitiveCompare(name) == .orderedSame
+            }) {
+                affectedProjectNames.append(name)
+            }
+        }
+        let isSharedCentral = reference.map {
+            $0.isCentrallyManaged && !$0.sharedProjectNames.isEmpty
+        } ?? false
+        return NuGetUpdatePreview(
+            packageID: packageID,
+            projectPath: item.projectPath,
+            projectName: item.projectName,
+            currentVersion: item.installedVersion
+                ?? reference?.resolvedVersion
+                ?? reference?.declaredVersion
+                ?? "",
+            targetVersion: targetVersion,
+            sourceKey: sourceKey,
+            declarationFilePath: reference?.declaredFilePath ?? item.projectPath,
+            declarationFileName: reference?.declaredFileName
+                ?? Self.fileName(forProjectPath: item.projectPath),
+            declarationLine: reference?.declaredLine,
+            isSharedCentral: isSharedCentral,
+            affectedProjectNames: affectedProjectNames
+        )
+    }
+
     private func beginUpdate(_ preview: NuGetUpdatePreview) {
         guard !isClosed else { return }
         let request = NuGetUpdateRequest(
@@ -1137,9 +1303,45 @@ public final class NuGetController {
             currentVersion: preview.currentVersion,
             targetVersion: preview.targetVersion,
             sourceKey: preview.sourceKey,
-            declarationFileName: preview.declarationFileName
+            declarationFileName: preview.declarationFileName,
+            affectedProjectPaths: [preview.projectPath]
         )
         pendingUpdateConfirmation = nil
+        updateFailure = nil
+    }
+
+    private func beginBatchUpdate(_ batch: NuGetBatchUpdatePreview) {
+        guard !isClosed, let first = batch.items.first else { return }
+        let requests = batch.items.map { preview in
+            NuGetUpdateRequest(
+                packageID: preview.packageID,
+                projectPath: preview.projectPath,
+                projectName: preview.projectName,
+                currentVersion: preview.currentVersion,
+                targetVersion: preview.targetVersion,
+                sourceKey: preview.sourceKey,
+                declarationFilePath: preview.declarationFilePath,
+                declarationFileName: preview.declarationFileName,
+                declarationLine: preview.declarationLine,
+                isSharedCentral: preview.isSharedCentral,
+                affectedProjectNames: preview.affectedProjectNames
+            )
+        }
+        let operationID = backend.startBatchUpdate(requests: requests)
+        activeUpdateOperation = NuGetUpdateProgress(
+            operationID: operationID,
+            packageID: first.packageID,
+            projectPath: first.projectPath,
+            projectName: first.projectName,
+            currentVersion: first.currentVersion,
+            targetVersion: first.targetVersion,
+            sourceKey: first.sourceKey,
+            declarationFileName: batch.declarationFileNames.first
+                ?? first.declarationFileName,
+            affectedProjectPaths: batch.affectedProjectPaths,
+            batchItems: batch.items
+        )
+        pendingBatchUpdateConfirmation = nil
         updateFailure = nil
     }
 
@@ -1158,6 +1360,8 @@ public final class NuGetController {
                 targetVersion: active.targetVersion,
                 sourceKey: active.sourceKey,
                 declarationFileName: active.declarationFileName,
+                affectedProjectPaths: active.affectedProjectPaths,
+                batchItems: active.batchItems,
                 readStep: update.readStep,
                 writeStep: update.writeStep,
                 restoreStep: update.restoreStep
@@ -1165,16 +1369,45 @@ public final class NuGetController {
         case .succeeded:
             activeUpdateOperation = nil
             updateFailure = nil
-            loadReferencesOffline(forProjectPath: active.projectPath)
-            let installed = verifiedInstalledVersion(
-                projectPath: active.projectPath,
-                packageID: active.packageID
-            ) ?? active.targetVersion
-            updateUpdateCheckItem(
-                projectPath: active.projectPath,
-                packageID: active.packageID,
-                installedVersion: installed
+            let affectedPaths = Self.uniquePaths(
+                active.affectedProjectPaths.isEmpty
+                    ? [active.projectPath]
+                    : active.affectedProjectPaths
             )
+            for projectPath in affectedPaths {
+                loadReferencesOffline(forProjectPath: projectPath)
+            }
+            if active.batchItems.isEmpty {
+                let installed = verifiedInstalledVersion(
+                    projectPath: active.projectPath,
+                    packageID: active.packageID
+                ) ?? active.targetVersion
+                updateUpdateCheckItem(
+                    projectPath: active.projectPath,
+                    packageID: active.packageID,
+                    installedVersion: installed
+                )
+                removeUpdateSelection(
+                    projectPath: active.projectPath,
+                    packageID: active.packageID
+                )
+            } else {
+                for preview in active.batchItems {
+                    let installed = verifiedInstalledVersion(
+                        projectPath: preview.projectPath,
+                        packageID: preview.packageID
+                    ) ?? preview.targetVersion
+                    updateUpdateCheckItem(
+                        projectPath: preview.projectPath,
+                        packageID: preview.packageID,
+                        installedVersion: installed
+                    )
+                    removeUpdateSelection(
+                        projectPath: preview.projectPath,
+                        packageID: preview.packageID
+                    )
+                }
+            }
         case let .failed(summary, detail, fileWasWritten, _):
             activeUpdateOperation = nil
             updateFailure = NuGetUpdateFailure(
@@ -1186,25 +1419,72 @@ public final class NuGetController {
                 fileModified: fileWasWritten,
                 summary: summary,
                 detail: detail,
-                declarationFileName: active.declarationFileName
+                declarationFileName: active.declarationFileName,
+                affectedProjectPaths: active.affectedProjectPaths,
+                batchItems: active.batchItems
             )
+        }
+    }
+
+    private static func uniquePaths(_ paths: [String]) -> [String] {
+        var result: [String] = []
+        for path in paths where !path.isEmpty {
+            if !result.contains(path) {
+                result.append(path)
+            }
+        }
+        return result
+    }
+
+    private func removeUpdateSelection(projectPath: String, packageID: String) {
+        selectedUpdateItemIDs.remove("\(projectPath)::\(packageID)")
+        guard let report = updateCheckReport else { return }
+        for item in report.items where item.projectPath == projectPath
+            && item.packageID.caseInsensitiveCompare(packageID) == .orderedSame {
+            selectedUpdateItemIDs.remove(item.id)
         }
     }
 
     public func refreshResolvedStateAfterFailure() {
         guard !isClosed else { return }
-        let projectPath = updateFailure?.projectPath ?? selectedProjectPath
-        guard let projectPath else { return }
-        let packageID = updateFailure?.packageID
-        loadReferencesOffline(forProjectPath: projectPath)
-        updateFailure = nil
-        if let packageID,
-           let installed = verifiedInstalledVersion(projectPath: projectPath, packageID: packageID) {
-            updateUpdateCheckItem(
-                projectPath: projectPath,
-                packageID: packageID,
-                installedVersion: installed
+        let failure = updateFailure
+        let projectPaths: [String]
+        if let failure {
+            projectPaths = Self.uniquePaths(
+                failure.affectedProjectPaths.isEmpty
+                    ? [failure.projectPath]
+                    : failure.affectedProjectPaths
             )
+        } else if let selectedProjectPath {
+            projectPaths = [selectedProjectPath]
+        } else {
+            return
+        }
+        let packages: [(projectPath: String, packageID: String)]
+        if let failure {
+            if failure.batchItems.isEmpty {
+                packages = [(failure.projectPath, failure.packageID)]
+            } else {
+                packages = failure.batchItems.map { ($0.projectPath, $0.packageID) }
+            }
+        } else {
+            packages = []
+        }
+        for projectPath in projectPaths {
+            loadReferencesOffline(forProjectPath: projectPath)
+        }
+        updateFailure = nil
+        for package in packages {
+            if let installed = verifiedInstalledVersion(
+                projectPath: package.projectPath,
+                packageID: package.packageID
+            ) {
+                updateUpdateCheckItem(
+                    projectPath: package.projectPath,
+                    packageID: package.packageID,
+                    installedVersion: installed
+                )
+            }
         }
     }
 
@@ -1413,7 +1693,19 @@ public final class NuGetController {
         pending: PendingGuardedMutation,
         relevantProjectPath: String
     ) -> Bool {
-        let affected = affectedDirtyFiles(relevantProjectPath: relevantProjectPath)
+        installBatchSaveGuardIfNeeded(
+            action: action,
+            pending: pending,
+            relevantProjectPaths: [relevantProjectPath]
+        )
+    }
+
+    private func installBatchSaveGuardIfNeeded(
+        action: NuGetGuardedAction,
+        pending: PendingGuardedMutation,
+        relevantProjectPaths: [String]
+    ) -> Bool {
+        let affected = affectedDirtyFiles(relevantProjectPaths: relevantProjectPaths)
         guard !affected.isEmpty else { return false }
         pendingGuardedMutation = pending
         let summary: String
@@ -1432,13 +1724,17 @@ public final class NuGetController {
     }
 
     private func affectedDirtyFiles(relevantProjectPath: String?) -> [BuildRunAffectedFile] {
+        affectedDirtyFiles(relevantProjectPaths: relevantProjectPath.map { [$0] } ?? [])
+    }
+
+    private func affectedDirtyFiles(relevantProjectPaths: [String]) -> [BuildRunAffectedFile] {
         let documents = dirtyDocumentsProvider?() ?? []
         return documents.compactMap { document in
             guard !document.isUntitled, let path = document.path, !path.isEmpty else { return nil }
             let isInWorkspace = workspaceContains(path)
-            let isRelevantProject = relevantProjectPath.map {
+            let isRelevantProject = relevantProjectPaths.contains {
                 DiagnosticTargetIdentity.pathsMatch(path, $0)
-            } ?? false
+            }
             guard isInWorkspace || isRelevantProject else { return nil }
             return BuildRunAffectedFile(
                 id: document.id,
@@ -1496,7 +1792,9 @@ public final class NuGetController {
         pendingInstallReviewedSelection = nil
         pendingInstallReviewedProject = nil
         pendingUpdateConfirmation = nil
+        pendingBatchUpdateConfirmation = nil
         pendingRemoveConfirmation = nil
+        selectedUpdateItemIDs.removeAll()
     }
 
     private func saveFiles(
@@ -1543,6 +1841,9 @@ public final class NuGetController {
         case let .update(preview):
             guard pendingUpdateConfirmation == preview else { return }
             beginUpdate(preview)
+        case let .batchUpdate(batch):
+            guard pendingBatchUpdateConfirmation == batch else { return }
+            beginBatchUpdate(batch)
         case let .remove(confirmation):
             guard pendingRemoveConfirmation == confirmation else { return }
             beginRemove(confirmation)
@@ -1616,7 +1917,9 @@ public final class NuGetController {
         pendingInstallReviewedSelection = nil
         pendingInstallReviewedProject = nil
         pendingUpdateConfirmation = nil
+        pendingBatchUpdateConfirmation = nil
         pendingRemoveConfirmation = nil
+        selectedUpdateItemIDs.removeAll()
         activeInstallProgress = nil
         activeUpdateOperation = nil
         activeRemoveOperation = nil

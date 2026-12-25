@@ -1148,6 +1148,11 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func nugetPreviewUpdate(projectPath: String, packageId: String, targetVersion: String, sourceKey: String)  -> NugetUpdatePreview?
     
     /**
+     * Starts updating multiple package references in one reviewed batch.
+     */
+    func nugetStartBatchUpdate(request: NugetBatchUpdateRequest)  -> UInt64
+    
+    /**
      * Starts a manual update check for one project.
      */
     func nugetStartCheckUpdates(projectPath: String, includePrerelease: Bool, onlySourceKey: String?)  -> UInt64
@@ -1498,6 +1503,19 @@ open func nugetPreviewUpdate(projectPath: String, packageId: String, targetVersi
         FfiConverterString.lower(packageId),
         FfiConverterString.lower(targetVersion),
         FfiConverterString.lower(sourceKey),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Starts updating multiple package references in one reviewed batch.
+     */
+open func nugetStartBatchUpdate(request: NugetBatchUpdateRequest) -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_nuget_start_batch_update(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeNugetBatchUpdateRequest_lower(request),uniffiCallStatus
     )
 })
 }
@@ -3285,6 +3303,56 @@ public func FfiConverterTypeLspServerStateChanged_lift(_ buf: RustBuffer) throws
 #endif
 @Sendable public func FfiConverterTypeLspServerStateChanged_lower(_ value: LspServerStateChanged) -> RustBuffer {
     return FfiConverterTypeLspServerStateChanged.lower(value)
+}
+
+
+public struct NugetBatchUpdateRequest: Equatable, Hashable {
+    public var items: [NugetUpdateRequest]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(items: [NugetUpdateRequest]) {
+        self.items = items
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NugetBatchUpdateRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNugetBatchUpdateRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NugetBatchUpdateRequest {
+        return
+            try NugetBatchUpdateRequest(
+                items: FfiConverterSequenceTypeNugetUpdateRequest.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NugetBatchUpdateRequest, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeNugetUpdateRequest.write(value.items, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNugetBatchUpdateRequest_lift(_ buf: RustBuffer) throws -> NugetBatchUpdateRequest {
+    return try FfiConverterTypeNugetBatchUpdateRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNugetBatchUpdateRequest_lower(_ value: NugetBatchUpdateRequest) -> RustBuffer {
+    return FfiConverterTypeNugetBatchUpdateRequest.lower(value)
 }
 
 
@@ -7731,6 +7799,31 @@ fileprivate struct FfiConverterSequenceTypeNugetTransitiveDependency: FfiConvert
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeNugetTransitiveDependency.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeNugetUpdateRequest: FfiConverterRustBuffer {
+    typealias SwiftType = [NugetUpdateRequest]
+
+    public static func write(_ value: [NugetUpdateRequest], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeNugetUpdateRequest.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [NugetUpdateRequest] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [NugetUpdateRequest]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeNugetUpdateRequest.read(from: &buf))
         }
         return seq
     }

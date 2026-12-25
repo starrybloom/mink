@@ -1170,6 +1170,59 @@ struct NuGetViewsTests {
         #expect(backend.checkUpdatesCalls.last?.onlySourceKey == "contoso-private")
     }
 
+    @Test("Updates tab supports Select all packages, per-row checkboxes, and batch update confirmation sheet in Dark & Light")
+    func updatesSelectAllAndBatchConfirmDarkAndLight() async throws {
+        let (controller, backend) = nugetMakeController()
+        defer { controller.close() }
+        controller.selectedSection = .updates
+
+        controller.checkForUpdates()
+        let reqID = try #require(controller.activeUpdateCheckRequestID)
+        backend.emitUpdateCheck(requestID: reqID, report: nugetSampleUpdateReport(incomplete: false))
+        #expect(await waitForWorkspaceToolsCondition { controller.updateCheckReport != nil })
+
+        let size = CGSize(width: 1120, height: 860)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let elements = nugetAudit(NuGetUpdatesView(controller: controller), size: size, appearance: appearance)
+            let ids = nugetIdentifiers(elements)
+            let text = nugetJoinedText(elements)
+            #expect(ids.contains("nuget.updates.selectAllBar"))
+            #expect(ids.contains("nuget.updates.selectAll"))
+            #expect(ids.contains("nuget.updates.batchUpdate"))
+            #expect(ids.contains("nuget.updates.checkbox.Serilog"))
+            #expect(ids.contains("nuget.updates.checkbox.Microsoft.EntityFrameworkCore"))
+            #expect(text.contains("Select all packages"))
+        }
+
+        // Toggle Select All and trigger batch update confirmation sheet.
+        nugetWithHost(NuGetUpdatesView(controller: controller), size: size) { helper, _ in
+            #expect(nugetPress("nuget.updates.selectAll", in: helper))
+        }
+        #expect(controller.selectedUpdateItemIDs.count == 2)
+
+        nugetWithHost(NuGetUpdatesView(controller: controller), size: size) { helper, _ in
+            #expect(nugetPress("nuget.updates.batchUpdate", in: helper))
+        }
+        #expect(controller.pendingBatchUpdateConfirmation?.items.count == 2)
+
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let elements = nugetAudit(NuGetSheetsView(controller: controller), size: size, appearance: appearance)
+            let ids = nugetIdentifiers(elements)
+            let text = nugetJoinedText(elements)
+            #expect(ids.contains("nuget.sheet.batchUpdateConfirm"))
+            #expect(ids.contains("nuget.sheet.batchUpdateConfirm.cancel"))
+            #expect(ids.contains("nuget.sheet.batchUpdateConfirm.confirm"))
+            #expect(text.contains("Update 2 packages?"))
+            #expect(text.contains("Serilog"))
+            #expect(text.contains("Microsoft.EntityFrameworkCore"))
+        }
+
+        nugetWithHost(NuGetSheetsView(controller: controller), size: size) { helper, _ in
+            #expect(nugetPress("nuget.sheet.batchUpdateConfirm.cancel", in: helper))
+        }
+        #expect(controller.pendingBatchUpdateConfirmation == nil)
+    }
+
     // MARK: #103, #105, #106, #94 Modal Sheets
 
     @Test("Install confirmation, progress, and failed sheets render accurately in Dark & Light and dismiss directly on controller")

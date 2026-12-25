@@ -114,6 +114,20 @@ public final class LiveNuGetBackend: NuGetBackend, @unchecked Sendable {
         ))
     }
 
+    public func startBatchUpdate(requests: [NuGetUpdateRequest]) -> UInt64 {
+        tools.nugetStartBatchUpdate(request: MinkRuntime.NugetBatchUpdateRequest(
+            items: requests.map { request in
+                MinkRuntime.NugetUpdateRequest(
+                    projectPath: request.projectPath,
+                    packageId: request.packageID,
+                    currentVersion: request.currentVersion,
+                    targetVersion: request.targetVersion,
+                    sourceKey: request.sourceKey
+                )
+            }
+        ))
+    }
+
     public func startRemove(request: NuGetRemoveRequest) -> UInt64 {
         tools.nugetStartRemove(request: MinkRuntime.NugetRemoveRequest(
             projectPath: request.projectPath,

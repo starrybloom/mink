@@ -58,6 +58,11 @@ pub struct NugetUpdateRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NugetBatchUpdateRequest {
+    pub items: Vec<NugetUpdateRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NugetRemoveRequest {
     pub project_path: String,
     pub package_id: String,
@@ -1933,6 +1938,339 @@ pub fn perform_update(
             base.cancelled(emit, NugetMutationStep::RestoreVerify, file_changed)
         }
     }
+}
+
+struct BatchUpdateTarget {
+    declaration_path: PathBuf,
+    package_id: String,
+    target_version: String,
+    declaration_file_name: String,
+    central_file: bool,
+    declared_line: Option<u32>,
+    version_override_only: bool,
+}
+
+struct BatchPreparedFile {
+    path: PathBuf,
+    encoding: XmlEncoding,
+    original_text: String,
+    new_text: String,
+}
+
+pub fn perform_batch_update<F>(
+    workspace_path: &Path,
+    request: &NugetBatchUpdateRequest,
+    operation_id: u64,
+    cancel: &AtomicBool,
+    restore: &dyn Fn(&Path, &Path, &AtomicBool) -> RestoreOutcome,
+    emit: &mut F,
+) -> NugetMutationEvent
+where
+    F: FnMut(NugetMutationEvent),
+{
+    let workspace = canonical_workspace(workspace_path);
+    if request.items.is_empty() {
+        let base = MutationBase {
+            workspace_path: path_to_string(&workspace),
+            operation_id,
+            kind: NugetMutationKind::Update,
+            package_id: String::new(),
+            project_path: path_to_string(&workspace),
+            project_name: workspace
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            source_key: None,
+            prior_version: None,
+            target_version: None,
+            declaration_file_name: None,
+        };
+        return base.failed(
+            emit,
+            NugetMutationStep::ReadConfig,
+            false,
+            "No packages selected to update.",
+            None,
+        );
+    }
+    if request.items.len() == 1 {
+        return perform_update(
+            workspace_path,
+            &request.items[0],
+            operation_id,
+            cancel,
+            restore,
+            emit,
+        );
+    }
+    let batch_label = format!("{} packages", request.items.len());
+    let first = &request.items[0];
+    let first_project = canonicalize_best(Path::new(first.project_path.trim()));
+    let first_project_name = first_project
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let unique_project_hints: std::collections::HashSet<PathBuf> = request
+        .items
+        .iter()
+        .map(|item| canonicalize_best(Path::new(item.project_path.trim())))
+        .collect();
+    let (primary_project_path, primary_project_name) = if unique_project_hints.len() > 1 {
+        (
+            path_to_string(&workspace),
+            workspace
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        )
+    } else {
+        (path_to_string(&first_project), first_project_name)
+    };
+    let mut base = MutationBase {
+        workspace_path: path_to_string(&workspace),
+        operation_id,
+        kind: NugetMutationKind::Update,
+        package_id: batch_label,
+        project_path: primary_project_path,
+        project_name: primary_project_name,
+        source_key: Some(sanitize_text(first.source_key.trim())),
+        prior_version: Some(sanitize_text(first.current_version.trim())),
+        target_version: Some(sanitize_text(first.target_version.trim())),
+        declaration_file_name: None,
+    };
+    base.running(emit, NugetMutationStep::ReadConfig);
+    if cancel.load(Ordering::SeqCst) {
+        return base.cancelled(emit, NugetMutationStep::ReadConfig, false);
+    }
+    let mut targets: Vec<BatchUpdateTarget> = Vec::new();
+    let mut seen_targets: std::collections::HashSet<(PathBuf, String)> =
+        std::collections::HashSet::new();
+    let mut affected_projects: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut declaration_names: Vec<String> = Vec::new();
+    for item in &request.items {
+        let (_, project, project_name, _) =
+            match validate_project_path(&workspace, &item.project_path) {
+                Ok(parts) => parts,
+                Err(reason) => {
+                    return base.failed(
+                        emit,
+                        NugetMutationStep::ReadConfig,
+                        false,
+                        "Package update unavailable",
+                        Some(reason),
+                    );
+                }
+            };
+        let package_id = item.package_id.trim();
+        if package_id.is_empty() {
+            return base.failed(
+                emit,
+                NugetMutationStep::ReadConfig,
+                false,
+                "Package update unavailable",
+                Some("A package id is required.".to_string()),
+            );
+        }
+        let target_version = item.target_version.trim();
+        if target_version.is_empty() {
+            return base.failed(
+                emit,
+                NugetMutationStep::ReadConfig,
+                false,
+                "Package update unavailable",
+                Some("A target version is required.".to_string()),
+            );
+        }
+        if !affected_projects.iter().any(|(key, _)| *key == project) {
+            affected_projects.push((project.clone(), PathBuf::from(item.project_path.trim())));
+        }
+        let report = references::inspect_references(&project, Some(&workspace));
+        if let Some(error) = report.error {
+            return base.failed(
+                emit,
+                NugetMutationStep::ReadConfig,
+                false,
+                "Project configuration could not be read",
+                Some(error),
+            );
+        }
+        let Some(reference) = report
+            .direct_references
+            .iter()
+            .find(|reference| reference.package_id.eq_ignore_ascii_case(package_id))
+        else {
+            return base.failed(
+                emit,
+                NugetMutationStep::ReadConfig,
+                false,
+                "Package reference not found",
+                Some(format!(
+                    "{package_id} is not a direct package reference in {project_name}."
+                )),
+            );
+        };
+        let declaration_path = canonicalize_best(Path::new(&reference.declared_file_path));
+        if !declaration_path.starts_with(&workspace) {
+            return base.failed(
+                emit,
+                NugetMutationStep::ReadConfig,
+                false,
+                "Package declaration is outside the workspace",
+                None,
+            );
+        }
+        let declaration_file_name = declaration_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !declaration_names
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&declaration_file_name))
+        {
+            declaration_names.push(declaration_file_name.clone());
+        }
+        let central_file = reference.provenance == NugetVersionProvenance::CentralInherited
+            || reference
+                .declared_file_name
+                .eq_ignore_ascii_case("Directory.Packages.props")
+            || (reference.is_centrally_managed && declaration_path != project);
+        let version_override_only = reference.provenance == NugetVersionProvenance::CentralOverride;
+        let key = (
+            declaration_path.clone(),
+            reference.package_id.to_ascii_lowercase(),
+        );
+        if seen_targets.insert(key) {
+            targets.push(BatchUpdateTarget {
+                declaration_path,
+                package_id: reference.package_id.clone(),
+                target_version: target_version.to_string(),
+                declaration_file_name,
+                central_file,
+                declared_line: reference.declared_line,
+                version_override_only,
+            });
+        }
+    }
+    if declaration_names.len() == 1 {
+        base.declaration_file_name = Some(sanitize_text(&declaration_names[0]));
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return base.cancelled(emit, NugetMutationStep::ReadConfig, false);
+    }
+    base.running(emit, NugetMutationStep::WriteFile);
+    let mut prepared_files: Vec<BatchPreparedFile> = Vec::new();
+    for target in &targets {
+        let file_index = match prepared_files
+            .iter()
+            .position(|file| file.path == target.declaration_path)
+        {
+            Some(index) => index,
+            None => {
+                let (text, encoding) = match read_xml_file(&target.declaration_path) {
+                    Ok(parts) => parts,
+                    Err(reason) => {
+                        return base.failed(
+                            emit,
+                            NugetMutationStep::WriteFile,
+                            false,
+                            "Package declaration could not be read",
+                            Some(reason),
+                        );
+                    }
+                };
+                prepared_files.push(BatchPreparedFile {
+                    path: target.declaration_path.clone(),
+                    encoding,
+                    original_text: text.clone(),
+                    new_text: text,
+                });
+                prepared_files.len() - 1
+            }
+        };
+        let edited = match edit_update_declaration(
+            &prepared_files[file_index].new_text,
+            &target.package_id,
+            &target.target_version,
+            target.central_file,
+            target.declared_line,
+            target.version_override_only,
+        ) {
+            Ok(text) => text,
+            Err(reason) => {
+                return base.failed(
+                    emit,
+                    NugetMutationStep::WriteFile,
+                    false,
+                    "Package declaration could not be updated",
+                    Some(format!("{}: {reason}", target.declaration_file_name)),
+                );
+            }
+        };
+        prepared_files[file_index].new_text = edited;
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return base.cancelled(emit, NugetMutationStep::WriteFile, false);
+    }
+    let mut modified_files: Vec<PathBuf> = Vec::new();
+    let mut file_modified = false;
+    for file in &prepared_files {
+        if file.original_text == file.new_text {
+            continue;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return base.cancelled(emit, NugetMutationStep::WriteFile, file_modified);
+        }
+        if let Err(reason) = atomic_write(&file.path, &encode_xml(&file.new_text, file.encoding)) {
+            let file_name = file
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            return base.failed(
+                emit,
+                NugetMutationStep::WriteFile,
+                file_modified,
+                "Package declaration could not be written",
+                Some(format!("{file_name}: {reason}")),
+            );
+        }
+        file_modified = true;
+        modified_files.push(file.path.clone());
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return base.cancelled(emit, NugetMutationStep::WriteFile, file_modified);
+    }
+    base.running(emit, NugetMutationStep::RestoreVerify);
+    for (_, restore_project) in &affected_projects {
+        if cancel.load(Ordering::SeqCst) {
+            return base.cancelled(emit, NugetMutationStep::RestoreVerify, file_modified);
+        }
+        let outcome = restore(&workspace, restore_project, cancel);
+        if cancel.load(Ordering::SeqCst) || outcome == RestoreOutcome::Cancelled {
+            return base.cancelled(emit, NugetMutationStep::RestoreVerify, file_modified);
+        }
+        if let Some((summary, detail)) = restore_failure_parts(outcome) {
+            return base.failed(
+                emit,
+                NugetMutationStep::RestoreVerify,
+                file_modified,
+                &summary,
+                detail,
+            );
+        }
+    }
+    let summary = format!("Updated {} packages.", request.items.len());
+    base.emit_terminal(
+        emit,
+        base.event(
+            NugetMutationState::Succeeded,
+            NugetMutationStep::Done,
+            true,
+            true,
+            summary,
+            None,
+        ),
+    )
 }
 
 pub fn perform_remove(
