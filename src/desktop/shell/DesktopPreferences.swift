@@ -22,6 +22,13 @@ public enum DesktopPreferenceDefaults {
     // #109: Automatic test discovery is opt-in for each trusted solution.
     public static let defaultTestingAutoDiscoveryEnabled: Bool = false
     public static let defaultTestingRunTestsAfterBuild: Bool = false
+    // Milestone 19: debugger preferences (#116, #250, #259, #490).
+    public static let defaultDebuggerJustMyCode: Bool = true
+    public static let defaultDebuggerStepOverPropertiesAndOperators: Bool = true
+    public static let defaultDebuggerHotReloadOnFileSave: Bool = false
+    public static let defaultDebuggerDiagnosticToolsEnabled: Bool = true
+    public static let defaultDebuggerHistoricalSnapshotLimit: Int = 64
+    public static let debuggerHistoricalSnapshotLimitRange: ClosedRange<Int> = 8...256
 }
 
 /// Stable identifiers for preferences stored in the user's defaults domain.
@@ -41,6 +48,12 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
     // #109: opt-in automatic test discovery.
     case testingAutoDiscoveryEnabled
     case testingRunTestsAfterBuild
+    // Milestone 19: debugger preferences (#116, #250, #259, #490).
+    case debuggerJustMyCode
+    case debuggerStepOverPropertiesAndOperators
+    case debuggerHotReloadOnFileSave
+    case debuggerDiagnosticToolsEnabled
+    case debuggerHistoricalSnapshotLimit
 
     public static let storageKeyPrefix = "mink.preferences."
 
@@ -68,6 +81,16 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
             return "Discover tests automatically"
         case .testingRunTestsAfterBuild:
             return "Run tests after build"
+        case .debuggerJustMyCode:
+            return "Just My Code"
+        case .debuggerStepOverPropertiesAndOperators:
+            return "Step over properties and operators"
+        case .debuggerHotReloadOnFileSave:
+            return "Hot Reload on file save"
+        case .debuggerDiagnosticToolsEnabled:
+            return "Diagnostic Tools"
+        case .debuggerHistoricalSnapshotLimit:
+            return "Historical snapshot limit"
         }
     }
 
@@ -89,6 +112,16 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
             return DesktopPreferenceDefaults.defaultTestingAutoDiscoveryEnabled ? "On" : "Off"
         case .testingRunTestsAfterBuild:
             return DesktopPreferenceDefaults.defaultTestingRunTestsAfterBuild ? "On" : "Off"
+        case .debuggerJustMyCode:
+            return DesktopPreferenceDefaults.defaultDebuggerJustMyCode ? "On" : "Off"
+        case .debuggerStepOverPropertiesAndOperators:
+            return DesktopPreferenceDefaults.defaultDebuggerStepOverPropertiesAndOperators ? "On" : "Off"
+        case .debuggerHotReloadOnFileSave:
+            return DesktopPreferenceDefaults.defaultDebuggerHotReloadOnFileSave ? "On" : "Off"
+        case .debuggerDiagnosticToolsEnabled:
+            return DesktopPreferenceDefaults.defaultDebuggerDiagnosticToolsEnabled ? "On" : "Off"
+        case .debuggerHistoricalSnapshotLimit:
+            return "\(DesktopPreferenceDefaults.defaultDebuggerHistoricalSnapshotLimit)"
         }
     }
 
@@ -100,10 +133,13 @@ public enum DesktopPreferenceID: String, CaseIterable, Hashable, Sendable {
         case .sidebarWidth:
             let range = DesktopPreferenceDefaults.sidebarWidthRange
             return "\(Int(range.lowerBound))–\(Int(range.upperBound)) pt"
-        case .editorSoftWrap, .editorShowWhitespace, .editorSpellingEnabled, .testingAutoDiscoveryEnabled, .testingRunTestsAfterBuild:
+        case .editorSoftWrap, .editorShowWhitespace, .editorSpellingEnabled, .testingAutoDiscoveryEnabled, .testingRunTestsAfterBuild, .debuggerJustMyCode, .debuggerStepOverPropertiesAndOperators, .debuggerHotReloadOnFileSave, .debuggerDiagnosticToolsEnabled:
             return "On or Off"
         case .editorSpellingCustomWords:
             return "A list of words"
+        case .debuggerHistoricalSnapshotLimit:
+            let range = DesktopPreferenceDefaults.debuggerHistoricalSnapshotLimitRange
+            return "\(range.lowerBound)–\(range.upperBound)"
         }
     }
 }
@@ -222,6 +258,12 @@ public final class DesktopPreferencesStore {
     // #109: Opt-in automatic test discovery.
     public private(set) var testingAutoDiscoveryEnabled: Bool
     public private(set) var testingRunTestsAfterBuild: Bool
+    // Milestone 19: debugger preferences.
+    public private(set) var debuggerJustMyCode: Bool
+    public private(set) var debuggerStepOverPropertiesAndOperators: Bool
+    public private(set) var debuggerHotReloadOnFileSave: Bool
+    public private(set) var debuggerDiagnosticToolsEnabled: Bool
+    public private(set) var debuggerHistoricalSnapshotLimit: Int
     public private(set) var issues: [DesktopPreferenceIssue]
     public private(set) var sources: [DesktopPreferenceID: DesktopPreferenceSource]
 
@@ -266,6 +308,27 @@ public final class DesktopPreferencesStore {
             defaultValue: DesktopPreferenceDefaults.defaultTestingRunTestsAfterBuild,
             defaults: defaults
         )
+        let debuggerJustMyCode = Self.loadBoolean(
+            .debuggerJustMyCode,
+            defaultValue: DesktopPreferenceDefaults.defaultDebuggerJustMyCode,
+            defaults: defaults
+        )
+        let debuggerStepOverPropertiesAndOperators = Self.loadBoolean(
+            .debuggerStepOverPropertiesAndOperators,
+            defaultValue: DesktopPreferenceDefaults.defaultDebuggerStepOverPropertiesAndOperators,
+            defaults: defaults
+        )
+        let debuggerHotReloadOnFileSave = Self.loadBoolean(
+            .debuggerHotReloadOnFileSave,
+            defaultValue: DesktopPreferenceDefaults.defaultDebuggerHotReloadOnFileSave,
+            defaults: defaults
+        )
+        let debuggerDiagnosticToolsEnabled = Self.loadBoolean(
+            .debuggerDiagnosticToolsEnabled,
+            defaultValue: DesktopPreferenceDefaults.defaultDebuggerDiagnosticToolsEnabled,
+            defaults: defaults
+        )
+        let debuggerHistoricalSnapshotLimit = Self.loadHistoricalSnapshotLimit(defaults: defaults)
 
         self.appZoomPercent = appZoom.value
         self.editorZoomPercent = editorZoom.value
@@ -276,6 +339,11 @@ public final class DesktopPreferencesStore {
         self.editorSpellingCustomWords = spellingCustomWords.value
         self.testingAutoDiscoveryEnabled = testingAutoDiscovery.value
         self.testingRunTestsAfterBuild = testingRunTestsAfterBuild.value
+        self.debuggerJustMyCode = debuggerJustMyCode.value
+        self.debuggerStepOverPropertiesAndOperators = debuggerStepOverPropertiesAndOperators.value
+        self.debuggerHotReloadOnFileSave = debuggerHotReloadOnFileSave.value
+        self.debuggerDiagnosticToolsEnabled = debuggerDiagnosticToolsEnabled.value
+        self.debuggerHistoricalSnapshotLimit = debuggerHistoricalSnapshotLimit.value
 
         var loadedSources: [DesktopPreferenceID: DesktopPreferenceSource] = [:]
         var loadedIssues: [DesktopPreferenceIssue] = []
@@ -288,6 +356,11 @@ public final class DesktopPreferencesStore {
         loadedSources[.editorSpellingCustomWords] = spellingCustomWords.source
         loadedSources[.testingAutoDiscoveryEnabled] = testingAutoDiscovery.source
         loadedSources[.testingRunTestsAfterBuild] = testingRunTestsAfterBuild.source
+        loadedSources[.debuggerJustMyCode] = debuggerJustMyCode.source
+        loadedSources[.debuggerStepOverPropertiesAndOperators] = debuggerStepOverPropertiesAndOperators.source
+        loadedSources[.debuggerHotReloadOnFileSave] = debuggerHotReloadOnFileSave.source
+        loadedSources[.debuggerDiagnosticToolsEnabled] = debuggerDiagnosticToolsEnabled.source
+        loadedSources[.debuggerHistoricalSnapshotLimit] = debuggerHistoricalSnapshotLimit.source
         if let issue = appZoom.issue { loadedIssues.append(issue) }
         if let issue = editorZoom.issue { loadedIssues.append(issue) }
         if let issue = width.issue { loadedIssues.append(issue) }
@@ -297,6 +370,11 @@ public final class DesktopPreferencesStore {
         if let issue = spellingCustomWords.issue { loadedIssues.append(issue) }
         if let issue = testingAutoDiscovery.issue { loadedIssues.append(issue) }
         if let issue = testingRunTestsAfterBuild.issue { loadedIssues.append(issue) }
+        if let issue = debuggerJustMyCode.issue { loadedIssues.append(issue) }
+        if let issue = debuggerStepOverPropertiesAndOperators.issue { loadedIssues.append(issue) }
+        if let issue = debuggerHotReloadOnFileSave.issue { loadedIssues.append(issue) }
+        if let issue = debuggerDiagnosticToolsEnabled.issue { loadedIssues.append(issue) }
+        if let issue = debuggerHistoricalSnapshotLimit.issue { loadedIssues.append(issue) }
         self.sources = loadedSources
         self.issues = loadedIssues
     }
@@ -374,6 +452,39 @@ public final class DesktopPreferencesStore {
         DesktopPreferenceResolution(
             value: testingRunTestsAfterBuild,
             source: source(for: .testingRunTestsAfterBuild)
+        )
+    }
+
+    // Milestone 19: debugger preference resolutions.
+    public var debuggerJustMyCodeResolution: DesktopPreferenceResolution<Bool> {
+        DesktopPreferenceResolution(value: debuggerJustMyCode, source: source(for: .debuggerJustMyCode))
+    }
+
+    public var debuggerStepOverPropertiesAndOperatorsResolution: DesktopPreferenceResolution<Bool> {
+        DesktopPreferenceResolution(
+            value: debuggerStepOverPropertiesAndOperators,
+            source: source(for: .debuggerStepOverPropertiesAndOperators)
+        )
+    }
+
+    public var debuggerHotReloadOnFileSaveResolution: DesktopPreferenceResolution<Bool> {
+        DesktopPreferenceResolution(
+            value: debuggerHotReloadOnFileSave,
+            source: source(for: .debuggerHotReloadOnFileSave)
+        )
+    }
+
+    public var debuggerDiagnosticToolsEnabledResolution: DesktopPreferenceResolution<Bool> {
+        DesktopPreferenceResolution(
+            value: debuggerDiagnosticToolsEnabled,
+            source: source(for: .debuggerDiagnosticToolsEnabled)
+        )
+    }
+
+    public var debuggerHistoricalSnapshotLimitResolution: DesktopPreferenceResolution<Int> {
+        DesktopPreferenceResolution(
+            value: debuggerHistoricalSnapshotLimit,
+            source: source(for: .debuggerHistoricalSnapshotLimit)
         )
     }
 
@@ -470,6 +581,50 @@ public final class DesktopPreferencesStore {
         return true
     }
 
+    // Milestone 19: debugger preferences.
+    @discardableResult
+    public func setDebuggerJustMyCode(_ isOn: Bool) -> Bool {
+        defaults.set(isOn, forKey: DesktopPreferenceID.debuggerJustMyCode.storageKey)
+        debuggerJustMyCode = isOn
+        markExplicit(.debuggerJustMyCode)
+        return true
+    }
+
+    @discardableResult
+    public func setDebuggerStepOverPropertiesAndOperators(_ isOn: Bool) -> Bool {
+        defaults.set(isOn, forKey: DesktopPreferenceID.debuggerStepOverPropertiesAndOperators.storageKey)
+        debuggerStepOverPropertiesAndOperators = isOn
+        markExplicit(.debuggerStepOverPropertiesAndOperators)
+        return true
+    }
+
+    @discardableResult
+    public func setDebuggerHotReloadOnFileSave(_ isOn: Bool) -> Bool {
+        defaults.set(isOn, forKey: DesktopPreferenceID.debuggerHotReloadOnFileSave.storageKey)
+        debuggerHotReloadOnFileSave = isOn
+        markExplicit(.debuggerHotReloadOnFileSave)
+        return true
+    }
+
+    @discardableResult
+    public func setDebuggerDiagnosticToolsEnabled(_ isOn: Bool) -> Bool {
+        defaults.set(isOn, forKey: DesktopPreferenceID.debuggerDiagnosticToolsEnabled.storageKey)
+        debuggerDiagnosticToolsEnabled = isOn
+        markExplicit(.debuggerDiagnosticToolsEnabled)
+        return true
+    }
+
+    @discardableResult
+    public func setDebuggerHistoricalSnapshotLimit(_ limit: Int) -> Bool {
+        guard DesktopPreferenceDefaults.debuggerHistoricalSnapshotLimitRange.contains(limit) else {
+            return false
+        }
+        defaults.set(limit, forKey: DesktopPreferenceID.debuggerHistoricalSnapshotLimit.storageKey)
+        debuggerHistoricalSnapshotLimit = limit
+        markExplicit(.debuggerHistoricalSnapshotLimit)
+        return true
+    }
+
     /// Adds one word after trimming and case-folding. Duplicates and blank
     /// entries leave the dictionary and its saved source untouched.
     @discardableResult
@@ -514,6 +669,16 @@ public final class DesktopPreferencesStore {
             testingAutoDiscoveryEnabled = DesktopPreferenceDefaults.defaultTestingAutoDiscoveryEnabled
         case .testingRunTestsAfterBuild:
             testingRunTestsAfterBuild = DesktopPreferenceDefaults.defaultTestingRunTestsAfterBuild
+        case .debuggerJustMyCode:
+            debuggerJustMyCode = DesktopPreferenceDefaults.defaultDebuggerJustMyCode
+        case .debuggerStepOverPropertiesAndOperators:
+            debuggerStepOverPropertiesAndOperators = DesktopPreferenceDefaults.defaultDebuggerStepOverPropertiesAndOperators
+        case .debuggerHotReloadOnFileSave:
+            debuggerHotReloadOnFileSave = DesktopPreferenceDefaults.defaultDebuggerHotReloadOnFileSave
+        case .debuggerDiagnosticToolsEnabled:
+            debuggerDiagnosticToolsEnabled = DesktopPreferenceDefaults.defaultDebuggerDiagnosticToolsEnabled
+        case .debuggerHistoricalSnapshotLimit:
+            debuggerHistoricalSnapshotLimit = DesktopPreferenceDefaults.defaultDebuggerHistoricalSnapshotLimit
         }
 
         var updatedSources = sources
@@ -557,6 +722,12 @@ public final class DesktopPreferencesStore {
         // #109
         viewModel.setTestingAutoDiscoveryEnabled(testingAutoDiscoveryEnabled)
         viewModel.setTestingRunTestsAfterBuild(testingRunTestsAfterBuild)
+        // Milestone 19
+        viewModel.debugController.justMyCode = debuggerJustMyCode
+        viewModel.debugController.stepOverPropertiesAndOperators = debuggerStepOverPropertiesAndOperators
+        viewModel.debugController.hotReloadOnFileSave = debuggerHotReloadOnFileSave
+        viewModel.debugController.diagnosticToolsEnabled = debuggerDiagnosticToolsEnabled
+        viewModel.debugController.setHistoricalSnapshotLimit(debuggerHistoricalSnapshotLimit)
     }
 
     /// Applies one changed preference to the live workbench.
@@ -580,6 +751,16 @@ public final class DesktopPreferencesStore {
             viewModel.setTestingAutoDiscoveryEnabled(testingAutoDiscoveryEnabled)
         case .testingRunTestsAfterBuild:
             viewModel.setTestingRunTestsAfterBuild(testingRunTestsAfterBuild)
+        case .debuggerJustMyCode:
+            viewModel.debugController.justMyCode = debuggerJustMyCode
+        case .debuggerStepOverPropertiesAndOperators:
+            viewModel.debugController.stepOverPropertiesAndOperators = debuggerStepOverPropertiesAndOperators
+        case .debuggerHotReloadOnFileSave:
+            viewModel.debugController.hotReloadOnFileSave = debuggerHotReloadOnFileSave
+        case .debuggerDiagnosticToolsEnabled:
+            viewModel.debugController.diagnosticToolsEnabled = debuggerDiagnosticToolsEnabled
+        case .debuggerHistoricalSnapshotLimit:
+            viewModel.debugController.setHistoricalSnapshotLimit(debuggerHistoricalSnapshotLimit)
         }
     }
 
@@ -629,6 +810,28 @@ public final class DesktopPreferencesStore {
         }
         if viewModel.testingRunTestsAfterBuild != testingRunTestsAfterBuild,
            setTestingRunTestsAfterBuild(viewModel.testingRunTestsAfterBuild) {
+            didRecord = true
+        }
+        // Milestone 19
+        let debugController = viewModel.debugController
+        if debugController.justMyCode != debuggerJustMyCode,
+           setDebuggerJustMyCode(debugController.justMyCode) {
+            didRecord = true
+        }
+        if debugController.stepOverPropertiesAndOperators != debuggerStepOverPropertiesAndOperators,
+           setDebuggerStepOverPropertiesAndOperators(debugController.stepOverPropertiesAndOperators) {
+            didRecord = true
+        }
+        if debugController.hotReloadOnFileSave != debuggerHotReloadOnFileSave,
+           setDebuggerHotReloadOnFileSave(debugController.hotReloadOnFileSave) {
+            didRecord = true
+        }
+        if debugController.diagnosticToolsEnabled != debuggerDiagnosticToolsEnabled,
+           setDebuggerDiagnosticToolsEnabled(debugController.diagnosticToolsEnabled) {
+            didRecord = true
+        }
+        if debugController.historicalSnapshotLimit != debuggerHistoricalSnapshotLimit,
+           setDebuggerHistoricalSnapshotLimit(debugController.historicalSnapshotLimit) {
             didRecord = true
         }
         return didRecord
@@ -754,6 +957,44 @@ public final class DesktopPreferencesStore {
 
     private static func normalizeCustomWord(_ word: String) -> String {
         word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func loadHistoricalSnapshotLimit(
+        defaults: UserDefaults
+    ) -> (value: Int, source: DesktopPreferenceSource, issue: DesktopPreferenceIssue?) {
+        let id = DesktopPreferenceID.debuggerHistoricalSnapshotLimit
+        let fallback = DesktopPreferenceDefaults.defaultDebuggerHistoricalSnapshotLimit
+        guard let raw = defaults.object(forKey: id.storageKey) else {
+            return (fallback, .absent, nil)
+        }
+        let summary = storedValueDescription(raw)
+        func invalid(_ reason: DesktopPreferenceIssueReason)
+            -> (value: Int, source: DesktopPreferenceSource, issue: DesktopPreferenceIssue?) {
+            let issue = DesktopPreferenceIssue(
+                preference: id,
+                reason: reason,
+                storedValueSummary: summary,
+                fallbackDescription: id.defaultDescription
+            )
+            return (fallback, .invalidFallback, issue)
+        }
+        guard let number = raw as? NSNumber, !isBoolean(number) else {
+            return invalid(.notANumber)
+        }
+        let doubleValue = number.doubleValue
+        guard doubleValue.isFinite else {
+            return invalid(.notFinite)
+        }
+        guard doubleValue == doubleValue.rounded() else {
+            return invalid(.notAWholeNumber)
+        }
+        let range = DesktopPreferenceDefaults.debuggerHistoricalSnapshotLimitRange
+        guard doubleValue >= Double(range.lowerBound),
+              doubleValue <= Double(range.upperBound),
+              let integer = Int(exactly: doubleValue) else {
+            return invalid(.outOfRange)
+        }
+        return (integer, .explicit, nil)
     }
 
     private static func loadSidebarWidth(

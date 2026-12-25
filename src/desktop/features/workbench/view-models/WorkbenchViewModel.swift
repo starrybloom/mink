@@ -233,6 +233,8 @@ public final class WorkbenchViewModel {
     /// and inline test CodeLens state (#107–#115). Always present; bound to a
     /// workspace backend when one is available.
     public let testExplorerController = TestExplorerController()
+    /// Milestone 19 debugger state for the active workspace visit.
+    public let debugController = DebugController()
     /// Last notice that a clean rebuild cleared obsolete Build rows (#97).
     public private(set) var lastClearedBuildRowsNotice: BuildRunClearedNotice?
     @ObservationIgnored private var buildRunTargetsTask: Task<Void, Never>?
@@ -374,6 +376,22 @@ public final class WorkbenchViewModel {
         testExplorerController.onStateChange = { [weak self] in
             guard let self else { return }
             self.codeLensController.syncInlineTestLenses(in: self)
+        }
+        debugController.onOpenLocation = { [weak self] path, line, column in
+            guard let self else { return }
+            let url = URL(fileURLWithPath: path)
+            let target = NavigationTarget(
+                uri: url.absoluteString,
+                path: path,
+                fileName: url.lastPathComponent,
+                line: max(0, Int(line) - 1),
+                character: max(0, Int(column ?? 1) - 1),
+                symbol: url.lastPathComponent
+            )
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.openLocation(target, recordingHistory: false)
+            }
         }
         refreshIssueDerivedState()
     }
@@ -2946,11 +2964,22 @@ public final class WorkbenchViewModel {
         )
     }
 
+    /// Binds the debugger backend for the current workspace visit.
+    public func attachDebugBackend(_ backend: any DebugBackend, workspaceRoot: String) {
+        debugController.attachBackend(backend, workspaceRoot: workspaceRoot)
+    }
+
+    /// Releases the debugger backend subscription and session state.
+    public func detachDebugBackend() {
+        debugController.detachBackend()
+    }
+
     /// Stops all processes owned by the current workspace visit. Safe to call
     /// during teardown and repeated resets.
     public func closeWorkspaceTools() {
         buildRunTargetsTask?.cancel()
         buildRunTargetsTask = nil
+        detachDebugBackend()
         testExplorerController.close()
         nuGet?.close()
         nuGet = nil

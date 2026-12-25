@@ -545,4 +545,215 @@ struct DesktopPreferencesTests {
         #expect(damaged.issue(for: .testingRunTestsAfterBuild) == nil)
         #expect(defaults.object(forKey: DesktopPreferenceID.testingRunTestsAfterBuild.storageKey) == nil)
     }
+
+    @Test("Debugger preferences expose documented defaults and absent provenance")
+    func debuggerPreferenceDefaults() {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(DesktopPreferenceDefaults.defaultDebuggerJustMyCode)
+        #expect(DesktopPreferenceDefaults.defaultDebuggerStepOverPropertiesAndOperators)
+        #expect(!DesktopPreferenceDefaults.defaultDebuggerHotReloadOnFileSave)
+        #expect(DesktopPreferenceDefaults.defaultDebuggerDiagnosticToolsEnabled)
+        #expect(DesktopPreferenceDefaults.defaultDebuggerHistoricalSnapshotLimit == 64)
+        #expect(DesktopPreferenceDefaults.debuggerHistoricalSnapshotLimitRange == 8...256)
+        #expect(
+            DesktopPreferenceDefaults.defaultDebuggerHistoricalSnapshotLimit
+                == DebugController.defaultHistoricalSnapshotLimit
+        )
+        #expect(
+            DesktopPreferenceDefaults.debuggerHistoricalSnapshotLimitRange
+                == DebugController.historicalSnapshotLimitRange
+        )
+
+        #expect(DesktopPreferenceID.debuggerJustMyCode.displayName == "Just My Code")
+        #expect(DesktopPreferenceID.debuggerStepOverPropertiesAndOperators.displayName == "Step over properties and operators")
+        #expect(DesktopPreferenceID.debuggerHotReloadOnFileSave.displayName == "Hot Reload on file save")
+        #expect(DesktopPreferenceID.debuggerDiagnosticToolsEnabled.displayName == "Diagnostic Tools")
+        #expect(DesktopPreferenceID.debuggerHistoricalSnapshotLimit.displayName == "Historical snapshot limit")
+        #expect(DesktopPreferenceID.debuggerJustMyCode.defaultDescription == "On")
+        #expect(DesktopPreferenceID.debuggerHotReloadOnFileSave.defaultDescription == "Off")
+        #expect(DesktopPreferenceID.debuggerHistoricalSnapshotLimit.defaultDescription == "64")
+        #expect(DesktopPreferenceID.debuggerHistoricalSnapshotLimit.validRangeDescription == "8–256")
+        #expect(
+            DesktopPreferenceID.debuggerHistoricalSnapshotLimit.storageKey
+                == "mink.preferences.debuggerHistoricalSnapshotLimit"
+        )
+
+        let store = DesktopPreferencesStore(defaults: defaults)
+        #expect(store.debuggerJustMyCode)
+        #expect(store.debuggerStepOverPropertiesAndOperators)
+        #expect(!store.debuggerHotReloadOnFileSave)
+        #expect(store.debuggerDiagnosticToolsEnabled)
+        #expect(store.debuggerHistoricalSnapshotLimit == 64)
+        #expect(store.debuggerJustMyCodeResolution == DesktopPreferenceResolution<Bool>(value: true, source: .absent))
+        #expect(store.debuggerStepOverPropertiesAndOperatorsResolution == DesktopPreferenceResolution<Bool>(value: true, source: .absent))
+        #expect(store.debuggerHotReloadOnFileSaveResolution == DesktopPreferenceResolution<Bool>(value: false, source: .absent))
+        #expect(store.debuggerDiagnosticToolsEnabledResolution == DesktopPreferenceResolution<Bool>(value: true, source: .absent))
+        #expect(store.debuggerHistoricalSnapshotLimitResolution == DesktopPreferenceResolution<Int>(value: 64, source: .absent))
+        for id in [
+            DesktopPreferenceID.debuggerJustMyCode,
+            .debuggerStepOverPropertiesAndOperators,
+            .debuggerHotReloadOnFileSave,
+            .debuggerDiagnosticToolsEnabled,
+            .debuggerHistoricalSnapshotLimit,
+        ] {
+            #expect(store.source(for: id) == .absent)
+            #expect(store.issue(for: id) == nil)
+            #expect(defaults.object(forKey: id.storageKey) == nil)
+        }
+    }
+
+    @Test("Debugger preferences persist, validate the snapshot ring budget and reset")
+    func debuggerPreferencesPersistValidateAndReset() throws {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = DesktopPreferencesStore(defaults: defaults)
+        #expect(store.setDebuggerJustMyCode(false))
+        #expect(!store.debuggerJustMyCode)
+        #expect(store.setDebuggerStepOverPropertiesAndOperators(false))
+        #expect(!store.debuggerStepOverPropertiesAndOperators)
+        #expect(store.setDebuggerHotReloadOnFileSave(true))
+        #expect(store.debuggerHotReloadOnFileSave)
+        #expect(store.setDebuggerDiagnosticToolsEnabled(false))
+        #expect(!store.debuggerDiagnosticToolsEnabled)
+        #expect(store.setDebuggerHistoricalSnapshotLimit(8))
+        #expect(store.setDebuggerHistoricalSnapshotLimit(256))
+        #expect(!store.setDebuggerHistoricalSnapshotLimit(7))
+        #expect(!store.setDebuggerHistoricalSnapshotLimit(257))
+        #expect(store.debuggerHistoricalSnapshotLimit == 256)
+        #expect(store.source(for: .debuggerJustMyCode) == .explicit)
+        #expect(store.source(for: .debuggerStepOverPropertiesAndOperators) == .explicit)
+        #expect(store.source(for: .debuggerHotReloadOnFileSave) == .explicit)
+        #expect(store.source(for: .debuggerDiagnosticToolsEnabled) == .explicit)
+        #expect(store.source(for: .debuggerHistoricalSnapshotLimit) == .explicit)
+
+        let reloaded = DesktopPreferencesStore(defaults: defaults)
+        #expect(!reloaded.debuggerJustMyCode)
+        #expect(!reloaded.debuggerStepOverPropertiesAndOperators)
+        #expect(reloaded.debuggerHotReloadOnFileSave)
+        #expect(!reloaded.debuggerDiagnosticToolsEnabled)
+        #expect(reloaded.debuggerHistoricalSnapshotLimit == 256)
+        #expect(
+            (defaults.object(forKey: DesktopPreferenceID.debuggerHistoricalSnapshotLimit.storageKey) as? NSNumber)?.intValue
+                == 256
+        )
+
+        for id in [
+            DesktopPreferenceID.debuggerJustMyCode,
+            .debuggerStepOverPropertiesAndOperators,
+            .debuggerHotReloadOnFileSave,
+            .debuggerDiagnosticToolsEnabled,
+            .debuggerHistoricalSnapshotLimit,
+        ] {
+            reloaded.resetToDefault(id)
+            #expect(reloaded.source(for: id) == .absent)
+            #expect(defaults.object(forKey: id.storageKey) == nil)
+        }
+        #expect(reloaded.debuggerJustMyCode)
+        #expect(reloaded.debuggerStepOverPropertiesAndOperators)
+        #expect(!reloaded.debuggerHotReloadOnFileSave)
+        #expect(reloaded.debuggerDiagnosticToolsEnabled)
+        #expect(reloaded.debuggerHistoricalSnapshotLimit == 64)
+    }
+
+    @Test("Damaged debugger preferences fall back with readable warnings")
+    func damagedDebuggerPreferencesWarn() throws {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("sometimes", forKey: DesktopPreferenceID.debuggerJustMyCode.storageKey)
+        defaults.set("sometimes", forKey: DesktopPreferenceID.debuggerStepOverPropertiesAndOperators.storageKey)
+        defaults.set("sometimes", forKey: DesktopPreferenceID.debuggerHotReloadOnFileSave.storageKey)
+        defaults.set("sometimes", forKey: DesktopPreferenceID.debuggerDiagnosticToolsEnabled.storageKey)
+        defaults.set("many", forKey: DesktopPreferenceID.debuggerHistoricalSnapshotLimit.storageKey)
+
+        let store = DesktopPreferencesStore(defaults: defaults)
+        #expect(store.debuggerJustMyCode)
+        #expect(store.debuggerStepOverPropertiesAndOperators)
+        #expect(!store.debuggerHotReloadOnFileSave)
+        #expect(store.debuggerDiagnosticToolsEnabled)
+        #expect(store.debuggerHistoricalSnapshotLimit == 64)
+        #expect(store.source(for: .debuggerJustMyCode) == .invalidFallback)
+        #expect(store.source(for: .debuggerStepOverPropertiesAndOperators) == .invalidFallback)
+        #expect(store.source(for: .debuggerHotReloadOnFileSave) == .invalidFallback)
+        #expect(store.source(for: .debuggerDiagnosticToolsEnabled) == .invalidFallback)
+        #expect(store.source(for: .debuggerHistoricalSnapshotLimit) == .invalidFallback)
+        #expect(store.issues.count == 5)
+        let limitIssue = try #require(store.issue(for: .debuggerHistoricalSnapshotLimit))
+        #expect(limitIssue.reason == .notANumber)
+        #expect(limitIssue.message.localizedCaseInsensitiveContains("historical snapshot limit"))
+        #expect(limitIssue.message.contains("many"))
+        #expect(limitIssue.message.contains("default of 64"))
+
+        defaults.set(16.5, forKey: DesktopPreferenceID.debuggerHistoricalSnapshotLimit.storageKey)
+        let fractional = DesktopPreferencesStore(defaults: defaults)
+        #expect(fractional.debuggerHistoricalSnapshotLimit == 64)
+        #expect(fractional.issue(for: .debuggerHistoricalSnapshotLimit)?.reason == .notAWholeNumber)
+
+        defaults.set(1, forKey: DesktopPreferenceID.debuggerHistoricalSnapshotLimit.storageKey)
+        let outOfRange = DesktopPreferencesStore(defaults: defaults)
+        #expect(outOfRange.debuggerHistoricalSnapshotLimit == 64)
+        #expect(outOfRange.issue(for: .debuggerHistoricalSnapshotLimit)?.reason == .outOfRange)
+        #expect(outOfRange.issue(for: .debuggerHistoricalSnapshotLimit)?.message.contains("8–256") == true)
+
+        store.repairInvalidPreferences()
+        #expect(store.issues.isEmpty)
+        for id in [
+            DesktopPreferenceID.debuggerJustMyCode,
+            .debuggerStepOverPropertiesAndOperators,
+            .debuggerHotReloadOnFileSave,
+            .debuggerDiagnosticToolsEnabled,
+            .debuggerHistoricalSnapshotLimit,
+        ] {
+            #expect(defaults.object(forKey: id.storageKey) == nil)
+        }
+    }
+
+    @Test("Debugger preferences apply to the workbench debug controller and record user changes")
+    func debuggerPreferencesApplyAndRecord() {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = DesktopPreferencesStore(defaults: defaults)
+        let viewModel = WorkbenchViewModel()
+        #expect(viewModel.debugController.justMyCode)
+        #expect(viewModel.debugController.stepOverPropertiesAndOperators)
+        #expect(!viewModel.debugController.hotReloadOnFileSave)
+        #expect(viewModel.debugController.diagnosticToolsEnabled)
+        #expect(viewModel.debugController.historicalSnapshotLimit == 64)
+        #expect(!store.record(from: viewModel))
+
+        store.setDebuggerJustMyCode(false)
+        store.setDebuggerStepOverPropertiesAndOperators(false)
+        store.setDebuggerHotReloadOnFileSave(true)
+        store.setDebuggerDiagnosticToolsEnabled(false)
+        store.setDebuggerHistoricalSnapshotLimit(128)
+        store.apply(to: viewModel)
+
+        #expect(!viewModel.debugController.justMyCode)
+        #expect(!viewModel.debugController.stepOverPropertiesAndOperators)
+        #expect(viewModel.debugController.hotReloadOnFileSave)
+        #expect(!viewModel.debugController.diagnosticToolsEnabled)
+        #expect(viewModel.debugController.historicalSnapshotLimit == 128)
+        #expect(!store.record(from: viewModel))
+
+        viewModel.debugController.justMyCode = true
+        viewModel.debugController.stepOverPropertiesAndOperators = true
+        viewModel.debugController.hotReloadOnFileSave = false
+        viewModel.debugController.diagnosticToolsEnabled = true
+        #expect(viewModel.debugController.setHistoricalSnapshotLimit(96))
+        #expect(store.record(from: viewModel))
+        #expect(store.debuggerJustMyCode)
+        #expect(store.debuggerStepOverPropertiesAndOperators)
+        #expect(!store.debuggerHotReloadOnFileSave)
+        #expect(store.debuggerDiagnosticToolsEnabled)
+        #expect(store.debuggerHistoricalSnapshotLimit == 96)
+        #expect(store.source(for: .debuggerHistoricalSnapshotLimit) == .explicit)
+
+        store.resetToDefault(.debuggerHotReloadOnFileSave)
+        #expect(!viewModel.debugController.hotReloadOnFileSave)
+        #expect(store.source(for: .debuggerHotReloadOnFileSave) == .absent)
+    }
 }

@@ -1,0 +1,2979 @@
+import Foundation
+import Observation
+
+/// Owns the native debugger workbench state for one workspace visit
+/// (Milestone #19): adapter/session lifecycle, multi-session isolation,
+/// execution control, breakpoints, exception settings/helper, inspection,
+/// watches, DataTips, Debug Console/Immediate, PerfTips, Diagnostic Tools,
+/// Hot Reload, historical snapshots and AI debugging context previews.
+@Observable
+@MainActor
+public final class DebugController {
+    public static let defaultHistoricalSnapshotLimit: Int = 64
+    public static let historicalSnapshotLimitRange: ClosedRange<Int> = 8...256
+
+    public enum DiagnosticToolsTab: String, CaseIterable, Sendable, Equatable, Hashable, Identifiable {
+        case events
+        case cpuUsage
+        case memoryUsage
+
+        public var id: String { rawValue }
+
+        public var title: String {
+            switch self {
+            case .events: return "Events"
+            case .cpuUsage: return "CPU Usage"
+            case .memoryUsage: return "Memory Usage"
+            }
+        }
+    }
+
+    // MARK: - Shell callbacks
+
+    @ObservationIgnored public var onOpenLocation: ((String, UInt32, UInt32?) -> Void)?
+    @ObservationIgnored public var onRequestAgentHandoff: ((DebugAIContextPreview) -> Void)?
+    @ObservationIgnored public var onRequestDiagnosticTools: ((UInt64) -> Void)?
+    @ObservationIgnored public var onRequestBuildForLaunch: ((String, String, String?, @escaping @MainActor (Bool, String?) -> Void) -> Void)?
+    @ObservationIgnored public var onRunStateChanged: ((DebugSessionStage?) -> Void)?
+
+    // MARK: - Preferences mirrored from DesktopPreferences
+
+    public var justMyCode: Bool = true
+    public var stepOverPropertiesAndOperators: Bool = true
+    public var hotReloadOnFileSave: Bool = false
+    public var diagnosticToolsEnabled: Bool = true
+    public var historicalSnapshotLimit: Int = DebugController.defaultHistoricalSnapshotLimit {
+        didSet {
+            guard oldValue != historicalSnapshotLimit else { return }
+            let clamped = Self.clampHistoricalSnapshotLimit(historicalSnapshotLimit)
+            if clamped != historicalSnapshotLimit {
+                historicalSnapshotLimit = clamped
+                return
+            }
+            backend?.setHistoricalBudget(limit: UInt32(clamped))
+        }
+    }
+    public var defaultLaunchRequest: DebugLaunchRequest?
+
+    @discardableResult
+    public func setHistoricalSnapshotLimit(_ limit: Int) -> Bool {
+        guard Self.historicalSnapshotLimitRange.contains(limit) else { return false }
+        historicalSnapshotLimit = limit
+        return true
+    }
+
+    // MARK: - Backend & sessions
+
+    public private(set) var adapterResolution: DebugAdapterResolution?
+    public private(set) var sessions: [DebugSessionSnapshot] = []
+    public private(set) var activeSessionID: UInt64?
+    public private(set) var lastErrorMessage: String?
+
+    public var activeSession: DebugSessionSnapshot? {
+        guard let activeSessionID else { return nil }
+        return sessions.first { $0.sessionId == activeSessionID }
+    }
+
+    public var toolbarDisplayState: DebugToolbarDisplayState {
+        if isHistoricalMode { return .historical }
+        guard let session = activeSession else { return .unavailable }
+        let command = effectiveInFlightCommand(for: session)
+        switch session.stage {
+        case .starting:
+            return .starting
+        case .stopping:
+            return .stopping
+        case .paused:
+            if let command, Self.isStepCommand(command) { return .stepping }
+            if command != nil { return .running }
+            return .paused
+        case .running:
+            if let command, Self.isStepCommand(command) { return .stepping }
+            if session.ownership == .attached { return .attached }
+            return .running
+        case .ready:
+            if let command, Self.isStepCommand(command) { return .stepping }
+            return session.ownership == .attached ? .attached : .unavailable
+        case .exited, .failed:
+            return .unavailable
+        }
+    }
+
+    // MARK: - Attach to Process (#117)
+
+    public private(set) var isAttachDialogOpen: Bool = false
+    public private(set) var processList: [LocalProcessInfo] = []
+    public var processFilterDotNetOnly: Bool = true
+    public var processSearchQuery: String = ""
+    public private(set) var attachErrorMessage: String?
+
+    public var filteredProcesses: [LocalProcessInfo] {
+        let query = processSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return processList.filter { process in
+            if processFilterDotNetOnly && !process.isDotnet { return false }
+            if query.isEmpty { return true }
+            return process.name.localizedCaseInsensitiveContains(query)
+                || process.commandLine.localizedCaseInsensitiveContains(query)
+                || String(process.pid).contains(query)
+                || process.architecture.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    // MARK: - Breakpoints (#118–#120, #821, #822)
+
+    public private(set) var breakpoints: [BreakpointRecord] = []
+    public var breakpointsSearchQuery: String = ""
+    public private(set) var breakpointWarningMessage: String?
+
+    public var filteredBreakpoints: [BreakpointRecord] {
+        let query = breakpointsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return breakpoints }
+        return breakpoints.filter { record in
+            (record.canonicalPath ?? "").localizedCaseInsensitiveContains(query)
+                || (record.functionName ?? "").localizedCaseInsensitiveContains(query)
+                || (record.condition ?? "").localizedCaseInsensitiveContains(query)
+                || record.requestedLine.map { String($0).contains(query) } ?? false
+                || record.boundLine.map { String($0).contains(query) } ?? false
+                || record.verificationMessage?.localizedCaseInsensitiveContains(query) == true
+        }
+    }
+
+    public private(set) var editingBreakpointID: String?
+    public private(set) var editingBreakpointLocation: (filePath: String, line: UInt32)?
+    public var editingCondition: String = ""
+    public var editingHitCountOperator: DebugHitCountOperator?
+    public var editingHitCountValueText: String = ""
+    public private(set) var editingBreakpointError: String?
+
+    public private(set) var isNewFunctionBreakpointOpen: Bool = false
+    public var newFunctionBreakpointName: String = ""
+    public var newFunctionBreakpointCondition: String = ""
+    public private(set) var newFunctionBreakpointError: String?
+
+    // MARK: - Exceptions (#121, #819)
+
+    public private(set) var exceptionRules: [ExceptionRule] = []
+    public private(set) var exceptionCapabilities: ExceptionCapabilities?
+    public var exceptionSearchQuery: String = ""
+
+    public var filteredExceptionRules: [ExceptionRule] {
+        let query = exceptionSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return exceptionRules }
+        return exceptionRules.filter {
+            $0.exceptionType.localizedCaseInsensitiveContains(query)
+                || $0.category.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    public private(set) var activeExceptionHelper: ExceptionHelperInfo?
+    public var selectedInnerExceptionIndex: Int?
+
+    // MARK: - Threads, call stack, variables, watches (#123–#125)
+
+    public private(set) var threads: [DebugThreadInfo] = []
+    public private(set) var selectedThreadID: Int64?
+    public private(set) var callStack: [DebugStackFrame] = []
+    public private(set) var selectedFrameID: Int64?
+    public var showExternalCode: Bool = false {
+        didSet {
+            guard oldValue != showExternalCode,
+                  !isResettingState,
+                  backend != nil,
+                  let session = activeSession,
+                  !isHistoricalMode,
+                  session.stage == .paused else { return }
+            refreshCallStackPreservingSelection()
+        }
+    }
+
+    public var activeExecutionFrame: DebugStackFrame? {
+        guard let session = activeSession else { return callStack.first }
+        if let activeFrameID = session.activeFrameId,
+           let match = callStack.first(where: { $0.frameID == activeFrameID }) {
+            return match
+        }
+        return callStack.first
+    }
+
+    private var selectedFrame: DebugStackFrame? {
+        guard let selectedFrameID else { return activeExecutionFrame }
+        return callStack.first { $0.frameID == selectedFrameID }
+    }
+
+    /// Non-top caller frame selected for inspection; nil when the live top
+    /// execution frame is selected.
+    public var selectedCallerFrame: DebugStackFrame? {
+        guard let selected = selectedFrame else { return nil }
+        guard let activeExecutionFrame else { return selected }
+        guard selected.frameID == activeExecutionFrame.frameID,
+              selected.threadID == activeExecutionFrame.threadID else {
+            return selected
+        }
+        return nil
+    }
+
+    public private(set) var locals: [DebugVariableNode] = []
+    public private(set) var autos: [DebugVariableNode] = []
+    public private(set) var expandedVariableChildren: [UInt64: [DebugVariableNode]] = [:]
+    public private(set) var expandingVariableRefs: Set<UInt64> = []
+    public private(set) var variableExpansionErrors: [UInt64: String] = [:]
+    public var setVariableError: String?
+
+    public private(set) var watches: [DebugWatchEntry] = []
+    public private(set) var isQuickWatchOpen: Bool = false
+    public var quickWatchExpression: String = ""
+    public private(set) var quickWatchResult: DebugEvaluateResult?
+
+    // MARK: - DataTips (#242, #823)
+
+    public private(set) var activeHoverDataTip: DebugEvaluateResult?
+    public private(set) var hoverDataTipAnchor: (filePath: String, line: UInt32)?
+    public private(set) var pinnedDataTips: [PinnedDataTipRecord] = []
+
+    // MARK: - Debug Console & Immediate (#824)
+
+    public private(set) var consoleEntries: [DebugConsoleEntry] = []
+    public var consoleCategoryFilters: Set<DebugConsoleCategory> = []
+    public var consoleSearchQuery: String = ""
+
+    public var filteredConsoleEntries: [DebugConsoleEntry] {
+        let query = consoleSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return consoleEntries.filter { entry in
+            if !consoleCategoryFilters.isEmpty && !consoleCategoryFilters.contains(entry.category) {
+                return false
+            }
+            if query.isEmpty { return true }
+            return entry.message.localizedCaseInsensitiveContains(query)
+                || entry.categoryLabel.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    public var immediateInput: String = ""
+    public private(set) var immediateHistoryIndex: Int?
+    public private(set) var immediatePromptError: String?
+    public private(set) var immediateHistory: [String] = []
+
+    public var isImmediatePromptEnabled: Bool {
+        guard !isHistoricalMode, let session = activeSession else { return false }
+        return session.stage == .paused
+    }
+
+    // MARK: - PerfTips (#253)
+
+    public private(set) var activePerfTipElapsedMs: UInt64?
+
+    // MARK: - Diagnostic Tools (#248, #250–#252)
+
+    public var activeDiagnosticTab: DiagnosticToolsTab = .events
+    public private(set) var timelineEvents: [DiagnosticTimelineEvent] = []
+    public private(set) var timelineEvictedCount: UInt64 = 0
+    public private(set) var timelineRetainedFromMs: UInt64?
+    public var timelineCategoryFilters: Set<DiagnosticEventCategory> = [] {
+        didSet {
+            guard oldValue != timelineCategoryFilters, !suppressDiagnosticRefresh else { return }
+            refreshTimeline()
+        }
+    }
+    public var timelineSearchQuery: String = "" {
+        didSet {
+            guard oldValue != timelineSearchQuery, !suppressDiagnosticRefresh else { return }
+            refreshTimeline()
+        }
+    }
+    public private(set) var selectedTimelineEventID: UInt64?
+
+    public private(set) var telemetrySamples: [DiagnosticTelemetrySample] = []
+    public private(set) var isTelemetryRecording: Bool = false
+    public private(set) var selectedTimeRangeMs: ClosedRange<UInt64>?
+
+    public private(set) var isCPUProfilingRecording: Bool = false
+    public private(set) var cpuProfileSnapshot: CpuProfileSnapshot?
+    public var cpuShowExternalCode: Bool = false {
+        didSet {
+            guard oldValue != cpuShowExternalCode, !suppressCPUProfileRefresh, backend != nil, activeSessionID != nil else { return }
+            refreshCPUProfile(syncRecording: false)
+        }
+    }
+
+    public private(set) var memorySnapshots: [MemorySnapshotSummary] = []
+    public var selectedMemorySnapshotID: UInt64?
+    public var baselineMemorySnapshotID: UInt64?
+    public private(set) var memoryComparison: MemorySnapshotComparison?
+    public var memorySearchQuery: String = "" {
+        didSet {
+            guard oldValue != memorySearchQuery, !suppressMemoryRecompare else { return }
+            recompareSelectedMemorySnapshotIfNeeded()
+        }
+    }
+    public var memoryHideSystemTypes: Bool = false {
+        didSet {
+            guard oldValue != memoryHideSystemTypes, !suppressMemoryRecompare else { return }
+            recompareSelectedMemorySnapshotIfNeeded()
+        }
+    }
+
+    // MARK: - Hot Reload (#259)
+
+    public private(set) var lastHotReloadResult: HotReloadApplyResult?
+    public private(set) var pendingRudeEditResult: HotReloadApplyResult?
+
+    // MARK: - Historical snapshots (#490)
+
+    public private(set) var historicalNavigationState: HistoricalNavigationState?
+    public private(set) var activeHistoricalSnapshot: DebugHistoricalSnapshot?
+
+    public var isHistoricalMode: Bool { activeHistoricalSnapshot != nil }
+
+    // MARK: - AI debugging assistance (#142)
+
+    public private(set) var aiProviderStatus: DebugAIProviderStatus = .notConfigured
+    public private(set) var aiProviderStatusReason: String? = "No AI provider is configured in Settings."
+    public private(set) var activeAIContextPreview: DebugAIContextPreview?
+    public private(set) var aiContextItems: [DebugAIContextItem] = []
+    public private(set) var isAIContextPreviewStale: Bool = false
+    public private(set) var handedOffAgentContext: DebugAIContextPreview?
+    public private(set) var aiContextErrorMessage: String?
+
+    public var canSendAIContextPreview: Bool {
+        activeAIContextPreview != nil && !isAIContextPreviewStale && aiProviderStatus.isAvailable
+    }
+
+    // MARK: - Tool window tab
+
+    public var activeToolWindowTab: DebugToolWindowTab = .locals
+
+    // MARK: - Private state
+
+    @ObservationIgnored private var backend: (any DebugBackend)?
+    @ObservationIgnored private var subscriptionToken: AnyObject?
+    @ObservationIgnored private var workspaceRoot: String = ""
+    @ObservationIgnored private var attachGeneration: UInt64 = 0
+    @ObservationIgnored private var isResettingState = false
+    @ObservationIgnored private var lastLaunchRequest: DebugLaunchRequest?
+    @ObservationIgnored private var isLaunchHookPending = false
+    @ObservationIgnored private var pendingTransientStop: (canonicalPath: String, line: UInt32)?
+    @ObservationIgnored private var localInFlightCommand: String?
+    @ObservationIgnored private var localInFlightSessionID: UInt64?
+
+    @ObservationIgnored private var consoleBySession: [UInt64: [DebugConsoleEntry]] = [:]
+    @ObservationIgnored private var timelineBySession: [UInt64: [DiagnosticTimelineEvent]] = [:]
+    @ObservationIgnored private var telemetryBySession: [UInt64: [DiagnosticTelemetrySample]] = [:]
+    @ObservationIgnored private var telemetryRecordingBySession: [UInt64: Bool] = [:]
+    @ObservationIgnored private var cpuRecordingBySession: [UInt64: Bool] = [:]
+    @ObservationIgnored private var hotReloadResultsBySession: [UInt64: HotReloadApplyResult] = [:]
+    @ObservationIgnored private var exceptionHelperBySession: [UInt64: ExceptionHelperInfo] = [:]
+    @ObservationIgnored private var immediateHistoryBySession: [UInt64: [String]] = [:]
+    @ObservationIgnored private var loadedInspectionStop: InspectionStop?
+
+    @ObservationIgnored private var suppressDiagnosticRefresh = false
+    @ObservationIgnored private var suppressCPUProfileRefresh = false
+    @ObservationIgnored private var suppressMemoryRecompare = false
+
+    @ObservationIgnored private var aiContextSignature: AIContextSignature?
+    @ObservationIgnored private var aiContextBaseTruncated = false
+
+    private struct InspectionStop: Equatable {
+        let sessionID: UInt64
+        let stopGeneration: UInt64
+    }
+
+    private struct LiveStopContext: Equatable {
+        let sessionID: UInt64
+        let stopGeneration: UInt64
+        let frameID: Int64
+    }
+
+    private struct AIContextSignature: Equatable {
+        let sessionID: UInt64?
+        let stopGeneration: UInt64?
+        let frameID: Int64?
+        let stage: DebugSessionStage?
+        let historicalSnapshotID: UInt64?
+    }
+
+    private struct ReportedRunState: Equatable {
+        let sessionID: UInt64?
+        let stage: DebugSessionStage?
+    }
+
+    @ObservationIgnored private var lastReportedRunState = ReportedRunState(sessionID: nil, stage: nil)
+
+    public init() {}
+
+    // MARK: - Helpers
+
+    private static func clampHistoricalSnapshotLimit(_ value: Int) -> Int {
+        min(max(value, historicalSnapshotLimitRange.lowerBound), historicalSnapshotLimitRange.upperBound)
+    }
+
+    private static func isStepCommand(_ command: String) -> Bool {
+        let normalized = command.lowercased()
+        return normalized.contains("step")
+    }
+
+    private func effectiveInFlightCommand(for session: DebugSessionSnapshot) -> String? {
+        if session.sessionId == localInFlightSessionID, let localInFlightCommand {
+            return localInFlightCommand
+        }
+        return session.inFlightCommand
+    }
+
+    private func trimmedOrNil(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func currentLiveStopContext() -> LiveStopContext? {
+        guard !isHistoricalMode, let session = activeSession, session.stage == .paused else { return nil }
+        guard let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID else { return nil }
+        return LiveStopContext(
+            sessionID: session.sessionId,
+            stopGeneration: session.stopGeneration,
+            frameID: frameID
+        )
+    }
+
+    private func matchesActivePausedContext(
+        sessionID: UInt64,
+        stopGeneration: UInt64,
+        frameID: Int64? = nil
+    ) -> Bool {
+        guard !isHistoricalMode, let session = activeSession else { return false }
+        guard session.sessionId == sessionID, session.stopGeneration == stopGeneration, session.stage == .paused else {
+            return false
+        }
+        if let frameID {
+            return selectedFrameID == frameID
+        }
+        return true
+    }
+
+    private func notifyRunStateIfChanged() {
+        let current = ReportedRunState(sessionID: activeSessionID, stage: activeSession?.stage)
+        guard current != lastReportedRunState else { return }
+        lastReportedRunState = current
+        onRunStateChanged?(current.stage)
+    }
+
+    // MARK: - Backend lifecycle
+
+    public func attachBackend(_ backend: any DebugBackend, workspaceRoot: String) {
+        detachBackend()
+        isResettingState = true
+        self.backend = backend
+        self.workspaceRoot = workspaceRoot
+        attachGeneration &+= 1
+        let generation = attachGeneration
+        subscriptionToken = backend.subscribe { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self, self.attachGeneration == generation else { return }
+                self.handleBackendEvent(event)
+            }
+        }
+        self.breakpoints = backend.listBreakpoints(search: nil)
+        self.breakpointWarningMessage = nil
+        self.exceptionRules = backend.listExceptionRules(search: nil)
+        self.exceptionCapabilities = backend.exceptionCapabilities(sessionID: nil)
+        self.watches = backend.listWatches(sessionID: nil, stopGeneration: nil, frameID: nil)
+        self.pinnedDataTips = backend.listPinnedDatatips(
+            sessionID: nil,
+            stopGeneration: nil,
+            frameID: nil,
+            currentFile: nil
+        )
+        backend.setHistoricalBudget(limit: UInt32(Self.clampHistoricalSnapshotLimit(historicalSnapshotLimit)))
+        isResettingState = false
+        notifyRunStateIfChanged()
+    }
+
+    public func detachBackend() {
+        let hadActiveSession = activeSessionID != nil
+        attachGeneration &+= 1
+        if let token = subscriptionToken {
+            backend?.unsubscribe(token)
+        }
+        subscriptionToken = nil
+        backend = nil
+        workspaceRoot = ""
+        isResettingState = true
+        sessions = []
+        activeSessionID = nil
+        adapterResolution = nil
+        lastErrorMessage = nil
+        breakpoints = []
+        breakpointWarningMessage = nil
+        dismissBreakpointSettingsPeek()
+        dismissNewFunctionBreakpointSheet()
+        exceptionRules = []
+        exceptionCapabilities = nil
+        activeExceptionHelper = nil
+        selectedInnerExceptionIndex = nil
+        watches = []
+        pinnedDataTips = []
+        activeHoverDataTip = nil
+        hoverDataTipAnchor = nil
+        clearLiveInspectionState()
+        consoleEntries = []
+        consoleBySession.removeAll()
+        timelineEvents = []
+        timelineBySession.removeAll()
+        timelineEvictedCount = 0
+        timelineRetainedFromMs = nil
+        selectedTimelineEventID = nil
+        telemetrySamples = []
+        telemetryBySession.removeAll()
+        telemetryRecordingBySession.removeAll()
+        isTelemetryRecording = false
+        selectedTimeRangeMs = nil
+        isCPUProfilingRecording = false
+        cpuRecordingBySession.removeAll()
+        cpuProfileSnapshot = nil
+        memorySnapshots = []
+        selectedMemorySnapshotID = nil
+        baselineMemorySnapshotID = nil
+        memoryComparison = nil
+        hotReloadResultsBySession.removeAll()
+        lastHotReloadResult = nil
+        pendingRudeEditResult = nil
+        historicalNavigationState = nil
+        activeHistoricalSnapshot = nil
+        exceptionHelperBySession.removeAll()
+        immediateHistory = []
+        immediateHistoryBySession.removeAll()
+        immediateHistoryIndex = nil
+        immediatePromptError = nil
+        immediateInput = ""
+        activePerfTipElapsedMs = nil
+        isAttachDialogOpen = false
+        processList = []
+        attachErrorMessage = nil
+        activeAIContextPreview = nil
+        aiContextItems = []
+        isAIContextPreviewStale = false
+        handedOffAgentContext = nil
+        aiContextErrorMessage = nil
+        aiContextSignature = nil
+        aiContextBaseTruncated = false
+        pendingTransientStop = nil
+        localInFlightCommand = nil
+        localInFlightSessionID = nil
+        isLaunchHookPending = false
+        lastLaunchRequest = nil
+        defaultLaunchRequest = nil
+        loadedInspectionStop = nil
+        dismissQuickWatch()
+        isResettingState = false
+        if hadActiveSession {
+            lastReportedRunState = ReportedRunState(sessionID: nil, stage: nil)
+            onRunStateChanged?(nil)
+        }
+    }
+
+    @discardableResult
+    public func resolveAdapter() -> DebugAdapterResolution? {
+        guard let backend else {
+            adapterResolution = nil
+            return nil
+        }
+        let resolution = backend.resolveAdapter(bundledDebuggerDir: nil, bundledHotReloadDir: nil)
+        adapterResolution = resolution
+        return resolution
+    }
+
+    // MARK: - Backend events
+
+    private func handleBackendEvent(_ event: DebugBackendEvent) {
+        switch event {
+        case .sessionUpdated(let snapshot):
+            handleSessionUpdated(snapshot)
+        case .breakpointsUpdated(let event):
+            applyBreakpointUpdate(event)
+            if let id = editingBreakpointID, !breakpoints.contains(where: { $0.id == id }) {
+                dismissBreakpointSettingsPeek()
+            }
+        case .consoleAppended(let entry):
+            appendConsoleEntry(entry)
+        case .exceptionPaused(let info):
+            handleExceptionPaused(info)
+        case .timelineEventAppended(let event):
+            handleTimelineEventAppended(event)
+        case .telemetrySampled(let sample):
+            handleTelemetrySampled(sample)
+        case .hotReloadUpdated(let result):
+            handleHotReloadUpdated(result)
+        }
+    }
+
+    private func upsertSession(_ snapshot: DebugSessionSnapshot) {
+        if let index = sessions.firstIndex(where: { $0.sessionId == snapshot.sessionId }) {
+            sessions[index] = snapshot
+        } else {
+            sessions.append(snapshot)
+            sessions.sort { $0.sessionId < $1.sessionId }
+        }
+    }
+
+    private func handleSessionUpdated(_ snapshot: DebugSessionSnapshot) {
+        let previousActive = activeSession
+        let previousSignature = currentAIContextSignature()
+        let wasActive = snapshot.sessionId == activeSessionID
+        let shouldAdopt = !snapshot.stage.isTerminal
+            && (activeSessionID == nil || previousActive?.stage.isTerminal == true)
+            && !wasActive
+
+        upsertSession(snapshot)
+
+        if shouldAdopt {
+            activeSessionID = snapshot.sessionId
+            activateSessionState(
+                snapshot,
+                restoreHistoricalFromBackend: false,
+                queryConsoleFromBackend: false,
+                refreshDiagnostics: false
+            )
+        } else if wasActive {
+            applyActiveSessionUpdate(snapshot, previous: previousActive)
+        }
+        // Background session updates only touch `sessions`; all active views stay untouched.
+
+        if snapshot.sessionId == activeSessionID {
+            invalidateAIContextPreviewIfContextChanged(previousSignature: previousSignature)
+        }
+        notifyRunStateIfChanged()
+    }
+
+    private func applyActiveSessionUpdate(
+        _ snapshot: DebugSessionSnapshot,
+        previous: DebugSessionSnapshot?
+    ) {
+        let previousStage = previous?.stage
+        let stopChanged = previous?.stopGeneration != snapshot.stopGeneration
+        if localInFlightSessionID == snapshot.sessionId {
+            localInFlightSessionID = nil
+            localInFlightCommand = nil
+        }
+        if activeHistoricalSnapshot != nil {
+            let matchesHistorical = snapshot.stage == .paused
+                && activeHistoricalSnapshot?.sessionID == snapshot.sessionId
+                && activeHistoricalSnapshot?.stopGeneration == snapshot.stopGeneration
+            if !matchesHistorical {
+                activeHistoricalSnapshot = nil
+            }
+        }
+        switch snapshot.stage {
+        case .paused:
+            let enteringNewStop = previousStage != .paused || stopChanged
+            if enteringNewStop {
+                activeExceptionHelper = nil
+                selectedInnerExceptionIndex = nil
+                activeHoverDataTip = nil
+                hoverDataTipAnchor = nil
+                expandedVariableChildren.removeAll()
+                expandingVariableRefs.removeAll()
+                variableExpansionErrors.removeAll()
+                setVariableError = nil
+                quickWatchResult = nil
+                loadedInspectionStop = nil
+            }
+            activePerfTipElapsedMs = snapshot.elapsedSinceResumeMs
+            if activeExceptionHelper == nil,
+               let cached = exceptionHelperBySession[snapshot.sessionId],
+               cached.stopGeneration == snapshot.stopGeneration {
+                activeExceptionHelper = cached
+                selectedInnerExceptionIndex = nil
+            }
+            if loadedInspectionStop?.sessionID != snapshot.sessionId
+                || loadedInspectionStop?.stopGeneration != snapshot.stopGeneration {
+                loadInspectionForActiveSession(preserveSelection: false)
+            }
+            applyPendingTransientStopIfNeeded(for: snapshot)
+        default:
+            activePerfTipElapsedMs = nil
+            activeExceptionHelper = nil
+            selectedInnerExceptionIndex = nil
+            activeHoverDataTip = nil
+            hoverDataTipAnchor = nil
+            if isQuickWatchOpen { quickWatchResult = nil }
+            clearLiveInspectionState()
+            loadedInspectionStop = nil
+        }
+    }
+
+    private func handleExceptionPaused(_ info: ExceptionHelperInfo) {
+        exceptionHelperBySession[info.sessionId] = info
+        if info.sessionId == activeSessionID {
+            if let session = activeSession {
+                guard session.stage == .paused else { return }
+                guard info.stopGeneration >= session.stopGeneration else { return }
+            }
+            activeExceptionHelper = info
+            selectedInnerExceptionIndex = nil
+        } else if let index = sessions.firstIndex(where: { $0.sessionId == info.sessionId }) {
+            sessions[index].hasUnseenBackgroundStop = true
+        }
+    }
+
+    private func handleTimelineEventAppended(_ event: DiagnosticTimelineEvent) {
+        var cached = timelineBySession[event.sessionId] ?? []
+        if let index = cached.firstIndex(where: { $0.id == event.id }) {
+            cached[index] = event
+        } else {
+            cached.append(event)
+        }
+        cached.sort { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
+        timelineBySession[event.sessionId] = cached
+        guard event.sessionId == activeSessionID else { return }
+        guard matchesTimelineFilters(event) else { return }
+        if let index = timelineEvents.firstIndex(where: { $0.id == event.id }) {
+            timelineEvents[index] = event
+        } else {
+            timelineEvents.append(event)
+        }
+        timelineEvents.sort { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
+    }
+
+    private func handleTelemetrySampled(_ sample: DiagnosticTelemetrySample) {
+        let cached = mergeTelemetrySamples(
+            (telemetryBySession[sample.sessionId] ?? []) + [sample]
+        )
+        telemetryBySession[sample.sessionId] = cached
+        guard sample.sessionId == activeSessionID else { return }
+        let visible = cached.filter { sampleInSelectedRange($0) }
+        telemetrySamples = visible
+    }
+
+    private func handleHotReloadUpdated(_ result: HotReloadApplyResult) {
+        hotReloadResultsBySession[result.sessionId] = result
+        guard result.sessionId == activeSessionID else { return }
+        lastHotReloadResult = result
+        applyHotReloadPromptState(result)
+    }
+
+    private func applyHotReloadPromptState(_ result: HotReloadApplyResult) {
+        if result.requiresRebuildAndRestart || !result.rudeEdits.isEmpty {
+            pendingRudeEditResult = result
+        } else {
+            pendingRudeEditResult = nil
+        }
+    }
+
+    // MARK: - Session activation & selection
+
+    private func activateSessionState(
+        _ snapshot: DebugSessionSnapshot,
+        restoreHistoricalFromBackend: Bool,
+        queryConsoleFromBackend: Bool,
+        refreshDiagnostics: Bool
+    ) {
+        let sessionID = snapshot.sessionId
+        activeSessionID = sessionID
+        localInFlightCommand = nil
+        localInFlightSessionID = nil
+        activeHistoricalSnapshot = nil
+        activeExceptionHelper = nil
+        selectedInnerExceptionIndex = nil
+        activeHoverDataTip = nil
+        hoverDataTipAnchor = nil
+        expandedVariableChildren.removeAll()
+        expandingVariableRefs.removeAll()
+        variableExpansionErrors.removeAll()
+        setVariableError = nil
+        threads = []
+        callStack = []
+        locals = []
+        autos = []
+        selectedThreadID = nil
+        selectedFrameID = nil
+        loadedInspectionStop = nil
+        immediatePromptError = nil
+        immediateInput = ""
+        immediateHistoryIndex = nil
+        if isQuickWatchOpen { quickWatchResult = nil }
+        activePerfTipElapsedMs = snapshot.stage == .paused ? snapshot.elapsedSinceResumeMs : nil
+
+        restoreConsoleAndHistory(for: sessionID, queryConsoleFromBackend: queryConsoleFromBackend)
+        restoreHotReloadState(for: sessionID)
+        isTelemetryRecording = telemetryRecordingBySession[sessionID] ?? false
+        isCPUProfilingRecording = cpuRecordingBySession[sessionID] ?? false
+        memoryComparison = nil
+        suppressMemoryRecompare = true
+        selectedMemorySnapshotID = nil
+        baselineMemorySnapshotID = nil
+        suppressMemoryRecompare = false
+
+        if snapshot.stage == .paused {
+            if restoreHistoricalFromBackend, let backend {
+                historicalNavigationState = backend.historicalNavigationState(sessionID: sessionID)
+                if let nav = historicalNavigationState,
+                   let index = nav.activeSnapshotIndex {
+                    let snapshots = backend.listHistoricalSnapshots(sessionID: sessionID)
+                    if Int(index) < snapshots.count {
+                        applyHistoricalSnapshot(snapshots[Int(index)], refreshNavigation: false)
+                    } else {
+                        loadInspectionForActiveSession(preserveSelection: false)
+                    }
+                } else {
+                    loadInspectionForActiveSession(preserveSelection: false)
+                }
+            } else {
+                loadInspectionForActiveSession(preserveSelection: false)
+            }
+        } else if let backend {
+            historicalNavigationState = backend.historicalNavigationState(sessionID: sessionID)
+            clearLiveInspectionState()
+        } else {
+            historicalNavigationState = nil
+            clearLiveInspectionState()
+        }
+
+        if refreshDiagnostics && backend != nil {
+            refreshTimeline()
+            refreshTelemetry()
+            refreshMemorySnapshots()
+            refreshCPUProfile()
+        }
+        invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
+        applyPendingTransientStopIfNeeded(for: snapshot)
+    }
+
+    public func selectSession(sessionID: UInt64) {
+        guard let backend else {
+            if let existing = sessions.first(where: { $0.sessionId == sessionID }) {
+                var cleared = existing
+                cleared.hasUnseenBackgroundStop = false
+                upsertSession(cleared)
+                activateSessionState(
+                    cleared,
+                    restoreHistoricalFromBackend: false,
+                    queryConsoleFromBackend: false,
+                    refreshDiagnostics: false
+                )
+                notifyRunStateIfChanged()
+            }
+            return
+        }
+        guard let selected = backend.selectSession(sessionID: sessionID)
+                ?? sessions.first(where: { $0.sessionId == sessionID }) else {
+            return
+        }
+        var cleared = selected
+        cleared.hasUnseenBackgroundStop = false
+        upsertSession(cleared)
+        activateSessionState(
+            cleared,
+            restoreHistoricalFromBackend: cleared.stage == .paused,
+            queryConsoleFromBackend: true,
+            refreshDiagnostics: true
+        )
+        notifyRunStateIfChanged()
+    }
+
+    private func restoreConsoleAndHistory(for sessionID: UInt64, queryConsoleFromBackend: Bool) {
+        if queryConsoleFromBackend, let backend {
+            let entries = backend.queryConsole(sessionID: sessionID, categories: [], search: nil)
+            mergeConsoleEntries(sessionID: sessionID, queried: entries)
+        } else {
+            consoleEntries = consoleBySession[sessionID] ?? []
+        }
+        let backendHistory = backend?.consoleHistory(sessionID: sessionID) ?? []
+        var merged = immediateHistoryBySession[sessionID] ?? []
+        for command in backendHistory where !merged.contains(command) {
+            merged.append(command)
+        }
+        immediateHistoryBySession[sessionID] = merged
+        immediateHistory = merged
+        immediateHistoryIndex = nil
+    }
+
+    private func restoreHotReloadState(for sessionID: UInt64) {
+        let result = hotReloadResultsBySession[sessionID]
+        lastHotReloadResult = result
+        if let result {
+            applyHotReloadPromptState(result)
+        } else {
+            pendingRudeEditResult = nil
+        }
+    }
+
+    // MARK: - Launch / attach / restart / stop
+
+    @discardableResult
+    public func startDebugging(request: DebugLaunchRequest) -> Bool {
+        guard backend != nil else {
+            lastErrorMessage = "The debugger is unavailable."
+            return false
+        }
+        guard !isLaunchHookPending else { return false }
+        let effectiveRequest = effectiveLaunchRequest(from: request)
+        lastLaunchRequest = effectiveRequest
+        if let hook = onRequestBuildForLaunch {
+            isLaunchHookPending = true
+            let generation = attachGeneration
+            hook(effectiveRequest.projectPath, effectiveRequest.targetPath, effectiveRequest.framework) { [weak self] success, errorMessage in
+                guard let self, self.attachGeneration == generation, self.isLaunchHookPending else { return }
+                self.isLaunchHookPending = false
+                if success {
+                    self.performLaunch(effectiveRequest)
+                } else {
+                    self.lastErrorMessage = self.trimmedOrNil(errorMessage ?? "") ?? "Build failed before launching the debugger."
+                    self.pendingTransientStop = nil
+                }
+            }
+            return true
+        }
+        return performLaunch(effectiveRequest)
+    }
+
+    @discardableResult
+    public func startDebugging(stopAtEntry: Bool = false) -> Bool {
+        guard let base = lastLaunchRequest ?? defaultLaunchRequest else {
+            lastErrorMessage = "Select a .NET project to debug."
+            return false
+        }
+        var request = base
+        request.stopAtEntry = stopAtEntry
+        return startDebugging(request: request)
+    }
+
+    private func effectiveLaunchRequest(from request: DebugLaunchRequest) -> DebugLaunchRequest {
+        var copy = request
+        copy.justMyCode = justMyCode
+        copy.stepOverPropertiesAndOperators = stepOverPropertiesAndOperators
+        copy.hotReloadEnabled = hotReloadOnFileSave
+        copy.diagnosticToolsEnabled = diagnosticToolsEnabled
+        return copy
+    }
+
+    @discardableResult
+    private func performLaunch(_ request: DebugLaunchRequest) -> Bool {
+        guard let backend else {
+            lastErrorMessage = "The debugger is unavailable."
+            return false
+        }
+        let result = backend.launch(request)
+        guard result.started else {
+            lastErrorMessage = trimmedOrNil(result.message)
+                ?? result.errorState.map { "Debug start failed (\($0))." }
+                ?? "Could not start debugging."
+            pendingTransientStop = nil
+            return false
+        }
+        lastErrorMessage = nil
+        if let sessionID = result.sessionID {
+            activateStartedSession(sessionID: sessionID)
+        }
+        return true
+    }
+
+    private func activateStartedSession(sessionID: UInt64) {
+        activeSessionID = sessionID
+        if let backend {
+            if let snapshot = backend.selectSession(sessionID: sessionID)
+                ?? backend.listSessions().first(where: { $0.sessionId == sessionID }) {
+                upsertSession(snapshot)
+                activateSessionState(
+                    snapshot,
+                    restoreHistoricalFromBackend: false,
+                    queryConsoleFromBackend: false,
+                    refreshDiagnostics: false
+                )
+            }
+        }
+        notifyRunStateIfChanged()
+    }
+
+    public func restartActiveSession() {
+        guard let session = activeSession else {
+            lastErrorMessage = "There is no active debug session to restart."
+            return
+        }
+        if session.ownership == .attached {
+            lastErrorMessage = "Restart is disabled for attached debug sessions. Detach and attach again instead."
+            return
+        }
+        guard let backend else {
+            lastErrorMessage = "The debugger is unavailable."
+            return
+        }
+        let result = backend.restart(sessionID: session.sessionId)
+        guard result.started else {
+            lastErrorMessage = trimmedOrNil(result.message) ?? "Could not restart debugging."
+            return
+        }
+        lastErrorMessage = nil
+        activeExceptionHelper = nil
+        selectedInnerExceptionIndex = nil
+        activeHoverDataTip = nil
+        hoverDataTipAnchor = nil
+        activePerfTipElapsedMs = nil
+        if let newID = result.sessionID {
+            if newID == session.sessionId {
+                if let snapshot = backend.selectSession(sessionID: newID) {
+                    upsertSession(snapshot)
+                    loadedInspectionStop = nil
+                    activateSessionState(
+                        snapshot,
+                        restoreHistoricalFromBackend: false,
+                        queryConsoleFromBackend: false,
+                        refreshDiagnostics: false
+                    )
+                }
+            } else {
+                sessions.removeAll { $0.sessionId == session.sessionId && $0.stage.isTerminal }
+                activateStartedSession(sessionID: newID)
+            }
+        } else {
+            notifyRunStateIfChanged()
+        }
+    }
+
+    public func stopActiveSession() {
+        guard let session = activeSession, let backend else { return }
+        backend.stop(sessionID: session.sessionId)
+    }
+
+    public func detachActiveSession() {
+        guard let session = activeSession, let backend else { return }
+        backend.detach(sessionID: session.sessionId)
+    }
+
+    // MARK: - Attach to Process dialog
+
+    public func openAttachProcessDialog() {
+        isAttachDialogOpen = true
+        attachErrorMessage = nil
+        refreshProcesses()
+    }
+
+    public func dismissAttachProcessDialog() {
+        isAttachDialogOpen = false
+        attachErrorMessage = nil
+    }
+
+    public func refreshProcesses() {
+        guard let backend else {
+            processList = []
+            return
+        }
+        processList = backend.listProcesses(
+            dotnetOnly: processFilterDotNetOnly,
+            searchQuery: trimmedOrNil(processSearchQuery)
+        )
+    }
+
+    public func attachToProcess(pid: UInt32, processName: String?) {
+        guard let backend else {
+            attachErrorMessage = "The debugger is unavailable."
+            return
+        }
+        let request = DebugAttachRequest(
+            pid: pid,
+            processName: processName,
+            justMyCode: justMyCode,
+            stepOverPropertiesAndOperators: stepOverPropertiesAndOperators,
+            diagnosticToolsEnabled: diagnosticToolsEnabled,
+            bundledDebuggerDir: nil
+        )
+        let result = backend.attach(request)
+        guard result.started else {
+            attachErrorMessage = trimmedOrNil(result.message)
+                ?? result.errorState.map { "Attach failed (\($0))." }
+                ?? "Could not attach to the process."
+            return
+        }
+        attachErrorMessage = nil
+        isAttachDialogOpen = false
+        if let sessionID = result.sessionID {
+            activateStartedSession(sessionID: sessionID)
+        }
+    }
+
+    // MARK: - Execution control
+
+    public func continueExecution() {
+        guard let session = activeSession, session.stage == .paused else { return }
+        if isHistoricalMode { exitHistoricalModeForExecution() }
+        guard let current = activeSession, current.stage == .paused else { return }
+        guard effectiveInFlightCommand(for: current) == nil else { return }
+        guard let backend else { return }
+        localInFlightCommand = "continue"
+        localInFlightSessionID = current.sessionId
+        clearTransientExecutionState()
+        markAIContextPreviewStale()
+        backend.continueExecution(sessionID: current.sessionId)
+    }
+
+    public func pauseExecution() {
+        guard let session = activeSession, session.stage == .running else { return }
+        guard effectiveInFlightCommand(for: session) == nil else { return }
+        guard let backend else { return }
+        localInFlightCommand = "pause"
+        localInFlightSessionID = session.sessionId
+        backend.pause(sessionID: session.sessionId)
+    }
+
+    public func stepInto() {
+        performStep(command: "stepIn") { backend, sessionID in
+            backend.stepInto(sessionID: sessionID)
+        }
+    }
+
+    public func stepOver() {
+        performStep(command: "stepOver") { backend, sessionID in
+            backend.stepOver(sessionID: sessionID)
+        }
+    }
+
+    public func stepOut() {
+        performStep(command: "stepOut") { backend, sessionID in
+            backend.stepOut(sessionID: sessionID)
+        }
+    }
+
+    private func performStep(
+        command: String,
+        action: (any DebugBackend, UInt64) -> Void
+    ) {
+        guard let session = activeSession, session.stage == .paused else { return }
+        if isHistoricalMode { exitHistoricalModeForExecution() }
+        guard let current = activeSession, current.stage == .paused else { return }
+        guard effectiveInFlightCommand(for: current) == nil else { return }
+        guard let backend else { return }
+        localInFlightCommand = command
+        localInFlightSessionID = current.sessionId
+        clearTransientExecutionState()
+        markAIContextPreviewStale()
+        action(backend, current.sessionId)
+    }
+
+    public func showNextStatement() {
+        if isHistoricalMode, let snapshot = activeHistoricalSnapshot {
+            let frame = snapshot.frames.first
+            let path = frame?.sourceFile ?? snapshot.sourceFile
+            let line = frame?.sourceLine ?? snapshot.sourceLine
+            if let path, let line {
+                onOpenLocation?(path, line, frame?.sourceColumn)
+            }
+            return
+        }
+        if let frame = activeExecutionFrame, let file = frame.sourceFile, let line = frame.sourceLine {
+            onOpenLocation?(file, line, frame.sourceColumn)
+            return
+        }
+        if let session = activeSession, let file = session.currentFile, let line = session.currentLine {
+            onOpenLocation?(file, line, session.currentColumn)
+        }
+    }
+
+    public func runToClick(filePath: String, line: UInt32) {
+        runToLocation(filePath: filePath, line: line)
+    }
+
+    public func runToCursor(filePath: String, line: UInt32) {
+        runToLocation(filePath: filePath, line: line)
+    }
+
+    private func runToLocation(filePath: String, line: UInt32) {
+        guard line > 0 else {
+            lastErrorMessage = "Run to cursor line must be 1 or greater."
+            return
+        }
+        let canonical = DiagnosticTargetIdentity.canonicalPath(filePath)
+        guard canonical.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            lastErrorMessage = "Run to cursor path cannot be empty."
+            return
+        }
+        guard let backend else {
+            lastErrorMessage = "The debugger is unavailable."
+            return
+        }
+        if let session = activeSession {
+            if isHistoricalMode { exitHistoricalModeForExecution() }
+            guard let current = activeSession else { return }
+            guard current.stage == .paused else {
+                lastErrorMessage = "Run to cursor requires a paused debug session."
+                return
+            }
+            guard effectiveInFlightCommand(for: current) == nil else { return }
+            let result = backend.runToLocation(
+                sessionID: current.sessionId,
+                canonicalPath: canonical,
+                line: line
+            )
+            guard result.started else {
+                lastErrorMessage = trimmedOrNil(result.message) ?? "Run to cursor could not start."
+                return
+            }
+            lastErrorMessage = nil
+            localInFlightCommand = "runToLocation"
+            localInFlightSessionID = current.sessionId
+            clearTransientExecutionState()
+            markAIContextPreviewStale()
+            return
+        }
+        guard lastLaunchRequest != nil || defaultLaunchRequest != nil else {
+            lastErrorMessage = "Select a .NET project to debug."
+            return
+        }
+        pendingTransientStop = (canonical, line)
+        if !startDebugging(stopAtEntry: true) {
+            pendingTransientStop = nil
+        }
+    }
+
+    private func applyPendingTransientStopIfNeeded(for snapshot: DebugSessionSnapshot) {
+        guard let pending = pendingTransientStop,
+              snapshot.stage == .paused,
+              snapshot.sessionId == activeSessionID,
+              let backend else { return }
+        guard effectiveInFlightCommand(for: snapshot) == nil else { return }
+        pendingTransientStop = nil
+        let result = backend.runToLocation(
+            sessionID: snapshot.sessionId,
+            canonicalPath: pending.canonicalPath,
+            line: pending.line
+        )
+        guard result.started else {
+            lastErrorMessage = trimmedOrNil(result.message) ?? "Run to cursor could not start."
+            return
+        }
+        lastErrorMessage = nil
+        localInFlightCommand = "runToLocation"
+        localInFlightSessionID = snapshot.sessionId
+        clearTransientExecutionState()
+        markAIContextPreviewStale()
+    }
+
+    private func clearTransientExecutionState() {
+        activePerfTipElapsedMs = nil
+        activeExceptionHelper = nil
+        selectedInnerExceptionIndex = nil
+        activeHoverDataTip = nil
+        hoverDataTipAnchor = nil
+        if isQuickWatchOpen { quickWatchResult = nil }
+    }
+
+    private func exitHistoricalModeForExecution() {
+        guard isHistoricalMode else { return }
+        if let session = activeSession, let backend {
+            historicalNavigationState = backend.returnToLive(sessionID: session.sessionId)
+        }
+        activeHistoricalSnapshot = nil
+        loadedInspectionStop = nil
+    }
+
+    // MARK: - Breakpoints
+
+    private func applyBreakpointUpdate(_ event: BreakpointUpdateEvent) {
+        breakpoints = event.breakpoints
+        breakpointWarningMessage = event.warningMessage
+    }
+
+    public func toggleSourceBreakpoint(filePath: String, line: UInt32) {
+        guard let backend else { return }
+        let canonical = DiagnosticTargetIdentity.canonicalPath(filePath)
+        let event = backend.toggleSourceBreakpoint(path: canonical, line: line)
+        applyBreakpointUpdate(event)
+    }
+
+    public func breakpointsForFile(_ filePath: String) -> [BreakpointRecord] {
+        breakpoints.filter { record in
+            guard record.kind == .source, let path = record.canonicalPath else { return false }
+            return DiagnosticTargetIdentity.pathsMatch(path, filePath)
+        }
+    }
+
+    public func openBreakpointSettingsPeek(filePath: String, line: UInt32) {
+        let canonical = DiagnosticTargetIdentity.canonicalPath(filePath)
+        let match = breakpoints.first { record in
+            guard record.kind == .source, let path = record.canonicalPath else { return false }
+            guard DiagnosticTargetIdentity.pathsMatch(path, canonical) else { return false }
+            return record.requestedLine == line || record.boundLine == line
+        }
+        if let match {
+            populateBreakpointPeek(from: match)
+        } else {
+            editingBreakpointID = nil
+            editingBreakpointLocation = (canonical, line)
+            editingCondition = ""
+            editingHitCountOperator = nil
+            editingHitCountValueText = ""
+            editingBreakpointError = nil
+        }
+    }
+
+    public func openBreakpointSettingsPeek(breakpointID: String) {
+        guard let record = breakpoints.first(where: { $0.id == breakpointID }) else { return }
+        populateBreakpointPeek(from: record)
+    }
+
+    private func populateBreakpointPeek(from record: BreakpointRecord) {
+        editingBreakpointID = record.id
+        let path = record.canonicalPath ?? ""
+        let line = record.boundLine ?? record.requestedLine ?? 0
+        editingBreakpointLocation = (path, line)
+        editingCondition = record.condition ?? ""
+        editingHitCountOperator = record.hitCountOperator
+        editingHitCountValueText = record.hitCountValue.map { String($0) } ?? ""
+        editingBreakpointError = nil
+    }
+
+    public func dismissBreakpointSettingsPeek() {
+        editingBreakpointID = nil
+        editingBreakpointLocation = nil
+        editingCondition = ""
+        editingHitCountOperator = nil
+        editingHitCountValueText = ""
+        editingBreakpointError = nil
+    }
+
+    public func saveBreakpointSettings() {
+        guard let backend else {
+            editingBreakpointError = "The debugger is unavailable."
+            return
+        }
+        guard let location = editingBreakpointLocation else {
+            editingBreakpointError = "No breakpoint location is selected."
+            return
+        }
+        let condition = trimmedOrNil(editingCondition)
+        var hitCountValue: UInt32?
+        if let op = editingHitCountOperator {
+            let raw = editingHitCountValueText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let parsed = UInt32(raw), parsed > 0 else {
+                editingBreakpointError = "Enter a whole number of 1 or greater for the hit count."
+                return
+            }
+            hitCountValue = parsed
+            _ = op
+        } else if !editingHitCountValueText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            editingBreakpointError = "Choose a hit count operator before entering a hit count."
+            return
+        }
+        let existing = editingBreakpointID.flatMap { id in breakpoints.first(where: { $0.id == id }) }
+        let spec = SourceBreakpointSpec(
+            id: editingBreakpointID,
+            canonicalPath: location.filePath,
+            requestedLine: existing?.requestedLine ?? location.line,
+            enabled: existing?.enabled ?? true,
+            condition: condition,
+            hitCountOperator: editingHitCountOperator,
+            hitCountValue: hitCountValue
+        )
+        let event = backend.upsertSourceBreakpoint(spec)
+        editingBreakpointError = nil
+        applyBreakpointUpdate(event)
+        dismissBreakpointSettingsPeek()
+    }
+
+    public func openNewFunctionBreakpointSheet() {
+        isNewFunctionBreakpointOpen = true
+        newFunctionBreakpointName = ""
+        newFunctionBreakpointCondition = ""
+        newFunctionBreakpointError = nil
+    }
+
+    public func dismissNewFunctionBreakpointSheet() {
+        isNewFunctionBreakpointOpen = false
+        newFunctionBreakpointName = ""
+        newFunctionBreakpointCondition = ""
+        newFunctionBreakpointError = nil
+    }
+
+    public func submitNewFunctionBreakpoint() {
+        let name = newFunctionBreakpointName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            newFunctionBreakpointError = "Enter a function name."
+            return
+        }
+        guard let backend else {
+            newFunctionBreakpointError = "The debugger is unavailable."
+            return
+        }
+        let condition = trimmedOrNil(newFunctionBreakpointCondition)
+        let event = backend.upsertFunctionBreakpoint(
+            FunctionBreakpointSpec(id: nil, functionName: name, enabled: true, condition: condition)
+        )
+        newFunctionBreakpointError = nil
+        applyBreakpointUpdate(event)
+        dismissNewFunctionBreakpointSheet()
+    }
+
+    public func setBreakpointEnabled(id: String, enabled: Bool) {
+        guard let backend else { return }
+        applyBreakpointUpdate(backend.setBreakpointEnabled(id: id, enabled: enabled))
+    }
+
+    public func setAllBreakpointsEnabled(_ enabled: Bool) {
+        guard let backend else { return }
+        applyBreakpointUpdate(backend.setAllBreakpointsEnabled(enabled: enabled))
+    }
+
+    public func deleteBreakpoint(id: String) {
+        guard let backend else { return }
+        applyBreakpointUpdate(backend.deleteBreakpoint(id: id))
+        if editingBreakpointID == id {
+            dismissBreakpointSettingsPeek()
+        }
+    }
+
+    public func deleteAllBreakpoints() {
+        guard let backend else { return }
+        applyBreakpointUpdate(backend.deleteAllBreakpoints())
+        dismissBreakpointSettingsPeek()
+    }
+
+    public func navigateToBreakpoint(_ record: BreakpointRecord) {
+        guard record.kind == .source,
+              let path = record.canonicalPath,
+              let line = record.boundLine ?? record.requestedLine else { return }
+        onOpenLocation?(path, line, nil)
+    }
+
+    // MARK: - Exceptions
+
+    public func setExceptionRule(
+        exceptionType: String,
+        breakWhenThrown: Bool,
+        breakOnUserUnhandled: Bool
+    ) {
+        guard let backend else { return }
+        let updated = backend.setExceptionRule(
+            exceptionType: exceptionType,
+            breakWhenThrown: breakWhenThrown,
+            breakOnUserUnhandled: breakOnUserUnhandled
+        )
+        exceptionRules = updated
+        if var helper = activeExceptionHelper, helper.exceptionType == exceptionType {
+            helper.breakWhenThrownEnabled = breakWhenThrown
+            activeExceptionHelper = helper
+            exceptionHelperBySession[helper.sessionId] = helper
+        }
+    }
+
+    public func addCustomExceptionRule(_ exceptionType: String) {
+        let trimmed = exceptionType.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let backend else { return }
+        exceptionRules = backend.addCustomExceptionRule(exceptionType: trimmed)
+    }
+
+    public func removeCustomExceptionRule(_ exceptionType: String) {
+        guard let backend else { return }
+        exceptionRules = backend.removeCustomExceptionRule(exceptionType: exceptionType)
+    }
+
+    public func restoreDefaultExceptionRules() {
+        guard let backend else { return }
+        exceptionRules = backend.restoreDefaultExceptionRules()
+    }
+
+    public func toggleBreakWhenActiveExceptionThrown() {
+        guard var helper = activeExceptionHelper, let backend else { return }
+        let newValue = !helper.breakWhenThrownEnabled
+        let existing = exceptionRules.first(where: { $0.exceptionType == helper.exceptionType })
+        let breakOnUserUnhandled = existing?.breakOnUserUnhandled ?? true
+        let updated = backend.setExceptionRule(
+            exceptionType: helper.exceptionType,
+            breakWhenThrown: newValue,
+            breakOnUserUnhandled: breakOnUserUnhandled
+        )
+        exceptionRules = updated
+        helper.breakWhenThrownEnabled = newValue
+        activeExceptionHelper = helper
+        exceptionHelperBySession[helper.sessionId] = helper
+    }
+
+    public func dismissExceptionHelper() {
+        activeExceptionHelper = nil
+        selectedInnerExceptionIndex = nil
+    }
+
+    public func formattedExceptionDetailsText() -> String {
+        guard let helper = activeExceptionHelper else { return "" }
+        var lines: [String] = []
+        lines.append("Exception: \(helper.exceptionType)")
+        lines.append("Message: \(helper.message)")
+        if let status = trimmedOrNil(helper.breakStatus) {
+            lines.append("Break status: \(status)")
+        }
+        if let failure = trimmedOrNil(helper.failureDetail ?? "") {
+            lines.append("Failure detail: \(failure)")
+        }
+        if let source = trimmedOrNil(helper.sourceFile ?? "") {
+            if let line = helper.sourceLine {
+                lines.append("Source: \(source):\(line)")
+            } else {
+                lines.append("Source: \(source)")
+            }
+        }
+        if !helper.innerExceptions.isEmpty {
+            lines.append("Inner exceptions:")
+            for (index, inner) in helper.innerExceptions.enumerated() {
+                lines.append("  \(index + 1). \(inner.exceptionType): \(inner.message)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: - Inspection loading
+
+    private func clearLiveInspectionState() {
+        threads = []
+        selectedThreadID = nil
+        callStack = []
+        selectedFrameID = nil
+        locals = []
+        autos = []
+        expandedVariableChildren.removeAll()
+        expandingVariableRefs.removeAll()
+        variableExpansionErrors.removeAll()
+        setVariableError = nil
+    }
+
+    private func loadInspectionForActiveSession(preserveSelection: Bool) {
+        guard let backend, let session = activeSession else {
+            clearLiveInspectionState()
+            return
+        }
+        guard !isHistoricalMode, session.stage == .paused else {
+            clearLiveInspectionState()
+            return
+        }
+        let sessionID = session.sessionId
+        let stopGeneration = session.stopGeneration
+        let loadedThreads = backend.getThreads(sessionID: sessionID, stopGeneration: stopGeneration)
+        guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
+        threads = loadedThreads
+
+        let chosenThreadID: Int64?
+        if preserveSelection,
+           let current = selectedThreadID,
+           loadedThreads.isEmpty || loadedThreads.contains(where: { $0.id == current }) {
+            chosenThreadID = current
+        } else if let activeThreadID = session.activeThreadId,
+                  loadedThreads.isEmpty || loadedThreads.contains(where: { $0.id == activeThreadID }) {
+            chosenThreadID = activeThreadID
+        } else if let firstThread = loadedThreads.first(where: { $0.isActive }) ?? loadedThreads.first {
+            chosenThreadID = firstThread.id
+        } else {
+            chosenThreadID = session.activeThreadId
+        }
+        selectedThreadID = chosenThreadID
+        let threadID = chosenThreadID ?? session.activeThreadId ?? 0
+
+        let loadedStack = backend.getCallStack(
+            sessionID: sessionID,
+            stopGeneration: stopGeneration,
+            threadID: threadID,
+            justMyCode: justMyCode,
+            showExternalCode: showExternalCode
+        )
+        guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
+        callStack = loadedStack
+
+        let chosenFrameID: Int64?
+        if preserveSelection,
+           let current = selectedFrameID,
+           loadedStack.contains(where: { $0.frameID == current }) {
+            chosenFrameID = current
+        } else if let activeFrameID = session.activeFrameId,
+                  loadedStack.contains(where: { $0.frameID == activeFrameID }) {
+            chosenFrameID = activeFrameID
+        } else if let firstFrame = loadedStack.first {
+            chosenFrameID = firstFrame.frameID
+        } else {
+            chosenFrameID = session.activeFrameId
+        }
+        selectedFrameID = chosenFrameID
+        loadFrameScopedInspection(session: session, frameID: chosenFrameID, resetExpansion: true)
+
+        if let existing = activeExceptionHelper,
+           existing.sessionId == sessionID,
+           existing.stopGeneration == stopGeneration {
+            // Keep the helper already delivered for this stop.
+        } else if let cached = exceptionHelperBySession[sessionID],
+                  cached.stopGeneration == stopGeneration {
+            activeExceptionHelper = cached
+            selectedInnerExceptionIndex = nil
+        } else {
+            let helper = backend.getExceptionHelper(sessionID: sessionID, stopGeneration: stopGeneration)
+            guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
+            if let helper,
+               helper.sessionId == sessionID,
+               helper.stopGeneration == stopGeneration {
+                activeExceptionHelper = helper
+                selectedInnerExceptionIndex = nil
+                exceptionHelperBySession[sessionID] = helper
+            } else {
+                activeExceptionHelper = nil
+                selectedInnerExceptionIndex = nil
+            }
+        }
+
+        guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
+        historicalNavigationState = backend.historicalNavigationState(sessionID: sessionID)
+        exceptionCapabilities = backend.exceptionCapabilities(sessionID: sessionID)
+        loadedInspectionStop = InspectionStop(sessionID: sessionID, stopGeneration: stopGeneration)
+    }
+
+    private func loadFrameScopedInspection(
+        session: DebugSessionSnapshot,
+        frameID: Int64?,
+        resetExpansion: Bool
+    ) {
+        guard let backend else { return }
+        let sessionID = session.sessionId
+        let stopGeneration = session.stopGeneration
+        if resetExpansion {
+            expandedVariableChildren.removeAll()
+            expandingVariableRefs.removeAll()
+            variableExpansionErrors.removeAll()
+            setVariableError = nil
+        }
+        let frame = frameID.flatMap { id in callStack.first(where: { $0.frameID == id }) }
+        if let frameID {
+            let variables = backend.getVariables(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                frameID: frameID,
+                sourceFile: frame?.sourceFile ?? session.currentFile,
+                pausedLine: frame?.sourceLine ?? session.currentLine
+            )
+            guard matchesActivePausedContext(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                frameID: frameID
+            ) else { return }
+            if let variables,
+               variables.sessionID == sessionID,
+               variables.stopGeneration == stopGeneration,
+               variables.frameID == frameID {
+                locals = variables.locals
+                autos = variables.autos
+            } else {
+                locals = []
+                autos = []
+            }
+            let loadedWatches = backend.listWatches(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                frameID: frameID
+            )
+            guard matchesActivePausedContext(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                frameID: frameID
+            ) else { return }
+            watches = loadedWatches
+            let loadedPinned = backend.listPinnedDatatips(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                frameID: frameID,
+                currentFile: nil
+            )
+            guard matchesActivePausedContext(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                frameID: frameID
+            ) else { return }
+            pinnedDataTips = loadedPinned
+        } else {
+            locals = []
+            autos = []
+            let loadedWatches = backend.listWatches(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                frameID: nil
+            )
+            guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
+            watches = loadedWatches
+            let loadedPinned = backend.listPinnedDatatips(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                frameID: nil,
+                currentFile: nil
+            )
+            guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
+            pinnedDataTips = loadedPinned
+        }
+    }
+
+    private func refreshCallStackPreservingSelection() {
+        guard let backend, let session = activeSession, !isHistoricalMode, session.stage == .paused else { return }
+        let sessionID = session.sessionId
+        let stopGeneration = session.stopGeneration
+        let threadID = selectedThreadID ?? session.activeThreadId ?? 0
+        let loadedStack = backend.getCallStack(
+            sessionID: sessionID,
+            stopGeneration: stopGeneration,
+            threadID: threadID,
+            justMyCode: justMyCode,
+            showExternalCode: showExternalCode
+        )
+        guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
+        callStack = loadedStack
+        let chosenFrameID: Int64?
+        if let current = selectedFrameID, loadedStack.contains(where: { $0.frameID == current }) {
+            chosenFrameID = current
+        } else if let activeFrameID = session.activeFrameId,
+                  loadedStack.contains(where: { $0.frameID == activeFrameID }) {
+            chosenFrameID = activeFrameID
+        } else {
+            chosenFrameID = loadedStack.first?.frameID ?? session.activeFrameId
+        }
+        selectedFrameID = chosenFrameID
+        loadFrameScopedInspection(session: session, frameID: chosenFrameID, resetExpansion: true)
+    }
+
+    public func selectThread(_ threadID: Int64) {
+        guard !isHistoricalMode, let session = activeSession, session.stage == .paused, let backend else { return }
+        let sessionID = session.sessionId
+        let stopGeneration = session.stopGeneration
+        selectedThreadID = threadID
+        selectedFrameID = nil
+        activeHoverDataTip = nil
+        hoverDataTipAnchor = nil
+        let loadedStack = backend.getCallStack(
+            sessionID: sessionID,
+            stopGeneration: stopGeneration,
+            threadID: threadID,
+            justMyCode: justMyCode,
+            showExternalCode: showExternalCode
+        )
+        guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration),
+              selectedThreadID == threadID else { return }
+        callStack = loadedStack
+        let chosenFrameID: Int64?
+        if session.activeThreadId == threadID,
+           let activeFrameID = session.activeFrameId,
+           loadedStack.contains(where: { $0.frameID == activeFrameID }) {
+            chosenFrameID = activeFrameID
+        } else {
+            chosenFrameID = loadedStack.first?.frameID ?? session.activeFrameId
+        }
+        selectedFrameID = chosenFrameID
+        loadFrameScopedInspection(session: session, frameID: chosenFrameID, resetExpansion: true)
+        invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
+    }
+
+    public func selectFrame(_ frameID: Int64, navigateToSource: Bool = true) {
+        guard let frame = callStack.first(where: { $0.frameID == frameID }) else { return }
+        selectedFrameID = frameID
+        activeHoverDataTip = nil
+        hoverDataTipAnchor = nil
+        if navigateToSource, let file = frame.sourceFile, let line = frame.sourceLine {
+            onOpenLocation?(file, line, frame.sourceColumn)
+        }
+        if !isHistoricalMode, let session = activeSession, session.stage == .paused {
+            loadFrameScopedInspection(session: session, frameID: frameID, resetExpansion: true)
+        }
+        invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
+    }
+
+    public func toggleShowExternalCode() {
+        showExternalCode.toggle()
+    }
+
+    // MARK: - Variables
+
+    public func expandVariable(reference: UInt64, ancestors: [UInt64]) {
+        guard !isHistoricalMode, let session = activeSession, session.stage == .paused, let backend else { return }
+        guard !expandingVariableRefs.contains(reference) else { return }
+        let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID
+        expandingVariableRefs.insert(reference)
+        variableExpansionErrors.removeValue(forKey: reference)
+        let nodes = backend.expandVariable(
+            sessionID: session.sessionId,
+            stopGeneration: session.stopGeneration,
+            variablesReference: reference,
+            ancestorRefs: ancestors
+        )
+        expandingVariableRefs.remove(reference)
+        guard matchesActivePausedContext(
+            sessionID: session.sessionId,
+            stopGeneration: session.stopGeneration,
+            frameID: frameID
+        ) else { return }
+        if nodes.count == 1,
+           let only = nodes.first,
+           let error = trimmedOrNil(only.errorMessage ?? ""),
+           only.variablesReference == 0,
+           !only.hasChildren {
+            variableExpansionErrors[reference] = error
+            expandedVariableChildren.removeValue(forKey: reference)
+        } else {
+            expandedVariableChildren[reference] = nodes
+            variableExpansionErrors.removeValue(forKey: reference)
+        }
+    }
+
+    public func collapseVariable(reference: UInt64) {
+        var pending: [UInt64] = [reference]
+        var removed = Set<UInt64>()
+        while let current = pending.popLast() {
+            guard removed.insert(current).inserted else { continue }
+            if let children = expandedVariableChildren[current] {
+                for child in children where child.variablesReference != 0 {
+                    pending.append(child.variablesReference)
+                }
+            }
+        }
+        for ref in removed {
+            expandedVariableChildren.removeValue(forKey: ref)
+            variableExpansionErrors.removeValue(forKey: ref)
+            expandingVariableRefs.remove(ref)
+        }
+    }
+
+    @discardableResult
+    public func setVariableValue(
+        parentReference: UInt64,
+        name: String,
+        value: String
+    ) -> DebugVariableNode? {
+        guard !isHistoricalMode else {
+            setVariableError = "Variables cannot be changed while viewing historical snapshots."
+            return nil
+        }
+        guard let session = activeSession, session.stage == .paused, let backend else {
+            setVariableError = "Variables can only be changed while paused in a live debug session."
+            return nil
+        }
+        let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID ?? 0
+        let node = backend.setVariable(
+            sessionID: session.sessionId,
+            stopGeneration: session.stopGeneration,
+            parentVariablesReference: parentReference,
+            name: name,
+            value: value
+        )
+        guard matchesActivePausedContext(
+            sessionID: session.sessionId,
+            stopGeneration: session.stopGeneration,
+            frameID: frameID
+        ) else {
+            setVariableError = "The debugger state changed; the variable value was not changed."
+            return nil
+        }
+        if let error = trimmedOrNil(node.errorMessage ?? "") {
+            setVariableError = error
+            return nil
+        }
+        setVariableError = nil
+
+        func mergedNode(with existing: DebugVariableNode) -> DebugVariableNode {
+            var merged = node
+            merged.id = existing.id
+            if merged.evaluateName == nil { merged.evaluateName = existing.evaluateName }
+            return merged
+        }
+
+        if var children = expandedVariableChildren[parentReference],
+           let index = children.firstIndex(where: { $0.name == name }) {
+            let merged = mergedNode(with: children[index])
+            children[index] = merged
+            expandedVariableChildren[parentReference] = children
+            return merged
+        }
+        if let index = locals.firstIndex(where: { $0.name == name }) {
+            let merged = mergedNode(with: locals[index])
+            locals[index] = merged
+            return merged
+        }
+        if let index = autos.firstIndex(where: { $0.name == name }) {
+            let merged = mergedNode(with: autos[index])
+            autos[index] = merged
+            return merged
+        }
+        return node
+    }
+
+    // MARK: - Watches & QuickWatch
+
+    public func addWatch(_ expression: String) {
+        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isHistoricalMode, let backend else { return }
+        watches = backend.addWatch(expression: trimmed)
+    }
+
+    public func updateWatch(id: String, expression: String) {
+        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isHistoricalMode, let backend else { return }
+        watches = backend.updateWatch(id: id, expression: trimmed)
+    }
+
+    public func removeWatch(id: String) {
+        guard let backend else { return }
+        watches = backend.removeWatch(id: id)
+    }
+
+    public func clearWatches() {
+        guard let backend else { return }
+        watches = backend.clearWatches()
+    }
+
+    public func refreshWatch(id: String) {
+        guard !isHistoricalMode, let backend else { return }
+        if let session = activeSession, session.stage == .paused {
+            let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID
+            let loaded = backend.listWatches(
+                sessionID: session.sessionId,
+                stopGeneration: session.stopGeneration,
+                frameID: frameID
+            )
+            guard matchesActivePausedContext(
+                sessionID: session.sessionId,
+                stopGeneration: session.stopGeneration,
+                frameID: frameID
+            ) else { return }
+            watches = loaded
+        } else {
+            let loaded = backend.listWatches(sessionID: activeSessionID, stopGeneration: nil, frameID: nil)
+            if activeSessionID == nil || activeSession != nil {
+                watches = loaded
+            }
+        }
+    }
+
+    public func openQuickWatch(expression: String) {
+        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        isQuickWatchOpen = true
+        quickWatchExpression = trimmed
+        quickWatchResult = nil
+        guard !trimmed.isEmpty else { return }
+        evaluateQuickWatch()
+    }
+
+    public func reevaluateQuickWatch() {
+        quickWatchResult = nil
+        evaluateQuickWatch()
+    }
+
+    private func evaluateQuickWatch() {
+        let expression = quickWatchExpression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !expression.isEmpty else { return }
+        guard let context = currentLiveStopContext(), let backend else {
+            let session = activeSession
+            quickWatchResult = DebugEvaluateResult(
+                sessionID: session?.sessionId ?? 0,
+                stopGeneration: session?.stopGeneration ?? 0,
+                frameID: selectedFrameID ?? session?.activeFrameId ?? 0,
+                expression: expression,
+                errorMessage: "QuickWatch requires a paused debug session."
+            )
+            return
+        }
+        let result = backend.evaluateQuickWatch(
+            sessionID: context.sessionID,
+            stopGeneration: context.stopGeneration,
+            frameID: context.frameID,
+            expression: expression
+        )
+        guard isQuickWatchOpen,
+              currentLiveStopContext() == context,
+              result.sessionID == context.sessionID,
+              result.stopGeneration == context.stopGeneration,
+              result.frameID == context.frameID else {
+            if isQuickWatchOpen { quickWatchResult = nil }
+            return
+        }
+        quickWatchResult = result
+    }
+
+    public func promoteQuickWatchToWatch() {
+        let expression = quickWatchExpression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !expression.isEmpty else {
+            dismissQuickWatch()
+            return
+        }
+        addWatch(expression)
+        dismissQuickWatch()
+    }
+
+    public func dismissQuickWatch() {
+        isQuickWatchOpen = false
+        quickWatchExpression = ""
+        quickWatchResult = nil
+    }
+
+    // MARK: - Hover & pinned DataTips
+
+    public func requestHoverDataTip(expression: String, filePath: String, line: UInt32) {
+        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let context = currentLiveStopContext(), let backend else {
+            dismissHoverDataTip()
+            return
+        }
+        hoverDataTipAnchor = (filePath: filePath, line: line)
+        activeHoverDataTip = nil
+        let result = backend.evaluateHoverDatatip(
+            sessionID: context.sessionID,
+            stopGeneration: context.stopGeneration,
+            frameID: context.frameID,
+            expression: trimmed
+        )
+        guard currentLiveStopContext() == context,
+              hoverDataTipAnchor?.filePath == filePath,
+              hoverDataTipAnchor?.line == line else { return }
+        guard let result,
+              result.sessionID == context.sessionID,
+              result.stopGeneration == context.stopGeneration,
+              result.frameID == context.frameID else {
+            activeHoverDataTip = nil
+            return
+        }
+        activeHoverDataTip = result
+    }
+
+    public func dismissHoverDataTip() {
+        activeHoverDataTip = nil
+        hoverDataTipAnchor = nil
+    }
+
+    public func pinnedDataTipsForFile(_ filePath: String) -> [PinnedDataTipRecord] {
+        pinnedDataTips
+            .filter { DiagnosticTargetIdentity.pathsMatch($0.canonicalPath, filePath) }
+            .sorted { ($0.line, $0.id) < ($1.line, $1.id) }
+    }
+
+    public func pinDataTip(filePath: String, line: UInt32, expression: String) {
+        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isHistoricalMode, let backend else { return }
+        let canonical = DiagnosticTargetIdentity.canonicalPath(filePath)
+        pinnedDataTips = backend.pinDatatip(canonicalPath: canonical, line: line, expression: trimmed)
+    }
+
+    public func unpinDataTip(id: String) {
+        guard let backend else { return }
+        pinnedDataTips = backend.unpinDatatip(id: id)
+    }
+
+    public func clearAllPinnedDataTips() {
+        guard let backend else { return }
+        pinnedDataTips = backend.clearPinnedDatatips()
+    }
+
+    public func updatePinnedDataTipNote(id: String, note: String) {
+        guard let backend else { return }
+        pinnedDataTips = backend.updatePinnedDatatip(
+            id: id,
+            note: note,
+            offsetX: nil,
+            offsetY: nil,
+            collapsed: nil
+        )
+    }
+
+    public func updatePinnedDataTipPosition(id: String, offsetX: Double, offsetY: Double) {
+        guard let backend else { return }
+        pinnedDataTips = backend.updatePinnedDatatip(
+            id: id,
+            note: nil,
+            offsetX: offsetX,
+            offsetY: offsetY,
+            collapsed: nil
+        )
+    }
+
+    public func togglePinnedDataTipCollapsed(id: String) {
+        guard let backend else { return }
+        let current = pinnedDataTips.first(where: { $0.id == id })?.collapsed ?? false
+        pinnedDataTips = backend.updatePinnedDatatip(
+            id: id,
+            note: nil,
+            offsetX: nil,
+            offsetY: nil,
+            collapsed: !current
+        )
+    }
+
+    // MARK: - Debug Console & Immediate
+
+    private func appendConsoleEntry(_ entry: DebugConsoleEntry) {
+        if (consoleBySession[entry.sessionId] ?? []).contains(where: { $0.seq == entry.seq }) {
+            return
+        }
+        consoleBySession[entry.sessionId, default: []].append(entry)
+        if entry.sessionId == activeSessionID {
+            consoleEntries = consoleBySession[entry.sessionId] ?? []
+        }
+    }
+
+    private func mergeConsoleEntries(sessionID: UInt64, queried: [DebugConsoleEntry]) {
+        var bySeq: [UInt64: DebugConsoleEntry] = [:]
+        for entry in (consoleBySession[sessionID] ?? []) + queried {
+            bySeq[entry.seq] = entry
+        }
+        let merged = bySeq.values.sorted { lhs, rhs in
+            if lhs.seq != rhs.seq { return lhs.seq < rhs.seq }
+            return lhs.timestampMs < rhs.timestampMs
+        }
+        consoleBySession[sessionID] = merged
+        if activeSessionID == sessionID {
+            consoleEntries = merged
+        }
+    }
+
+    public func submitImmediateExpression() {
+        let trimmed = immediateInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            immediatePromptError = nil
+            return
+        }
+        guard isImmediatePromptEnabled, let backend, let context = currentLiveStopContext() else {
+            immediatePromptError = "Immediate Window requires a paused debug session."
+            return
+        }
+        let entry = backend.evaluateImmediate(
+            sessionID: context.sessionID,
+            stopGeneration: context.stopGeneration,
+            frameID: context.frameID,
+            expression: trimmed
+        )
+        guard currentLiveStopContext() == context, entry.sessionId == context.sessionID else {
+            immediatePromptError = "The debugger state changed before the expression was evaluated."
+            return
+        }
+        appendConsoleEntry(entry)
+        if entry.category == .replError {
+            immediatePromptError = trimmedOrNil(entry.message) ?? "The expression could not be evaluated."
+            return
+        }
+        immediateInput = ""
+        immediatePromptError = nil
+        immediateHistoryIndex = nil
+        if immediateHistory.last != trimmed {
+            immediateHistory.append(trimmed)
+        }
+        immediateHistoryBySession[context.sessionID] = immediateHistory
+    }
+
+    public func recallPreviousImmediateCommand() {
+        guard !immediateHistory.isEmpty else { return }
+        immediatePromptError = nil
+        if let index = immediateHistoryIndex {
+            let previous = max(0, index - 1)
+            immediateHistoryIndex = previous
+            immediateInput = immediateHistory[previous]
+        } else {
+            let last = immediateHistory.count - 1
+            immediateHistoryIndex = last
+            immediateInput = immediateHistory[last]
+        }
+    }
+
+    public func recallNextImmediateCommand() {
+        guard let index = immediateHistoryIndex else { return }
+        immediatePromptError = nil
+        if index + 1 < immediateHistory.count {
+            let next = index + 1
+            immediateHistoryIndex = next
+            immediateInput = immediateHistory[next]
+        } else {
+            immediateHistoryIndex = nil
+            immediateInput = ""
+        }
+    }
+
+    public func clearConsole() {
+        if let sessionID = activeSessionID, let backend {
+            backend.clearConsole(sessionID: sessionID)
+            consoleBySession[sessionID] = []
+            consoleEntries = []
+        } else {
+            consoleEntries = []
+        }
+    }
+
+    // MARK: - PerfTips
+
+    public func focusDiagnosticToolsForPerfTip() {
+        activeDiagnosticTab = .events
+        onRequestDiagnosticTools?(activeSessionID ?? 0)
+    }
+
+    // MARK: - Diagnostic Tools: Events & Telemetry
+
+    private func matchesTimelineFilters(_ event: DiagnosticTimelineEvent) -> Bool {
+        if !timelineCategoryFilters.isEmpty && !timelineCategoryFilters.contains(event.category) {
+            return false
+        }
+        let query = timelineSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty {
+            let matchesText = event.title.localizedCaseInsensitiveContains(query)
+                || event.detail.localizedCaseInsensitiveContains(query)
+                || event.category.displayName.localizedCaseInsensitiveContains(query)
+            if !matchesText { return false }
+        }
+        if let range = selectedTimeRangeMs {
+            if event.relativeMs < range.lowerBound || event.relativeMs > range.upperBound { return false }
+        }
+        return true
+    }
+
+    public func refreshTimeline() {
+        guard let sessionID = activeSessionID, let backend else {
+            timelineEvents = []
+            timelineEvictedCount = 0
+            timelineRetainedFromMs = nil
+            selectedTimelineEventID = nil
+            return
+        }
+        let result = backend.queryTimeline(
+            sessionID: sessionID,
+            categories: Array(timelineCategoryFilters),
+            search: trimmedOrNil(timelineSearchQuery),
+            rangeStartMs: selectedTimeRangeMs?.lowerBound,
+            rangeEndMs: selectedTimeRangeMs?.upperBound
+        )
+        guard activeSessionID == sessionID else { return }
+        var byID: [UInt64: DiagnosticTimelineEvent] = [:]
+        for event in (timelineBySession[sessionID] ?? []) + result.events {
+            byID[event.id] = event
+        }
+        let all = byID.values.sorted { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
+        timelineBySession[sessionID] = all
+        timelineEvictedCount = result.evictedCount
+        timelineRetainedFromMs = result.retainedFromMs
+        timelineEvents = all.filter { matchesTimelineFilters($0) }
+        if let selected = selectedTimelineEventID, !timelineEvents.contains(where: { $0.id == selected }) {
+            selectedTimelineEventID = nil
+        }
+    }
+
+    public func selectTimelineEvent(id: UInt64) {
+        selectedTimelineEventID = timelineEvents.contains(where: { $0.id == id }) ? id : nil
+    }
+
+    private func sampleInSelectedRange(_ sample: DiagnosticTelemetrySample) -> Bool {
+        guard let range = selectedTimeRangeMs else { return true }
+        return sample.relativeMs >= range.lowerBound && sample.relativeMs <= range.upperBound
+    }
+
+    private func mergeTelemetrySamples(_ samples: [DiagnosticTelemetrySample]) -> [DiagnosticTelemetrySample] {
+        var byKey: [String: DiagnosticTelemetrySample] = [:]
+        for sample in samples {
+            byKey["\(sample.timestampMs)|\(sample.relativeMs)"] = sample
+        }
+        return byKey.values.sorted { ($0.relativeMs, $0.timestampMs) < ($1.relativeMs, $1.timestampMs) }
+    }
+
+    public func refreshTelemetry() {
+        guard let sessionID = activeSessionID, let backend else {
+            telemetrySamples = []
+            return
+        }
+        let loaded = backend.telemetrySamples(
+            sessionID: sessionID,
+            rangeStartMs: selectedTimeRangeMs?.lowerBound,
+            rangeEndMs: selectedTimeRangeMs?.upperBound
+        )
+        guard activeSessionID == sessionID else { return }
+        let combined = mergeTelemetrySamples((telemetryBySession[sessionID] ?? []) + loaded)
+        telemetryBySession[sessionID] = combined
+        telemetrySamples = combined.filter { sampleInSelectedRange($0) }
+    }
+
+    public func toggleTelemetryRecording() {
+        guard let session = activeSession, let backend else { return }
+        let newValue = !isTelemetryRecording
+        backend.setTelemetryRecording(sessionID: session.sessionId, recording: newValue)
+        guard activeSessionID == session.sessionId else { return }
+        isTelemetryRecording = newValue
+        telemetryRecordingBySession[session.sessionId] = newValue
+    }
+
+    public func setSelectedTimeRange(_ range: ClosedRange<UInt64>?) {
+        selectedTimeRangeMs = range
+        refreshTimeline()
+        refreshTelemetry()
+        refreshCPUProfile()
+    }
+
+    // MARK: - Diagnostic Tools: CPU
+
+    public func toggleCPUProfiling() {
+        guard let sessionID = activeSessionID, let backend else { return }
+        let target = !isCPUProfilingRecording
+        let enabled = backend.setCPUProfiling(sessionID: sessionID, enabled: target)
+        guard activeSessionID == sessionID else { return }
+        if enabled {
+            isCPUProfilingRecording = target
+        } else {
+            isCPUProfilingRecording = false
+        }
+        cpuRecordingBySession[sessionID] = isCPUProfilingRecording
+        refreshCPUProfile(syncRecording: false)
+    }
+
+    public func refreshCPUProfile() {
+        refreshCPUProfile(syncRecording: true)
+    }
+
+    private func refreshCPUProfile(syncRecording: Bool) {
+        guard let sessionID = activeSessionID, let backend else {
+            cpuProfileSnapshot = nil
+            if syncRecording { isCPUProfilingRecording = false }
+            return
+        }
+        let snapshot = backend.getCPUProfile(
+            sessionID: sessionID,
+            rangeStartMs: selectedTimeRangeMs?.lowerBound,
+            rangeEndMs: selectedTimeRangeMs?.upperBound,
+            justMyCode: justMyCode,
+            showExternalCode: cpuShowExternalCode
+        )
+        guard activeSessionID == sessionID else { return }
+        cpuProfileSnapshot = snapshot
+        if syncRecording {
+            isCPUProfilingRecording = snapshot.isRecording
+            cpuRecordingBySession[sessionID] = snapshot.isRecording
+        } else {
+            cpuRecordingBySession[sessionID] = isCPUProfilingRecording
+        }
+    }
+
+    public func toggleCPUShowExternalCode() {
+        cpuShowExternalCode.toggle()
+    }
+
+    // MARK: - Diagnostic Tools: Memory
+
+    private func recompareSelectedMemorySnapshotIfNeeded() {
+        guard let sessionID = activeSessionID,
+              backend != nil,
+              selectedMemorySnapshotID != nil else { return }
+        guard activeSessionID == sessionID else { return }
+        compareMemorySnapshots(
+            snapshotID: selectedMemorySnapshotID!,
+            baselineID: baselineMemorySnapshotID
+        )
+    }
+
+    public func takeMemorySnapshot() {
+        guard let sessionID = activeSessionID, let backend else { return }
+        let summary = backend.takeMemorySnapshot(sessionID: sessionID)
+        guard activeSessionID == sessionID else { return }
+        guard summary.snapshotID != 0 else { return }
+        if let index = memorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
+            memorySnapshots[index] = summary
+        } else {
+            memorySnapshots.append(summary)
+        }
+        memorySnapshots.sort { $0.snapshotID < $1.snapshotID }
+        selectedMemorySnapshotID = summary.snapshotID
+        memoryComparison = nil
+    }
+
+    public func compareMemorySnapshots(snapshotID: UInt64, baselineID: UInt64?) {
+        guard let sessionID = activeSessionID, let backend else {
+            memoryComparison = nil
+            return
+        }
+        selectedMemorySnapshotID = snapshotID
+        baselineMemorySnapshotID = baselineID
+        let comparison = backend.compareMemorySnapshots(
+            sessionID: sessionID,
+            snapshotID: snapshotID,
+            baselineSnapshotID: baselineID,
+            search: trimmedOrNil(memorySearchQuery),
+            hideSystemTypes: memoryHideSystemTypes
+        )
+        guard activeSessionID == sessionID else { return }
+        if comparison.sessionID == sessionID {
+            memoryComparison = comparison
+        } else {
+            memoryComparison = nil
+        }
+    }
+
+    public func refreshMemorySnapshots() {
+        guard let sessionID = activeSessionID, let backend else {
+            memorySnapshots = []
+            selectedMemorySnapshotID = nil
+            baselineMemorySnapshotID = nil
+            memoryComparison = nil
+            return
+        }
+        let loaded = backend.listMemorySnapshots(sessionID: sessionID)
+        guard activeSessionID == sessionID else { return }
+        memorySnapshots = loaded.sorted { $0.snapshotID < $1.snapshotID }
+        if let selected = selectedMemorySnapshotID, !memorySnapshots.contains(where: { $0.snapshotID == selected }) {
+            selectedMemorySnapshotID = nil
+            memoryComparison = nil
+        }
+        if let baseline = baselineMemorySnapshotID, !memorySnapshots.contains(where: { $0.snapshotID == baseline }) {
+            baselineMemorySnapshotID = nil
+        }
+    }
+
+    // MARK: - Hot Reload
+
+    public func applyCodeChanges(updatedFiles: [DebugEnvVar]) {
+        guard let session = activeSession, let backend else { return }
+        let result = backend.applyHotReload(sessionID: session.sessionId, updatedFiles: updatedFiles)
+        guard activeSessionID == session.sessionId else { return }
+        hotReloadResultsBySession[session.sessionId] = result
+        lastHotReloadResult = result
+        applyHotReloadPromptState(result)
+    }
+
+    public func handleDocumentSaved(filePath: String, text: String) {
+        guard hotReloadOnFileSave else { return }
+        guard let session = activeSession else { return }
+        guard session.stage == .running || session.stage == .paused else { return }
+        let canonical = DiagnosticTargetIdentity.canonicalPath(filePath)
+        applyCodeChanges(updatedFiles: [DebugEnvVar(key: canonical, value: text)])
+    }
+
+    public func rebuildAndRestartAfterRudeEdit() {
+        pendingRudeEditResult = nil
+        if let hook = onRequestBuildForLaunch,
+           let request = lastLaunchRequest ?? defaultLaunchRequest {
+            isLaunchHookPending = true
+            let generation = attachGeneration
+            hook(request.projectPath, request.targetPath, request.framework) { [weak self] success, errorMessage in
+                guard let self, self.attachGeneration == generation, self.isLaunchHookPending else { return }
+                self.isLaunchHookPending = false
+                if success {
+                    self.restartActiveSession()
+                } else {
+                    self.lastErrorMessage = self.trimmedOrNil(errorMessage ?? "") ?? "Build failed before restarting the debugger."
+                }
+            }
+            return
+        }
+        restartActiveSession()
+    }
+
+    public func continueEditingAfterRudeEdit() {
+        pendingRudeEditResult = nil
+    }
+
+    // MARK: - Historical snapshots
+
+    private func applyHistoricalSnapshot(
+        _ snapshot: DebugHistoricalSnapshot,
+        refreshNavigation: Bool
+    ) {
+        activeHistoricalSnapshot = snapshot
+        if refreshNavigation, let backend, activeSessionID == snapshot.sessionID {
+            historicalNavigationState = backend.historicalNavigationState(sessionID: snapshot.sessionID)
+        }
+        callStack = snapshot.frames
+        if let threadID = snapshot.activeThreadID {
+            threads = [
+                DebugThreadInfo(
+                    id: threadID,
+                    name: "Thread \(threadID)",
+                    topFrameLocation: snapshot.frames.first?.methodSignature,
+                    isActive: true
+                )
+            ]
+            selectedThreadID = threadID
+        } else {
+            threads = []
+            selectedThreadID = snapshot.frames.first?.threadID
+        }
+        selectedFrameID = snapshot.frames.first?.frameID
+        locals = snapshot.locals
+        autos = snapshot.autos
+        expandedVariableChildren.removeAll()
+        expandingVariableRefs.removeAll()
+        variableExpansionErrors.removeAll()
+        setVariableError = nil
+        activeExceptionHelper = nil
+        selectedInnerExceptionIndex = nil
+        activeHoverDataTip = nil
+        hoverDataTipAnchor = nil
+        if isQuickWatchOpen { quickWatchResult = nil }
+        activePerfTipElapsedMs = snapshot.elapsedMs
+        invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
+    }
+
+    public func stepBackward() {
+        guard let session = activeSession, let backend else { return }
+        let snapshot = backend.stepBackward(sessionID: session.sessionId)
+        guard activeSessionID == session.sessionId else { return }
+        historicalNavigationState = backend.historicalNavigationState(sessionID: session.sessionId)
+        guard let snapshot else { return }
+        applyHistoricalSnapshot(snapshot, refreshNavigation: false)
+    }
+
+    public func stepForward() {
+        guard let session = activeSession, let backend else { return }
+        let wasHistorical = isHistoricalMode
+        let snapshot = backend.stepForward(sessionID: session.sessionId)
+        guard activeSessionID == session.sessionId else { return }
+        historicalNavigationState = backend.historicalNavigationState(sessionID: session.sessionId)
+        if let snapshot {
+            applyHistoricalSnapshot(snapshot, refreshNavigation: false)
+            return
+        }
+        guard wasHistorical else { return }
+        let previousNavigation = historicalNavigationState
+        historicalNavigationState = HistoricalNavigationState(
+            activeSnapshotIndex: nil,
+            totalSnapshots: previousNavigation?.totalSnapshots ?? 0,
+            evictedCount: previousNavigation?.evictedCount ?? 0,
+            liveReverseExecutionSupported: previousNavigation?.liveReverseExecutionSupported ?? false,
+            liveReverseExplanation: previousNavigation?.liveReverseExplanation ?? ""
+        )
+        activeHistoricalSnapshot = nil
+        activePerfTipElapsedMs = session.stage == .paused ? session.elapsedSinceResumeMs : nil
+        loadedInspectionStop = nil
+        if session.stage == .paused {
+            loadInspectionForActiveSession(preserveSelection: false)
+        } else {
+            clearLiveInspectionState()
+        }
+        invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
+    }
+
+    public func activateHistoricalSnapshot(snapshotID: UInt64) {
+        guard let session = activeSession, let backend else { return }
+        let snapshot = backend.selectHistoricalSnapshot(sessionID: session.sessionId, snapshotID: snapshotID)
+        guard activeSessionID == session.sessionId else { return }
+        historicalNavigationState = backend.historicalNavigationState(sessionID: session.sessionId)
+        guard let snapshot else { return }
+        applyHistoricalSnapshot(snapshot, refreshNavigation: false)
+    }
+
+    public func returnToLiveDebugging() {
+        guard isHistoricalMode else { return }
+        guard let session = activeSession, let backend else {
+            activeHistoricalSnapshot = nil
+            return
+        }
+        historicalNavigationState = backend.returnToLive(sessionID: session.sessionId)
+        activeHistoricalSnapshot = nil
+        activePerfTipElapsedMs = session.stage == .paused ? session.elapsedSinceResumeMs : nil
+        loadedInspectionStop = nil
+        if session.stage == .paused {
+            loadInspectionForActiveSession(preserveSelection: false)
+        } else {
+            clearLiveInspectionState()
+        }
+        invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
+    }
+
+    // MARK: - AI debugging assistance
+
+    public func configureAIProvider(_ status: DebugAIProviderStatus, reason: String? = nil) {
+        aiProviderStatus = status
+        if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            aiProviderStatusReason = reason
+        } else {
+            switch status {
+            case .available:
+                aiProviderStatusReason = nil
+            case .notConfigured:
+                aiProviderStatusReason = "No AI provider is configured in Settings."
+            case .disabled:
+                aiProviderStatusReason = "The configured AI provider is disabled."
+            case .offline:
+                aiProviderStatusReason = "The configured AI provider is offline."
+            case .unavailable:
+                aiProviderStatusReason = "The configured AI provider is unavailable."
+            }
+        }
+        aiContextErrorMessage = nil
+    }
+
+    private func currentAIContextSignature() -> AIContextSignature {
+        AIContextSignature(
+            sessionID: activeSessionID,
+            stopGeneration: activeSession?.stopGeneration,
+            frameID: selectedFrameID ?? activeSession?.activeFrameId,
+            stage: activeSession?.stage,
+            historicalSnapshotID: activeHistoricalSnapshot?.snapshotID
+        )
+    }
+
+    private func markAIContextPreviewStale() {
+        guard activeAIContextPreview != nil else { return }
+        isAIContextPreviewStale = true
+    }
+
+    private func invalidateAIContextPreviewIfContextChanged(previousSignature: AIContextSignature?) {
+        guard activeAIContextPreview != nil, !isAIContextPreviewStale else { return }
+        let current = currentAIContextSignature()
+        if let previousSignature, previousSignature != current {
+            isAIContextPreviewStale = true
+        } else if let saved = aiContextSignature, saved != current {
+            isAIContextPreviewStale = true
+        }
+    }
+
+    private static let maxAIContextCharacters = 12_000
+    private static let maxAIContextLocals = 20
+    private static let maxAIContextFrames = 12
+    private static let maxAIContextConsoleLines = 20
+    private static let maxAIContextTimelineEvents = 20
+
+    private func boundedText(_ text: String, limit: Int) -> (text: String, truncated: Bool) {
+        guard text.count > limit else { return (text, false) }
+        let index = text.index(text.startIndex, offsetBy: limit)
+        return (String(text[..<index]) + "…", true)
+    }
+
+    private func sourceSnippet(filePath: String, centerLine: UInt32?, radius: Int = 8) -> String? {
+        let expanded = (filePath as NSString).expandingTildeInPath
+        guard let text = try? String(contentsOfFile: expanded, encoding: .utf8) else { return nil }
+        let lines = text.components(separatedBy: .newlines)
+        guard !lines.isEmpty else { return nil }
+        let center: Int
+        if let centerLine, centerLine > 0 {
+            center = min(max(Int(centerLine) - 1, 0), lines.count - 1)
+        } else {
+            center = 0
+        }
+        let start = max(0, center - radius)
+        let end = min(lines.count - 1, center + radius)
+        guard start <= end else { return nil }
+        var snippetLines: [String] = []
+        for index in start...end {
+            snippetLines.append("\(index + 1): \(lines[index])")
+        }
+        let joined = snippetLines.joined(separator: "\n")
+        return boundedText(joined, limit: 4000).text
+    }
+
+    private func makeOptionalAIItems() -> (items: [DebugAIContextItem], truncated: Bool) {
+        var items: [DebugAIContextItem] = []
+        var truncated = false
+        for (index, node) in locals.enumerated() {
+            if index >= Self.maxAIContextLocals {
+                truncated = true
+                break
+            }
+            let detail = [node.typeName, node.value].filter { !$0.isEmpty }.joined(separator: " = ")
+            items.append(
+                DebugAIContextItem(
+                    id: "locals:\(node.id)",
+                    source: .locals,
+                    title: "Local: \(node.name)",
+                    detail: detail.isEmpty ? node.name : "\(node.name): \(detail)",
+                    isEnabled: false,
+                    isTruncated: false
+                )
+            )
+        }
+        for (index, node) in autos.enumerated() {
+            if index >= Self.maxAIContextLocals {
+                truncated = true
+                break
+            }
+            let detail = [node.typeName, node.value].filter { !$0.isEmpty }.joined(separator: " = ")
+            items.append(
+                DebugAIContextItem(
+                    id: "autos:\(node.id)",
+                    source: .locals,
+                    title: "Auto: \(node.name)",
+                    detail: detail.isEmpty ? node.name : "\(node.name): \(detail)",
+                    isEnabled: false,
+                    isTruncated: false
+                )
+            )
+        }
+        for (index, watch) in watches.enumerated() {
+            if index >= Self.maxAIContextLocals {
+                truncated = true
+                break
+            }
+            var detail = "\(watch.expression) = \(watch.value)"
+            if !watch.typeName.isEmpty { detail += " (\(watch.typeName))" }
+            if let error = watch.errorMessage, !error.isEmpty { detail += " — \(error)" }
+            items.append(
+                DebugAIContextItem(
+                    id: "watch:\(watch.id)",
+                    source: .locals,
+                    title: "Watch: \(watch.expression)",
+                    detail: detail,
+                    isEnabled: false,
+                    isTruncated: watch.isStale
+                )
+            )
+        }
+        return (items, truncated)
+    }
+
+    private func makeAIContextPreview(
+        title: String,
+        items: [DebugAIContextItem],
+        baseTruncated: Bool,
+        id: String = UUID().uuidString
+    ) -> DebugAIContextPreview {
+        let enabled = items.filter(\.isEnabled)
+        let rawSummary = enabled
+            .map { "## \($0.title)\n\($0.detail)" }
+            .joined(separator: "\n\n")
+        let bounded = boundedText(rawSummary, limit: Self.maxAIContextCharacters)
+        let includedSet = Set(enabled.map(\.source))
+        let includedSources = DebugAIContextSource.allCases.filter { includedSet.contains($0) }
+        let anyTruncated = enabled.contains(where: { $0.isTruncated })
+        let estimatedTokens = bounded.text.isEmpty ? 0 : max(1, bounded.text.count / 4)
+        return DebugAIContextPreview(
+            id: id,
+            title: title,
+            summary: bounded.text,
+            includedSources: includedSources,
+            estimatedTokens: estimatedTokens,
+            isTruncated: baseTruncated || bounded.truncated || anyTruncated
+        )
+    }
+
+    private func frameSummary(_ frame: DebugStackFrame) -> String {
+        let location: String
+        if let file = frame.sourceFile {
+            if let line = frame.sourceLine {
+                location = "\(file):\(line)"
+            } else {
+                location = file
+            }
+        } else {
+            location = "no source"
+        }
+        return "\(frame.methodSignature) (\(frame.moduleName)) at \(location)"
+    }
+
+    private func buildAIContext(
+        title: String,
+        primaryItems: [DebugAIContextItem]
+    ) {
+        let optional = makeOptionalAIItems()
+        var items = primaryItems
+        items.append(contentsOf: optional.items)
+        aiContextItems = items
+        aiContextBaseTruncated = optional.truncated
+        activeAIContextPreview = makeAIContextPreview(
+            title: title,
+            items: items,
+            baseTruncated: optional.truncated
+        )
+        aiContextSignature = currentAIContextSignature()
+        isAIContextPreviewStale = false
+        aiContextErrorMessage = nil
+    }
+
+    private func sharedAIContextItems(targetFrame: DebugStackFrame?) -> [DebugAIContextItem] {
+        var items: [DebugAIContextItem] = []
+        if let frame = targetFrame {
+            let bounded = boundedText(frameSummary(frame), limit: 1000)
+            items.append(
+                DebugAIContextItem(
+                    id: "activeFrame",
+                    source: .activeFrame,
+                    title: "Active frame",
+                    detail: bounded.text,
+                    isEnabled: true,
+                    isTruncated: bounded.truncated
+                )
+            )
+        }
+        if !callStack.isEmpty {
+            let frames = Array(callStack.prefix(Self.maxAIContextFrames))
+            let detail = frames.enumerated()
+                .map { "\($0.offset): \(frameSummary($0.element))" }
+                .joined(separator: "\n")
+            let bounded = boundedText(detail, limit: 2500)
+            items.append(
+                DebugAIContextItem(
+                    id: "callStack",
+                    source: .callStack,
+                    title: "Call stack",
+                    detail: bounded.text,
+                    isEnabled: true,
+                    isTruncated: bounded.truncated || callStack.count > Self.maxAIContextFrames
+                )
+            )
+        }
+        if !consoleEntries.isEmpty {
+            let entries = Array(consoleEntries.suffix(Self.maxAIContextConsoleLines))
+            let detail = entries
+                .map { "[\($0.categoryLabel)] \($0.message)" }
+                .joined(separator: "\n")
+            let bounded = boundedText(detail, limit: 2500)
+            items.append(
+                DebugAIContextItem(
+                    id: "console",
+                    source: .console,
+                    title: "Debug Console",
+                    detail: bounded.text,
+                    isEnabled: true,
+                    isTruncated: bounded.truncated || consoleEntries.count > Self.maxAIContextConsoleLines
+                )
+            )
+        }
+        if !timelineEvents.isEmpty {
+            let events = Array(timelineEvents.suffix(Self.maxAIContextTimelineEvents))
+            let detail = events
+                .map { "\($0.relativeMs) ms [\($0.category.displayName)] \($0.title): \($0.detail)" }
+                .joined(separator: "\n")
+            let bounded = boundedText(detail, limit: 2500)
+            items.append(
+                DebugAIContextItem(
+                    id: "timeline",
+                    source: .timeline,
+                    title: "Diagnostic timeline",
+                    detail: bounded.text,
+                    isEnabled: true,
+                    isTruncated: bounded.truncated || timelineEvents.count > Self.maxAIContextTimelineEvents
+                )
+            )
+        }
+        if let frame = targetFrame ?? activeExecutionFrame,
+           let file = frame.sourceFile,
+           let snippet = sourceSnippet(filePath: file, centerLine: frame.sourceLine) {
+            let bounded = boundedText(snippet, limit: 4000)
+            items.append(
+                DebugAIContextItem(
+                    id: "sourceCode",
+                    source: .sourceCode,
+                    title: "Source snippet",
+                    detail: bounded.text,
+                    isEnabled: true,
+                    isTruncated: bounded.truncated
+                )
+            )
+        }
+        return items
+    }
+
+    public func prepareAIContextFromException() {
+        guard let helper = activeExceptionHelper else {
+            activeAIContextPreview = nil
+            aiContextItems = []
+            isAIContextPreviewStale = false
+            aiContextSignature = nil
+            aiContextBaseTruncated = false
+            aiContextErrorMessage = "There is no active exception to share."
+            return
+        }
+        let targetFrame = selectedFrame ?? activeExecutionFrame ?? callStack.first
+        var items: [DebugAIContextItem] = []
+        var detailLines: [String] = [
+            "Type: \(helper.exceptionType)",
+            "Message: \(helper.message)",
+        ]
+        if let status = trimmedOrNil(helper.breakStatus) {
+            detailLines.append("Break status: \(status)")
+        }
+        if let failure = trimmedOrNil(helper.failureDetail ?? "") {
+            detailLines.append("Failure detail: \(failure)")
+        }
+        if !helper.innerExceptions.isEmpty {
+            detailLines.append("Inner exceptions:")
+            for (index, inner) in helper.innerExceptions.prefix(10).enumerated() {
+                detailLines.append("  \(index + 1). \(inner.exceptionType): \(inner.message)")
+            }
+        }
+        let boundedException = boundedText(detailLines.joined(separator: "\n"), limit: 3000)
+        items.append(
+            DebugAIContextItem(
+                id: "exception",
+                source: .exception,
+                title: "Exception",
+                detail: boundedException.text,
+                isEnabled: true,
+                isTruncated: boundedException.truncated
+            )
+        )
+        items.append(contentsOf: sharedAIContextItems(targetFrame: targetFrame))
+        if let file = trimmedOrNil(helper.sourceFile ?? ""),
+           let snippet = sourceSnippet(filePath: file, centerLine: helper.sourceLine) {
+            let bounded = boundedText(snippet, limit: 4000)
+            items.append(
+                DebugAIContextItem(
+                    id: "exceptionSource",
+                    source: .sourceCode,
+                    title: "Exception source",
+                    detail: bounded.text,
+                    isEnabled: true,
+                    isTruncated: bounded.truncated
+                )
+            )
+        }
+        buildAIContext(title: "Exception: \(helper.exceptionType)", primaryItems: items)
+    }
+
+    public func prepareAIContextForFrame(_ frame: DebugStackFrame? = nil) {
+        let targetFrame = frame ?? selectedFrame ?? activeExecutionFrame
+        guard targetFrame != nil || activeSession != nil || activeExceptionHelper != nil else {
+            activeAIContextPreview = nil
+            aiContextItems = []
+            isAIContextPreviewStale = false
+            aiContextSignature = nil
+            aiContextBaseTruncated = false
+            aiContextErrorMessage = "There is no active debug frame to share."
+            return
+        }
+        let items = sharedAIContextItems(targetFrame: targetFrame)
+        let title: String
+        if let targetFrame {
+            title = "Frame: \(targetFrame.methodSignature)"
+        } else if let session = activeSession {
+            title = "Debug session: \(session.projectName)"
+        } else {
+            title = "Debug context"
+        }
+        buildAIContext(title: title, primaryItems: items)
+    }
+
+    public func toggleAIContextOptionalItem(id: String) {
+        guard let index = aiContextItems.firstIndex(where: { $0.id == id }) else { return }
+        aiContextItems[index].isEnabled.toggle()
+        guard let existing = activeAIContextPreview else { return }
+        activeAIContextPreview = makeAIContextPreview(
+            title: existing.title,
+            items: aiContextItems,
+            baseTruncated: aiContextBaseTruncated,
+            id: existing.id
+        )
+    }
+
+    @discardableResult
+    public func sendReviewedAIContextToAgent() -> Bool {
+        guard let preview = activeAIContextPreview else {
+            aiContextErrorMessage = "Prepare an AI context preview first."
+            return false
+        }
+        guard !isAIContextPreviewStale, aiContextSignature == currentAIContextSignature() else {
+            isAIContextPreviewStale = true
+            aiContextErrorMessage = "The debugger moved on. Review a fresh AI context preview before sending."
+            return false
+        }
+        guard aiProviderStatus.isAvailable else {
+            switch aiProviderStatus {
+            case .notConfigured:
+                aiContextErrorMessage = aiProviderStatusReason ?? "No AI provider is configured in Settings."
+            default:
+                aiContextErrorMessage = aiProviderStatusReason ?? "The AI provider is \(aiProviderStatus.displayName.lowercased())."
+            }
+            return false
+        }
+        guard let handoff = onRequestAgentHandoff else {
+            aiContextErrorMessage = "Agent handoff is unavailable."
+            return false
+        }
+        aiContextErrorMessage = nil
+        handedOffAgentContext = preview
+        handoff(preview)
+        return true
+    }
+
+    public func dismissAIContextPreview() {
+        activeAIContextPreview = nil
+        aiContextItems = []
+        isAIContextPreviewStale = false
+        aiContextSignature = nil
+        aiContextBaseTruncated = false
+        aiContextErrorMessage = nil
+    }
+
+    // MARK: - Tool window tab
+
+    public func selectToolWindowTab(_ tab: DebugToolWindowTab) {
+        activeToolWindowTab = tab
+    }
+}
