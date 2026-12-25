@@ -32,7 +32,7 @@ struct FFIBridgeTests {
 
     @Test func languageServerLookup() throws {
         let command = try #require(lspServerCommand(language: "typescript"))
-        #expect(command == "typescript-language-server")
+        #expect(command == "tsgo")
         #expect(lspServerCommand(language: "cobol") == nil)
     }
 

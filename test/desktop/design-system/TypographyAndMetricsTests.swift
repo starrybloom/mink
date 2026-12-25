@@ -37,6 +37,7 @@ struct TypographyAndMetricsTests {
             "jetbrains mono",
             "jetbrainsmono",
             "jetbrains mono variable",
+            "menlo",
         ]
 
         let uiFont = MinkTypography.nsFont(for: .body)
@@ -97,6 +98,7 @@ struct TypographyAndMetricsTests {
             "jetbrains mono",
             "jetbrainsmono",
             "jetbrains mono variable",
+            "menlo",
         ]
 
         // Regression test: macOS includes "SignPainter" which contains the substring "inter".
