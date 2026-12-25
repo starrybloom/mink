@@ -29,6 +29,15 @@ public final class BuildRunController {
     @ObservationIgnored private var restoredTargetPaths: Set<String> = []
     @ObservationIgnored private var solutionRestored = false
 
+    private struct PendingDebugBuild {
+        let target: BuildRunTarget
+        let configuration: BuildConfiguration
+        let framework: String?
+        let completion: @MainActor (Bool, String?) -> Void
+    }
+    @ObservationIgnored private var pendingDebugBuild: PendingDebugBuild?
+    @ObservationIgnored private var debugBuildOperationID: UInt64?
+
     private struct PendingRunPipeline {
         enum Stage {
             case waitingForRestore(UInt64)
@@ -51,6 +60,7 @@ public final class BuildRunController {
     @ObservationIgnored public var onBuildSucceeded: ((_ targetPath: String, _ framework: String?) -> Void)?
     @ObservationIgnored public var onShowOutputRequested: (() -> Void)?
     @ObservationIgnored public var onShowIssuesRequested: (() -> Void)?
+    @ObservationIgnored public var onSelectionChanged: (() -> Void)?
 
     // MARK: - Target selection (#92)
 
@@ -237,6 +247,7 @@ public final class BuildRunController {
         } else {
             clearLaunchProfiles()
         }
+        onSelectionChanged?()
 
         guard autoRestoreOnOpen else { return }
         let restoreTarget = targets.first(where: { $0.kind == .solution }) ?? selectedTarget
@@ -344,6 +355,7 @@ public final class BuildRunController {
             clearLaunchProfiles()
             isLaunchProfilePopoverOpen = false
         }
+        onSelectionChanged?()
     }
 
     // MARK: - Launch profiles (#98)
@@ -362,6 +374,7 @@ public final class BuildRunController {
             selectedProfileName = report.profiles.first?.name
         }
         updateMalformedProfileError()
+        onSelectionChanged?()
     }
 
     public func selectLaunchProfile(_ name: String) {
@@ -369,6 +382,7 @@ public final class BuildRunController {
               report.profiles.contains(where: { $0.name == name }) else { return }
         selectedProfileName = name
         updateMalformedProfileError()
+        onSelectionChanged?()
     }
 
     public func toggleLaunchProfilePopover() {
@@ -493,6 +507,15 @@ public final class BuildRunController {
             pendingActionAfterTrust = nil
             pendingAutoRestoreTarget = nil
             pendingRunPipeline = nil
+            if let pending = pendingDebugBuild {
+                pendingDebugBuild = nil
+                debugBuildOperationID = nil
+                pending.completion(false, "Trust the workspace before debugging.")
+            }
+            return
+        }
+        if pendingDebugBuild != nil {
+            startDebugBuildPhase()
             return
         }
         if let action = pendingActionAfterTrust {
@@ -511,6 +534,11 @@ public final class BuildRunController {
 
     public func cancelPendingActionAfterTrust() {
         pendingActionAfterTrust = nil
+        if let pending = pendingDebugBuild {
+            pendingDebugBuild = nil
+            debugBuildOperationID = nil
+            pending.completion(false, "Workspace trust is required to debug.")
+        }
     }
 
     private func prepareLaunch(_ action: BuildRunGuardedAction) {
@@ -569,6 +597,11 @@ public final class BuildRunController {
 
     public func cancelSaveGuard() {
         saveGuardState = nil
+        if let pending = pendingDebugBuild {
+            pendingDebugBuild = nil
+            debugBuildOperationID = nil
+            pending.completion(false, "Debug launch cancelled.")
+        }
     }
 
     private func saveFiles(
@@ -602,7 +635,150 @@ public final class BuildRunController {
             }
         }
         saveGuardState = nil
-        launch(action)
+        if pendingDebugBuild != nil {
+            startDebugBuildPhase()
+        } else {
+            launch(action)
+        }
+    }
+
+    // MARK: - Debug pre-launch build (#116)
+
+    /// Builds the selected target before the debugger launches, respecting
+    /// workspace trust, the unsaved-files save guard, selected target,
+    /// configuration, framework and launch profile.
+    public func requestBuildForDebugLaunch(
+        projectPath: String,
+        targetPath: String,
+        framework: String?,
+        completion: @escaping @MainActor (Bool, String?) -> Void
+    ) {
+        guard !isClosed else {
+            completion(false, "The build service is unavailable.")
+            return
+        }
+        guard let selection, let selected = selectedTarget else {
+            completion(false, "Select a .NET project to debug.")
+            return
+        }
+        let resolved = targets.first(where: {
+            DiagnosticTargetIdentity.pathsMatch($0.path, targetPath)
+        }) ?? selected
+        guard resolved.kind == .project, resolved.isRunnable else {
+            completion(false, "Select a runnable .NET project to debug.")
+            return
+        }
+        let effectiveFramework = framework
+            ?? selection.framework
+            ?? resolved.frameworks.first
+        pendingDebugBuild = PendingDebugBuild(
+            target: resolved,
+            configuration: selection.configuration,
+            framework: effectiveFramework,
+            completion: completion
+        )
+        guard let tools = workspaceTools else {
+            startDebugBuildPhase()
+            return
+        }
+        if tools.isClosed {
+            pendingDebugBuild = nil
+            completion(false, "Workspace tools are closed.")
+            return
+        }
+        if !tools.hasLoadedTrust {
+            Task { [weak self] in
+                await tools.ensureTrustLoaded()
+                guard let self, !self.isClosed, self.pendingDebugBuild != nil else { return }
+                self.resumeDebugBuildTrustGate()
+            }
+            return
+        }
+        resumeDebugBuildTrustGate()
+    }
+
+    private func resumeDebugBuildTrustGate() {
+        guard let tools = workspaceTools else {
+            startDebugBuildPhase()
+            return
+        }
+        if tools.isTrusted {
+            startDebugBuildPhase()
+        } else {
+            tools.requestWorkspaceTrust()
+        }
+    }
+
+    private func startDebugBuildPhase() {
+        guard !isClosed, let pending = pendingDebugBuild else { return }
+        let dirty = dirtyDocumentsProvider?() ?? []
+        let resolution = backend.resolveUnsavedInputs(dirtyDocuments: dirty)
+        lastUnsavedResolution = resolution
+        if resolution.requiresConfirmation {
+            saveGuardState = .confirm(
+                action: .build,
+                affectedFiles: resolution.affectedFiles,
+                summaryMessage: resolution.summaryMessage,
+                isSaving: false
+            )
+            return
+        }
+        startDebugBuildOperation(pending)
+    }
+
+    private func startDebugBuildOperation(_ pending: PendingDebugBuild) {
+        guard !isClosed else {
+            pendingDebugBuild = nil
+            pending.completion(false, "The workspace closed before building.")
+            return
+        }
+        lastStartError = nil
+        let result = backend.startBuild(
+            targetPath: pending.target.path,
+            targetName: pending.target.name,
+            targetKind: .project,
+            configuration: pending.configuration,
+            framework: pending.framework
+        )
+        if let operation = result.operation {
+            upsertOperation(operation, select: true)
+        }
+        guard result.started else {
+            let message = result.rejectionReason ?? lastStartError ?? "Build could not start."
+            pendingDebugBuild = nil
+            debugBuildOperationID = nil
+            pending.completion(false, message)
+            return
+        }
+        lastStartError = nil
+        onShowOutputRequested?()
+        if let operation = result.operation {
+            if operation.state.isTerminal {
+                finishDebugBuild(operation: operation)
+            } else {
+                debugBuildOperationID = operation.id
+            }
+        } else {
+            // Backends that complete synchronously without an operation snapshot.
+            pendingDebugBuild = nil
+            pending.completion(true, nil)
+        }
+    }
+
+    private func finishDebugBuild(operation: BuildRunOperation) {
+        guard let pending = pendingDebugBuild else { return }
+        guard debugBuildOperationID == operation.id || operation.state.isTerminal else { return }
+        debugBuildOperationID = nil
+        pendingDebugBuild = nil
+        if operation.state == .succeeded {
+            pending.completion(true, nil)
+        } else {
+            let summary = operation.summaryMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = !summary.isEmpty
+                ? summary
+                : (lastStartError ?? "Build \(operation.state.title.lowercased()).")
+            pending.completion(false, message)
+        }
     }
 
     // MARK: - Launching operations
@@ -909,6 +1085,9 @@ public final class BuildRunController {
                 solutionRestored = true
             }
         }
+        if debugBuildOperationID == incoming.id, incoming.state.isTerminal {
+            finishDebugBuild(operation: incoming)
+        }
         if incoming.state.isTerminal, let pipeline = pendingRunPipeline {
             switch pipeline.stage {
             case .waitingForRestore(let waitingID) where waitingID == incoming.id:
@@ -1083,6 +1262,11 @@ public final class BuildRunController {
         pendingActionAfterTrust = nil
         pendingAutoRestoreTarget = nil
         pendingRunPipeline = nil
+        debugBuildOperationID = nil
+        if let pending = pendingDebugBuild {
+            pendingDebugBuild = nil
+            pending.completion(false, "The workspace closed before building.")
+        }
         saveGuardState = nil
         isLaunchProfilePopoverOpen = false
         isTargetPickerOpen = false

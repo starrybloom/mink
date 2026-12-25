@@ -6,6 +6,7 @@ public enum BottomPanelTab: String, Sendable, Hashable, CaseIterable, Identifiab
     case build
     case issues
     case terminal
+    case debugTools
 
     public var id: String { rawValue }
 
@@ -19,6 +20,8 @@ public enum BottomPanelTab: String, Sendable, Hashable, CaseIterable, Identifiab
             return "Issues"
         case .terminal:
             return "Terminal"
+        case .debugTools:
+            return "Debug Tools"
         }
     }
 

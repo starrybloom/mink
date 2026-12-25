@@ -56,10 +56,31 @@ public enum DebugConsoleSupport {
 @MainActor
 public struct DebugConsoleImmediateView: View {
     @Bindable private var controller: DebugController
+    public let legacyFallbackEntries: [ConsoleLogEntry]
     @FocusState private var isPromptFocused: Bool
 
-    public init(controller: DebugController) {
+    public init(
+        controller: DebugController,
+        legacyFallbackEntries: [ConsoleLogEntry] = []
+    ) {
         self.controller = controller
+        self.legacyFallbackEntries = legacyFallbackEntries
+    }
+
+    private var displayedLegacyEntries: [ConsoleLogEntry] {
+        guard controller.consoleEntries.isEmpty, !legacyFallbackEntries.isEmpty else { return [] }
+        let query = controller.consoleSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return legacyFallbackEntries }
+        return legacyFallbackEntries.filter {
+            $0.message.localizedCaseInsensitiveContains(query)
+                || $0.categoryLabel.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var displayedEntryCount: Int {
+        controller.consoleEntries.isEmpty && !legacyFallbackEntries.isEmpty
+            ? displayedLegacyEntries.count
+            : controller.filteredConsoleEntries.count
     }
 
     private var promptDisabledText: String? {
@@ -124,7 +145,7 @@ public struct DebugConsoleImmediateView: View {
 
             Spacer(minLength: 4)
 
-            Text("\(controller.filteredConsoleEntries.count)")
+            Text("\(displayedEntryCount)")
                 .font(MinkTypography.font(for: .badge))
                 .foregroundStyle(MinkPalette.sub.color)
                 .padding(.horizontal, 6)
@@ -219,7 +240,32 @@ public struct DebugConsoleImmediateView: View {
 
     @ViewBuilder
     private var outputStream: some View {
-        if controller.filteredConsoleEntries.isEmpty {
+        if !displayedLegacyEntries.isEmpty {
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: ceil(2 * MinkTypography.clampedTextScale(1))) {
+                    ForEach(displayedLegacyEntries) { entry in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(entry.timestamp)
+                                .font(MinkTypography.font(for: .meta))
+                                .foregroundStyle(MinkPalette.sub.color)
+                            Text(entry.categoryLabel)
+                                .font(MinkTypography.font(for: .meta))
+                                .foregroundStyle(legacyCategoryColor(entry.category))
+                            Text(entry.message)
+                                .font(MinkTypography.font(size: 13, weight: .regular, family: .monospaced))
+                                .foregroundStyle(
+                                    entry.isEmphasized ? MinkPalette.iconCSharp.color : MinkPalette.ink.color
+                                )
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .accessibilityIdentifier("debug.console.stream")
+        } else if controller.filteredConsoleEntries.isEmpty {
             VStack(spacing: 6) {
                 MinkIcon(.terminal, size: 20, tint: MinkPalette.muted.color)
                 Text(controller.consoleEntries.isEmpty ? "No console output yet" : "No matching console entries")
@@ -515,6 +561,15 @@ public struct DebugConsoleImmediateView: View {
     }
 
     // MARK: - Category colors
+
+    private func legacyCategoryColor(_ category: ConsoleLogCategory) -> Color {
+        switch category {
+        case .build: return MinkPalette.iconCSharp.color
+        case .debug: return MinkPalette.link.color
+        case .info: return MinkPalette.iconProject.color
+        case .pause: return MinkPalette.pausedBadge.color
+        }
+    }
 
     private func categoryColor(_ category: DebugConsoleCategory) -> Color {
         switch category {

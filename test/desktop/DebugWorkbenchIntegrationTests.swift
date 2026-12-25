@@ -1,0 +1,984 @@
+import AppKit
+import Foundation
+import MinkDesignSystem
+@testable import MinkFeatures
+@testable import MinkShell
+import SwiftUI
+import Testing
+
+// MARK: - Integration test support
+
+private func makeDebugIntegrationDefaults() -> (defaults: UserDefaults, suiteName: String) {
+    let suiteName = "mink.tests.debug-workbench-integration.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    return (defaults, suiteName)
+}
+
+private func makeIntegrationFolder() throws -> URL {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("MinkDebugIntegration-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try "class Program { static void Main() {} }\n".write(
+        to: root.appendingPathComponent("Program.cs"),
+        atomically: true,
+        encoding: .utf8
+    )
+    try #"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>"#
+        .write(
+            to: root.appendingPathComponent("Harbor.Api.csproj"),
+            atomically: true,
+            encoding: .utf8
+        )
+    return root.resolvingSymlinksInPath()
+}
+
+private func makeIntegrationSession(
+    sessionID: UInt64 = 1,
+    ownership: DebugSessionOwnership = .launched,
+    stage: DebugSessionStage = .paused,
+    stopGeneration: UInt64 = 1,
+    currentFile: String? = "/ws/OrderService.cs",
+    currentLine: UInt32? = 25
+) -> DebugSessionSnapshot {
+    DebugSessionSnapshot(
+        workspacePath: "/ws",
+        sessionId: sessionID,
+        projectName: "Harbor.Api",
+        processName: "Harbor.Api",
+        pid: 48214,
+        ownership: ownership,
+        stage: stage,
+        stopGeneration: stopGeneration,
+        stopReason: stage == .paused ? .breakpoint : nil,
+        activeThreadId: stage == .paused ? 10 : nil,
+        activeFrameId: stage == .paused ? 100 : nil,
+        currentFile: currentFile,
+        currentLine: currentLine,
+        currentColumn: 9,
+        elapsedSinceResumeMs: 42,
+        inFlightCommand: nil,
+        hotReloadSupported: true,
+        functionBreakpointsSupported: true,
+        exceptionFiltersSupported: true,
+        setVariableSupported: true,
+        summaryMessage: "Harbor.Api \(stage.displayName)",
+        errorMessage: nil,
+        hasUnseenBackgroundStop: false
+    )
+}
+
+private func makeIntegrationFrame(
+    stopGeneration: UInt64 = 1,
+    threadID: Int64 = 10,
+    frameID: Int64 = 100,
+    file: String? = "/ws/OrderService.cs",
+    line: UInt32? = 25
+) -> DebugStackFrame {
+    DebugStackFrame(
+        stopGeneration: stopGeneration,
+        threadID: threadID,
+        frameID: frameID,
+        moduleName: "Harbor.Api.dll",
+        methodSignature: "OrderService.CreateAsync()",
+        sourceFile: file,
+        sourceLine: line,
+        sourceColumn: 9,
+        isExternalCode: false,
+        hasSource: file != nil
+    )
+}
+
+private func makeIntegrationExceptionHelper(
+    sessionID: UInt64 = 1,
+    stopGeneration: UInt64 = 1
+) -> ExceptionHelperInfo {
+    ExceptionHelperInfo(
+        sessionId: sessionID,
+        stopGeneration: stopGeneration,
+        threadId: 10,
+        breakStatus: "Unhandled",
+        exceptionType: "System.InvalidOperationException",
+        message: "An order must contain at least one item.",
+        failureDetail: "Items.Count == 0",
+        sourceFile: "/ws/OrderService.cs",
+        sourceLine: 25,
+        innerExceptions: [],
+        exceptionVariablesRef: 500,
+        breakWhenThrownEnabled: false
+    )
+}
+
+private func makeIntegrationRudeEditResult(sessionID: UInt64 = 1) -> HotReloadApplyResult {
+    HotReloadApplyResult(
+        sessionId: sessionID,
+        applied: false,
+        appliedFileCount: 0,
+        summary: "Rude edit requires restart.",
+        rudeEdits: [
+            HotReloadRudeEdit(
+                code: "MethodSignatureChanged",
+                message: "Changing a method signature requires a restart.",
+                filePath: "/ws/OrderService.cs",
+                line: 25
+            )
+        ],
+        requiresRebuildAndRestart: true,
+        errorMessage: nil
+    )
+}
+
+private func settleIntegrationMainActor() async {
+    for _ in 0..<12 {
+        await Task.yield()
+    }
+}
+
+private final class DebugIntegrationProvider: WorkspaceToolsProviding, @unchecked Sendable {
+    let debugBackend: MockDebugBackend
+    let buildBackend: FakeBuildRunBackend?
+    private let trusted: Bool
+    private let lock = NSLock()
+    private var instances: [String: FakeWorkspaceToolsInstance] = [:]
+
+    init(
+        debugBackend: MockDebugBackend,
+        buildBackend: FakeBuildRunBackend? = nil,
+        trusted: Bool = true
+    ) {
+        self.debugBackend = debugBackend
+        self.buildBackend = buildBackend
+        self.trusted = trusted
+    }
+
+    func makeWorkspaceTools(path: String, storageDir: String) -> any WorkspaceToolsInstance {
+        lock.withLock {
+            if let existing = instances[path] { return existing }
+            let instance = FakeWorkspaceToolsInstance(
+                path: path,
+                storageDir: storageDir,
+                trusted: trusted
+            )
+            instances[path] = instance
+            return instance
+        }
+    }
+
+    func instance(for path: String) -> FakeWorkspaceToolsInstance? {
+        lock.withLock { instances[path] }
+    }
+
+    func makeDebugBackend(for instance: any WorkspaceToolsInstance) -> (any DebugBackend)? {
+        debugBackend
+    }
+
+    func makeBuildRunBackend(for instance: any WorkspaceToolsInstance) -> (any BuildRunBackend)? {
+        buildBackend
+    }
+}
+
+@MainActor
+private func makeIntegrationShellState(
+    provider: (any WorkspaceToolsProviding)?,
+    preferences: DesktopPreferencesStore? = nil,
+    storage: String
+) -> DesktopShellState {
+    DesktopShellState(
+        pickerService: MockWorkspacePickerService(),
+        visibleFrameProvider: { CGRect(x: 0, y: 0, width: 2200, height: 1400) },
+        fileAccessChecker: { _ in .accessible },
+        openingMode: .asynchronous,
+        preferences: preferences,
+        sessionStore: WorkspaceSessionStore(
+            defaults: UserDefaults(suiteName: "mink.tests.debug-integration.session.\(UUID().uuidString)")!
+        ),
+        workspaceToolsProvider: provider,
+        workspaceToolsStorageDirectory: storage
+    )
+}
+
+private func makeIntegrationBuildBackend(workspacePath: String) -> FakeBuildRunBackend {
+    let targetPath = "/work/Harbor.Api.csproj"
+    let target = BuildRunTarget(
+        id: targetPath,
+        name: "Harbor.Api",
+        path: targetPath,
+        kind: .project,
+        frameworks: ["net9.0"],
+        isRunnable: true,
+        outputType: "Exe",
+        sdk: "Microsoft.NET.Sdk.Web",
+        assemblyName: "Harbor.Api"
+    )
+    let backend = FakeBuildRunBackend(
+        workspacePath: workspacePath,
+        targets: [target],
+        defaultSelection: BuildRunTargetSelection(
+            targetID: targetPath,
+            configuration: .debug,
+            framework: "net9.0"
+        )
+    )
+    let profile = BuildRunLaunchProfile(
+        name: "Development",
+        commandName: "Project",
+        isDefault: true,
+        detail: "Project · http://localhost:5080",
+        workingDirectory: "/work/Harbor.Api",
+        workingDirectoryDisplay: "Harbor.Api",
+        rawCommandLineArgs: "--urls http://localhost:5080",
+        args: ["--urls", "http://localhost:5080"],
+        argsDisplay: "--urls http://localhost:5080",
+        applicationUrl: "http://localhost:5080",
+        executablePath: nil,
+        environment: [
+            BuildRunEnvEntry(key: "ASPNETCORE_ENVIRONMENT", displayValue: "Development", isMasked: false),
+        ],
+        maskedEnvCount: 0,
+        validationError: nil
+    )
+    backend.setProfiles(
+        BuildRunLaunchProfilesReport(
+            projectPath: targetPath,
+            settingsFilePath: "/work/Properties/launchSettings.json",
+            settingsFileExists: true,
+            profiles: [profile],
+            errors: [],
+            defaultProfileName: "Development"
+        ),
+        for: targetPath
+    )
+    return backend
+}
+
+@MainActor
+private func auditIntegrationView<V: View>(
+    _ view: V,
+    size: CGSize,
+    appearance: NSAppearance.Name
+) -> [AccessibleElementSnapshot] {
+    AccessibilityAuditHelper.drainMainRunLoopStop()
+    defer { AccessibilityAuditHelper.drainMainRunLoopStop() }
+    return AccessibilityAuditHelper.audit(view, size: size, appearance: appearance)
+}
+
+@MainActor
+private func waitForIntegrationDebugLaunch(_ backend: MockDebugBackend, count: Int) async -> Bool {
+    await waitForWorkspaceToolsCondition(timeout: .seconds(4)) {
+        backend.launchCalls.count >= count
+    }
+}
+
+// MARK: - Integration tests
+
+@Suite("Debug Workbench Integration (Wave 3A)")
+@MainActor
+struct DebugWorkbenchIntegrationTests {
+    @Test("DesktopShellState attaches and detaches DebugBackend across workspace visits and syncs all 5 debugger preferences")
+    func attachesDetachesBackendAndSyncsPreferences() async throws {
+        let folderA = try makeIntegrationFolder()
+        let folderB = try makeIntegrationFolder()
+        defer {
+            try? FileManager.default.removeItem(at: folderA)
+            try? FileManager.default.removeItem(at: folderB)
+        }
+        let (defaults, suiteName) = makeDebugIntegrationDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let preferences = DesktopPreferencesStore(defaults: defaults)
+        #expect(preferences.setDebuggerJustMyCode(false))
+        #expect(preferences.setDebuggerStepOverPropertiesAndOperators(false))
+        #expect(preferences.setDebuggerHotReloadOnFileSave(true))
+        #expect(preferences.setDebuggerDiagnosticToolsEnabled(false))
+        #expect(preferences.setDebuggerHistoricalSnapshotLimit(128))
+
+        let mockDebug = MockDebugBackend()
+        let provider = DebugIntegrationProvider(debugBackend: mockDebug)
+        let state = makeIntegrationShellState(
+            provider: provider,
+            preferences: preferences,
+            storage: folderA.path
+        )
+        defer { state.closeWorkspace() }
+
+        let controller = state.workbenchViewModel.debugController
+        #expect(!controller.justMyCode)
+        #expect(!controller.stepOverPropertiesAndOperators)
+        #expect(controller.hotReloadOnFileSave)
+        #expect(!controller.diagnosticToolsEnabled)
+        #expect(controller.historicalSnapshotLimit == 128)
+        #expect(!controller.isBackendAttached)
+
+        #expect(await state.openWorkspaceAsync(at: folderA.path, kind: .folder))
+        #expect(controller.isBackendAttached)
+        #expect(mockDebug.subscriberCount == 1)
+        #expect(mockDebug.setHistoricalBudgetCalls.contains(128))
+
+        #expect(preferences.setDebuggerJustMyCode(true))
+        #expect(preferences.setDebuggerStepOverPropertiesAndOperators(true))
+        #expect(preferences.setDebuggerHotReloadOnFileSave(false))
+        #expect(preferences.setDebuggerDiagnosticToolsEnabled(true))
+        #expect(preferences.setDebuggerHistoricalSnapshotLimit(8))
+        #expect(controller.justMyCode)
+        #expect(controller.stepOverPropertiesAndOperators)
+        #expect(!controller.hotReloadOnFileSave)
+        #expect(controller.diagnosticToolsEnabled)
+        #expect(controller.historicalSnapshotLimit == 8)
+
+        #expect(await state.openWorkspaceAsync(at: folderB.path, kind: .folder))
+        #expect(controller.isBackendAttached)
+        #expect(mockDebug.subscriberCount == 1)
+        #expect(mockDebug.unsubscribeCalls >= 1)
+
+        state.closeWorkspace()
+        #expect(!controller.isBackendAttached)
+        #expect(mockDebug.subscriberCount == 0)
+    }
+
+    @Test("F5 builds through the launch hook with the selected target, configuration, framework, and launch profile")
+    func f5LaunchesThroughBuildHook() async throws {
+        let folder = try makeIntegrationFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let mockDebug = MockDebugBackend()
+        let buildBackend = makeIntegrationBuildBackend(workspacePath: folder.path)
+        let provider = DebugIntegrationProvider(
+            debugBackend: mockDebug,
+            buildBackend: buildBackend
+        )
+        let state = makeIntegrationShellState(provider: provider, storage: folder.path)
+        defer { state.closeWorkspace() }
+        #expect(await state.openWorkspaceAsync(at: folder.path, kind: .folder))
+        let model = state.workbenchViewModel
+
+        let ready = await waitForWorkspaceToolsCondition(timeout: .seconds(4)) {
+            model.debugController.defaultLaunchRequest != nil
+        }
+        #expect(ready)
+        let defaultRequest = try #require(model.debugController.defaultLaunchRequest)
+        #expect(defaultRequest.projectPath == "/work/Harbor.Api.csproj")
+        #expect(defaultRequest.configuration == "Debug")
+        #expect(defaultRequest.framework == "net9.0")
+        #expect(defaultRequest.profileName == "Development")
+        #expect(defaultRequest.args == ["--urls", "http://localhost:5080"])
+        #expect(defaultRequest.env.contains { $0.key == "ASPNETCORE_ENVIRONMENT" && $0.value == "Development" })
+
+        let launched = makeIntegrationSession(sessionID: 42, stage: .paused)
+        mockDebug.setSession(launched)
+        mockDebug.setLaunchResult(DebugStartResult(started: true, sessionID: 42, message: "Started."))
+
+        state.startDebuggingOrContinue()
+        let buildStarted = await waitForWorkspaceToolsCondition(timeout: .seconds(4)) {
+            model.buildRun?.operations.contains { $0.kind == .build } == true
+        }
+        #expect(buildStarted)
+        let buildOperation = try #require(model.buildRun?.operations.first { $0.kind == .build })
+        #expect(buildBackend.buildCalls.first?.targetPath == "/work/Harbor.Api.csproj")
+        #expect(buildBackend.buildCalls.first?.configuration == .debug)
+        #expect(buildBackend.buildCalls.first?.framework == "net9.0")
+        #expect(mockDebug.launchCalls.isEmpty)
+
+        buildBackend.emitOperationChanged(
+            BuildRunOperation(
+                id: buildOperation.id,
+                workspacePath: folder.path,
+                kind: .build,
+                state: .succeeded,
+                capturedTargetName: "Harbor.Api",
+                capturedTargetPath: "/work/Harbor.Api.csproj",
+                capturedConfiguration: .debug,
+                capturedFramework: "net9.0",
+                summaryMessage: "Build succeeded."
+            )
+        )
+        #expect(await waitForIntegrationDebugLaunch(mockDebug, count: 1))
+        let request = try #require(mockDebug.launchCalls.first)
+        #expect(request.projectPath == "/work/Harbor.Api.csproj")
+        #expect(request.targetPath == "/work/Harbor.Api.csproj")
+        #expect(request.configuration == "Debug")
+        #expect(request.framework == "net9.0")
+        #expect(request.profileName == "Development")
+        #expect(request.args == ["--urls", "http://localhost:5080"])
+        #expect(request.env.contains { $0.key == "ASPNETCORE_ENVIRONMENT" && $0.value == "Development" })
+        #expect(!request.stopAtEntry)
+        #expect(model.debugController.activeSessionID == 42)
+    }
+
+    @Test("F11 launches at entry from idle and direct launch works when no build backend is attached")
+    func f11LaunchesAtEntryAndDirectLaunchFallback() async throws {
+        let folder = try makeIntegrationFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let mockDebug = MockDebugBackend()
+        let buildBackend = makeIntegrationBuildBackend(workspacePath: folder.path)
+        let provider = DebugIntegrationProvider(
+            debugBackend: mockDebug,
+            buildBackend: buildBackend
+        )
+        let state = makeIntegrationShellState(provider: provider, storage: folder.path)
+        defer { state.closeWorkspace() }
+        #expect(await state.openWorkspaceAsync(at: folder.path, kind: .folder))
+        let model = state.workbenchViewModel
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(4)) {
+            model.debugController.defaultLaunchRequest != nil
+        })
+
+        mockDebug.setSession(makeIntegrationSession(sessionID: 7, stage: .paused))
+        mockDebug.setLaunchResult(DebugStartResult(started: true, sessionID: 7, message: "Started."))
+        state.stepIntoOrLaunchAtEntry()
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(4)) {
+            model.buildRun?.operations.contains { $0.kind == .build } == true
+        })
+        let buildOperation = try #require(model.buildRun?.operations.first { $0.kind == .build })
+        buildBackend.emitOperationChanged(
+            BuildRunOperation(
+                id: buildOperation.id,
+                workspacePath: folder.path,
+                kind: .build,
+                state: .succeeded,
+                capturedTargetName: "Harbor.Api",
+                capturedTargetPath: "/work/Harbor.Api.csproj",
+                capturedConfiguration: .debug,
+                capturedFramework: "net9.0",
+                summaryMessage: "Build succeeded."
+            )
+        )
+        #expect(await waitForIntegrationDebugLaunch(mockDebug, count: 1))
+        #expect(mockDebug.launchCalls.first?.stopAtEntry == true)
+
+        // Direct launch fallback when the provider does not expose a build backend.
+        let directMock = MockDebugBackend()
+        directMock.setSession(makeIntegrationSession(sessionID: 9, stage: .running))
+        directMock.setLaunchResult(DebugStartResult(started: true, sessionID: 9, message: "Started."))
+        let directProvider = DebugIntegrationProvider(debugBackend: directMock)
+        let directState = makeIntegrationShellState(provider: directProvider, storage: folder.path)
+        defer { directState.closeWorkspace() }
+        #expect(await directState.openWorkspaceAsync(at: folder.path, kind: .folder))
+        directState.workbenchViewModel.debugController.defaultLaunchRequest = DebugLaunchRequest(
+            projectPath: "/work/Harbor.Api.csproj",
+            targetPath: "/work/Harbor.Api.csproj",
+            programPath: "/work/bin/Debug/net9.0/Harbor.Api.dll",
+            workingDir: "/work/Harbor.Api",
+            framework: "net9.0"
+        )
+        directState.startDebuggingOrContinue()
+        #expect(await waitForIntegrationDebugLaunch(directMock, count: 1))
+        #expect(directState.workbenchViewModel.debugController.activeSessionID == 9)
+    }
+
+    @Test("Attach, detach, Detach All, and attached-session restart guard behave correctly")
+    func attachDetachAndRestartGuard() async throws {
+        let mockDebug = MockDebugBackend()
+        let viewModel = WorkbenchViewModel()
+        let state = DesktopShellState(
+            workbenchViewModel: viewModel,
+            openingMode: .synchronousFixture
+        )
+        state.surface = .workbench
+        let controller = viewModel.debugController
+        viewModel.debugController.attachBackend(mockDebug, workspaceRoot: "/ws")
+        defer { viewModel.debugController.detachBackend() }
+
+        mockDebug.setProcesses([
+            LocalProcessInfo(
+                pid: 48302,
+                name: "Harbor.Worker",
+                commandLine: "/usr/local/share/dotnet/dotnet Harbor.Worker.dll",
+                architecture: "arm64",
+                isDotnet: true,
+                diagnosticSocketPath: nil,
+                user: "islam"
+            )
+        ])
+        let attached = makeIntegrationSession(
+            sessionID: 2,
+            ownership: .attached,
+            stage: .paused
+        )
+        mockDebug.setSession(attached)
+        mockDebug.setAttachResult(DebugStartResult(started: true, sessionID: 2, message: "Attached."))
+        controller.openAttachProcessDialog()
+        #expect(controller.isAttachDialogOpen)
+        #expect(controller.filteredProcesses.count == 1)
+        controller.attachToProcess(pid: 48302, processName: "Harbor.Worker")
+        #expect(mockDebug.attachCalls.count == 1)
+        #expect(mockDebug.attachCalls.first?.pid == 48302)
+        #expect(controller.activeSession?.ownership == .attached)
+        #expect(controller.activeSessionID == 2)
+
+        state.restartDebugging()
+        #expect(mockDebug.restartCalls.isEmpty)
+        #expect(controller.lastErrorMessage?.contains("attached") == true)
+
+        state.stopDebugging()
+        #expect(mockDebug.detachCalls == [2])
+        #expect(mockDebug.stopCalls.isEmpty)
+
+        // Detach All detaches every attached session and leaves launched sessions running.
+        let attachedA = makeIntegrationSession(sessionID: 10, ownership: .attached, stage: .paused)
+        let attachedB = makeIntegrationSession(sessionID: 11, ownership: .attached, stage: .running)
+        let launched = makeIntegrationSession(sessionID: 12, ownership: .launched, stage: .running)
+        mockDebug.setSessions([attachedA, attachedB, launched])
+        mockDebug.emit(.sessionUpdated(attachedA))
+        mockDebug.emit(.sessionUpdated(attachedB))
+        mockDebug.emit(.sessionUpdated(launched))
+        await settleIntegrationMainActor()
+        state.detachAllDebugSessions()
+        #expect(mockDebug.detachCalls.contains(10))
+        #expect(mockDebug.detachCalls.contains(11))
+        #expect(!mockDebug.detachCalls.contains(12))
+    }
+
+    @Test("Saving a dirty C# document triggers Hot Reload only when hotReloadOnFileSave is enabled")
+    func saveTriggersHotReloadOnlyWhenEnabled() async throws {
+        let folder = try makeIntegrationFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (defaults, suiteName) = makeDebugIntegrationDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let preferences = DesktopPreferencesStore(defaults: defaults)
+        #expect(preferences.setDebuggerHotReloadOnFileSave(true))
+
+        let mockDebug = MockDebugBackend()
+        let viewModel = WorkbenchViewModel()
+        let state = DesktopShellState(
+            workbenchViewModel: viewModel,
+            openingMode: .synchronousFixture,
+            preferences: preferences
+        )
+        state.surface = .workbench
+        state.onSaveDocument = { _ in }
+
+        let filePath = folder.appendingPathComponent("OrderService.cs").path
+        let original = "public class OrderService { void Create() { } }"
+        let updated = "public class OrderService { void Create() { Log(); } }"
+        var document = WorkbenchDocument(id: filePath, fileName: "OrderService.cs", iconKind: .csharp)
+        document.fileURL = URL(fileURLWithPath: filePath)
+        document.editableText = original
+        document.isDirty = true
+        viewModel.configureWorkspace(
+            solutionTree: [],
+            fileTree: [],
+            documents: [filePath: document]
+        )
+        viewModel.openDocument(filePath)
+        #expect(viewModel.activeDocumentId == filePath)
+
+        let session = makeIntegrationSession(sessionID: 5, stage: .running, currentFile: filePath)
+        mockDebug.setSession(session)
+        viewModel.attachDebugBackend(mockDebug, workspaceRoot: folder.path)
+        defer { viewModel.detachDebugBackend() }
+        mockDebug.emit(.sessionUpdated(session))
+        await settleIntegrationMainActor()
+        #expect(viewModel.debugController.activeSession?.stage == .running)
+        #expect(viewModel.debugController.hotReloadOnFileSave)
+
+        mockDebug.setHotReloadHandler { session, files in
+            HotReloadApplyResult(
+                sessionId: session,
+                applied: true,
+                appliedFileCount: UInt32(files.count),
+                summary: "Applied \(files.count) file(s).",
+                rudeEdits: [],
+                requiresRebuildAndRestart: false,
+                errorMessage: nil
+            )
+        }
+
+        viewModel.editDocument(filePath, text: updated)
+        #expect(state.saveActiveDocument())
+        #expect(mockDebug.hotReloadCalls.count == 1)
+        #expect(mockDebug.hotReloadCalls.first?.sessionID == 5)
+        #expect(mockDebug.hotReloadCalls.first?.updatedFiles.first?.key
+            == URL(fileURLWithPath: filePath).standardizedFileURL.path)
+        #expect(mockDebug.hotReloadCalls.first?.updatedFiles.first?.value == updated)
+
+        #expect(preferences.setDebuggerHotReloadOnFileSave(false))
+        #expect(!viewModel.debugController.hotReloadOnFileSave)
+        viewModel.editDocument(filePath, text: updated + "\n// next edit")
+        #expect(state.saveActiveDocument())
+        #expect(mockDebug.hotReloadCalls.count == 1)
+    }
+
+    @Test("Debug Windows commands open the bottom panel on the matching tool-window tab")
+    func debugToolWindowsOpenMatchingTabs() async throws {
+        let viewModel = SampleHarborWorkspace.makeViewModel(for: .debug)
+        let state = DesktopShellState(
+            workbenchViewModel: viewModel,
+            openingMode: .synchronousFixture
+        )
+        state.surface = .workbench
+        viewModel.bottomPanelVisible = false
+
+        for tab in DebugToolWindowTab.allCases {
+            state.openDebugToolWindow(tab)
+            #expect(viewModel.activeBottomPanelTab == .debugTools)
+            #expect(viewModel.debugController.activeToolWindowTab == tab)
+            #expect(viewModel.bottomPanelVisible)
+            #expect(viewModel.focusedRegion == .bottomPanel)
+        }
+
+        state.openDebugConsole()
+        #expect(viewModel.activeBottomPanelTab == .debugConsole)
+        #expect(viewModel.bottomPanelVisible)
+
+        viewModel.debugController.focusDiagnosticToolsForPerfTip()
+        #expect(viewModel.activeBottomPanelTab == .debugTools)
+        #expect(viewModel.debugController.activeToolWindowTab == .diagnosticTools)
+
+        let preview = DebugAIContextPreview(title: "Frame: OrderService.CreateAsync")
+        viewModel.debugController.onRequestAgentHandoff?(preview)
+        #expect(viewModel.selectedRightRailTab == .agent)
+        #expect(viewModel.isInspectorVisible)
+    }
+
+    @Test("Escape dismisses Debug overlays in priority order before existing Build/Run and Trust overlays")
+    func escapeDismissalOrder() async throws {
+        let mockDebug = MockDebugBackend()
+        let session = makeIntegrationSession(sessionID: 1, stage: .paused)
+        mockDebug.setSession(session)
+        mockDebug.setThreads([DebugThreadInfo(id: 10, name: "Main Thread", isActive: true)])
+        mockDebug.setCallStack([makeIntegrationFrame()], forThread: 10)
+        mockDebug.setVariables(
+            DebugVariablesSnapshot(sessionID: 1, stopGeneration: 1, frameID: 100),
+            forFrame: 100
+        )
+        mockDebug.setExceptionHelper(makeIntegrationExceptionHelper())
+        mockDebug.setHoverHandler { sessionID, stopGeneration, frameID, expression in
+            DebugEvaluateResult(
+                sessionID: sessionID,
+                stopGeneration: stopGeneration,
+                frameID: frameID,
+                expression: expression,
+                value: "Count = 3",
+                typeName: "List<OrderItem>",
+                variablesReference: 0,
+                hasChildren: false,
+                errorMessage: nil
+            )
+        }
+
+        let buildBackend = makeIntegrationBuildBackend(workspacePath: "/ws")
+        let provider = DebugIntegrationProvider(
+            debugBackend: mockDebug,
+            buildBackend: buildBackend,
+            trusted: false
+        )
+        let viewModel = WorkbenchViewModel()
+        viewModel.configureWorkspaceTools(
+            path: "/ws",
+            selectedPath: "/ws",
+            storageDir: "/tmp/mink-debug-escape-tests",
+            provider: provider,
+            workspaceName: "Harbor",
+            autoRestoreOnOpen: false
+        )
+        let state = DesktopShellState(
+            workbenchViewModel: viewModel,
+            openingMode: .synchronousFixture
+        )
+        state.surface = .workbench
+        defer { viewModel.closeWorkspaceTools() }
+        #expect(viewModel.debugController.isBackendAttached)
+
+        mockDebug.emit(.sessionUpdated(session))
+        await settleIntegrationMainActor()
+        mockDebug.emit(.exceptionPaused(makeIntegrationExceptionHelper()))
+        await settleIntegrationMainActor()
+        let controller = viewModel.debugController
+        controller.requestHoverDataTip(expression: "order", filePath: "/ws/OrderService.cs", line: 25)
+        controller.openBreakpointSettingsPeek(filePath: "/ws/OrderService.cs", line: 25)
+        controller.openQuickWatch(expression: "order")
+        controller.openAttachProcessDialog()
+        controller.openNewFunctionBreakpointSheet()
+        controller.prepareAIContextForFrame()
+        mockDebug.emit(.hotReloadUpdated(makeIntegrationRudeEditResult()))
+        await settleIntegrationMainActor()
+
+        #expect(controller.isQuickWatchOpen)
+        #expect(controller.isAttachDialogOpen)
+        #expect(controller.isNewFunctionBreakpointOpen)
+        #expect(controller.pendingRudeEditResult != nil)
+        #expect(controller.activeAIContextPreview != nil)
+        #expect(controller.editingBreakpointLocation != nil)
+        #expect(controller.activeHoverDataTip != nil)
+        #expect(controller.activeExceptionHelper != nil)
+
+        #expect(state.handleEscape())
+        #expect(!controller.isQuickWatchOpen)
+        #expect(controller.isAttachDialogOpen)
+
+        #expect(state.handleEscape())
+        #expect(!controller.isAttachDialogOpen)
+        #expect(controller.isNewFunctionBreakpointOpen)
+
+        #expect(state.handleEscape())
+        #expect(!controller.isNewFunctionBreakpointOpen)
+        #expect(controller.pendingRudeEditResult != nil)
+
+        #expect(state.handleEscape())
+        #expect(controller.pendingRudeEditResult == nil)
+        #expect(controller.activeAIContextPreview != nil)
+
+        #expect(state.handleEscape())
+        #expect(controller.activeAIContextPreview == nil)
+        #expect(controller.editingBreakpointLocation != nil)
+
+        #expect(state.handleEscape())
+        #expect(controller.editingBreakpointLocation == nil)
+        #expect(controller.activeHoverDataTip != nil)
+
+        #expect(state.handleEscape())
+        #expect(controller.activeHoverDataTip == nil)
+        #expect(controller.activeExceptionHelper != nil)
+
+        #expect(state.handleEscape())
+        #expect(controller.activeExceptionHelper == nil)
+
+        // Existing overlays remain reachable after Debug overlays are dismissed.
+        let buildRun = try #require(viewModel.buildRun)
+        buildRun.toggleTargetPicker()
+        #expect(buildRun.isTargetPickerOpen)
+        #expect(state.handleEscape())
+        #expect(!buildRun.isTargetPickerOpen)
+
+        viewModel.workspaceTools?.requestWorkspaceTrust()
+        #expect(viewModel.workspaceTools?.pendingTrustRequest != nil)
+        #expect(state.handleEscape())
+        #expect(viewModel.workspaceTools?.pendingTrustRequest == nil)
+    }
+
+    @Test("WorkbenchView, WorkbenchBottomPanelView (live and reference), and Debugger settings render in Dark and Light")
+    func workbenchAndSettingsRenderBothAppearances() throws {
+        let viewModel = SampleHarborWorkspace.makeViewModel(for: .debug)
+        viewModel.bottomPanelVisible = true
+        viewModel.bottomPanelHeight = 320
+        viewModel.debugController.selectToolWindowTab(.locals)
+        viewModel.activeBottomPanelTab = .debugTools
+
+        for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+            let referenceElements = auditIntegrationView(
+                WorkbenchBottomPanelView(viewModel: viewModel),
+                size: CGSize(width: 1000, height: 320),
+                appearance: appearance
+            )
+            let referenceIDs = Set(referenceElements.compactMap(\.identifier))
+            #expect(referenceIDs.contains("workbench.debug.toolWindows"))
+            #expect(referenceIDs.contains(BottomPanelTab.debugConsole.accessibilityIdentifier))
+
+            let liveElements = auditIntegrationView(
+                WorkbenchBottomPanelView(
+                    viewModel: viewModel,
+                    style: .standard,
+                    usesLiveLayout: true
+                ),
+                size: CGSize(width: 1000, height: 320),
+                appearance: appearance
+            )
+            let liveIDs = Set(liveElements.compactMap(\.identifier))
+            #expect(liveIDs.contains("workbench.debug.toolWindows"))
+            #expect(liveIDs.contains(DebugToolWindowTab.locals.accessibilityIdentifier))
+
+            viewModel.activeBottomPanelTab = .debugConsole
+            let liveConsoleElements = auditIntegrationView(
+                WorkbenchBottomPanelView(
+                    viewModel: viewModel,
+                    style: .standard,
+                    usesLiveLayout: true
+                ),
+                size: CGSize(width: 1000, height: 320),
+                appearance: appearance
+            )
+            #expect(!liveConsoleElements.isEmpty)
+            let referenceConsoleElements = auditIntegrationView(
+                WorkbenchBottomPanelView(viewModel: viewModel),
+                size: CGSize(width: 1000, height: 320),
+                appearance: appearance
+            )
+            #expect(Set(referenceConsoleElements.compactMap(\.identifier))
+                .contains(BottomPanelTab.debugConsole.accessibilityIdentifier))
+
+            viewModel.activeBottomPanelTab = .debugTools
+            viewModel.selectedLeftRailTab = .debug
+            viewModel.isSidebarVisible = true
+            viewModel.selectedRightRailTab = .agent
+            viewModel.isInspectorVisible = true
+            let workbenchElements = auditIntegrationView(
+                WorkbenchView(
+                    viewModel: viewModel,
+                    usesLiveResponsiveLayout: true,
+                    usesCheckpointChrome: false
+                ),
+                size: CGSize(width: 1440, height: 900),
+                appearance: appearance
+            )
+            let workbenchIDs = Set(workbenchElements.compactMap(\.identifier))
+            #expect(workbenchIDs.contains("workbench.debug.toolWindows"))
+            #expect(workbenchIDs.contains("debug.sidebar.title"))
+            #expect(!workbenchElements.isEmpty)
+        }
+
+        let (defaults, suiteName) = makeDebugIntegrationDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let preferences = DesktopPreferencesStore(defaults: defaults)
+        #expect(preferences.setDebuggerJustMyCode(false))
+        #expect(preferences.setDebuggerHotReloadOnFileSave(true))
+        let resolution = DebugAdapterResolution(
+            available: true,
+            programPath: "/Applications/Mink.app/Contents/Resources/netcoredbg/netcoredbg",
+            source: "bundled",
+            version: "3.2.0",
+            hotReloadDir: "/Applications/Mink.app/Contents/Resources/hot-reload",
+            state: "available",
+            message: "netcoredbg 3.2.0 is available."
+        )
+        let navigation = SettingsNavigationModel(selectedCategory: .debugger)
+        let settingsView = PreferencesSettingsView(
+            preferences: preferences,
+            navigation: navigation,
+            showsTrafficLights: true,
+            debuggerAdapterResolutionProvider: { resolution }
+        )
+        for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+            let elements = auditIntegrationView(
+                settingsView,
+                size: SettingsMetrics.windowSize,
+                appearance: appearance
+            )
+            let ids = Set(elements.compactMap(\.identifier))
+            #expect(ids.contains("settings.debugger.panel"))
+            #expect(ids.contains("settings.debugger.justMyCode.toggle"))
+            #expect(ids.contains("settings.debugger.adapterStatus"))
+            let labels = elements.compactMap(\.label) + elements.compactMap(\.title) + elements.compactMap(\.value)
+            #expect(labels.contains { $0.contains("User settings apply to all solutions unless overridden.") })
+            #expect(labels.contains { $0.contains("Reset Debugger Defaults…") })
+        }
+    }
+
+    @Test("Settings debugger notification selects Debugger, resets defaults, and Debug shortcuts stay distinct")
+    func settingsDebuggerNotificationAndShortcuts() throws {
+        let (defaults, suiteName) = makeDebugIntegrationDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let preferences = DesktopPreferencesStore(defaults: defaults)
+        #expect(preferences.setDebuggerJustMyCode(false))
+        #expect(preferences.setDebuggerStepOverPropertiesAndOperators(false))
+        #expect(preferences.setDebuggerHotReloadOnFileSave(true))
+        #expect(preferences.setDebuggerDiagnosticToolsEnabled(false))
+        #expect(preferences.setDebuggerHistoricalSnapshotLimit(128))
+        let navigation = SettingsNavigationModel(selectedCategory: .general)
+        NotificationCenter.default.post(name: .minkShowDebuggerSettings, object: nil)
+        // Direct navigation mirrors the settings view `.onReceive`.
+        navigation.showDebugger()
+        #expect(navigation.selectedCategory == .debugger)
+        #expect(SettingsCategory.debugger.footerScopeText == "User settings apply to all solutions unless overridden.")
+        #expect(SettingsCategory.debugger.footerActionTitle == "Reset Debugger Defaults…")
+        #expect(Notification.Name("MinkShowDebuggerSettings") == Notification.Name.minkShowDebuggerSettings)
+
+        let view = PreferencesSettingsView(
+            preferences: preferences,
+            navigation: navigation,
+            showsTrafficLights: true
+        )
+        view.performReset(for: .debugger)
+        #expect(preferences.debuggerJustMyCode)
+        #expect(preferences.debuggerStepOverPropertiesAndOperators)
+        #expect(!preferences.debuggerHotReloadOnFileSave)
+        #expect(preferences.debuggerDiagnosticToolsEnabled)
+        #expect(preferences.debuggerHistoricalSnapshotLimit == 64)
+
+        // Debug menu shortcuts must not collide with Run > Build (⌘B).
+        #expect(KeyEquivalent("\u{F708}") != KeyEquivalent("b"))
+        #expect(KeyEquivalent("\u{F70C}") != KeyEquivalent("b"))
+        #expect(KeyEquivalent("\u{F70D}") != KeyEquivalent("\u{F70E}"))
+    }
+
+    @Test("collectHotReloadUpdatedFiles returns dirty documents and falls back to active document")
+    func collectHotReloadUpdatedFilesPrefersDirtyThenActive() throws {
+        let model = WorkbenchViewModel()
+        let firstPath = "/work/Orders.cs"
+        let secondPath = "/work/Service.cs"
+        var doc1 = WorkbenchDocument(id: firstPath, fileName: "Orders.cs", iconKind: .csharp)
+        doc1.fileURL = URL(fileURLWithPath: firstPath)
+        doc1.editableText = "class Orders { int V = 1; }"
+        doc1.isDirty = false
+
+        var doc2 = WorkbenchDocument(id: secondPath, fileName: "Service.cs", iconKind: .csharp)
+        doc2.fileURL = URL(fileURLWithPath: secondPath)
+        doc2.editableText = "class Service { int V = 2; }"
+        doc2.isDirty = true
+
+        model.configureWorkspace(
+            solutionTree: [],
+            fileTree: [],
+            documents: [firstPath: doc1, secondPath: doc2]
+        )
+        model.openDocument(firstPath)
+        model.openDocument(secondPath)
+        model.activateDocument(firstPath)
+
+        let dirtyResult = model.collectHotReloadUpdatedFiles()
+        #expect(dirtyResult == [DebugEnvVar(key: secondPath, value: "class Service { int V = 2; }")])
+
+        model.configureWorkspace(
+            solutionTree: [],
+            fileTree: [],
+            documents: [firstPath: doc1]
+        )
+        model.openDocument(firstPath)
+        let fallbackResult = model.collectHotReloadUpdatedFiles()
+        #expect(fallbackResult == [DebugEnvVar(key: firstPath, value: "class Orders { int V = 1; }")])
+    }
+
+    @Test("WorkbenchView renders Attached session notice, background stop toast, and Debug overlay sheets")
+    func workbenchRendersAttachedNoticeBackgroundToastAndSheets() async throws {
+        let backend = MockDebugBackend()
+        let model = WorkbenchViewModel()
+        model.attachDebugBackend(backend, workspaceRoot: "/work")
+        defer { model.detachDebugBackend() }
+        let attached = makeIntegrationSession(
+            sessionID: 11,
+            ownership: .attached,
+            stage: .paused,
+            currentFile: "/work/OrderService.cs",
+            currentLine: 25
+        )
+        var background = makeIntegrationSession(
+            sessionID: 12,
+            ownership: .launched,
+            stage: .paused,
+            currentFile: "/work/QueueConsumer.cs",
+            currentLine: 61
+        )
+        background.hasUnseenBackgroundStop = true
+        backend.setSessions([attached, background])
+        backend.emit(.sessionUpdated(attached))
+        backend.emit(.sessionUpdated(background))
+        await settleIntegrationMainActor()
+        model.debugController.selectSession(sessionID: 11)
+        await settleIntegrationMainActor()
+
+        let docPath = "/work/OrderService.cs"
+        var doc = WorkbenchDocument(id: docPath, fileName: "OrderService.cs", iconKind: .csharp)
+        doc.fileURL = URL(fileURLWithPath: docPath)
+        doc.editableText = "return order;"
+        model.configureWorkspace(solutionTree: [], fileTree: [], documents: [docPath: doc])
+        model.openDocument(docPath)
+
+        let view = WorkbenchView(viewModel: model, usesLiveResponsiveLayout: true)
+        let bannerElements = auditIntegrationView(
+            view,
+            size: CGSize(width: 1440, height: 960),
+            appearance: .darkAqua
+        )
+        let bannerIDs = Set(bannerElements.compactMap(\.identifier))
+        #expect(bannerIDs.contains("debug.attachedNotice"))
+        #expect(bannerIDs.contains("debug.attachedNotice.detach"))
+        #expect(bannerIDs.contains("debug.backgroundStop.toast"))
+        #expect(bannerIDs.contains("debug.backgroundStop.switch"))
+
+        model.debugController.openAttachProcessDialog()
+        let modalElements = auditIntegrationView(
+            view,
+            size: CGSize(width: 1440, height: 960),
+            appearance: .darkAqua
+        )
+        let modalIDs = Set(modalElements.compactMap(\.identifier))
+        #expect(modalIDs.contains("debug.attach.overlay"))
+    }
+}

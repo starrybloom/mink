@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import MinkDesignSystem
+import Observation
 import SwiftUI
 
 // MARK: - Text mapping helpers
@@ -234,6 +235,53 @@ enum DocumentEditorText {
             }
         }
         return end
+    }
+
+    // MARK: - Debug expression helpers (#822, #823)
+
+    /// Extracts a C# identifier or dotted member expression around a UTF-16
+    /// offset for debugger hover DataTips, context-menu watches, and QuickWatch.
+    static func debugExpression(in text: String, utf16Offset: Int) -> String? {
+        let ns = text as NSString
+        guard ns.length > 0 else { return nil }
+        func isIdentifierCharacter(_ character: unichar) -> Bool {
+            (character >= 48 && character <= 57) // 0-9
+                || (character >= 65 && character <= 90) // A-Z
+                || (character >= 97 && character <= 122) // a-z
+                || character == 95 // _
+                || character == 46 // .
+        }
+        var index = min(max(utf16Offset, 0), ns.length - 1)
+        if !isIdentifierCharacter(ns.character(at: index)) {
+            if index > 0, isIdentifierCharacter(ns.character(at: index - 1)) {
+                index -= 1
+            } else {
+                return nil
+            }
+        }
+        var start = index
+        while start > 0, isIdentifierCharacter(ns.character(at: start - 1)) {
+            start -= 1
+        }
+        var end = index + 1
+        while end < ns.length, isIdentifierCharacter(ns.character(at: end)) {
+            end += 1
+        }
+        let raw = ns.substring(with: NSRange(location: start, length: end - start))
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Returns a single-line non-empty selection suitable for debugger evaluation.
+    static func debugExpression(in text: String, selectionRange: NSRange) -> String? {
+        guard selectionRange.length > 0 else { return nil }
+        let ns = text as NSString
+        let location = min(max(0, selectionRange.location), ns.length)
+        let length = min(max(0, selectionRange.length), ns.length - location)
+        let raw = ns.substring(with: NSRange(location: location, length: length))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, !raw.contains("\n"), !raw.contains("\r") else { return nil }
+        return raw
     }
 }
 
@@ -730,6 +778,17 @@ final class NativeDocumentTextView: NSTextView {
     var diagnosticToolTipTag: NSView.ToolTipTag?
     var diagnosticToolTipBounds: NSRect = .zero
 
+    // Milestone 19 debugger editor integration (#118, #119, #122, #819, #822, #823)
+    weak var debugController: DebugController?
+    var debugFilePath: String = ""
+    var debugHoveredLine: UInt32?
+    var debugLineStateProvider: (@MainActor (UInt32) -> DebugGutterLineState?)?
+    private var debugHoverTask: Task<Void, Never>?
+    private var debugDismissTask: Task<Void, Never>?
+    private var debugContextMenuLine: UInt32 = 1
+    private var debugContextMenuExpression: String = ""
+    var isPointerInDebugPopover: Bool = false
+
     override var undoManager: UndoManager? { sessionUndoManager }
 
     private static let formatSelectionLanguages: Set<String> = [
@@ -776,9 +835,11 @@ final class NativeDocumentTextView: NSTextView {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        guard onAssistanceHoverPoint != nil, !hasMarkedText() else { return }
+        guard !hasMarkedText() else { return }
         lastHoverWindowPoint = event.locationInWindow
         let point = convert(event.locationInWindow, from: nil)
+        handleDebugPointerMoved(at: point)
+        guard onAssistanceHoverPoint != nil else { return }
         onAssistanceHoverPoint?(point, event.modifierFlags.contains(.command))
     }
 
@@ -803,6 +864,7 @@ final class NativeDocumentTextView: NSTextView {
         lastHoverWindowPoint = nil
         setCommandLinkRange(nil)
         onAssistanceHoverPoint?(nil, false)
+        handleDebugPointerExited()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -864,6 +926,7 @@ final class NativeDocumentTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        drawDebugLineHighlights(in: rect)
         let selection = selectedRange()
         guard selection.length == 0,
               let lineRect = activeCaretLineRect(for: selection.location),
@@ -901,6 +964,283 @@ final class NativeDocumentTextView: NSTextView {
             width: max(bounds.width, visibleRect.maxX),
             height: lineRect.height
         )
+    }
+
+    // MARK: - Debugger editor integration (#118–#123, #819, #822, #823)
+
+    func updateDebugConfiguration(
+        controller: DebugController,
+        filePath: String,
+        hoveredLine: UInt32?,
+        lineStateProvider: (@MainActor (UInt32) -> DebugGutterLineState?)?
+    ) {
+        let stateChanged = debugController !== controller
+            || debugFilePath != filePath
+            || debugHoveredLine != hoveredLine
+        debugController = controller
+        debugFilePath = filePath
+        debugHoveredLine = hoveredLine
+        debugLineStateProvider = lineStateProvider
+        if stateChanged {
+            needsDisplay = true
+        }
+    }
+
+    func cancelDebugHover() {
+        debugHoverTask?.cancel()
+        debugHoverTask = nil
+        debugDismissTask?.cancel()
+        debugDismissTask = nil
+    }
+
+    func debugPopoverHoverChanged(_ inside: Bool) {
+        isPointerInDebugPopover = inside
+        if !inside {
+            scheduleDebugHoverDismissIfNeeded()
+        }
+    }
+
+    private func handleDebugPointerMoved(at point: CGPoint) {
+        debugHoverTask?.cancel()
+        debugHoverTask = nil
+        guard let controller = debugController,
+              !debugFilePath.isEmpty,
+              !controller.isHistoricalMode,
+              controller.activeSession?.stage == .paused else { return }
+        let text = string
+        let starts = DocumentEditorText.lineStarts(in: text)
+        let offset = debugCharacterOffset(atViewPoint: point) ?? selectedRange().location
+        let lineNumber = DocumentEditorText.lineNumber(forUTF16Location: offset, lineStarts: starts)
+        var expression: String?
+        if selectedRange().length > 0,
+           let selectedRect = debugViewRect(forCharacterRange: selectedRange()),
+           selectedRect.contains(point) {
+            expression = DocumentEditorText.debugExpression(in: text, selectionRange: selectedRange())
+        }
+        if expression == nil {
+            expression = DocumentEditorText.debugExpression(in: text, utf16Offset: offset)
+        }
+        guard let expression, !expression.isEmpty else {
+            if controller.activeHoverDataTip != nil {
+                controller.dismissHoverDataTip()
+            }
+            return
+        }
+        if controller.activeHoverDataTip != nil,
+           controller.hoverDataTipAnchor?.line == UInt32(lineNumber) {
+            return
+        }
+        let filePath = debugFilePath
+        let line = UInt32(lineNumber)
+        debugHoverTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled, let self,
+                  let controller = self.debugController,
+                  controller.activeSession?.stage == .paused,
+                  !controller.isHistoricalMode else { return }
+            controller.requestHoverDataTip(expression: expression, filePath: filePath, line: line)
+        }
+    }
+
+    private func handleDebugPointerExited() {
+        debugHoverTask?.cancel()
+        debugHoverTask = nil
+        scheduleDebugHoverDismissIfNeeded()
+    }
+
+    private func scheduleDebugHoverDismissIfNeeded() {
+        debugDismissTask?.cancel()
+        guard debugController?.activeHoverDataTip != nil else { return }
+        debugDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled, let self else { return }
+            if !self.isPointerInDebugPopover {
+                self.debugController?.dismissHoverDataTip()
+            }
+        }
+    }
+
+    private func drawDebugLineHighlights(in rect: NSRect) {
+        guard let provider = debugLineStateProvider,
+              let layoutManager,
+              let textContainer,
+              let textStorage else { return }
+        let characterLength = textStorage.length
+        guard characterLength > 0 else { return }
+        layoutManager.ensureLayout(for: textContainer)
+        let origin = textContainerOrigin
+        let containerRect = rect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: containerRect, in: textContainer)
+        guard glyphRange.length > 0 else { return }
+        let text = textStorage.string
+        let starts = DocumentEditorText.lineStarts(in: text)
+        var glyphIndex = glyphRange.location
+        let glyphEnd = NSMaxRange(glyphRange)
+        while glyphIndex < glyphEnd {
+            var effectiveRange = NSRange(location: 0, length: 0)
+            let lineRect = layoutManager.lineFragmentRect(
+                forGlyphAt: glyphIndex,
+                effectiveRange: &effectiveRange
+            )
+            guard effectiveRange.length > 0 else { break }
+            let characterRange = layoutManager.characterRange(
+                forGlyphRange: effectiveRange,
+                actualGlyphRange: nil
+            )
+            let lineNumber = DocumentEditorText.lineNumber(
+                forUTF16Location: characterRange.location,
+                lineStarts: starts
+            )
+            if let state = provider(UInt32(lineNumber)), state.highlight != .none {
+                let washRect = NSRect(
+                    x: 0,
+                    y: origin.y + lineRect.minY,
+                    width: max(bounds.width, visibleRect.maxX),
+                    height: lineRect.height
+                ).intersection(rect)
+                if !washRect.isEmpty {
+                    DebugGutterAppKitDrawing.drawLineHighlight(state.highlight, in: washRect)
+                }
+            }
+            let nextIndex = NSMaxRange(effectiveRange)
+            guard nextIndex > glyphIndex else { break }
+            glyphIndex = nextIndex
+        }
+    }
+
+    private func debugCharacterOffset(atViewPoint point: CGPoint) -> Int? {
+        guard let layoutManager, let textContainer else { return nil }
+        layoutManager.ensureLayout(for: textContainer)
+        let origin = textContainerOrigin
+        let containerPoint = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+        let usedRect = layoutManager.usedRect(for: textContainer)
+        guard usedRect.contains(containerPoint) else { return nil }
+        let glyphIndex = layoutManager.glyphIndex(
+            for: containerPoint,
+            in: textContainer,
+            fractionOfDistanceThroughGlyph: nil
+        )
+        guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
+        let glyphRect = layoutManager.boundingRect(
+            forGlyphRange: NSRange(location: glyphIndex, length: 1),
+            in: textContainer
+        )
+        let lineRect = layoutManager.lineFragmentRect(
+            forGlyphAt: glyphIndex,
+            effectiveRange: nil
+        )
+        guard containerPoint.x >= glyphRect.minX,
+              containerPoint.x <= glyphRect.maxX,
+              containerPoint.y >= lineRect.minY,
+              containerPoint.y <= lineRect.maxY else {
+            return nil
+        }
+        return layoutManager.characterIndexForGlyph(at: glyphIndex)
+    }
+
+    private func debugViewRect(forCharacterRange range: NSRange) -> NSRect? {
+        guard let layoutManager, let textContainer else { return nil }
+        let length = (string as NSString).length
+        let clamped = NSRange(
+            location: min(max(0, range.location), length),
+            length: min(max(0, range.length), max(0, length - max(0, range.location)))
+        )
+        guard clamped.length > 0 else { return nil }
+        let glyphRange = layoutManager.glyphRange(
+            forCharacterRange: clamped,
+            actualCharacterRange: nil
+        )
+        guard glyphRange.length > 0 else { return nil }
+        let bounding = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        let lineRect = layoutManager.lineFragmentRect(
+            forGlyphAt: glyphRange.location,
+            effectiveRange: nil
+        )
+        let origin = textContainerOrigin
+        return NSRect(
+            x: origin.x + bounding.minX,
+            y: origin.y + lineRect.minY,
+            width: max(bounding.width, 1),
+            height: lineRect.height
+        )
+    }
+
+    // MARK: - Editor debug context menu
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        guard let controller = debugController,
+              controller.activeSession != nil || controller.isHistoricalMode,
+              !debugFilePath.isEmpty else {
+            return menu
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        let text = string
+        let starts = DocumentEditorText.lineStarts(in: text)
+        let offset = debugCharacterOffset(atViewPoint: point) ?? selectedRange().location
+        debugContextMenuLine = UInt32(
+            DocumentEditorText.lineNumber(forUTF16Location: offset, lineStarts: starts)
+        )
+        debugContextMenuExpression = DocumentEditorText.debugExpression(
+            in: text,
+            selectionRange: selectedRange()
+        ) ?? DocumentEditorText.debugExpression(in: text, utf16Offset: offset) ?? ""
+
+        if !menu.items.isEmpty {
+            menu.addItem(.separator())
+        }
+        let runToCursor = NSMenuItem(
+            title: "Run to Cursor",
+            action: #selector(debugRunToCursorMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        runToCursor.target = self
+        menu.addItem(runToCursor)
+
+        let addWatch = NSMenuItem(
+            title: "Add Watch",
+            action: #selector(debugAddWatchMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        addWatch.target = self
+        addWatch.isEnabled = !debugContextMenuExpression.isEmpty
+        menu.addItem(addWatch)
+
+        let quickWatch = NSMenuItem(
+            title: "QuickWatch…",
+            action: #selector(debugQuickWatchMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        quickWatch.target = self
+        quickWatch.isEnabled = controller.activeSession?.stage == .paused && !controller.isHistoricalMode
+        menu.addItem(quickWatch)
+
+        let askAI = NSMenuItem(
+            title: "Ask AI about Frame",
+            action: #selector(debugAskAIMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        askAI.target = self
+        menu.addItem(askAI)
+        return menu
+    }
+
+    @objc private func debugRunToCursorMenuAction(_ sender: Any?) {
+        guard let controller = debugController, !debugFilePath.isEmpty else { return }
+        controller.runToCursor(filePath: debugFilePath, line: debugContextMenuLine)
+    }
+
+    @objc private func debugAddWatchMenuAction(_ sender: Any?) {
+        guard !debugContextMenuExpression.isEmpty else { return }
+        debugController?.addWatch(debugContextMenuExpression)
+    }
+
+    @objc private func debugQuickWatchMenuAction(_ sender: Any?) {
+        debugController?.openQuickWatch(expression: debugContextMenuExpression)
+    }
+
+    @objc private func debugAskAIMenuAction(_ sender: Any?) {
+        debugController?.prepareAIContextForFrame()
     }
 
     override func setSelectedRange(
@@ -1303,6 +1643,15 @@ final class LineNumberRulerView: NSRulerView {
     private var cachedCharacterLength = 0
     private var hasCachedCharacterLength = false
 
+    // Milestone 19 debugger gutter overlays (#118, #119, #122, #822)
+    weak var debugController: DebugController?
+    var debugFilePath: String = ""
+    var debugStateProvider: (@MainActor (UInt32) -> DebugGutterLineState?)?
+    var debugHoveredLine: UInt32?
+    var onDebugHoverLineChange: ((UInt32?) -> Void)?
+    private var debugTrackingArea: NSTrackingArea?
+    private var debugContextMenuLine: UInt32 = 1
+
     var currentLine: Int? {
         didSet {
             if currentLine != oldValue {
@@ -1385,11 +1734,232 @@ final class LineNumberRulerView: NSRulerView {
         }
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let debugTrackingArea {
+            removeTrackingArea(debugTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        debugTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard let line = debugLine(atRulerPoint: convert(event.locationInWindow, from: nil)) else { return }
+        if debugHoveredLine != line {
+            debugHoveredLine = line
+            onDebugHoverLineChange?(line)
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if debugHoveredLine != nil {
+            debugHoveredLine = nil
+            onDebugHoverLineChange?(nil)
+            needsDisplay = true
+        }
+    }
+
+    private func debugLine(atRulerPoint point: NSPoint) -> UInt32? {
+        guard let textView = clientView as? NSTextView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else { return nil }
+        let windowPoint = convert(point, to: nil)
+        let viewPoint = textView.convert(windowPoint, from: nil)
+        let origin = textView.textContainerOrigin
+        let containerPoint = CGPoint(x: viewPoint.x - origin.x, y: viewPoint.y - origin.y)
+        let usedRect = layoutManager.usedRect(for: textContainer)
+        guard containerPoint.y >= -1, containerPoint.y <= usedRect.maxY + 200 else { return nil }
+        let text = textView.string
+        let starts = lineStarts(matching: text)
+        if text.isEmpty { return 1 }
+        layoutManager.ensureLayout(for: textContainer)
+        var glyphIndex = layoutManager.glyphIndex(
+            for: containerPoint,
+            in: textContainer,
+            fractionOfDistanceThroughGlyph: nil
+        )
+        let numberOfGlyphs = layoutManager.numberOfGlyphs
+        guard numberOfGlyphs > 0 else { return 1 }
+        glyphIndex = min(max(0, glyphIndex), numberOfGlyphs - 1)
+        let lineRect = layoutManager.lineFragmentRect(
+            forGlyphAt: glyphIndex,
+            effectiveRange: nil
+        )
+        let relativePoint = convert(NSPoint.zero, from: textView)
+        let baseY = relativePoint.y + origin.y
+        let lineTop = baseY + lineRect.minY
+        if point.y < lineTop, glyphIndex > 0 {
+            let previous = layoutManager.lineFragmentRect(
+                forGlyphAt: glyphIndex - 1,
+                effectiveRange: nil
+            )
+            let previousTop = baseY + previous.minY
+            if point.y < lineTop, point.y >= previousTop {
+                let characterIndex = layoutManager.characterIndexForGlyph(at: max(0, glyphIndex - 1))
+                return UInt32(DocumentEditorText.lineNumber(
+                    forUTF16Location: characterIndex,
+                    lineStarts: starts
+                ))
+            }
+        }
+        let characterIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        return UInt32(DocumentEditorText.lineNumber(
+            forUTF16Location: characterIndex,
+            lineStarts: starts
+        ))
+    }
+
+    private func debugGlyphColumnWidth() -> CGFloat {
+        min(max(26 * scale, ruleThickness * 0.48), 34 * scale)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let line = debugLine(atRulerPoint: point),
+           point.x <= debugGlyphColumnWidth(),
+           let controller = debugController,
+           !debugFilePath.isEmpty {
+            if let state = debugStateProvider?(line), state.showRunToClickGlyph {
+                controller.runToClick(filePath: debugFilePath, line: line)
+            } else {
+                controller.toggleSourceBreakpoint(filePath: debugFilePath, line: line)
+            }
+            return
+        }
         if let textView = clientView as? NSTextView, let window = textView.window {
             window.makeFirstResponder(textView)
         }
         super.mouseDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let controller = debugController,
+              !debugFilePath.isEmpty,
+              controller.activeSession != nil || controller.isHistoricalMode,
+              let line = debugLine(atRulerPoint: convert(event.locationInWindow, from: nil)) else {
+            return super.menu(for: event)
+        }
+        debugContextMenuLine = line
+        let matchingRecord = controller.breakpointsForFile(debugFilePath).first {
+            $0.requestedLine == line || $0.boundLine == line
+        }
+        let menu = NSMenu()
+        let toggleItem = NSMenuItem(
+            title: matchingRecord == nil ? "Toggle Breakpoint" : "Delete Breakpoint",
+            action: #selector(debugGutterMenuToggle(_:)),
+            keyEquivalent: ""
+        )
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+
+        if let record = matchingRecord {
+            let enableItem = NSMenuItem(
+                title: record.enabled ? "Disable Breakpoint" : "Enable Breakpoint",
+                action: #selector(debugGutterMenuToggleEnabled(_:)),
+                keyEquivalent: ""
+            )
+            enableItem.target = self
+            menu.addItem(enableItem)
+        }
+        let conditionsItem = NSMenuItem(
+            title: "Conditions…",
+            action: #selector(debugGutterMenuConditions(_:)),
+            keyEquivalent: ""
+        )
+        conditionsItem.target = self
+        menu.addItem(conditionsItem)
+        menu.addItem(.separator())
+
+        let runToCursor = NSMenuItem(
+            title: "Run to Cursor",
+            action: #selector(debugGutterMenuRunToCursor(_:)),
+            keyEquivalent: ""
+        )
+        runToCursor.target = self
+        menu.addItem(runToCursor)
+
+        let newFunction = NSMenuItem(
+            title: "New Function Breakpoint…",
+            action: #selector(debugGutterMenuNewFunction(_:)),
+            keyEquivalent: ""
+        )
+        newFunction.target = self
+        menu.addItem(newFunction)
+        return menu
+    }
+
+    @objc private func debugGutterMenuToggle(_ sender: Any?) {
+        guard let controller = debugController, !debugFilePath.isEmpty else { return }
+        if let record = controller.breakpointsForFile(debugFilePath).first(where: {
+            $0.requestedLine == debugContextMenuLine || $0.boundLine == debugContextMenuLine
+        }) {
+            controller.deleteBreakpoint(id: record.id)
+        } else {
+            controller.toggleSourceBreakpoint(filePath: debugFilePath, line: debugContextMenuLine)
+        }
+        needsDisplay = true
+    }
+
+    @objc private func debugGutterMenuToggleEnabled(_ sender: Any?) {
+        guard let controller = debugController, !debugFilePath.isEmpty,
+              let record = controller.breakpointsForFile(debugFilePath).first(where: {
+                  $0.requestedLine == debugContextMenuLine || $0.boundLine == debugContextMenuLine
+              }) else { return }
+        controller.setBreakpointEnabled(id: record.id, enabled: !record.enabled)
+        needsDisplay = true
+    }
+
+    @objc private func debugGutterMenuConditions(_ sender: Any?) {
+        guard let controller = debugController, !debugFilePath.isEmpty else { return }
+        controller.openBreakpointSettingsPeek(filePath: debugFilePath, line: debugContextMenuLine)
+    }
+
+    @objc private func debugGutterMenuRunToCursor(_ sender: Any?) {
+        guard let controller = debugController, !debugFilePath.isEmpty else { return }
+        controller.runToCursor(filePath: debugFilePath, line: debugContextMenuLine)
+    }
+
+    @objc private func debugGutterMenuNewFunction(_ sender: Any?) {
+        debugController?.openNewFunctionBreakpointSheet()
+    }
+
+    private func drawDebugGutterMarker(for line: Int, lineTop: CGFloat, lineHeight: CGFloat) {
+        guard let provider = debugStateProvider,
+              let state = provider(UInt32(line)) else { return }
+        let side = ceil(11 * scale)
+        let baseX = max(2, ceil(4 * scale))
+        let y = lineTop + max(0, (lineHeight - side) / 2)
+        let glyphRect = NSRect(x: baseX, y: y, width: side, height: side)
+        if let glyph = state.breakpointGlyph {
+            DebugGutterAppKitDrawing.drawBreakpointGlyph(glyph, in: glyphRect)
+        }
+        let hasMarker = state.showExceptionBadge
+            || state.showNextStatementArrow
+            || state.showCallerArrow
+            || state.showRunToClickGlyph
+        guard hasMarker else { return }
+        let markerX = state.breakpointGlyph != nil
+            ? min(max(2, bounds.width - side - 2), baseX + side * 0.9)
+            : baseX
+        let markerRect = NSRect(x: markerX, y: y, width: side, height: side)
+        if state.showExceptionBadge {
+            DebugGutterAppKitDrawing.drawExceptionBadge(in: markerRect)
+        } else if state.showNextStatementArrow {
+            DebugGutterAppKitDrawing.drawNextStatementArrow(in: markerRect)
+        } else if state.showCallerArrow {
+            DebugGutterAppKitDrawing.drawCallerFrameArrow(in: markerRect)
+        } else if state.showRunToClickGlyph {
+            DebugGutterAppKitDrawing.drawRunToClickGlyph(in: markerRect, isHovered: true)
+        }
     }
 
     override func drawHashMarksAndLabels(in rect: NSRect) {
@@ -1444,6 +2014,11 @@ final class LineNumberRulerView: NSRulerView {
             guard y + size.height >= bounds.minY - 1,
                   y <= bounds.maxY + 1 else { return }
             attributed.draw(at: NSPoint(x: x, y: y))
+            drawDebugGutterMarker(
+                for: number,
+                lineTop: baseY + lineRect.minY,
+                lineHeight: lineRect.height
+            )
             if let severity = (textView as? NativeDocumentTextView)?.lineSeverities[number] {
                 let iconName: MinkIconName = switch severity {
                 case .error: .circleX
@@ -1527,6 +2102,38 @@ final class LineNumberRulerView: NSRulerView {
     }
 }
 
+// MARK: - Debug editor geometry bridge
+
+/// Connects the live AppKit text view geometry to the SwiftUI debug overlay
+/// host without changing source line numbering or layering.
+@MainActor
+@Observable
+final class DebugEditorGeometryModel {
+    @ObservationIgnored weak var coordinator: DocumentEditorCoordinator?
+    var revision: Int = 0
+    var hoveredGutterLine: UInt32?
+
+    func lineYPosition(_ line: UInt32) -> CGFloat? {
+        coordinator?.debugLineYPosition(line)
+    }
+
+    func lineEndX(_ line: UInt32) -> CGFloat? {
+        coordinator?.debugLineEndX(line)
+    }
+
+    var lineHeight: CGFloat {
+        coordinator?.debugLineHeight ?? 21
+    }
+
+    var gutterWidth: CGFloat {
+        coordinator?.debugGutterWidth ?? 56
+    }
+
+    func setPointerInDebugPopover(_ inside: Bool) {
+        coordinator?.setPointerInDebugPopover(inside)
+    }
+}
+
 // MARK: - Coordinator
 
 /// Bridges the persistent text view in a `DocumentEditorSession` to a
@@ -1570,6 +2177,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private var lastScrollRestoreToken: Int = 0
     private var lastClipContentInsets = NSEdgeInsetsZero
     private var pendingSelectionReveal = false
+
+    // Milestone 19 debugger overlay geometry & hover coordination.
+    private weak var debugGeometry: DebugEditorGeometryModel?
+    private var debugHoveredGutterLine: UInt32?
+    private var lastDebugStopSignature: String?
+    private var debugGeometryNotifyScheduled = false
 
     private static func visibleViewportSize(of clipView: NSClipView) -> NSSize {
         let boundsSize = clipView.bounds.size
@@ -1988,6 +2601,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         oldTextView.onAssistanceKey = nil
         oldTextView.onAssistanceHoverPoint = nil
         oldTextView.onCommandClickAtViewPoint = nil
+        oldTextView.debugController = nil
+        oldTextView.debugLineStateProvider = nil
+        oldTextView.cancelDebugHover()
         if scrollView.documentView === oldTextView {
             scrollView.documentView = nil
         }
@@ -2014,6 +2630,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             textView.onAssistanceKey = nil
             textView.onAssistanceHoverPoint = nil
             textView.onCommandClickAtViewPoint = nil
+            textView.debugController = nil
+            textView.debugLineStateProvider = nil
+            textView.cancelDebugHover()
             if scrollView.documentView === textView {
                 scrollView.documentView = nil
             }
@@ -2024,6 +2643,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         scrollView.onLayout = nil
         scrollView.onTile = nil
         scrollView.onWindowChange = nil
+        rulerView?.debugController = nil
+        rulerView?.debugStateProvider = nil
         rulerView?.clientView = nil
         scrollView.verticalRulerView = nil
         scrollView.hasVerticalRuler = false
@@ -2464,6 +3085,163 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         updateAssistanceGeometry()
     }
 
+    // MARK: Debugger editor integration (#118–#123, #819, #822, #823)
+
+    func updateDebugState(
+        controller: DebugController,
+        documentPath: String?,
+        hoveredGutterLine: UInt32?,
+        geometry: DebugEditorGeometryModel
+    ) {
+        debugGeometry = geometry
+        geometry.coordinator = self
+        if let hoveredGutterLine {
+            debugHoveredGutterLine = hoveredGutterLine
+        } else if debugHoveredGutterLine != nil {
+            debugHoveredGutterLine = nil
+        }
+        let filePath = documentPath ?? ""
+        let isDebugActive = controller.activeSession != nil || controller.isHistoricalMode
+        let provider: @MainActor (UInt32) -> DebugGutterLineState? = { [weak self] line in
+            guard let self, !filePath.isEmpty, isDebugActive else { return nil }
+            let isPaused = controller.activeSession?.stage == .paused && !controller.isHistoricalMode
+            return DebugGutterOverlayHelpers.lineState(
+                for: filePath,
+                line: line,
+                breakpoints: controller.breakpoints,
+                activeExecutionFrame: controller.activeExecutionFrame,
+                selectedCallerFrame: controller.selectedCallerFrame,
+                activeException: controller.activeExceptionHelper,
+                isPaused: isPaused,
+                hoveredLine: self.debugHoveredGutterLine
+            )
+        }
+        if let textView = session?.textView {
+            textView.updateDebugConfiguration(
+                controller: controller,
+                filePath: filePath,
+                hoveredLine: debugHoveredGutterLine,
+                lineStateProvider: provider
+            )
+        }
+        if let rulerView {
+            rulerView.debugController = controller
+            rulerView.debugFilePath = filePath
+            rulerView.debugStateProvider = provider
+            rulerView.debugHoveredLine = debugHoveredGutterLine
+            rulerView.onDebugHoverLineChange = { [weak self] line in
+                self?.handleDebugGutterHover(line)
+            }
+            rulerView.needsDisplay = true
+        }
+        let signature = "\(controller.activeSessionID ?? 0):\(controller.activeSession?.stage.displayName ?? ""):\(controller.activeSession?.stopGeneration ?? 0):\(controller.selectedFrameID ?? -1):\(controller.isHistoricalMode)"
+        if signature != lastDebugStopSignature {
+            lastDebugStopSignature = signature
+            session?.textView.cancelDebugHover()
+            if controller.activeHoverDataTip != nil {
+                Task { @MainActor [weak controller] in
+                    controller?.dismissHoverDataTip()
+                }
+            }
+        }
+    }
+
+    private func handleDebugGutterHover(_ line: UInt32?) {
+        debugHoveredGutterLine = line
+        debugGeometry?.hoveredGutterLine = line
+        rulerView?.debugHoveredLine = line
+        rulerView?.needsDisplay = true
+        session?.textView.needsDisplay = true
+    }
+
+    func setPointerInDebugPopover(_ inside: Bool) {
+        session?.textView.debugPopoverHoverChanged(inside)
+    }
+
+    private func notifyDebugGeometryChanged() {
+        guard debugGeometry != nil, !debugGeometryNotifyScheduled else { return }
+        debugGeometryNotifyScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.debugGeometryNotifyScheduled = false
+            self.debugGeometry?.revision &+= 1
+        }
+    }
+
+    private func debugLineMetrics(for line: UInt32) -> (y: CGFloat, height: CGFloat, maxX: CGFloat)? {
+        guard let scrollView, let session else { return nil }
+        let textView = session.textView
+        guard let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else { return nil }
+        let text = textView.string
+        let ns = text as NSString
+        let starts = DocumentEditorText.lineStarts(in: text)
+        let index = Int(line) - 1
+        guard index >= 0, index < starts.count else { return nil }
+        layoutManager.ensureLayout(for: textContainer)
+        let length = ns.length
+        let location = min(starts[index], length)
+        let origin = textView.textContainerOrigin
+        let lineRect: NSRect
+        if length == 0 || location >= length {
+            if layoutManager.extraLineFragmentRect.height > 0 {
+                lineRect = layoutManager.extraLineFragmentRect
+            } else {
+                let lastGlyph = layoutManager.numberOfGlyphs - 1
+                guard lastGlyph >= 0 else { return nil }
+                lineRect = layoutManager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
+            }
+        } else {
+            let glyphIndex = layoutManager.glyphIndexForCharacter(at: location)
+            guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
+            lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+        }
+        let scrollOrigin = scrollView.contentView.bounds.origin
+        let y = origin.y + lineRect.minY - scrollOrigin.y
+        let nextStart = index + 1 < starts.count ? starts[index + 1] : length
+        let contentEnd = DocumentEditorText.lineContentEnd(
+            lineStart: starts[index],
+            nextLineStart: nextStart,
+            in: ns
+        )
+        let contentRange = NSRange(
+            location: starts[index],
+            length: max(0, contentEnd - starts[index])
+        )
+        let maxX: CGFloat
+        if contentRange.length > 0 {
+            let glyphRange = layoutManager.glyphRange(
+                forCharacterRange: contentRange,
+                actualCharacterRange: nil
+            )
+            let bounding = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+            maxX = origin.x + bounding.maxX - scrollOrigin.x
+        } else {
+            maxX = origin.x - scrollOrigin.x
+        }
+        return (y, max(1, lineRect.height), maxX)
+    }
+
+    func debugLineYPosition(_ line: UInt32) -> CGFloat? {
+        debugLineMetrics(for: line)?.y
+    }
+
+    func debugLineEndX(_ line: UInt32) -> CGFloat? {
+        debugLineMetrics(for: line)?.maxX
+    }
+
+    var debugLineHeight: CGFloat {
+        if let rulerView {
+            let lineHeight = ceil(rulerView.font.ascender - rulerView.font.descender + rulerView.font.leading)
+            if lineHeight > 0 { return lineHeight }
+        }
+        return 21
+    }
+
+    var debugGutterWidth: CGFloat {
+        rulerView?.ruleThickness ?? 56
+    }
+
     // MARK: NSTextViewDelegate
 
     func textDidChange(_ notification: Notification) {
@@ -2530,6 +3308,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         if let documentId = currentDocumentId {
             onScrollChange?(documentId, origin.y)
         }
+        if let controller = session.textView.debugController,
+           controller.activeHoverDataTip != nil {
+            session.textView.cancelDebugHover()
+            controller.dismissHoverDataTip()
+        }
+        notifyDebugGeometryChanged()
         updateAssistanceGeometry()
     }
 
@@ -2573,6 +3357,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             }
         }
         rulerView?.needsDisplay = true
+        notifyDebugGeometryChanged()
         updateAssistanceGeometry()
     }
 
@@ -2798,6 +3583,7 @@ public struct NativeDocumentEditor: View {
     private let viewModel: WorkbenchViewModel
     private let document: WorkbenchDocument
     private let session: DocumentEditorSession
+    @State private var debugGeometry = DebugEditorGeometryModel()
 
     public init(
         viewModel: WorkbenchViewModel,
@@ -2819,6 +3605,28 @@ public struct NativeDocumentEditor: View {
         // Reading the transient overlay flag re-evaluates the representable so
         // opening/closing pickers and Peek releases and restores editor focus.
         let _ = viewModel.navigation.isTransientOverlayPresented
+        let debugController = viewModel.debugController
+        let documentPath = document.fileURL?.path ?? ""
+        let _ = debugController.breakpoints.count
+        let _ = debugController.activeSessionID
+        let _ = debugController.activeSession?.stage
+        let _ = debugController.activeSession?.stopGeneration
+        let _ = debugController.selectedFrameID
+        let _ = debugController.selectedCallerFrame?.frameID
+        let _ = debugController.activeExecutionFrame?.frameID
+        let _ = debugController.activeExceptionHelper?.exceptionType
+        let _ = debugController.activeHoverDataTip?.expression
+        let _ = debugController.hoverDataTipAnchor?.line
+        let _ = debugController.activePerfTipElapsedMs
+        let _ = debugController.pinnedDataTips.count
+        let _ = debugController.activeAIContextPreview?.id
+        let _ = debugController.editingBreakpointLocation?.line
+        let _ = debugController.isHistoricalMode
+        let _ = debugController.isNewFunctionBreakpointOpen
+        let _ = debugGeometry.revision
+        let hoveredGutterLine = debugGeometry.hoveredGutterLine
+        let showsDebugOverlay = !documentPath.isEmpty
+            && (debugController.activeSession != nil || debugController.isHistoricalMode)
         ZStack(alignment: .topLeading) {
             NativeDocumentEditorRepresentable(
                 viewModel: viewModel,
@@ -2831,8 +3639,25 @@ public struct NativeDocumentEditor: View {
                 showsWhitespace: viewModel.editorShowWhitespace, // #53
                 diagnostics: diagnostics, // #58
                 issueNavigationRevealToken: issueNavigationRevealToken, // #57
-                scrollRestoreToken: scrollRestoreToken
+                scrollRestoreToken: scrollRestoreToken,
+                hoveredGutterLine: hoveredGutterLine,
+                debugGeometry: debugGeometry
             )
+            if showsDebugOverlay {
+                DebugEditorOverlayHostView(
+                    controller: debugController,
+                    filePath: documentPath,
+                    lineYPosition: { line in debugGeometry.lineYPosition(line) },
+                    lineHeight: debugGeometry.lineHeight,
+                    lineEndX: { line in debugGeometry.lineEndX(line) },
+                    gutterWidth: debugGeometry.gutterWidth,
+                    hoveredGutterLine: hoveredGutterLine,
+                    showModalSheets: false,
+                    onDataTipHoverChange: { inside in
+                        debugGeometry.setPointerInDebugPopover(inside)
+                    }
+                )
+            }
             if language == .csharp, viewModel.isLanguagePluginEnabled(.csharp) {
                 CodeLensOverlayView(model: viewModel, document: document)
             }
@@ -2870,7 +3695,8 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
     let issueNavigationRevealToken: Int
     // #73: Incremented when Back/Forward should restore an exact scroll offset.
     let scrollRestoreToken: Int
-
+    let hoveredGutterLine: UInt32?
+    let debugGeometry: DebugEditorGeometryModel
     func makeCoordinator() -> Coordinator {
         DocumentEditorCoordinator()
     }
@@ -2918,6 +3744,12 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
             documentFileName: document.fileName,
             issueNavigationRevealToken: issueNavigationRevealToken, // #57
             scrollRestoreToken: scrollRestoreToken
+        )
+        coordinator.updateDebugState(
+            controller: viewModel.debugController,
+            documentPath: document.fileURL?.path,
+            hoveredGutterLine: hoveredGutterLine,
+            geometry: debugGeometry
         )
     }
 }

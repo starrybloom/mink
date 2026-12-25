@@ -15,6 +15,9 @@ public extension Notification.Name {
 
     /// Opens Settings directly on C# & .NET.
     static let minkShowDotnetSettings = Notification.Name("MinkShowDotnetSettings")
+
+    /// Opens Settings directly on Debugger (#116).
+    static let minkShowDebuggerSettings = Notification.Name("MinkShowDebuggerSettings")
 }
 
 public enum SettingsCategoryGroup: String, CaseIterable, Sendable {
@@ -99,7 +102,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
         switch self {
         case .extensions:
             return "Extension settings apply to all Mink windows and workspaces."
-        case .editor, .testing:
+        case .editor, .testing, .debugger:
             return "User settings apply to all solutions unless overridden."
         default:
             return "Settings apply to all Mink windows."
@@ -114,6 +117,8 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
             return "Reset Editor Defaults…"
         case .testing:
             return "Reset Testing Defaults…"
+        case .debugger:
+            return "Reset Debugger Defaults…"
         default:
             return nil
         }
@@ -147,5 +152,9 @@ public final class SettingsNavigationModel {
 
     public func showCSharpDotNet() {
         select(.csharpDotNet)
+    }
+
+    public func showDebugger() {
+        select(.debugger)
     }
 }

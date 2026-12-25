@@ -165,6 +165,7 @@ public struct DebugEditorOverlayHostView: View {
     public let gutterWidth: CGFloat
     public let hoveredGutterLine: UInt32?
     public let showModalSheets: Bool
+    public let onDataTipHoverChange: ((Bool) -> Void)?
 
     public init(
         controller: DebugController,
@@ -174,7 +175,8 @@ public struct DebugEditorOverlayHostView: View {
         lineEndX: ((UInt32) -> CGFloat?)? = nil,
         gutterWidth: CGFloat = 56,
         hoveredGutterLine: UInt32? = nil,
-        showModalSheets: Bool = true
+        showModalSheets: Bool = true,
+        onDataTipHoverChange: ((Bool) -> Void)? = nil
     ) {
         self.controller = controller
         self.filePath = filePath
@@ -184,6 +186,7 @@ public struct DebugEditorOverlayHostView: View {
         self.gutterWidth = gutterWidth
         self.hoveredGutterLine = hoveredGutterLine
         self.showModalSheets = showModalSheets
+        self.onDataTipHoverChange = onDataTipHoverChange
     }
 
     private var filePinnedDataTips: [PinnedDataTipRecord] {
@@ -318,6 +321,9 @@ public struct DebugEditorOverlayHostView: View {
                         result: evalResult,
                         anchor: controller.hoverDataTipAnchor
                     )
+                    .onHover { hovering in
+                        onDataTipHoverChange?(hovering)
+                    }
                     .offset(x: origin.x, y: origin.y)
                 }
 

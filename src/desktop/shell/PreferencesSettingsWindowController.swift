@@ -4,16 +4,31 @@ import SwiftUI
 
 /// Hosts the native Settings window (`#35`, `#60`) and opens Extensions
 /// directly when `Notification.Name("MinkShowExtensions")` is posted.
+private final class DebuggerSettingsBridge {
+    var resolutionProvider: (() -> DebugAdapterResolution?)?
+    var retry: (() -> Void)?
+}
+
 @MainActor
 public final class PreferencesSettingsWindowController: NSWindowController {
     public static let showExtensionsNotification = Notification.Name.minkShowExtensions
     public static let showTestingSettingsNotification = Notification.Name.minkShowTestingSettings
     public static let showDotnetSettingsNotification = Notification.Name.minkShowDotnetSettings
+    public static let showDebuggerSettingsNotification = Notification.Name.minkShowDebuggerSettings
 
     private let contentView: PreferencesSettingsView
     public let preferences: DesktopPreferencesStore
     public let plugins: LanguagePluginPreferencesStore
     public let navigation: SettingsNavigationModel
+    private let debuggerBridge: DebuggerSettingsBridge
+    public var debuggerAdapterResolutionProvider: (() -> DebugAdapterResolution?)? {
+        get { debuggerBridge.resolutionProvider }
+        set { debuggerBridge.resolutionProvider = newValue }
+    }
+    public var onRetryDebuggerAdapterCheck: (() -> Void)? {
+        get { debuggerBridge.retry }
+        set { debuggerBridge.retry = newValue }
+    }
 
     public init(
         preferences: DesktopPreferencesStore,
@@ -21,11 +36,17 @@ public final class PreferencesSettingsWindowController: NSWindowController {
         navigation: SettingsNavigationModel = SettingsNavigationModel(),
         availability: [LanguagePluginID: LanguagePluginAvailability] = [:],
         onRestartServer: (() -> Void)? = nil,
-        onOpenSettingsJSON: (() -> Void)? = nil
+        onOpenSettingsJSON: (() -> Void)? = nil,
+        debuggerAdapterResolutionProvider: (() -> DebugAdapterResolution?)? = nil,
+        onRetryDebuggerAdapterCheck: (() -> Void)? = nil
     ) {
         self.preferences = preferences
         self.plugins = plugins
         self.navigation = navigation
+        let bridge = DebuggerSettingsBridge()
+        bridge.resolutionProvider = debuggerAdapterResolutionProvider
+        bridge.retry = onRetryDebuggerAdapterCheck
+        self.debuggerBridge = bridge
 
         contentView = PreferencesSettingsView(
             preferences: preferences,
@@ -34,7 +55,13 @@ public final class PreferencesSettingsWindowController: NSWindowController {
             showsTrafficLights: false,
             availability: availability,
             onRestartServer: onRestartServer,
-            onOpenSettingsJSON: onOpenSettingsJSON
+            onOpenSettingsJSON: onOpenSettingsJSON,
+            debuggerAdapterResolutionProvider: {
+                bridge.resolutionProvider?()
+            },
+            onRetryDebuggerAdapterCheck: {
+                bridge.retry?()
+            }
         )
         super.init(window: nil)
 
@@ -54,6 +81,12 @@ public final class PreferencesSettingsWindowController: NSWindowController {
             self,
             selector: #selector(handleShowDotnetSettingsNotification(_:)),
             name: Self.showDotnetSettingsNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleShowDebuggerSettingsNotification(_:)),
+            name: Self.showDebuggerSettingsNotification,
             object: nil
         )
     }
@@ -103,6 +136,12 @@ public final class PreferencesSettingsWindowController: NSWindowController {
         present()
     }
 
+    /// Selects Debugger and presents the Settings window (#116).
+    public func showDebugger() {
+        navigation.showDebugger()
+        present()
+    }
+
     public func present() {
         if window == nil { window = makeWindow() }
         guard let window else { return }
@@ -124,5 +163,9 @@ public final class PreferencesSettingsWindowController: NSWindowController {
 
     @objc private func handleShowDotnetSettingsNotification(_ notification: Notification) {
         showDotnet()
+    }
+
+    @objc private func handleShowDebuggerSettingsNotification(_ notification: Notification) {
+        showDebugger()
     }
 }

@@ -68,6 +68,11 @@ public final class DebugController {
     public private(set) var sessions: [DebugSessionSnapshot] = []
     public private(set) var activeSessionID: UInt64?
     public private(set) var lastErrorMessage: String?
+    /// Explicitly presented debugger-unavailable diagnostic sheet (#116).
+    public var isUnavailableDiagnosticOpen: Bool = false
+
+    /// True while a debugger backend is bound to the current workspace visit.
+    public var isBackendAttached: Bool { backend != nil }
 
     public var activeSession: DebugSessionSnapshot? {
         guard let activeSessionID else { return nil }
@@ -545,6 +550,7 @@ public final class DebugController {
         immediateInput = ""
         activePerfTipElapsedMs = nil
         isAttachDialogOpen = false
+        isUnavailableDiagnosticOpen = false
         processList = []
         attachErrorMessage = nil
         activeAIContextPreview = nil
@@ -901,6 +907,7 @@ public final class DebugController {
     public func startDebugging(request: DebugLaunchRequest) -> Bool {
         guard backend != nil else {
             lastErrorMessage = "The debugger is unavailable."
+            isUnavailableDiagnosticOpen = true
             return false
         }
         guard !isLaunchHookPending else { return false }
@@ -1035,6 +1042,21 @@ public final class DebugController {
     public func detachActiveSession() {
         guard let session = activeSession, let backend else { return }
         backend.detach(sessionID: session.sessionId)
+    }
+
+    public func detachAllAttachedSessions() {
+        guard let backend else { return }
+        for session in sessions where session.ownership == .attached && !session.stage.isTerminal {
+            backend.detach(sessionID: session.sessionId)
+        }
+    }
+
+    public func presentUnavailableDiagnostic() {
+        isUnavailableDiagnosticOpen = true
+    }
+
+    public func dismissUnavailableDiagnostic() {
+        isUnavailableDiagnosticOpen = false
     }
 
     // MARK: - Attach to Process dialog

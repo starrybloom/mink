@@ -393,6 +393,30 @@ public final class WorkbenchViewModel {
                 _ = await self.openLocation(target, recordingHistory: false)
             }
         }
+        debugController.onRequestDiagnosticTools = { [weak self] _ in
+            guard let self else { return }
+            self.debugController.selectToolWindowTab(.diagnosticTools)
+            self.selectBottomPanelTab(.debugTools)
+            self.bottomPanelVisible = true
+            self.focusRegion(.bottomPanel)
+        }
+        debugController.onRequestAgentHandoff = { [weak self] _ in
+            guard let self else { return }
+            self.selectedRightRailTab = .agent
+            self.isInspectorVisible = true
+            self.focusRegion(.inspector)
+        }
+        debugController.onRunStateChanged = { [weak self] stage in
+            guard let self else { return }
+            switch stage {
+            case .running:
+                self.runState = .running
+            case .paused:
+                self.runState = .paused
+            case .starting, .stopping, .ready, .exited, .failed, .none:
+                self.runState = .ready
+            }
+        }
         refreshIssueDerivedState()
     }
 
@@ -2860,6 +2884,9 @@ public final class WorkbenchViewModel {
             self?.testExplorerController.cancelPendingActionAfterTrust()
         }
         workspaceTools = controller
+        if let debugBackend = controller.makeDebugBackend() {
+            attachDebugBackend(debugBackend, workspaceRoot: path)
+        }
         if let backend = controller.makeBuildRunBackend() {
             let run = BuildRunController(
                 workspacePath: path,
@@ -2974,6 +3001,28 @@ public final class WorkbenchViewModel {
         debugController.detachBackend()
     }
 
+    /// Collects dirty open documents (or the active editable document when
+    /// none are dirty) for Hot Reload Apply Code Changes (#259).
+    public func collectHotReloadUpdatedFiles() -> [DebugEnvVar] {
+        let dirtyFiles: [DebugEnvVar] = openDocuments.compactMap { document in
+            guard document.isDirty,
+                  let path = document.fileURL?.path,
+                  let text = document.editableText else {
+                return nil
+            }
+            return DebugEnvVar(key: path, value: text)
+        }
+        if !dirtyFiles.isEmpty {
+            return dirtyFiles
+        }
+        if let document = activeDocument,
+           let path = document.fileURL?.path,
+           let text = document.editableText {
+            return [DebugEnvVar(key: path, value: text)]
+        }
+        return []
+    }
+
     /// Stops all processes owned by the current workspace visit. Safe to call
     /// during teardown and repeated resets.
     public func closeWorkspaceTools() {
@@ -2999,6 +3048,50 @@ public final class WorkbenchViewModel {
         let dismissed = workspaceTools?.dismissTrustPromptIfPresent() ?? false
         if dismissed { buildRun?.cancelPendingActionAfterTrust() }
         return dismissed
+    }
+
+    /// Escape dismisses active debugger overlays in priority order before
+    /// existing Workbench overlays.
+    @discardableResult
+    public func dismissDebugOverlaysIfNeeded() -> Bool {
+        let debug = debugController
+        if debug.isQuickWatchOpen {
+            debug.dismissQuickWatch()
+            return true
+        }
+        if debug.isAttachDialogOpen {
+            debug.dismissAttachProcessDialog()
+            return true
+        }
+        if debug.isNewFunctionBreakpointOpen {
+            debug.dismissNewFunctionBreakpointSheet()
+            return true
+        }
+        if debug.pendingRudeEditResult != nil {
+            debug.continueEditingAfterRudeEdit()
+            return true
+        }
+        if debug.activeAIContextPreview != nil {
+            debug.dismissAIContextPreview()
+            return true
+        }
+        if debug.editingBreakpointLocation != nil {
+            debug.dismissBreakpointSettingsPeek()
+            return true
+        }
+        if debug.activeHoverDataTip != nil {
+            debug.dismissHoverDataTip()
+            return true
+        }
+        if debug.activeExceptionHelper != nil {
+            debug.dismissExceptionHelper()
+            return true
+        }
+        if debug.isUnavailableDiagnosticOpen {
+            debug.dismissUnavailableDiagnostic()
+            return true
+        }
+        return false
     }
 
     /// Escape dismisses the build/run save guard, launch profile popover, or

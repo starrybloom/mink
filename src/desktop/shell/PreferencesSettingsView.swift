@@ -39,6 +39,8 @@ public struct PreferencesSettingsView: View {
     public let availability: [LanguagePluginID: LanguagePluginAvailability]
     public let onRestartServer: (() -> Void)?
     public let onOpenSettingsJSON: (() -> Void)?
+    public let debuggerAdapterResolutionProvider: (() -> DebugAdapterResolution?)?
+    public let onRetryDebuggerAdapterCheck: (() -> Void)?
     public let spellingEnabled: Binding<Bool>?
     public let spellingCustomWords: Binding<[String]>?
     private let initialTestingSection: TestingSettingsView.Section
@@ -59,7 +61,9 @@ public struct PreferencesSettingsView: View {
         spellingEnabled: Binding<Bool>? = nil,
         spellingCustomWords: Binding<[String]>? = nil,
         onRestartServer: (() -> Void)? = nil,
-        onOpenSettingsJSON: (() -> Void)? = nil
+        onOpenSettingsJSON: (() -> Void)? = nil,
+        debuggerAdapterResolutionProvider: (() -> DebugAdapterResolution?)? = nil,
+        onRetryDebuggerAdapterCheck: (() -> Void)? = nil
     ) {
         self.preferences = preferences
         self.plugins = plugins
@@ -73,6 +77,8 @@ public struct PreferencesSettingsView: View {
         self.spellingCustomWords = spellingCustomWords
         self.onRestartServer = onRestartServer
         self.onOpenSettingsJSON = onOpenSettingsJSON
+        self.debuggerAdapterResolutionProvider = debuggerAdapterResolutionProvider
+        self.onRetryDebuggerAdapterCheck = onRetryDebuggerAdapterCheck
     }
 
     public var body: some View {
@@ -109,6 +115,9 @@ public struct PreferencesSettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .minkShowDotnetSettings)) { _ in
             navigation.showCSharpDotNet()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .minkShowDebuggerSettings)) { _ in
+            navigation.showDebugger()
         }
         .alert(resetAlertTitle, isPresented: $showsResetConfirmation) {
             Button("Cancel", role: .cancel) {
@@ -395,6 +404,12 @@ public struct PreferencesSettingsView: View {
                 preferences: preferences,
                 initialSection: initialTestingSection
             )
+        case .debugger:
+            DebuggerSettingsView(
+                preferences: preferences,
+                adapterResolution: debuggerAdapterResolutionProvider?(),
+                onRetryAdapterCheck: onRetryDebuggerAdapterCheck
+            )
         case .editor:
             editorSectionHost
         default:
@@ -533,6 +548,7 @@ public struct PreferencesSettingsView: View {
         switch category {
         case .extensions: return "settings.extensions.resetDefaults"
         case .testing: return "settings.testing.resetDefaults"
+        case .debugger: return "settings.debugger.resetDefaults"
         default: return "settings.editor.resetDefaults"
         }
     }
@@ -541,6 +557,7 @@ public struct PreferencesSettingsView: View {
         switch resetTarget ?? navigation.selectedCategory {
         case .extensions: return "Reset Plugin Defaults?"
         case .testing: return "Reset Testing Defaults?"
+        case .debugger: return "Reset Debugger Defaults?"
         default: return "Reset Editor Defaults?"
         }
     }
@@ -551,6 +568,8 @@ public struct PreferencesSettingsView: View {
             return "C#, Razor and Markdown return to On; TypeScript returns to Off."
         case .testing:
             return "Automatic test discovery and Run tests after build return to Off."
+        case .debugger:
+            return "All debugger settings return to their default values."
         default:
             return "All editor preferences return to their default values."
         }
@@ -564,9 +583,25 @@ public struct PreferencesSettingsView: View {
         case .testing:
             preferences.resetToDefault(.testingAutoDiscoveryEnabled)
             preferences.resetToDefault(.testingRunTestsAfterBuild)
+        case .debugger:
+            for id in [
+                DesktopPreferenceID.debuggerJustMyCode,
+                .debuggerStepOverPropertiesAndOperators,
+                .debuggerHotReloadOnFileSave,
+                .debuggerDiagnosticToolsEnabled,
+                .debuggerHistoricalSnapshotLimit,
+            ] {
+                preferences.resetToDefault(id)
+            }
         case .editor:
             for id in DesktopPreferenceID.allCases
-                where id != .testingAutoDiscoveryEnabled && id != .testingRunTestsAfterBuild {
+                where id != .testingAutoDiscoveryEnabled
+                    && id != .testingRunTestsAfterBuild
+                    && id != .debuggerJustMyCode
+                    && id != .debuggerStepOverPropertiesAndOperators
+                    && id != .debuggerHotReloadOnFileSave
+                    && id != .debuggerDiagnosticToolsEnabled
+                    && id != .debuggerHistoricalSnapshotLimit {
                 preferences.resetToDefault(id)
             }
             resolvedSpellingEnabled.wrappedValue = true

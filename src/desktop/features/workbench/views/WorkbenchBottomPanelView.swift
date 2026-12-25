@@ -709,8 +709,8 @@ public struct WorkbenchBottomPanelView: View {
             ? MinkTypography.nsFont(size: baseSize * scale, weight: .semibold, family: .ui)
             : regularFont
         let order: [BottomPanelTab] = isCheckpoint
-            ? [.build, .issues, .terminal, .debugConsole]
-            : [.debugConsole, .build, .issues, .terminal]
+            ? [.build, .issues, .terminal, .debugConsole, .debugTools]
+            : [.debugConsole, .build, .issues, .terminal, .debugTools]
         let padding = ceil(12 * scale)
         let gap = ceil(5 * scale)
         let startX = ceil(10 * scale)
@@ -731,7 +731,7 @@ public struct WorkbenchBottomPanelView: View {
                     title = "Output"
                 case .issues:
                     title = issueCount > 0 ? "Issues   \(issueCount)" : "Issues"
-                case .terminal, .debugConsole:
+                case .terminal, .debugConsole, .debugTools:
                     title = tab.title
                 }
             } else {
@@ -859,12 +859,23 @@ public struct WorkbenchBottomPanelView: View {
 
                 switch viewModel.activeBottomPanelTab {
                 case .debugConsole:
-                    adaptiveDebugConsoleBody(
-                        width: width,
-                        height: height,
-                        metrics: metrics,
-                        scale: scale
-                    )
+                    if usesLiveLayout || rendersDebugConsoleController {
+                        DebugConsoleImmediateView(
+                            controller: viewModel.debugController,
+                            legacyFallbackEntries: viewModel.consoleLogs
+                        )
+                        .frame(width: width, height: max(0, height - metrics.headerHeight), alignment: .topLeading)
+                        .offset(x: 0, y: metrics.headerHeight)
+                    } else {
+                        adaptiveDebugConsoleBody(
+                            width: width,
+                            height: height,
+                            metrics: metrics,
+                            scale: scale
+                        )
+                    }
+                case .debugTools:
+                    debugToolsBody(topInset: metrics.headerHeight)
                 case .build:
                     if let buildRun = viewModel.buildRun {
                         BuildRunOutputPanelView(
@@ -1082,13 +1093,13 @@ public struct WorkbenchBottomPanelView: View {
                         scale: scale
                     )
                 case .debugConsole:
-                    if usesLiveLayout {
-                        adaptiveDebugConsoleBody(
-                            width: width,
-                            height: height,
-                            metrics: metrics,
-                            scale: scale
+                    if usesLiveLayout || rendersDebugConsoleController {
+                        DebugConsoleImmediateView(
+                            controller: viewModel.debugController,
+                            legacyFallbackEntries: viewModel.consoleLogs
                         )
+                        .frame(width: width, height: max(0, height - metrics.headerHeight), alignment: .topLeading)
+                        .offset(x: 0, y: metrics.headerHeight)
                     } else {
                         adaptiveCheckpointBuildContent(
                             width: width,
@@ -1097,6 +1108,8 @@ public struct WorkbenchBottomPanelView: View {
                             scale: scale
                         )
                     }
+                case .debugTools:
+                    debugToolsBody(topInset: metrics.headerHeight)
                 case .terminal:
                     if usesLiveLayout {
                         adaptiveEmptyTabBody(
@@ -2067,6 +2080,8 @@ public struct WorkbenchBottomPanelView: View {
                         width: width,
                         height: height
                     )
+                case .debugTools:
+                    debugToolsBody(topInset: 36)
                 }
 
                 if width >= 444 {
@@ -2177,6 +2192,8 @@ public struct WorkbenchBottomPanelView: View {
             return CGRect(x: 178, y: 7, width: 61, height: 23)
         case .terminal:
             return CGRect(x: 236, y: 7, width: 73, height: 23)
+        case .debugTools:
+            return nil
         }
     }
 
@@ -2241,6 +2258,23 @@ public struct WorkbenchBottomPanelView: View {
         .accessibilityLabel(label)
         .help(label)
         .accessibilityIdentifier(identifier)
+    }
+
+    private var rendersDebugConsoleController: Bool {
+        let controller = viewModel.debugController
+        return controller.isBackendAttached
+            || controller.activeSession != nil
+            || controller.isHistoricalMode
+            || !controller.consoleEntries.isEmpty
+    }
+
+    // MARK: - Debug tool windows (#118–#125, #248, #821, #822)
+
+    @ViewBuilder
+    private func debugToolsBody(topInset: CGFloat) -> some View {
+        DebugToolWindowsPanelView(controller: viewModel.debugController)
+            .padding(.top, topInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     // MARK: - Debug console
@@ -2374,6 +2408,86 @@ public struct WorkbenchBottomPanelView: View {
             return MinkPalette.iconProject.color
         case .pause:
             return MinkPalette.pausedBadge.color
+        }
+    }
+}
+
+
+/// Horizontal Visual Studio–style Debug tool-window strip hosting all eight
+/// debug tool surfaces inside the bottom panel.
+@MainActor
+private struct DebugToolWindowsPanelView: View {
+    @Bindable var controller: DebugController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            tabStrip
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .frame(height: 1)
+                .accessibilityHidden(true)
+            content
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(MinkPalette.console.color)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("workbench.debug.toolWindows")
+    }
+
+    private var tabStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                ForEach(DebugToolWindowTab.allCases) { tab in
+                    let isSelected = controller.activeToolWindowTab == tab
+                    Button {
+                        controller.selectToolWindowTab(tab)
+                    } label: {
+                        Text(tab.title)
+                            .font(MinkTypography.font(
+                                size: 12,
+                                weight: isSelected ? .semibold : .regular,
+                                family: .ui
+                            ))
+                            .foregroundStyle(isSelected ? MinkPalette.ink.color : MinkPalette.sub.color)
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(isSelected ? MinkPalette.selectedConsole.color : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tab.title)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier(tab.accessibilityIdentifier)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+        }
+        .frame(height: 34)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch controller.activeToolWindowTab {
+        case .autos:
+            DebugAutosView(controller: controller)
+        case .locals:
+            DebugLocalsView(controller: controller)
+        case .watch:
+            DebugWatchView(controller: controller)
+        case .callStack:
+            DebugCallStackView(controller: controller)
+        case .threads:
+            DebugThreadsView(controller: controller)
+        case .breakpoints:
+            DebugBreakpointsWindowView(controller: controller)
+        case .exceptionSettings:
+            DebugExceptionSettingsView(controller: controller)
+        case .diagnosticTools:
+            DebugDiagnosticToolsView(controller: controller)
         }
     }
 }

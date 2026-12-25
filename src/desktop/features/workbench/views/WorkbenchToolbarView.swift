@@ -22,6 +22,9 @@ public struct WorkbenchToolbarView: View {
     /// Unified toolbar height; reference fixtures and live windows both use
     /// the 52-point Pencil shell unless a compact caller passes a smaller value.
     public let toolbarHeight: CGFloat
+    /// True in the live desktop workbench; reference fixtures keep their
+    /// exported geometry untouched when false.
+    public let usesLiveLayout: Bool
     public let onToggleSidebar: (() -> Void)?
     public let onToggleInspector: (() -> Void)?
     public let onOverflowTapped: (() -> Void)?
@@ -39,6 +42,7 @@ public struct WorkbenchToolbarView: View {
         isWindowActive: Bool = true,
         isCheckpointChrome: Bool = false,
         toolbarHeight: CGFloat = MinkMetrics.toolbarHeight,
+        usesLiveLayout: Bool = false,
         onToggleSidebar: (() -> Void)? = nil,
         onToggleInspector: (() -> Void)? = nil,
         onOverflowTapped: (() -> Void)? = nil,
@@ -54,6 +58,7 @@ public struct WorkbenchToolbarView: View {
         self.isWindowActive = isWindowActive
         self.isCheckpointChrome = isCheckpointChrome
         self.toolbarHeight = toolbarHeight
+        self.usesLiveLayout = usesLiveLayout
         self.onToggleSidebar = onToggleSidebar
         self.onToggleInspector = onToggleInspector
         self.onOverflowTapped = onOverflowTapped
@@ -262,13 +267,51 @@ public struct WorkbenchToolbarView: View {
         return path.isEmpty ? viewModel.workspaceTitle : "\(viewModel.workspaceTitle) — \(path)"
     }
 
+    private var showsDebugToolbarCluster: Bool {
+        guard usesLiveLayout else { return false }
+        let controller = viewModel.debugController
+        return controller.activeSession != nil
+            || controller.isHistoricalMode
+            || controller.isUnavailableDiagnosticOpen
+    }
+
     @ViewBuilder
     private func toolbarContent(width: CGFloat) -> some View {
-        if let buildRun = viewModel.buildRun {
-            buildRunToolbarContent(width: width, buildRun: buildRun)
-        } else {
-            legacyToolbarContent(width: width)
+        ZStack(alignment: .topLeading) {
+            if let buildRun = viewModel.buildRun {
+                buildRunToolbarContent(width: width, buildRun: buildRun)
+            } else {
+                legacyToolbarContent(width: width)
+            }
+            if showsDebugToolbarCluster {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    DebugToolbarClusterView(
+                        controller: viewModel.debugController,
+                        onApplyCodeChanges: {
+                            viewModel.debugController.applyCodeChanges(
+                                updatedFiles: viewModel.collectHotReloadUpdatedFiles()
+                            )
+                        },
+                        onOpenDebuggerSettings: {
+                            NotificationCenter.default.post(
+                                name: Notification.Name("MinkShowDebuggerSettings"),
+                                object: nil
+                            )
+                        },
+                        onOpenAttachDialog: {
+                            viewModel.debugController.openAttachProcessDialog()
+                        },
+                        onStartDebugging: {
+                            viewModel.debugController.startDebugging()
+                        }
+                    )
+                    Spacer(minLength: 0)
+                }
+                .frame(width: width, height: toolbarHeight)
+            }
         }
+        .frame(width: width, height: toolbarHeight, alignment: .topLeading)
     }
 
     // MARK: - Build / Toolbar section 42 (`m9d3CY`)
@@ -813,6 +856,7 @@ public struct WorkbenchToolbarView: View {
                 )
             }
 
+            if !showsDebugToolbarCluster {
             // Scheme / project / launch profile / destination / config pill
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(MinkPalette.readyToolbarScheme.color)
@@ -952,6 +996,7 @@ public struct WorkbenchToolbarView: View {
                 xOffset: layout.runX,
                 yShift: dy
             )
+            }
 
             WorkbenchIcon(
                 .search,
@@ -1134,6 +1179,7 @@ public struct WorkbenchToolbarView: View {
             ) {}
         }
 
+        if !showsDebugToolbarCluster {
         transparentButton(
             id: "target", x: layout.pillX + 4, y: layout.pillY + 2, width: max(48, layout.targetSegmentWidth - 8), height: 26,
             label: "Target \(projectName)", identifier: "workbench.toolbar.target"
@@ -1224,6 +1270,7 @@ public struct WorkbenchToolbarView: View {
             } else {
                 buildRun.requestRun()
             }
+        }
         }
 
         transparentButton(
@@ -1411,6 +1458,7 @@ public struct WorkbenchToolbarView: View {
                 )
             }
 
+            if !showsDebugToolbarCluster {
             // Scheme, destination, and configuration pill
             if layout.pillWidth > 0 {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -1501,6 +1549,7 @@ public struct WorkbenchToolbarView: View {
             }
 
             runAndDebugControls(xOffset: layout.runClusterX, yShift: dy)
+            }
 
             // Search
             hoverHighlight(id: "search", x: layout.searchX - 3, y: 14 + dy, width: 26, height: 24)
@@ -1910,7 +1959,7 @@ public struct WorkbenchToolbarView: View {
             ) {}
         }
 
-        if layout.showsTargetAndDestination {
+        if !showsDebugToolbarCluster && layout.showsTargetAndDestination {
             transparentButton(
                 id: "target",
                 x: layout.pillX + 6,

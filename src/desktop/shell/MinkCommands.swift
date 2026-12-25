@@ -337,6 +337,226 @@ public struct MinkCommands: Commands {
             .disabled(!(shellState?.commandAvailability.canStop ?? false))
         }
 
+        CommandMenu("Debug") {
+            let debug = shellState?.workbenchViewModel.debugController
+            let activeSession = debug?.activeSession
+            let isPaused = activeSession?.stage == .paused && debug?.isHistoricalMode != true
+            let isRunning = activeSession?.stage == .running
+            let hasActiveSession = activeSession.map { !$0.stage.isTerminal } ?? false
+            let hasAttachedSession = debug?.sessions.contains {
+                $0.ownership == .attached && !$0.stage.isTerminal
+            } == true
+            let isTransitioning = activeSession?.stage == .starting
+                || activeSession?.stage == .stopping
+                || debug?.toolbarDisplayState == .stepping
+            let isAttached = activeSession?.ownership == .attached
+            let activeDoc = shellState?.workbenchViewModel.activeDocument
+            let activeDocPath: String? = {
+                guard let activeDoc else { return nil }
+                let path = activeDoc.fileURL?.path
+                return (path?.isEmpty == false) ? path : activeDoc.id
+            }()
+            let caretLine = UInt32(max(1, activeDoc?.cursorLine ?? 1))
+            let breakpointAtCaret: BreakpointRecord? = {
+                guard let debug, let path = activeDocPath else { return nil }
+                return debug.breakpointsForFile(path).first {
+                    $0.requestedLine == caretLine || $0.boundLine == caretLine
+                }
+            }()
+            let canStartOrContinue = !hasActiveSession || isPaused
+            let canStop = hasActiveSession && !isAttached && !isTransitioning
+            let canRestart = hasActiveSession && !isAttached && !isTransitioning
+            let canStep = isPaused && !isTransitioning
+            let canRunToCursor = activeDocPath != nil
+                && (isPaused || !hasActiveSession)
+                && !isTransitioning
+            let navigation = debug?.historicalNavigationState
+            let canStepBackward = hasActiveSession && !isTransitioning && {
+                guard let navigation, navigation.totalSnapshots > 0 else { return false }
+                if let activeIndex = navigation.activeSnapshotIndex {
+                    return activeIndex > 0
+                }
+                return true
+            }()
+            let canStepForward = debug?.isHistoricalMode == true && !isTransitioning
+            let canHotReload = hasActiveSession
+                && activeSession?.hotReloadSupported == true
+                && (isPaused || isRunning)
+                && debug?.isHistoricalMode != true
+            let canShowNextStatement = isPaused || debug?.isHistoricalMode == true
+            let canQuickWatch = isPaused
+            let workbenchActive = shellState?.surface == .workbench
+                && shellState?.activeTransition == nil
+
+            Button(isPaused ? "Continue" : "Start Debugging") {
+                shellState?.startDebuggingOrContinue()
+            }
+            .keyboardShortcut(KeyEquivalent("\u{F708}"), modifiers: [])
+            .disabled(!canStartOrContinue)
+
+            Button("Stop Debugging") {
+                shellState?.stopDebugging()
+            }
+            .keyboardShortcut(KeyEquivalent("\u{F708}"), modifiers: [.shift])
+            .disabled(!canStop)
+
+            Button("Detach All") {
+                shellState?.detachAllDebugSessions()
+            }
+            .disabled(!hasAttachedSession)
+
+            Button("Restart") {
+                shellState?.restartDebugging()
+            }
+            .keyboardShortcut(KeyEquivalent("\u{F708}"), modifiers: [.command, .shift])
+            .disabled(!canRestart)
+
+            Button("Break All") {
+                shellState?.breakAllDebugExecution()
+            }
+            .keyboardShortcut(".", modifiers: [.control, .command])
+            .disabled(!(isRunning && !isTransitioning))
+
+            Divider()
+
+            Button("Step Into") {
+                shellState?.stepIntoOrLaunchAtEntry()
+            }
+            .keyboardShortcut(KeyEquivalent("\u{F70E}"), modifiers: [])
+            .disabled(!(canStep || (!hasActiveSession && !isTransitioning)))
+
+            Button("Step Over") {
+                shellState?.stepOverDebugExecution()
+            }
+            .keyboardShortcut(KeyEquivalent("\u{F70D}"), modifiers: [])
+            .disabled(!canStep)
+
+            Button("Step Out") {
+                shellState?.stepOutDebugExecution()
+            }
+            .keyboardShortcut(KeyEquivalent("\u{F70E}"), modifiers: [.shift])
+            .disabled(!canStep)
+
+            Button("Run to Cursor") {
+                shellState?.runToCursorAtCaret()
+            }
+            .keyboardShortcut(KeyEquivalent("\u{F70D}"), modifiers: [.control])
+            .disabled(!canRunToCursor)
+
+            Button("Show Next Statement") {
+                shellState?.showNextDebugStatement()
+            }
+            .disabled(!canShowNextStatement)
+
+            Button("Step Backward") {
+                shellState?.stepBackwardDebugExecution()
+            }
+            .keyboardShortcut("[", modifiers: [.option])
+            .disabled(!canStepBackward)
+
+            Button("Step Forward") {
+                shellState?.stepForwardDebugExecution()
+            }
+            .keyboardShortcut("]", modifiers: [.option])
+            .disabled(!canStepForward)
+
+            Divider()
+
+            Button("Apply Code Changes (Hot Reload)") {
+                shellState?.applyHotReloadChanges()
+            }
+            .keyboardShortcut(KeyEquivalent("\u{F70D}"), modifiers: [.option])
+            .disabled(!canHotReload)
+
+            Button("Attach to Process…") {
+                shellState?.openAttachProcessDialog()
+            }
+            .keyboardShortcut("p", modifiers: [.command, .option])
+            .disabled(shellState == nil || shellState?.activeTransition != nil)
+
+            Divider()
+
+            Button("Toggle Breakpoint") {
+                shellState?.toggleBreakpointAtCaret()
+            }
+            .keyboardShortcut(KeyEquivalent("\u{F70C}"), modifiers: [])
+            .disabled(activeDocPath == nil)
+
+            Button(breakpointAtCaret?.enabled == true
+                ? "Disable Breakpoint"
+                : "Enable Breakpoint") {
+                shellState?.enableOrDisableBreakpointAtCaret()
+            }
+            .disabled(breakpointAtCaret == nil)
+
+            Button("New Function Breakpoint…") {
+                shellState?.openNewFunctionBreakpointSheet()
+            }
+            .keyboardShortcut("b", modifiers: [.control, .command])
+            .disabled(shellState == nil || shellState?.activeTransition != nil)
+
+            Button("Delete All Breakpoints") {
+                shellState?.deleteAllBreakpoints()
+            }
+            .disabled((debug?.breakpoints.isEmpty ?? true))
+
+            Button("QuickWatch…") {
+                shellState?.openQuickWatchAtCaret()
+            }
+            .keyboardShortcut(KeyEquivalent("\u{F70C}"), modifiers: [.shift])
+            .disabled(!canQuickWatch)
+
+            Divider()
+
+            Menu("Windows") {
+                Button("Breakpoints") {
+                    shellState?.openDebugToolWindow(.breakpoints)
+                }
+                .keyboardShortcut("b", modifiers: [.command, .option])
+                .disabled(!workbenchActive)
+
+                Button("Call Stack") {
+                    shellState?.openDebugToolWindow(.callStack)
+                }
+                .disabled(!workbenchActive)
+
+                Button("Threads") {
+                    shellState?.openDebugToolWindow(.threads)
+                }
+                .disabled(!workbenchActive)
+
+                Button("Autos") {
+                    shellState?.openDebugToolWindow(.autos)
+                }
+                .disabled(!workbenchActive)
+
+                Button("Locals") {
+                    shellState?.openDebugToolWindow(.locals)
+                }
+                .disabled(!workbenchActive)
+
+                Button("Watch") {
+                    shellState?.openDebugToolWindow(.watch)
+                }
+                .disabled(!workbenchActive)
+
+                Button("Exception Settings") {
+                    shellState?.openDebugToolWindow(.exceptionSettings)
+                }
+                .disabled(!workbenchActive)
+
+                Button("Debug Console") {
+                    shellState?.openDebugConsole()
+                }
+                .disabled(!workbenchActive)
+
+                Button("Show Diagnostic Tools") {
+                    shellState?.openDebugToolWindow(.diagnosticTools)
+                }
+                .disabled(!workbenchActive)
+            }
+        }
+
         CommandGroup(replacing: .help) {
             Button("Mink Help") {
                 shellState?.showHelp()

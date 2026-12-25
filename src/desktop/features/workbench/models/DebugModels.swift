@@ -305,6 +305,60 @@ public struct DebugEnvVar: Sendable, Equatable, Hashable {
     }
 }
 
+/// Pure identifier/member-expression extraction for debugger hover DataTips,
+/// context-menu watches, QuickWatch, and command-palette caret actions.
+public enum DebugExpressionExtractor {
+    public static func expression(in text: String, utf16Offset: Int) -> String? {
+        let ns = text as NSString
+        guard ns.length > 0 else { return nil }
+        func isExpressionChar(_ c: unichar) -> Bool {
+            (c >= 48 && c <= 57)
+                || (c >= 65 && c <= 90)
+                || (c >= 97 && c <= 122)
+                || c == 95
+                || c == 46
+        }
+        var index = min(max(utf16Offset, 0), ns.length - 1)
+        if !isExpressionChar(ns.character(at: index)) {
+            if index > 0, isExpressionChar(ns.character(at: index - 1)) {
+                index -= 1
+            } else {
+                return nil
+            }
+        }
+        var start = index
+        while start > 0, isExpressionChar(ns.character(at: start - 1)) { start -= 1 }
+        var end = index + 1
+        while end < ns.length, isExpressionChar(ns.character(at: end)) { end += 1 }
+        let trimmed = ns.substring(with: NSRange(location: start, length: end - start))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public static func expression(in text: String, selectionRange: NSRange) -> String? {
+        guard selectionRange.length > 0 else { return nil }
+        let ns = text as NSString
+        let location = min(max(0, selectionRange.location), ns.length)
+        let length = min(max(0, selectionRange.length), ns.length - location)
+        let raw = ns.substring(with: NSRange(location: location, length: length))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, !raw.contains("\n"), !raw.contains("\r") else { return nil }
+        return raw
+    }
+
+    /// Extracts from a 1-based line/column caret position in plain text.
+    public static func expression(in text: String, line: Int, column: Int) -> String? {
+        let lines = text.components(separatedBy: CharacterSet.newlines)
+        let index = min(max(line - 1, 0), max(0, lines.count - 1))
+        guard index < lines.count else { return nil }
+        let lineText = lines[index]
+        let ns = lineText as NSString
+        guard ns.length > 0 else { return nil }
+        let offset = min(max(column - 1, 0), ns.length - 1)
+        return expression(in: lineText, utf16Offset: offset)
+    }
+}
+
 public struct DebugLaunchRequest: Sendable, Equatable, Hashable {
     public var projectPath: String
     public var targetPath: String

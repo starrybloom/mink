@@ -305,6 +305,13 @@ public final class WorkspaceToolsController {
         return provider.makeTestExplorerBackend(for: instance)
     }
 
+    /// Builds the debugger backend against the exact same workspace tools
+    /// handle when the provider supports it.
+    func makeDebugBackend() -> (any DebugBackend)? {
+        guard let instance else { return nil }
+        return provider.makeDebugBackend(for: instance)
+    }
+
     // MARK: - Tool availability
 
     /// Probes .NET SDK availability off the main actor, only after trust. Never

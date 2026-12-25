@@ -444,6 +444,76 @@ public final class DesktopShellState {
         workbenchViewModel.onCloseWorkspace = { [weak self] in
             self?.requestCloseWorkspace()
         }
+        wireDebugCallbacks()
+    }
+
+    private func wireDebugCallbacks() {
+        let debug = workbenchViewModel.debugController
+        debug.onRequestBuildForLaunch = { [weak self] projectPath, targetPath, framework, completion in
+            guard let self else {
+                completion(false, "The window closed before building.")
+                return
+            }
+            if let buildRun = self.workbenchViewModel.buildRun {
+                buildRun.requestBuildForDebugLaunch(
+                    projectPath: projectPath,
+                    targetPath: targetPath,
+                    framework: framework,
+                    completion: completion
+                )
+            } else {
+                completion(true, nil)
+            }
+        }
+        syncDebugDefaultLaunchRequest()
+    }
+
+    /// Mirrors the current Build/Run target, configuration, framework, and
+    /// launch profile into `DebugController.defaultLaunchRequest`.
+    public func syncDebugDefaultLaunchRequest() {
+        guard let request = makeDebugLaunchRequest() else { return }
+        workbenchViewModel.debugController.defaultLaunchRequest = request
+    }
+
+    private func makeDebugLaunchRequest() -> DebugLaunchRequest? {
+        guard let buildRun = workbenchViewModel.buildRun,
+              let target = buildRun.selectedTarget,
+              target.kind == .project else { return nil }
+        let configuration = (buildRun.selection?.configuration
+            ?? workbenchViewModel.buildConfiguration).title
+        let framework = buildRun.selection?.framework ?? target.frameworks.first
+        let profile = buildRun.selectedProfile
+        let targetDir = URL(fileURLWithPath: target.path).deletingLastPathComponent().path
+        let trimmedWorkingDir = profile?.workingDirectory
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let workingDir = trimmedWorkingDir.isEmpty ? targetDir : trimmedWorkingDir
+        let assembly = target.assemblyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedAssembly = assembly.isEmpty ? target.name : assembly
+        let frameworkSegment = framework.map { "/\($0)" } ?? ""
+        let programPath = URL(fileURLWithPath: targetDir)
+            .appendingPathComponent("bin/\(configuration)\(frameworkSegment)/\(resolvedAssembly).dll")
+            .path
+        let env = (profile?.environment ?? []).map {
+            DebugEnvVar(key: $0.key, value: $0.displayValue)
+        }
+        return DebugLaunchRequest(
+            projectPath: target.path,
+            targetPath: target.path,
+            programPath: programPath,
+            workingDir: workingDir,
+            args: profile?.args ?? [],
+            env: env,
+            configuration: configuration,
+            framework: framework,
+            profileName: buildRun.selectedProfileName,
+            stopAtEntry: false,
+            justMyCode: workbenchViewModel.debugController.justMyCode,
+            stepOverPropertiesAndOperators: workbenchViewModel.debugController.stepOverPropertiesAndOperators,
+            hotReloadEnabled: workbenchViewModel.debugController.hotReloadOnFileSave,
+            diagnosticToolsEnabled: workbenchViewModel.debugController.diagnosticToolsEnabled,
+            bundledDebuggerDir: nil,
+            bundledHotReloadDir: nil
+        )
     }
 
     // MARK: - Launch
@@ -1161,6 +1231,7 @@ public final class DesktopShellState {
                 self.isSaving = false
                 guard success else { self.cancelSaveReview(); return }
                 self.savedDocumentIds.insert(document.id)
+                self.notifyDebuggerDocumentSaved(document)
                 completion()
             } catch {
                 self.isSaving = false
@@ -1195,7 +1266,15 @@ public final class DesktopShellState {
             document,
             live: workbenchViewModel.documents[document.id]
         )
+        notifyDebuggerDocumentSaved(document)
         return true
+    }
+
+    private func notifyDebuggerDocumentSaved(_ document: WorkbenchDocument) {
+        let live = workbenchViewModel.documents[document.id] ?? document
+        guard let path = live.fileURL?.path ?? document.fileURL?.path, !path.isEmpty else { return }
+        let text = live.editableText ?? document.editableText ?? ""
+        workbenchViewModel.debugController.handleDocumentSaved(filePath: path, text: text)
     }
 
     public func dismissSaveFailure() { saveFailure = nil }
@@ -1235,6 +1314,9 @@ public final class DesktopShellState {
         }
         if fileAccessFailure != nil {
             dismissFileAccessFailure()
+            return true
+        }
+        if workbenchViewModel.dismissDebugOverlaysIfNeeded() {
             return true
         }
         if workbenchViewModel.dismissBuildRunOverlaysIfNeeded() {
@@ -1300,6 +1382,7 @@ public final class DesktopShellState {
             document,
             live: workbenchViewModel.documents[document.id]
         )
+        notifyDebuggerDocumentSaved(document)
         onSaveDocumentAs?(document)
         onSaveActiveDocumentAs?()
         return true
@@ -1903,6 +1986,8 @@ public final class DesktopShellState {
                 selectedPath: path
             )
         }
+        wireDebugCallbacks()
+        syncDebugDefaultLaunchRequest()
     }
 
     private func wireBuildRunHooks(_ buildRun: BuildRunController) {
@@ -1934,6 +2019,10 @@ public final class DesktopShellState {
         buildRun.openFileHandler = { [weak self] path in
             self?.openFileInWorkbench(path: path)
         }
+        buildRun.onSelectionChanged = { [weak self] in
+            self?.syncDebugDefaultLaunchRequest()
+        }
+        syncDebugDefaultLaunchRequest()
     }
 
     private func wireNuGetHooks(_ nuGet: NuGetController) {
@@ -1979,6 +2068,7 @@ public final class DesktopShellState {
         do {
             let saved = try await persist(document, to: url)
             if saved {
+                notifyDebuggerDocumentSaved(document)
                 return .saved
             }
             return .failed(reason: "The file could not be saved. Review the document and try again.")
@@ -3087,6 +3177,214 @@ public final class DesktopShellState {
     public func stop() {
         guard commandAvailability.canStop else { return }
         workbenchViewModel.stop()
+    }
+
+    // MARK: - Debugger commands (#116–#126, #142, #242, #248, #250–#253, #259, #490)
+
+    private var activeDebugDocument: WorkbenchDocument? {
+        workbenchViewModel.activeDocument
+    }
+
+    private func activeDebugFilePath() -> String? {
+        guard let document = activeDebugDocument else { return nil }
+        let path = document.fileURL?.path
+        return (path?.isEmpty == false) ? path : document.id
+    }
+
+    private func activeDebugCaretLine() -> UInt32 {
+        UInt32(max(1, activeDebugDocument?.cursorLine ?? 1))
+    }
+
+    private func activeDebugDocumentText() -> String {
+        guard let document = activeDebugDocument else { return "" }
+        if let text = document.editableText { return text }
+        return document.codeLines.map(\.text).joined(separator: "\n")
+    }
+
+    private func activeDebugExpression() -> String {
+        guard let document = activeDebugDocument else { return "" }
+        let text = activeDebugDocumentText()
+        if let selection = document.selection {
+            if let selected = DebugExpressionExtractor.expression(
+                in: text,
+                selectionRange: selection.range
+            ) {
+                return selected
+            }
+        }
+        if let columnExpression = DebugExpressionExtractor.expression(
+            in: text,
+            line: document.cursorLine,
+            column: document.cursorColumn
+        ) {
+            return columnExpression
+        }
+        return ""
+    }
+
+    private func prepareDebugAdapterIfNeeded() -> Bool {
+        let debug = workbenchViewModel.debugController
+        guard debug.isBackendAttached else { return false }
+        if debug.adapterResolution == nil {
+            _ = debug.resolveAdapter()
+        }
+        if let resolution = debug.adapterResolution, !resolution.available {
+            debug.presentUnavailableDiagnostic()
+            return false
+        }
+        return true
+    }
+
+    public func startDebuggingOrContinue() {
+        let debug = workbenchViewModel.debugController
+        if let session = debug.activeSession {
+            switch session.stage {
+            case .paused:
+                debug.continueExecution()
+                return
+            case .running, .starting, .stopping:
+                return
+            case .ready, .exited, .failed:
+                break
+            }
+        }
+        launchDebugSession(stopAtEntry: false)
+    }
+
+    private func launchDebugSession(stopAtEntry: Bool) {
+        let debug = workbenchViewModel.debugController
+        if !prepareDebugAdapterIfNeeded(), debug.lastErrorMessage != nil || debug.isUnavailableDiagnosticOpen {
+            return
+        }
+        syncDebugDefaultLaunchRequest()
+        if var request = makeDebugLaunchRequest() {
+            request.stopAtEntry = stopAtEntry
+            _ = debug.startDebugging(request: request)
+            return
+        }
+        if debug.defaultLaunchRequest != nil {
+            _ = debug.startDebugging(stopAtEntry: stopAtEntry)
+        } else {
+            _ = debug.startDebugging(stopAtEntry: stopAtEntry)
+            if debug.lastErrorMessage != nil, debug.isBackendAttached, debug.activeSession == nil,
+               debug.adapterResolution?.available == false {
+                debug.presentUnavailableDiagnostic()
+            }
+        }
+    }
+
+    public func stepIntoOrLaunchAtEntry() {
+        let debug = workbenchViewModel.debugController
+        if let session = debug.activeSession {
+            if session.stage == .paused {
+                debug.stepInto()
+            }
+            return
+        }
+        launchDebugSession(stopAtEntry: true)
+    }
+
+    public func stepOverDebugExecution() {
+        workbenchViewModel.debugController.stepOver()
+    }
+
+    public func stepOutDebugExecution() {
+        workbenchViewModel.debugController.stepOut()
+    }
+
+    public func breakAllDebugExecution() {
+        workbenchViewModel.debugController.pauseExecution()
+    }
+
+    public func stopDebugging() {
+        let debug = workbenchViewModel.debugController
+        guard let session = debug.activeSession else { return }
+        if session.ownership == .attached {
+            debug.detachActiveSession()
+        } else {
+            debug.stopActiveSession()
+        }
+    }
+
+    public func restartDebugging() {
+        workbenchViewModel.debugController.restartActiveSession()
+    }
+
+    public func detachAllDebugSessions() {
+        workbenchViewModel.debugController.detachAllAttachedSessions()
+    }
+
+    public func showNextDebugStatement() {
+        workbenchViewModel.debugController.showNextStatement()
+    }
+
+    public func stepBackwardDebugExecution() {
+        workbenchViewModel.debugController.stepBackward()
+    }
+
+    public func stepForwardDebugExecution() {
+        workbenchViewModel.debugController.stepForward()
+    }
+
+    public func toggleBreakpointAtCaret() {
+        guard let path = activeDebugFilePath() else { return }
+        workbenchViewModel.debugController.toggleSourceBreakpoint(
+            filePath: path,
+            line: activeDebugCaretLine()
+        )
+    }
+
+    public func enableOrDisableBreakpointAtCaret() {
+        guard let path = activeDebugFilePath() else { return }
+        let debug = workbenchViewModel.debugController
+        let line = activeDebugCaretLine()
+        guard let record = debug.breakpointsForFile(path).first(where: {
+            $0.requestedLine == line || $0.boundLine == line
+        }) else { return }
+        debug.setBreakpointEnabled(id: record.id, enabled: !record.enabled)
+    }
+
+    public func runToCursorAtCaret() {
+        guard let path = activeDebugFilePath() else { return }
+        workbenchViewModel.debugController.runToCursor(
+            filePath: path,
+            line: activeDebugCaretLine()
+        )
+    }
+
+    public func openNewFunctionBreakpointSheet() {
+        workbenchViewModel.debugController.openNewFunctionBreakpointSheet()
+    }
+
+    public func deleteAllBreakpoints() {
+        workbenchViewModel.debugController.deleteAllBreakpoints()
+    }
+
+    public func openAttachProcessDialog() {
+        workbenchViewModel.debugController.openAttachProcessDialog()
+    }
+
+    public func openQuickWatchAtCaret() {
+        workbenchViewModel.debugController.openQuickWatch(expression: activeDebugExpression())
+    }
+
+    public func applyHotReloadChanges() {
+        workbenchViewModel.debugController.applyCodeChanges(
+            updatedFiles: workbenchViewModel.collectHotReloadUpdatedFiles()
+        )
+    }
+
+    public func openDebugToolWindow(_ tab: DebugToolWindowTab) {
+        workbenchViewModel.debugController.selectToolWindowTab(tab)
+        workbenchViewModel.selectBottomPanelTab(.debugTools)
+        workbenchViewModel.bottomPanelVisible = true
+        workbenchViewModel.focusRegion(.bottomPanel)
+    }
+
+    public func openDebugConsole() {
+        workbenchViewModel.selectBottomPanelTab(.debugConsole)
+        workbenchViewModel.bottomPanelVisible = true
+        workbenchViewModel.focusRegion(.bottomPanel)
     }
 
     // MARK: - Workspace loading

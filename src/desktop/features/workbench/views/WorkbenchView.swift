@@ -14,6 +14,7 @@ public struct WorkbenchView: View {
     @Environment(\.displayScale) private var displayScale
     @FocusState private var keyboardRegion: WorkbenchRegionFocus?
     @State private var isLanguageServicePopoverOpen: Bool
+    @State private var dismissedBackgroundStopKeys: Set<String> = []
     public let showsWindowChrome: Bool
     public let isWindowActive: Bool
     public let isFullScreen: Bool
@@ -129,7 +130,9 @@ public struct WorkbenchView: View {
                         }
                     }
 
-                    if viewModel.testExplorerController.pendingAmbiguity != nil
+                    debugOverlaySheets(width: width, height: height)
+
+            if viewModel.testExplorerController.pendingAmbiguity != nil
                 || viewModel.testExplorerController.pendingDeclarationChooser != nil {
                 TestExplorerOverlaysView(viewModel: viewModel)
                     .frame(width: width, height: height)
@@ -160,6 +163,8 @@ public struct WorkbenchView: View {
                         onOverflowTapped: { viewModel.toggleOverflowMenu() },
                         onExitFullScreen: onExitFullScreen
                     )
+
+                    debugOverlaySheets(width: width, height: height)
 
                     if viewModel.testExplorerController.pendingAmbiguity != nil
                 || viewModel.testExplorerController.pendingDeclarationChooser != nil {
@@ -197,6 +202,8 @@ public struct WorkbenchView: View {
                         },
                         onExitFullScreen: onExitFullScreen
                     )
+                    debugOverlaySheets(width: width, height: height)
+
                     if viewModel.testExplorerController.pendingAmbiguity != nil
                 || viewModel.testExplorerController.pendingDeclarationChooser != nil {
                 TestExplorerOverlaysView(viewModel: viewModel)
@@ -411,6 +418,7 @@ public struct WorkbenchView: View {
                     isWindowActive: isWindowActive,
                     isCheckpointChrome: usesCheckpointChrome,
                     toolbarHeight: toolbarHeight,
+                    usesLiveLayout: usesLiveResponsiveLayout,
                     onToggleSidebar: { viewModel.toggleSidebar() },
                     onToggleInspector: { viewModel.toggleInspector() },
                     onOverflowTapped: { viewModel.toggleOverflowMenu() },
@@ -535,6 +543,22 @@ public struct WorkbenchView: View {
                             .frame(width: editorColumnWidth, height: editorHeight, alignment: .topLeading)
                             .clipped()
                             .workbenchRegion(.editor)
+                            .offset(x: centralX, y: editorTop)
+                    }
+                    if viewModel.debugController.isHistoricalMode {
+                        DebugHistoricalBannerView(
+                            controller: viewModel.debugController,
+                            onOpenSourceLocation: { file, line in
+                                viewModel.debugController.onOpenLocation?(file, line, nil)
+                            }
+                        )
+                        .frame(width: editorColumnWidth, height: 46)
+                        .offset(x: centralX, y: editorTop)
+                    } else if let attachedSession = viewModel.debugController.activeSession,
+                              attachedSession.ownership == .attached,
+                              !attachedSession.stage.isTerminal {
+                        attachedSessionNoticeStrip(attachedSession)
+                            .frame(width: editorColumnWidth, height: 32)
                             .offset(x: centralX, y: editorTop)
                     }
                 } else {
@@ -940,6 +964,17 @@ public struct WorkbenchView: View {
                 }
             }
 
+            if let backgroundStop = activeBackgroundStopToastSession {
+                backgroundBreakpointToast(backgroundStop)
+                    .frame(width: min(416, max(240, editorColumnWidth - 24)), alignment: .trailing)
+                    .offset(
+                        x: centralX + max(12, editorColumnWidth - min(416, max(240, editorColumnWidth - 24)) - 12),
+                        y: contentTop + (viewModel.hasOpenDocuments ? tabHeight : 0) + 12
+                    )
+            }
+
+            debugOverlaySheets(width: width, height: height)
+
             if viewModel.testExplorerController.pendingAmbiguity != nil
                 || viewModel.testExplorerController.pendingDeclarationChooser != nil {
                 TestExplorerOverlaysView(viewModel: viewModel)
@@ -983,6 +1018,192 @@ public struct WorkbenchView: View {
         }
     }
 
+    private var activeBackgroundStopToastSession: DebugSessionSnapshot? {
+        let controller = viewModel.debugController
+        return controller.sessions.first { session in
+            session.sessionId != controller.activeSessionID
+                && session.hasUnseenBackgroundStop
+                && !session.stage.isTerminal
+                && !dismissedBackgroundStopKeys.contains("\(session.sessionId):\(session.stopGeneration)")
+        }
+    }
+
+    @ViewBuilder
+    private func attachedSessionNoticeStrip(_ session: DebugSessionSnapshot) -> some View {
+        let pidLabel = session.pid.map { "PID \($0)" } ?? "external process"
+        HStack(spacing: 8) {
+            MinkIcon(.link, size: 13, tint: MinkPalette.link.color)
+                .accessibilityHidden(true)
+            Text("Attached to \(session.processName) (\(pidLabel)) · Detach leaves target running · Restart disabled")
+                .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                .foregroundStyle(MinkPalette.ink.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 8)
+            Button("Detach") {
+                viewModel.debugController.detachActiveSession()
+            }
+            .buttonStyle(.plain)
+            .font(MinkTypography.font(size: 12, weight: .semibold, family: .ui))
+            .foregroundStyle(MinkPalette.link.color)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(MinkPalette.link.color.opacity(0.12))
+            )
+            .accessibilityLabel("Detach from \(session.processName)")
+            .accessibilityIdentifier("debug.attachedNotice.detach")
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(MinkPalette.link.color.opacity(0.10))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(MinkPalette.line.color).frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("debug.attachedNotice")
+    }
+
+    @ViewBuilder
+    private func backgroundBreakpointToast(_ session: DebugSessionSnapshot) -> some View {
+        let key = "\(session.sessionId):\(session.stopGeneration)"
+        let activeName = viewModel.debugController.activeSession?.processName ?? "Current session"
+        let pidText = session.pid.map { " (\($0))" } ?? ""
+        let locationText: String = {
+            if let file = session.currentFile, let line = session.currentLine {
+                return "\(URL(fileURLWithPath: file).lastPathComponent):\(line)"
+            }
+            return session.stopReason?.displayName ?? session.stage.displayName
+        }()
+        HStack(spacing: 10) {
+            MinkIcon(.circleDot, size: 14, tint: MinkPalette.warn.color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(session.processName)\(pidText) hit a stop")
+                    .font(MinkTypography.font(size: 12, weight: .semibold, family: .ui))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .lineLimit(1)
+                Text("\(locationText) · \(activeName) stays focused")
+                    .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.sub.color)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Button("Switch") {
+                viewModel.debugController.selectSession(sessionID: session.sessionId)
+            }
+            .buttonStyle(.plain)
+            .font(MinkTypography.font(size: 11.5, weight: .semibold, family: .ui))
+            .foregroundStyle(MinkPalette.onPrimary.color)
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(MinkPalette.dialogPrimaryButtonFill.color)
+            )
+            .accessibilityIdentifier("debug.backgroundStop.switch")
+            Button {
+                dismissedBackgroundStopKeys.insert(key)
+            } label: {
+                MinkIcon(.x, size: 12, tint: MinkPalette.sub.color)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss background stop notification")
+            .accessibilityIdentifier("debug.backgroundStop.dismiss")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(MinkPalette.bar.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(MinkPalette.popoverBorder.color, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.24), radius: 10, y: 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("debug.backgroundStop.toast")
+    }
+
+    @ViewBuilder
+    private func debugOverlaySheets(width: CGFloat, height: CGFloat) -> some View {
+        let controller = viewModel.debugController
+        if controller.isAttachDialogOpen {
+            ZStack {
+                MinkPalette.dialogScrim.color
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+                DebugAttachProcessSheetView(controller: controller) {
+                    controller.dismissAttachProcessDialog()
+                }
+            }
+            .frame(width: width, height: height)
+            .onExitCommand { controller.dismissAttachProcessDialog() }
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityIdentifier("debug.attach.overlay")
+        }
+        if controller.isNewFunctionBreakpointOpen {
+            DebugNewFunctionBreakpointSheetView(controller: controller, presentsBackdrop: true)
+                .frame(width: width, height: height)
+        }
+        if controller.isQuickWatchOpen {
+            ZStack {
+                MinkPalette.dialogScrim.color
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+                DebugQuickWatchDialogView(controller: controller)
+            }
+            .frame(width: width, height: height)
+            .onExitCommand { controller.dismissQuickWatch() }
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+        }
+        if controller.pendingRudeEditResult != nil {
+            DebugHotReloadRudeEditSheetView(
+                controller: controller,
+                onOpenFile: { file, line in
+                    controller.onOpenLocation?(file, line ?? 1, nil)
+                }
+            )
+            .frame(width: width, height: height)
+        }
+        if controller.isUnavailableDiagnosticOpen {
+            ZStack {
+                MinkPalette.dialogScrim.color
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+                DebugUnavailableDiagnosticView(
+                    controller: controller,
+                    onRetryCheck: { _ = controller.resolveAdapter() },
+                    onRunWithoutDebugger: { viewModel.run() },
+                    onOpenDebuggerSettings: {
+                        NotificationCenter.default.post(
+                            name: Notification.Name("MinkShowDebuggerSettings"),
+                            object: nil
+                        )
+                    }
+                )
+                .frame(maxWidth: 560)
+            }
+            .frame(width: width, height: height)
+            .onExitCommand { controller.dismissUnavailableDiagnostic() }
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+        }
+        if let preview = controller.activeAIContextPreview {
+            DebugAIContextPreviewView(
+                controller: controller,
+                preview: preview,
+                presentsBackdrop: true
+            )
+            .frame(width: width, height: height)
+        }
+    }
+
     private func dismissPopovers() {
         viewModel.dismissZoomPopover()
         viewModel.isStatusDetailOpen = false
@@ -995,6 +1216,9 @@ public struct WorkbenchView: View {
     /// Escape closes build-run overlays in order (save guard → launch profile →
     /// target picker) before dismissing the workspace trust prompt.
     private func handleWorkbenchExitCommand() {
+        if viewModel.dismissDebugOverlaysIfNeeded() {
+            return
+        }
         if viewModel.testExplorerController.activeCodeLensPopover != nil {
             viewModel.testExplorerController.dismissInlineTestLensPopover()
             return
@@ -1033,7 +1257,30 @@ public struct WorkbenchView: View {
 
     @ViewBuilder
     private func toolPanel(_ tab: ToolRailTab) -> some View {
-        if tab == .outline {
+        if tab == .debug {
+            DebugSidebarView(
+                controller: viewModel.debugController,
+                onStartDebugging: { viewModel.debugController.startDebugging() },
+                onAttachToProcess: { viewModel.debugController.openAttachProcessDialog() },
+                onOpenToolWindow: { debugTab in
+                    viewModel.debugController.selectToolWindowTab(debugTab)
+                    viewModel.selectBottomPanelTab(.debugTools)
+                    viewModel.bottomPanelVisible = true
+                    viewModel.focusRegion(.bottomPanel)
+                },
+                onOpenDebuggerSettings: {
+                    NotificationCenter.default.post(
+                        name: Notification.Name("MinkShowDebuggerSettings"),
+                        object: nil
+                    )
+                }
+            )
+        } else if tab == .agent {
+            DebugAgentContextHostView(
+                controller: viewModel.debugController,
+                onDismiss: { viewModel.debugController.dismissAIContextPreview() }
+            )
+        } else if tab == .outline {
             WorkbenchOutlinePanelView(viewModel: viewModel, isWindowActive: isWindowActive)
         } else if tab == .tests {
             TestExplorerInspectorView(viewModel: viewModel)
@@ -1057,14 +1304,6 @@ public struct WorkbenchView: View {
                     Label(viewModel.branchName.isEmpty ? "No branch" : viewModel.branchName, systemImage: "arrow.triangle.branch")
                     Text("Unsaved documents").foregroundStyle(.secondary)
                     documentList(viewModel.openDocuments.filter(\.isDirty))
-                case .debug:
-                    Button("Show Debug Console") {
-                        viewModel.selectBottomPanelTab(.debugConsole)
-                        viewModel.bottomPanelVisible = true
-                        viewModel.focusRegion(.bottomPanel)
-                    }
-                    Text("Breakpoints").foregroundStyle(.secondary)
-                    documentList(viewModel.openDocuments.filter { $0.breakpointLine != nil })
                 case .outline:
                     EmptyView()
                 default:

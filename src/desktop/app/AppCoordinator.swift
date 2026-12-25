@@ -59,6 +59,12 @@ final class AppCoordinator: ObservableObject {
         shellState.onQuitConfirmed = { NSApp.terminate(nil) }
         if request != .demoHarbor {
             _ = Self.settings
+            Self.settings.debuggerAdapterResolutionProvider = { [weak shellState] in
+                shellState?.workbenchViewModel.debugController.adapterResolution
+            }
+            Self.settings.onRetryDebuggerAdapterCheck = { [weak shellState] in
+                _ = shellState?.workbenchViewModel.debugController.resolveAdapter()
+            }
             shellState.onShowSettings = { Self.settings.present() }
             restartObserver = NotificationCenter.default.publisher(for: .minkRestartRoslyn)
                 .receive(on: DispatchQueue.main)
