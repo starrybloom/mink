@@ -9,6 +9,8 @@ import Observation
 public final class TestExplorerController {
     // MARK: - State
 
+    public private(set) var stateRevision: UInt64 = 0
+
     public var discoverySnapshot: TestDiscoverySnapshot = TestDiscoverySnapshot() {
         didSet {
             guard !suppressStateUpdates, oldValue != discoverySnapshot else { return }
@@ -30,6 +32,9 @@ public final class TestExplorerController {
 
     public var activeRun: TestRunSnapshot? {
         didSet {
+            if oldValue != activeRun, !suppressStateUpdates, !isClosed, let snapshot = activeRun {
+                reconcileDirectActiveRunResults(snapshot)
+            }
             if oldValue != activeRun, activeCodeLensPopover != nil {
                 refreshActiveCodeLensPopover()
             }
@@ -86,7 +91,7 @@ public final class TestExplorerController {
     public var groupingMode: TestGroupingMode = .projectFrameworkClass {
         didSet {
             guard oldValue != groupingMode else { return }
-            synchronizeExpansion(with: discoverySnapshot.tests, resetKnown: true)
+            synchronizeExpansion(with: effectiveTests, resetKnown: true)
             invalidateTree()
         }
     }
@@ -112,7 +117,12 @@ public final class TestExplorerController {
         }
     }
 
-    public var activeCodeLensPopover: InlineTestLensPopoverState?
+    public var activeCodeLensPopover: InlineTestLensPopoverState? {
+        didSet {
+            guard oldValue != activeCodeLensPopover else { return }
+            stateRevision &+= 1
+        }
+    }
 
     public var runTestsAfterBuild: Bool = false
 
@@ -173,7 +183,26 @@ public final class TestExplorerController {
     @ObservationIgnored private var pendingPostBuildRunProjectPaths: [String]?
     @ObservationIgnored private var inlineOutlineCache: [String: InlineOutlineCacheEntry] = [:]
     @ObservationIgnored private var inlineOutlineCacheOrder: [String] = []
-    @ObservationIgnored private var pendingSyntaxTests: [String: SourceDetectedTestMethod] = [:]
+    @ObservationIgnored private var liveSourceFiles: [String: LiveSourceTestFile] = [:]
+    @ObservationIgnored private var sourceScanTask: Task<Void, Never>?
+    @ObservationIgnored private var retiredSourceTestKeys: Set<String> = []
+
+    private struct LiveSourceTestFile: Sendable, Equatable {
+        let canonicalPath: String
+        let projectPath: String
+        let projectName: String
+        let frameworks: [String]
+        let detectedMethods: [SourceDetectedTestMethod]
+        let tests: [TestCaseIdentity]
+        let detectedMethodKeys: Set<String>
+        let isLiveBuffer: Bool
+    }
+
+    private struct ResolvedDocumentProject: Sendable, Equatable {
+        let projectPath: String
+        let projectName: String
+        let frameworks: [String]
+    }
 
     private struct InlineOutlineCacheEntry {
         let version: Int
@@ -203,6 +232,10 @@ public final class TestExplorerController {
         self.workspacePath = workspacePath
         lastAutomaticDiscoverySignature = nil
         activeDiscoveryID = 0
+        sourceScanTask?.cancel()
+        sourceScanTask = nil
+        liveSourceFiles.removeAll(keepingCapacity: true)
+        retiredSourceTestKeys.removeAll(keepingCapacity: true)
         inlineOutlineCache.removeAll(keepingCapacity: true)
         inlineOutlineCacheOrder.removeAll(keepingCapacity: true)
 
@@ -226,7 +259,6 @@ public final class TestExplorerController {
         activeCodeLensPopover = nil
         lastRunAction = nil
         pendingPostBuildRunProjectPaths = nil
-        pendingSyntaxTests.removeAll()
         savedSearchState = nil
         expandedNodeIDs = []
         knownGroupNodeIDs = []
@@ -286,6 +318,10 @@ public final class TestExplorerController {
         backend = nil
         workspaceTools = nil
         activeDiscoveryID = 0
+        sourceScanTask?.cancel()
+        sourceScanTask = nil
+        liveSourceFiles.removeAll()
+        retiredSourceTestKeys.removeAll()
         pendingAmbiguity = nil
         pendingDeclarationChooser = nil
         missingSourceNotice = nil
@@ -306,7 +342,6 @@ public final class TestExplorerController {
         activeCodeLensPopover = nil
         lastRunAction = nil
         pendingPostBuildRunProjectPaths = nil
-        pendingSyntaxTests.removeAll()
         savedSearchState = nil
         expandedNodeIDs = []
         knownGroupNodeIDs = []
@@ -367,10 +402,85 @@ public final class TestExplorerController {
 
     // MARK: - Derived state
 
+    public var effectiveTests: [TestCaseIdentity] {
+        let state = discoverySnapshot.state
+        let liveEntries = liveSourceFiles.values.sorted { $0.canonicalPath < $1.canonicalPath }
+        let hasLiveBufferTests = liveEntries.contains { $0.isLiveBuffer && !$0.tests.isEmpty }
+        if state == .missingRuntime || state == .restrictedCached {
+            return discoverySnapshot.tests
+        }
+        if state == .noTests && !hasLiveBufferTests {
+            return []
+        }
+        let liveBufferEntries = liveEntries.filter(\.isLiveBuffer)
+        var result: [TestCaseIdentity] = []
+        result.reserveCapacity(
+            discoverySnapshot.tests.count + liveEntries.reduce(0) { $0 + $1.tests.count }
+        )
+        var retiredByFilteredDiscovery: Set<String> = []
+        var retiredDiscoveredLines: [String: Set<Int>] = [:]
+        for test in discoverySnapshot.tests {
+            if let entry = liveBufferEntry(for: test, in: liveBufferEntries),
+               !entry.detectedMethodKeys.contains("\(test.simpleClassName)|\(test.methodName)") {
+                retiredByFilteredDiscovery.insert(Self.retirementKey(for: test))
+                if let sourcePath = sourceFileCanonicalPath(for: test),
+                   let sourceLine = test.sourceLine {
+                    retiredDiscoveredLines[sourcePath, default: []].insert(sourceLine)
+                }
+                continue
+            }
+            result.append(test)
+        }
+        for entry in liveEntries {
+            let sortedTests = entry.tests.sorted { lhs, rhs in
+                let leftLine = lhs.sourceLine ?? 0
+                let rightLine = rhs.sourceLine ?? 0
+                if leftLine != rightLine { return leftLine < rightLine }
+                if lhs.framework != rhs.framework { return lhs.framework < rhs.framework }
+                return lhs.id < rhs.id
+            }
+            for test in sortedTests {
+                // A renamed declaration on the same line as a stale discovered
+                // test stays retired until discovery refreshes (#115).
+                if let sourcePath = test.sourceFile,
+                   let sourceLine = test.sourceLine,
+                   retiredDiscoveredLines[sourcePath]?.contains(sourceLine) == true {
+                    continue
+                }
+                if !Self.containsEquivalentTest(result, test) {
+                    result.append(test)
+                }
+            }
+        }
+        let retiredKeys = retiredByFilteredDiscovery.union(retiredSourceTestKeys)
+        var promoted: [TestCaseResult] = []
+        if let activeResults = activeRun?.results {
+            promoted.append(contentsOf: activeResults)
+        }
+        promoted.append(contentsOf: latestResultsByTestID.values.sorted { $0.testID < $1.testID })
+        for candidate in promoted {
+            guard !candidate.className.isEmpty, !candidate.methodName.isEmpty else { continue }
+            if retiredKeys.contains(Self.retirementKey(for: candidate)) { continue }
+            if result.contains(where: { $0.id == candidate.testID }) { continue }
+            let simple = Self.simpleClassName(candidate.className)
+            if Self.containsEquivalentTest(
+                result,
+                projectPath: candidate.projectPath,
+                framework: candidate.framework,
+                simpleClassName: simple,
+                methodName: candidate.methodName
+            ) {
+                continue
+            }
+            result.append(promotedIdentity(from: candidate))
+        }
+        return result
+    }
+
     public var tree: TestExplorerTree {
         if let cachedTree { return cachedTree }
         let built = treeBuilder.build(
-            tests: discoverySnapshot.tests,
+            tests: effectiveTests,
             resultsByTestID: latestResultsByTestID,
             groupingMode: groupingMode,
             selectedTargetID: selectedTargetID,
@@ -392,17 +502,17 @@ public final class TestExplorerController {
 
     public var selectedTest: TestCaseIdentity? {
         guard let selectedTestID else { return nil }
-        return discoverySnapshot.tests.first { $0.id == selectedTestID }
+        return effectiveTests.first { $0.id == selectedTestID }
     }
 
     public var selectedResult: TestCaseResult? {
         guard let selectedTestID else { return nil }
-        return latestResultsByTestID[selectedTestID]
+        return effectiveResult(for: selectedTestID)
     }
 
     public var failedTestsInScope: [TestCaseIdentity] {
         tree.visibleTests.filter {
-            latestResultsByTestID[$0.id]?.outcome == .failed
+            effectiveResult(for: $0.id)?.outcome == .failed
         }
     }
 
@@ -586,8 +696,33 @@ public final class TestExplorerController {
         if availableTargets != testTargets {
             availableTargets = testTargets
         }
+        if refreshLiveBufferProjects() {
+            notifyStateChange()
+        }
         guard !testTargets.isEmpty else { return }
+        startOfflineSourceScan(for: testTargets)
         scheduleAutomaticDiscoveryIfNeeded()
+    }
+
+    private func startOfflineSourceScan(for targets: [DotnetTargetDescriptor]) {
+        sourceScanTask?.cancel()
+        sourceScanTask = nil
+        let fileManager = FileManager.default
+        let scannable = targets.filter { target in
+            var isDirectory: ObjCBool = false
+            let directory = Self.projectDirectoryPath(for: target.path)
+            return Self.directoryExists(directory, isDirectory: &isDirectory, fileManager: fileManager)
+        }
+        guard !scannable.isEmpty else { return }
+        let generation = bindingGeneration
+        sourceScanTask = Task { @MainActor [weak self] in
+            let scanned = await Task.detached(priority: .utility) {
+                TestExplorerController.scanProjectSources(scannable)
+            }.value
+            guard let self, !Task.isCancelled, !self.isClosed,
+                  self.bindingGeneration == generation else { return }
+            self.commitScannedSourceFiles(scanned, generation: generation)
+        }
     }
 
     public func notifyWorkspaceTargetsReady(_ targets: [BuildRunTarget]) {
@@ -686,10 +821,12 @@ public final class TestExplorerController {
             discoverySnapshot = snapshot
             suppressStateUpdates = false
         }
-        synchronizeExpansion(with: snapshot.tests, resetKnown: false)
+        _ = refreshLiveBufferProjects()
+        let effective = effectiveTests
+        synchronizeExpansion(with: effective, resetKnown: false)
         if let selected = selectedTestID,
            snapshot.state != .discovering,
-           !snapshot.tests.contains(where: { $0.id == selected }) {
+           !effective.contains(where: { $0.id == selected }) {
             selectedTestID = nil
         }
         reconcileUnavailableFailedTests()
@@ -704,7 +841,7 @@ public final class TestExplorerController {
     private func reconcileUnavailableFailedTests() {
         let state = discoverySnapshot.state
         guard state != .idle, state != .discovering else { return }
-        let discoveredIDs = Set(discoverySnapshot.tests.map(\.id))
+        let discoveredIDs = Set(effectiveTests.map(\.id))
         var items = unavailableFailedTests.filter { !discoveredIDs.contains($0.testID) }
         var knownUnavailableIDs = Set(items.map(\.testID))
         for result in latestResultsByTestID.values
@@ -838,7 +975,7 @@ public final class TestExplorerController {
         suppressStateUpdates = true
         expandedNodeIDs = saved.expanded
         if let selected = saved.selected,
-           discoverySnapshot.tests.contains(where: { $0.id == selected }) {
+           effectiveTests.contains(where: { $0.id == selected }) {
             selectedTestID = selected
         } else {
             selectedTestID = nil
@@ -926,7 +1063,7 @@ public final class TestExplorerController {
     public func revealTest(_ testID: String, in workbench: WorkbenchViewModel) {
         workbench.selectedRightRailTab = .tests
         workbench.isInspectorVisible = true
-        guard discoverySnapshot.tests.contains(where: { $0.id == testID }) else {
+        guard effectiveTests.contains(where: { $0.id == testID }) else {
             selectedTestID = testID
             return
         }
@@ -977,17 +1114,28 @@ public final class TestExplorerController {
         }) else { return }
         pendingAmbiguity = nil
         statusNotice = nil
-        let result = backend.startSingleRun(
-            testID: testID,
-            configuration: buildConfiguration,
-            allowBroadenedParameterizedRun: allowBroadenedParameterizedRun
-        )
-        if applyRunStartResult(result) {
-            lastRunAction = .single(
+        if discoverySnapshot.tests.contains(where: { $0.id == testID }) {
+            let result = backend.startSingleRun(
                 testID: testID,
+                configuration: buildConfiguration,
                 allowBroadenedParameterizedRun: allowBroadenedParameterizedRun
             )
+            if applyRunStartResult(result) {
+                lastRunAction = .single(
+                    testID: testID,
+                    allowBroadenedParameterizedRun: allowBroadenedParameterizedRun
+                )
+            }
+            return
         }
+        guard let identity = effectiveTests.first(where: { $0.id == testID }) else { return }
+        runMethod(
+            projectPath: identity.projectPath,
+            framework: identity.framework.isEmpty ? nil : identity.framework,
+            className: identity.className,
+            methodName: identity.methodName,
+            testIDs: []
+        )
     }
 
     public func confirmBroadenedParameterizedRun() {
@@ -1112,7 +1260,7 @@ public final class TestExplorerController {
             self?.rerunNotRunTests()
         }) else { return }
         let notRunIDs = tree.visibleTests.compactMap { test -> String? in
-            guard let result = latestResultsByTestID[test.id] else { return test.id }
+            guard let result = effectiveResult(for: test.id) else { return test.id }
             return result.outcome == .notRun ? test.id : nil
         }
         guard !notRunIDs.isEmpty else { return }
@@ -1196,52 +1344,36 @@ public final class TestExplorerController {
             cancelActiveRun()
             return
         }
+        let framework = lens.framework.isEmpty ? nil : lens.framework
         switch lens.kind {
         case .singleTest(let testID):
-            if discoverySnapshot.tests.contains(where: { $0.id == testID }) {
-                runSingleTest(testID)
-            } else if let method = pendingSyntaxTests[testID] {
-                runMethod(
-                    projectPath: lens.projectPath,
-                    framework: lens.framework.isEmpty ? nil : lens.framework,
-                    className: method.qualifiedClassName,
-                    methodName: method.methodName
-                )
-            }
-        case .classGroup(let className, let testIDs):
-            let syntaxMethods = testIDs.compactMap { pendingSyntaxTests[$0] }
-            if !syntaxMethods.isEmpty, syntaxMethods.count == testIDs.count,
-               let method = syntaxMethods.first {
-                runMethod(
-                    projectPath: lens.projectPath,
-                    framework: lens.framework.isEmpty ? nil : lens.framework,
-                    className: method.qualifiedClassName,
-                    methodName: method.methodName
-                )
-            } else {
-                runClass(
-                    projectPath: lens.projectPath,
-                    framework: lens.framework.isEmpty ? nil : lens.framework,
-                    className: className
-                )
-            }
+            runSingleTest(testID)
+        case .classGroup(let className, _):
+            runClass(
+                projectPath: lens.projectPath,
+                framework: framework,
+                className: className
+            )
         case .theoryMethod(let methodName, let testIDs):
-            if testIDs.isEmpty,
-               let method = pendingSyntaxTests[lens.id] ?? pendingSyntaxTests.values.first(where: {
-                   $0.methodName == methodName
-               }) {
+            let discoveredIDs = Set(discoverySnapshot.tests.map(\.id))
+            let hasDiscoveredTest = testIDs.contains { discoveredIDs.contains($0) }
+            if testIDs.isEmpty || !hasDiscoveredTest {
+                let identity = testIDs.compactMap { id in
+                    effectiveTests.first { $0.id == id }
+                }.first
+                guard let identity else { return }
                 runMethod(
-                    projectPath: lens.projectPath,
-                    framework: lens.framework.isEmpty ? nil : lens.framework,
-                    className: method.qualifiedClassName,
-                    methodName: method.methodName
+                    projectPath: lens.projectPath.isEmpty ? identity.projectPath : lens.projectPath,
+                    framework: framework ?? (identity.framework.isEmpty ? nil : identity.framework),
+                    className: lens.qualifiedClassName ?? identity.className,
+                    methodName: identity.methodName,
+                    testIDs: []
                 )
                 return
             }
-            guard !testIDs.isEmpty else { return }
             runMethod(
                 projectPath: lens.projectPath,
-                framework: lens.framework.isEmpty ? nil : lens.framework,
+                framework: framework,
                 className: lens.qualifiedClassName,
                 methodName: methodName,
                 testIDs: testIDs
@@ -1284,7 +1416,7 @@ public final class TestExplorerController {
     /// Reruns only the failed test cases belonging to a specific inline Test
     /// CodeLens class or theory group.
     public func rerunFailedTests(for lens: InlineTestLens) {
-        let failedIDs = lens.testIDs.filter { latestResultsByTestID[$0]?.outcome == .failed }
+        let failedIDs = lens.testIDs.filter { effectiveResult(for: $0)?.outcome == .failed }
         guard !isClosed, !failedIDs.isEmpty, let backend else { return }
         guard ensureTrustOrDefer({ [weak self] in
             self?.rerunFailedTests(for: lens)
@@ -1355,9 +1487,43 @@ public final class TestExplorerController {
         for testID: String,
         in workbench: WorkbenchViewModel
     ) async {
-        let identity = discoverySnapshot.tests.first { $0.id == testID }
+        let discoveredIdentity = discoverySnapshot.tests.first { $0.id == testID }
+        let identity = discoveredIdentity ?? effectiveTests.first { $0.id == testID }
         let displayName = identity?.displayName ?? testID
         let methodName = identity?.methodName ?? displayName
+        if discoveredIdentity == nil,
+           let identity,
+           let rawSource = identity.sourceFile?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawSource.isEmpty {
+            let expanded = (rawSource as NSString).expandingTildeInPath
+            let resolved: String
+            if expanded.hasPrefix("/") {
+                resolved = expanded
+            } else {
+                resolved = (projectDirectory(for: identity.projectPath) as NSString)
+                    .appendingPathComponent(expanded)
+            }
+            let url = URL(fileURLWithPath: resolved).standardizedFileURL
+            if FileManager.default.fileExists(atPath: url.path) {
+                let target = NavigationTarget(
+                    uri: url.absoluteString,
+                    path: url.path,
+                    fileName: url.lastPathComponent,
+                    project: nil,
+                    folder: nil,
+                    line: max(0, (identity.sourceLine ?? 1) - 1),
+                    character: 0,
+                    symbol: methodName,
+                    detail: nil,
+                    range: nil
+                )
+                if await workbench.openLocation(target) {
+                    pendingDeclarationChooser = nil
+                    missingSourceNotice = nil
+                    return
+                }
+            }
+        }
         guard let backend else {
             pendingDeclarationChooser = nil
             missingSourceNotice = makeMissingSourceNotice(
@@ -1499,6 +1665,69 @@ public final class TestExplorerController {
 
     // MARK: - Inline test CodeLens (#115)
 
+    public func documentDidOpen(path: String?, text: String, version: Int) {
+        _ = syncLiveBuffer(path: path, text: text, version: version, notify: true)
+    }
+
+    public func documentDidChange(path: String?, text: String, version: Int) {
+        _ = syncLiveBuffer(path: path, text: text, version: version, notify: true)
+    }
+
+    @discardableResult
+    private func syncLiveBuffer(
+        path: String?,
+        text: String,
+        version: Int,
+        notify: Bool
+    ) -> Bool {
+        guard !isClosed, let path else { return false }
+        let expanded = (path as NSString).expandingTildeInPath
+        let canonicalPath = DiagnosticTargetIdentity.canonicalPath(expanded)
+        guard (canonicalPath as NSString).pathExtension.lowercased() == "cs" else {
+            return false
+        }
+        let parsed = cachedSourceParse(for: canonicalPath, text: text, version: version)
+        let detected = parsed.detectedTests
+        let existing = liveSourceFiles[canonicalPath]
+        let hasDiscovered = discoverySnapshot.tests.contains {
+            testMatchesDocument($0, canonicalDocumentPath: canonicalPath)
+        }
+        let belongsKnown = documentBelongsToKnownTestProject(canonicalPath)
+        let shouldTrack = !detected.isEmpty || existing != nil || hasDiscovered || belongsKnown
+        guard shouldTrack else { return false }
+        let resolved = resolveDocumentProject(for: canonicalPath)
+        let entry = Self.makeLiveSourceFile(
+            canonicalPath: canonicalPath,
+            detected: detected,
+            project: resolved,
+            isLiveBuffer: true
+        )
+        let changed = existing != entry
+        if changed {
+            let oldTests = existing?.tests ?? []
+            liveSourceFiles[canonicalPath] = entry
+            updateRetiredKeys(oldTests: oldTests, newTests: entry.tests)
+        }
+        let traitsChanged = refreshTraitsForLiveFiles()
+        if changed || traitsChanged {
+            let effective = effectiveTests
+            synchronizeExpansion(with: effective, resetKnown: false)
+            if let selected = selectedTestID,
+               !effective.contains(where: { $0.id == selected }) {
+                selectedTestID = nil
+            }
+            invalidateTree()
+            if activeCodeLensPopover != nil {
+                refreshActiveCodeLensPopover()
+            }
+        }
+        if notify {
+            invalidateTree()
+            notifyStateChange()
+        }
+        return changed || traitsChanged
+    }
+
     public func inlineTestLenses(
         for documentPath: String?,
         text: String,
@@ -1507,6 +1736,12 @@ public final class TestExplorerController {
         guard let documentPath else { return [] }
         let expandedPath = (documentPath as NSString).expandingTildeInPath
         let canonicalDocumentPath = DiagnosticTargetIdentity.canonicalPath(expandedPath)
+        _ = syncLiveBuffer(
+            path: expandedPath,
+            text: text,
+            version: version,
+            notify: false
+        )
         let parsed = cachedSourceParse(
             for: canonicalDocumentPath,
             text: text,
@@ -1515,9 +1750,6 @@ public final class TestExplorerController {
         let outline = parsed.outline
         let detectedTests = parsed.detectedTests
         guard !outline.isEmpty || !detectedTests.isEmpty else { return [] }
-
-        mergeSourceTraits(detectedTests, canonicalDocumentPath: canonicalDocumentPath)
-        pendingSyntaxTests.removeAll(keepingCapacity: true)
 
         var classes: [(entry: DocumentOutlineEntry, methods: [DocumentOutlineEntry])] = []
         func collectClasses(_ entries: [DocumentOutlineEntry]) {
@@ -1542,18 +1774,16 @@ public final class TestExplorerController {
         }
         collectClasses(outline.entries)
 
+        let effective = effectiveTests
         var testsByClassMethod: [String: [TestCaseIdentity]] = [:]
-        for test in discoverySnapshot.tests {
+        for test in effective {
             guard testMatchesDocument(
                 test,
                 canonicalDocumentPath: canonicalDocumentPath
             ) else { continue }
-            let classSimple = test.className
-                .split(separator: ".")
-                .last
-                .map(String.init) ?? test.className
-            guard !classSimple.isEmpty, !test.methodName.isEmpty else { continue }
-            testsByClassMethod["\(classSimple)|\(test.methodName)", default: []].append(test)
+            let simple = test.simpleClassName
+            guard !simple.isEmpty, !test.methodName.isEmpty else { continue }
+            testsByClassMethod["\(simple)|\(test.methodName)", default: []].append(test)
         }
 
         var syntaxByClassMethod: [String: SourceDetectedTestMethod] = [:]
@@ -1563,42 +1793,43 @@ public final class TestExplorerController {
                 syntaxByClassMethod[key] = detected
             }
         }
-        let syntaxProject = syntaxLensProject(for: canonicalDocumentPath)
 
-        func shouldEmitSyntaxLens(_ detected: SourceDetectedTestMethod) -> Bool {
-            // A discovered test already owns this declaration line (for
-            // example when the method was renamed before refresh); never
-            // attach a duplicate lens to the stale declaration line.
-            for test in discoverySnapshot.tests where testMatchesDocument(
-                test,
-                canonicalDocumentPath: canonicalDocumentPath
-            ) {
-                if let sourceLine = test.sourceLine, sourceLine == detected.methodLine {
-                    return false
-                }
-            }
-            return true
-        }
-
-        func makeSyntaxLens(
-            _ detected: SourceDetectedTestMethod,
+        func makeMethodLens(
+            matched: [TestCaseIdentity],
+            className: String,
+            methodName: String,
             line: Int
-        ) -> InlineTestLens {
-            let syntheticID = "syntax|\(syntaxProject.projectPath)|\(syntaxProject.framework)|\(detected.qualifiedClassName)|\(detected.methodName)"
-            pendingSyntaxTests[syntheticID] = detected
-            let kind = InlineTestLensKind.singleTest(testID: syntheticID)
-            let lensID = "testlens|test|\(syntaxProject.projectPath)|\(syntaxProject.framework)|\(detected.className)|\(detected.methodName)|\(line)"
+        ) -> InlineTestLens? {
+            guard !matched.isEmpty else { return nil }
+            var sorted = matched
+            sorted.sort { lhs, rhs in
+                if lhs.framework != rhs.framework { return lhs.framework < rhs.framework }
+                if lhs.displayName != rhs.displayName {
+                    return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+                }
+                return lhs.id < rhs.id
+            }
+            let testIDs = sorted.map(\.id)
+            let first = sorted[0]
+            let kind: InlineTestLensKind
+            let state: InlineTestLensState
+            if testIDs.count == 1 {
+                kind = .singleTest(testID: testIDs[0])
+                state = singleLensState(for: effectiveResult(for: testIDs[0]))
+            } else {
+                kind = .theoryMethod(methodName: methodName, testIDs: testIDs)
+                state = groupLensState(testIDs: testIDs)
+            }
+            let lensID = "testlens|\(kind.isGroup ? "method" : "test")|\(first.projectPath)|\(first.framework)|\(className)|\(methodName)|\(line)"
             return InlineTestLens(
                 id: lensID,
                 declarationLine: line,
-                projectPath: syntaxProject.projectPath,
-                framework: syntaxProject.framework,
+                projectPath: first.projectPath,
+                framework: first.framework,
                 kind: kind,
-                state: .notRun,
-                statusText: "Not run",
-                actionTitle: "Run",
-                declarationName: detected.methodName,
-                qualifiedClassName: detected.qualifiedClassName
+                state: state,
+                declarationName: methodName,
+                qualifiedClassName: first.className
             )
         }
 
@@ -1613,64 +1844,27 @@ public final class TestExplorerController {
             var methodLenses: [InlineTestLens] = []
             for methodEntry in classEntry.methods {
                 let key = "\(className)|\(methodEntry.name)"
-                // Source remains authoritative for whether the declaration still
-                // carries a test attribute; removing it retires the lens even
-                // while the discovered identity is still cached.
-                let stillDeclaredAsTest = syntaxByClassMethod[key] != nil
-                if var matched = testsByClassMethod[key], !matched.isEmpty, stillDeclaredAsTest {
-                    matched.sort { lhs, rhs in
-                        if lhs.framework != rhs.framework { return lhs.framework < rhs.framework }
-                        if lhs.displayName != rhs.displayName {
-                            return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
-                        }
-                        return lhs.id < rhs.id
-                    }
-                    let testIDs = matched.map(\.id)
-                    classTestIDs.append(contentsOf: testIDs)
-                    let first = matched[0]
-                    if classProject == nil {
-                        classProject = (first.projectPath, first.framework)
-                    }
-                    let line = max(0, methodEntry.line - 1)
-                    let kind: InlineTestLensKind
-                    let state: InlineTestLensState
-                    if testIDs.count == 1 {
-                        kind = .singleTest(testID: testIDs[0])
-                        state = singleLensState(for: latestResultsByTestID[testIDs[0]])
-                    } else {
-                        kind = .theoryMethod(methodName: methodEntry.name, testIDs: testIDs)
-                        state = groupLensState(testIDs: testIDs)
-                    }
-                    let lensID = "testlens|\(kind.isGroup ? "method" : "test")|\(first.projectPath)|\(first.framework)|\(className)|\(methodEntry.name)|\(line)"
-                    methodLenses.append(
-                        InlineTestLens(
-                            id: lensID,
-                            declarationLine: line,
-                            projectPath: first.projectPath,
-                            framework: first.framework,
-                            kind: kind,
-                            state: state,
-                            declarationName: methodEntry.name,
-                            qualifiedClassName: first.className
-                        )
-                    )
-                    emittedMethodKeys.insert(key)
-                } else if let detected = syntaxByClassMethod[key],
-                          shouldEmitSyntaxLens(detected) {
-                    let line = max(0, methodEntry.line - 1)
-                    let lens = makeSyntaxLens(detected, line: line)
-                    classTestIDs.append(contentsOf: lens.testIDs)
-                    if classProject == nil {
-                        classProject = (syntaxProject.projectPath, syntaxProject.framework)
-                    }
-                    methodLenses.append(lens)
-                    emittedMethodKeys.insert(key)
+                guard syntaxByClassMethod[key] != nil,
+                      let matched = testsByClassMethod[key],
+                      let lens = makeMethodLens(
+                          matched: matched,
+                          className: className,
+                          methodName: methodEntry.name,
+                          line: max(0, methodEntry.line - 1)
+                      ) else { continue }
+                classTestIDs.append(contentsOf: lens.testIDs)
+                if classProject == nil {
+                    classProject = (lens.projectPath, lens.framework)
                 }
+                methodLenses.append(lens)
+                emittedMethodKeys.insert(key)
             }
             guard !classTestIDs.isEmpty, let project = classProject else { continue }
             emittedClassNames.insert(className)
             var seenClassTestIDs = Set<String>()
-            let sortedClassTestIDs = classTestIDs.filter { seenClassTestIDs.insert($0).inserted }
+            let sortedClassTestIDs = classTestIDs.filter {
+                seenClassTestIDs.insert($0).inserted
+            }
             let classLine = max(0, classEntry.entry.line - 1)
             let classState = groupLensState(testIDs: sortedClassTestIDs)
             let classKind = InlineTestLensKind.classGroup(
@@ -1681,7 +1875,9 @@ public final class TestExplorerController {
                 ? "Cancel"
                 : "Run all"
             let classLensID = "testlens|class|\(project.path)|\(project.framework)|\(className)|\(classLine)"
-            let qualifiedClass = syntaxByClassMethod.values.first { $0.className == className }?.qualifiedClassName
+            let qualifiedClass = syntaxByClassMethod.values.first {
+                $0.className == className
+            }?.qualifiedClassName
             lenses.append(
                 InlineTestLens(
                     id: classLensID,
@@ -1702,27 +1898,34 @@ public final class TestExplorerController {
         // an unusual declaration) still receive real-time lenses.
         for detected in detectedTests {
             let key = "\(detected.className)|\(detected.methodName)"
-            guard !emittedMethodKeys.contains(key), shouldEmitSyntaxLens(detected) else { continue }
-            let methodLine = max(0, detected.methodLine - 1)
-            let lens = makeSyntaxLens(detected, line: methodLine)
+            guard !emittedMethodKeys.contains(key),
+                  let matched = testsByClassMethod[key],
+                  let lens = makeMethodLens(
+                      matched: matched,
+                      className: detected.className,
+                      methodName: detected.methodName,
+                      line: max(0, detected.methodLine - 1)
+                  ) else { continue }
             if !emittedClassNames.contains(detected.className) {
                 emittedClassNames.insert(detected.className)
                 let classLine = max(0, detected.classLine - 1)
+                var seenIDs = Set<String>()
+                let sortedIDs = lens.testIDs.filter { seenIDs.insert($0).inserted }
                 let classKind = InlineTestLensKind.classGroup(
                     className: detected.className,
-                    testIDs: lens.testIDs
+                    testIDs: sortedIDs
                 )
-                let classState = groupLensState(testIDs: lens.testIDs)
-                let classLensID = "testlens|class|\(syntaxProject.projectPath)|\(syntaxProject.framework)|\(detected.className)|\(classLine)"
+                let classState = groupLensState(testIDs: sortedIDs)
+                let classLensID = "testlens|class|\(lens.projectPath)|\(lens.framework)|\(detected.className)|\(classLine)"
                 lenses.append(
                     InlineTestLens(
                         id: classLensID,
                         declarationLine: classLine,
-                        projectPath: syntaxProject.projectPath,
-                        framework: syntaxProject.framework,
+                        projectPath: lens.projectPath,
+                        framework: lens.framework,
                         kind: classKind,
                         state: classState,
-                        actionTitle: "Run all",
+                        actionTitle: isLensActive(kind: classKind, state: classState) ? "Cancel" : "Run all",
                         declarationName: detected.className,
                         qualifiedClassName: detected.qualifiedClassName
                     )
@@ -1742,81 +1945,6 @@ public final class TestExplorerController {
             return lhs.id < rhs.id
         }
         return lenses
-    }
-
-    private struct SyntaxLensProject {
-        let projectPath: String
-        let framework: String
-    }
-
-    private func syntaxLensProject(for canonicalDocumentPath: String) -> SyntaxLensProject {
-        for target in availableTargets where target.isTestProject && target.kind == .project {
-            let projectDirectory = DiagnosticTargetIdentity.canonicalPath(
-                projectDirectory(for: target.path)
-            )
-            let prefix = projectDirectory.hasSuffix("/") ? projectDirectory : projectDirectory + "/"
-            if canonicalDocumentPath.hasPrefix(prefix) {
-                return SyntaxLensProject(
-                    projectPath: target.path,
-                    framework: target.framework ?? target.frameworks.first ?? ""
-                )
-            }
-        }
-        for test in discoverySnapshot.tests where testMatchesDocument(
-            test,
-            canonicalDocumentPath: canonicalDocumentPath
-        ) {
-            return SyntaxLensProject(projectPath: test.projectPath, framework: test.framework)
-        }
-        if let target = availableTargets.first(where: { $0.isTestProject && $0.kind == .project }) {
-            return SyntaxLensProject(
-                projectPath: target.path,
-                framework: target.framework ?? target.frameworks.first ?? ""
-            )
-        }
-        let documentURL = URL(fileURLWithPath: canonicalDocumentPath)
-        let directory = documentURL.deletingLastPathComponent()
-        let directoryName = directory.lastPathComponent
-        let inferredName = directoryName.isEmpty
-            ? documentURL.deletingPathExtension().lastPathComponent
-            : directoryName
-        let inferredProject = directory
-            .appendingPathComponent("\(inferredName).csproj")
-            .path
-        return SyntaxLensProject(projectPath: inferredProject, framework: "")
-    }
-
-    private func mergeSourceTraits(
-        _ detected: [SourceDetectedTestMethod],
-        canonicalDocumentPath: String
-    ) {
-        guard !detected.isEmpty else { return }
-        var updates: [String: [String]] = [:]
-        for test in discoverySnapshot.tests where testMatchesDocument(
-            test,
-            canonicalDocumentPath: canonicalDocumentPath
-        ) {
-            let classSimple = test.className
-                .split(separator: ".")
-                .last
-                .map(String.init) ?? test.className
-            guard let match = detected.first(where: {
-                $0.className == classSimple && $0.methodName == test.methodName
-            }), !match.traits.isEmpty else { continue }
-            updates[test.id] = match.traits
-        }
-        guard !updates.isEmpty else { return }
-        var merged = traitsByTestID
-        var changed = false
-        for (id, traits) in updates where merged[id] != traits {
-            merged[id] = traits
-            changed = true
-        }
-        guard changed else { return }
-        suppressStateUpdates = true
-        traitsByTestID = merged
-        suppressStateUpdates = false
-        invalidateTree()
     }
 
     private func cachedSourceParse(
@@ -1851,6 +1979,693 @@ public final class TestExplorerController {
         return entry
     }
 
+    // MARK: - Real-time source scan & reconciliation
+
+    @discardableResult
+    private func refreshLiveBufferProjects() -> Bool {
+        var changed = false
+        for path in Array(liveSourceFiles.keys) {
+            guard let entry = liveSourceFiles[path], entry.isLiveBuffer else { continue }
+            let resolved = resolveDocumentProject(for: path)
+            let rebuilt = Self.makeLiveSourceFile(
+                canonicalPath: path,
+                detected: entry.detectedMethods,
+                project: resolved,
+                isLiveBuffer: true
+            )
+            if rebuilt != entry {
+                updateRetiredKeys(oldTests: entry.tests, newTests: rebuilt.tests)
+                liveSourceFiles[path] = rebuilt
+                changed = true
+            }
+        }
+        if changed {
+            _ = refreshTraitsForLiveFiles()
+            let effective = effectiveTests
+            synchronizeExpansion(with: effective, resetKnown: false)
+            if let selected = selectedTestID,
+               !effective.contains(where: { $0.id == selected }) {
+                selectedTestID = nil
+            }
+            invalidateTree()
+            if activeCodeLensPopover != nil {
+                refreshActiveCodeLensPopover()
+            }
+        }
+        return changed
+    }
+
+    @discardableResult
+    private func refreshTraitsForLiveFiles() -> Bool {
+        var merged = traitsByTestID
+        var changed = false
+        for entry in liveSourceFiles.values {
+            for test in entry.tests {
+                if test.traits.isEmpty {
+                    if merged.removeValue(forKey: test.id) != nil {
+                        changed = true
+                    }
+                } else if merged[test.id] != test.traits {
+                    merged[test.id] = test.traits
+                    changed = true
+                }
+            }
+            for test in discoverySnapshot.tests where testMatchesDocument(
+                test,
+                canonicalDocumentPath: entry.canonicalPath
+            ) {
+                let simple = test.simpleClassName
+                guard let match = entry.detectedMethods.first(where: {
+                    $0.className == simple && $0.methodName == test.methodName
+                }), !match.traits.isEmpty else { continue }
+                if merged[test.id] != match.traits {
+                    merged[test.id] = match.traits
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            suppressStateUpdates = true
+            traitsByTestID = merged
+            suppressStateUpdates = false
+            invalidateTree()
+        }
+        return changed
+    }
+
+    private func commitScannedSourceFiles(
+        _ scanned: [LiveSourceTestFile],
+        generation: UInt64
+    ) {
+        guard !isClosed, !Task.isCancelled, bindingGeneration == generation else { return }
+        var changed = false
+        let scannedByPath = Dictionary(
+            scanned.map { ($0.canonicalPath, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        for path in Array(liveSourceFiles.keys) {
+            guard let entry = liveSourceFiles[path], !entry.isLiveBuffer else { continue }
+            if scannedByPath[path] == nil {
+                updateRetiredKeys(oldTests: entry.tests, newTests: [])
+                liveSourceFiles.removeValue(forKey: path)
+                changed = true
+            }
+        }
+        for entry in scanned {
+            if liveSourceFiles[entry.canonicalPath]?.isLiveBuffer == true { continue }
+            if let existing = liveSourceFiles[entry.canonicalPath], existing != entry {
+                updateRetiredKeys(oldTests: existing.tests, newTests: entry.tests)
+                liveSourceFiles[entry.canonicalPath] = entry
+                changed = true
+            } else if liveSourceFiles[entry.canonicalPath] == nil {
+                liveSourceFiles[entry.canonicalPath] = entry
+                changed = true
+            }
+        }
+        if changed {
+            _ = refreshTraitsForLiveFiles()
+            let effective = effectiveTests
+            synchronizeExpansion(with: effective, resetKnown: false)
+            if let selected = selectedTestID,
+               !effective.contains(where: { $0.id == selected }) {
+                selectedTestID = nil
+            }
+            invalidateTree()
+            if activeCodeLensPopover != nil {
+                refreshActiveCodeLensPopover()
+            }
+            notifyStateChange()
+        }
+    }
+
+    private func updateRetiredKeys(
+        oldTests: [TestCaseIdentity],
+        newTests: [TestCaseIdentity]
+    ) {
+        let oldKeys = Set(oldTests.map { Self.retirementKey(for: $0) })
+        let newKeys = Set(newTests.map { Self.retirementKey(for: $0) })
+        retiredSourceTestKeys.formUnion(oldKeys.subtracting(newKeys))
+        retiredSourceTestKeys.subtract(newKeys)
+    }
+
+    private func liveBufferEntry(
+        for test: TestCaseIdentity,
+        in entries: [LiveSourceTestFile]
+    ) -> LiveSourceTestFile? {
+        if let sourcePath = sourceFileCanonicalPath(for: test) {
+            return entries.first { $0.canonicalPath == sourcePath }
+        }
+        let simple = test.simpleClassName
+        return entries.first { entry in
+            guard DiagnosticTargetIdentity.pathsMatch(test.projectPath, entry.projectPath) else {
+                return false
+            }
+            return entry.detectedMethods.contains { $0.className == simple }
+                || entry.tests.contains { $0.simpleClassName == simple }
+        }
+    }
+
+    private func documentBelongsToKnownTestProject(_ canonicalPath: String) -> Bool {
+        for target in availableTargets where target.isTestProject && target.kind == .project {
+            let directory = DiagnosticTargetIdentity.canonicalPath(
+                Self.projectDirectoryPath(for: target.path)
+            )
+            if Self.path(canonicalPath, isInside: directory) { return true }
+        }
+        for test in discoverySnapshot.tests {
+            let directory = DiagnosticTargetIdentity.canonicalPath(
+                projectDirectory(for: test.projectPath)
+            )
+            if Self.path(canonicalPath, isInside: directory) { return true }
+        }
+        return false
+    }
+
+    private func resolveDocumentProject(for canonicalPath: String) -> ResolvedDocumentProject {
+        let matchingTargets = availableTargets
+            .filter { $0.isTestProject && $0.kind == .project }
+            .filter { target in
+                let directory = DiagnosticTargetIdentity.canonicalPath(
+                    Self.projectDirectoryPath(for: target.path)
+                )
+                return Self.path(canonicalPath, isInside: directory)
+            }
+            .sorted { lhs, rhs in
+                Self.projectDirectoryPath(for: lhs.path).count
+                    > Self.projectDirectoryPath(for: rhs.path).count
+            }
+        if let target = matchingTargets.first {
+            return ResolvedDocumentProject(
+                projectPath: target.path,
+                projectName: Self.resolvedProjectName(for: target),
+                frameworks: Self.normalizedFrameworks(for: target)
+            )
+        }
+        let exactSourceTests = discoverySnapshot.tests.filter {
+            sourceFileCanonicalPath(for: $0) == canonicalPath
+        }
+        let projectDirectoryTests = discoverySnapshot.tests.filter {
+            testMatchesDocument($0, canonicalDocumentPath: canonicalPath)
+        }
+        let preferredTests = exactSourceTests.isEmpty ? projectDirectoryTests : exactSourceTests
+        if let test = preferredTests.sorted(by: { lhs, rhs in
+            let leftDir = projectDirectory(for: lhs.projectPath)
+            let rightDir = projectDirectory(for: rhs.projectPath)
+            if leftDir.count != rightDir.count { return leftDir.count > rightDir.count }
+            return lhs.id < rhs.id
+        }).first {
+            let sameProject = discoverySnapshot.tests.filter {
+                DiagnosticTargetIdentity.pathsMatch($0.projectPath, test.projectPath)
+            }
+            var frameworks: [String] = []
+            var seen = Set<String>()
+            for candidate in sameProject {
+                let trimmed = candidate.framework.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                if seen.insert(trimmed.lowercased()).inserted {
+                    frameworks.append(trimmed)
+                }
+            }
+            if frameworks.isEmpty {
+                let trimmed = test.framework.trimmingCharacters(in: .whitespacesAndNewlines)
+                frameworks = trimmed.isEmpty ? [""] : [trimmed]
+            }
+            let name = test.projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ResolvedDocumentProject(
+                projectPath: test.projectPath,
+                projectName: name.isEmpty
+                    ? Self.derivedProjectName(forProjectPath: test.projectPath)
+                    : name,
+                frameworks: frameworks
+            )
+        }
+        if let projectPath = Self.findProjectFile(alongsideDocument: canonicalPath) {
+            let frameworks = Self.parseFrameworks(fromProjectFile: projectPath)
+            let file = (projectPath as NSString).lastPathComponent
+            let stem = (file as NSString).deletingPathExtension
+            let directoryName = ((projectPath as NSString).deletingLastPathComponent as NSString)
+                .lastPathComponent
+            let name = stem.isEmpty ? directoryName : stem
+            return ResolvedDocumentProject(
+                projectPath: projectPath,
+                projectName: name,
+                frameworks: frameworks.isEmpty ? [""] : frameworks
+            )
+        }
+        if let target = availableTargets.first(where: { $0.isTestProject && $0.kind == .project }) {
+            return ResolvedDocumentProject(
+                projectPath: target.path,
+                projectName: Self.resolvedProjectName(for: target),
+                frameworks: Self.normalizedFrameworks(for: target)
+            )
+        }
+        let documentURL = URL(fileURLWithPath: canonicalPath)
+        let directory = documentURL.deletingLastPathComponent()
+        let directoryName = directory.lastPathComponent
+        let inferredName = directoryName.isEmpty
+            ? documentURL.deletingPathExtension().lastPathComponent
+            : directoryName
+        let inferredProject = directory
+            .appendingPathComponent("\(inferredName).csproj")
+            .path
+        return ResolvedDocumentProject(
+            projectPath: inferredProject,
+            projectName: inferredName,
+            frameworks: [""]
+        )
+    }
+
+    nonisolated private static func projectDirectoryPath(for projectPath: String) -> String {
+        let expanded = (projectPath as NSString).expandingTildeInPath
+        let ext = (expanded as NSString).pathExtension.lowercased()
+        if ["csproj", "fsproj", "vbproj"].contains(ext) {
+            return (expanded as NSString).deletingLastPathComponent
+        }
+        return expanded
+    }
+
+    private static func directoryExists(
+        _ path: String,
+        isDirectory: inout ObjCBool,
+        fileManager: FileManager
+    ) -> Bool {
+        let canonical = DiagnosticTargetIdentity.canonicalPath(path)
+        return fileManager.fileExists(atPath: canonical, isDirectory: &isDirectory)
+    }
+
+    nonisolated private static func path(_ path: String, isInside directory: String) -> Bool {
+        let prefix = directory.hasSuffix("/") ? directory : directory + "/"
+        return path.hasPrefix(prefix)
+    }
+
+    nonisolated private static func normalizedFrameworks(
+        for target: DotnetTargetDescriptor
+    ) -> [String] {
+        let raw: [String]
+        if target.frameworks.isEmpty {
+            if let framework = target.framework, !framework.isEmpty {
+                raw = [framework]
+            } else {
+                raw = []
+            }
+        } else {
+            raw = target.frameworks
+        }
+        var result: [String] = []
+        var seen = Set<String>()
+        for value in raw {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if seen.insert(trimmed.lowercased()).inserted {
+                result.append(trimmed)
+            }
+        }
+        return result.isEmpty ? [""] : result
+    }
+
+    nonisolated private static func resolvedProjectName(
+        for target: DotnetTargetDescriptor
+    ) -> String {
+        let name = target.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        return derivedProjectName(forProjectPath: target.path)
+    }
+
+    nonisolated private static func derivedProjectName(forProjectPath path: String) -> String {
+        let expanded = (path as NSString).expandingTildeInPath
+        let file = (expanded as NSString).lastPathComponent
+        let stem = (file as NSString).deletingPathExtension
+        if !stem.isEmpty { return stem }
+        return ((expanded as NSString).deletingLastPathComponent as NSString).lastPathComponent
+    }
+
+    nonisolated private static func findProjectFile(alongsideDocument canonicalPath: String) -> String? {
+        let fileManager = FileManager.default
+        var directory = URL(fileURLWithPath: canonicalPath).deletingLastPathComponent()
+        var depth = 0
+        while depth < 32 {
+            if let names = try? fileManager.contentsOfDirectory(atPath: directory.path),
+               let project = names.filter({ $0.lowercased().hasSuffix(".csproj") }).sorted().first {
+                return directory.appendingPathComponent(project).path
+            }
+            let parent = directory.deletingLastPathComponent()
+            if parent.path == directory.path || directory.path == "/" { break }
+            directory = parent
+            depth += 1
+        }
+        return nil
+    }
+
+    nonisolated private static func parseFrameworks(fromProjectFile path: String) -> [String] {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
+        var result: [String] = []
+        var seen = Set<String>()
+        for tag in ["TargetFrameworks", "TargetFramework"] {
+            let open = "<\(tag)>"
+            let close = "</\(tag)>"
+            var searchStart = text.startIndex
+            while searchStart < text.endIndex,
+                  let openRange = text.range(of: open, range: searchStart..<text.endIndex),
+                  let closeRange = text.range(of: close, range: openRange.upperBound..<text.endIndex) {
+                let raw = String(text[openRange.upperBound..<closeRange.lowerBound])
+                for piece in raw.split(separator: ";") {
+                    let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    if seen.insert(trimmed.lowercased()).inserted {
+                        result.append(trimmed)
+                    }
+                }
+                searchStart = closeRange.upperBound
+            }
+        }
+        return result
+    }
+
+    nonisolated private static func makeLiveSourceFile(
+        canonicalPath: String,
+        detected: [SourceDetectedTestMethod],
+        project: ResolvedDocumentProject,
+        isLiveBuffer: Bool
+    ) -> LiveSourceTestFile {
+        let frameworks = project.frameworks.isEmpty ? [""] : project.frameworks
+        var tests: [TestCaseIdentity] = []
+        tests.reserveCapacity(detected.count * frameworks.count)
+        for method in detected {
+            let fqn = "\(method.qualifiedClassName).\(method.methodName)"
+            for framework in frameworks {
+                let id = "\(project.projectPath)|\(framework)|\(method.inferredRunner.rawValue)|\(fqn)|\(fqn)"
+                tests.append(
+                    TestCaseIdentity(
+                        id: id,
+                        projectPath: project.projectPath,
+                        projectName: project.projectName,
+                        framework: framework,
+                        runner: method.inferredRunner,
+                        fullyQualifiedName: fqn,
+                        displayName: fqn,
+                        isParameterized: method.isParameterized,
+                        methodName: method.methodName,
+                        className: method.qualifiedClassName,
+                        sourceFile: canonicalPath,
+                        sourceLine: method.methodLine,
+                        traits: method.traits
+                    )
+                )
+            }
+        }
+        tests.sort { lhs, rhs in
+            let leftLine = lhs.sourceLine ?? 0
+            let rightLine = rhs.sourceLine ?? 0
+            if leftLine != rightLine { return leftLine < rightLine }
+            if lhs.framework != rhs.framework { return lhs.framework < rhs.framework }
+            return lhs.id < rhs.id
+        }
+        return LiveSourceTestFile(
+            canonicalPath: canonicalPath,
+            projectPath: project.projectPath,
+            projectName: project.projectName,
+            frameworks: frameworks,
+            detectedMethods: detected,
+            tests: tests,
+            detectedMethodKeys: Set(detected.map { "\($0.className)|\($0.methodName)" }),
+            isLiveBuffer: isLiveBuffer
+        )
+    }
+
+    nonisolated private static func scanProjectSources(
+        _ targets: [DotnetTargetDescriptor]
+    ) -> [LiveSourceTestFile] {
+        let skippedDirectories: Set<String> = ["bin", "obj", ".git", ".build", "node_modules"]
+        let maxBytes = 1_000_000
+        let fileManager = FileManager.default
+        var byPath: [String: LiveSourceTestFile] = [:]
+        for target in targets.sorted(by: { $0.path < $1.path })
+            where target.isTestProject && target.kind == .project {
+            let directory = DiagnosticTargetIdentity.canonicalPath(
+                projectDirectoryPath(for: target.path)
+            )
+            var isDirectory: ObjCBool = false
+            guard fileManager.fileExists(atPath: directory, isDirectory: &isDirectory),
+                  isDirectory.boolValue else { continue }
+            let frameworks = normalizedFrameworks(for: target)
+            let name = resolvedProjectName(for: target)
+            guard let enumerator = fileManager.enumerator(
+                at: URL(fileURLWithPath: directory, isDirectory: true),
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey],
+                options: []
+            ) else { continue }
+            var files: [(path: String, detected: [SourceDetectedTestMethod])] = []
+            for case let url as URL in enumerator {
+                let values = try? url.resourceValues(
+                    forKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey]
+                )
+                if values?.isDirectory == true {
+                    if skippedDirectories.contains(url.lastPathComponent) {
+                        enumerator.skipDescendants()
+                    }
+                    continue
+                }
+                guard url.pathExtension.lowercased() == "cs" else { continue }
+                guard values?.isRegularFile != false else { continue }
+                if let size = values?.fileSize, size > maxBytes { continue }
+                guard let data = try? Data(contentsOf: url), data.count <= maxBytes else {
+                    continue
+                }
+                guard let text = String(data: data, encoding: .utf8)
+                    ?? String(data: data, encoding: .utf16) else { continue }
+                let detected = CSharpSourceTestScanner.scan(text)
+                guard !detected.isEmpty else { continue }
+                let canonicalFile = DiagnosticTargetIdentity.canonicalPath(url.path)
+                files.append((canonicalFile, detected))
+            }
+            files.sort { $0.path < $1.path }
+            let project = ResolvedDocumentProject(
+                projectPath: target.path,
+                projectName: name,
+                frameworks: frameworks
+            )
+            for file in files {
+                byPath[file.path] = makeLiveSourceFile(
+                    canonicalPath: file.path,
+                    detected: file.detected,
+                    project: project,
+                    isLiveBuffer: false
+                )
+            }
+        }
+        return byPath.values.sorted { $0.canonicalPath < $1.canonicalPath }
+    }
+
+    private func effectiveResult(for testID: String) -> TestCaseResult? {
+        let latest = latestResultsByTestID[testID]
+        let active = activeRun?.results.first { $0.testID == testID }
+        if let latest, let active {
+            return TestExplorerController.shouldAccept(active, existing: latest)
+                ? active
+                : latest
+        }
+        return latest ?? active
+    }
+
+    private func promotedIdentity(from result: TestCaseResult) -> TestCaseIdentity {
+        let simple = Self.simpleClassName(result.className)
+        let matchingEntry = liveSourceFiles.values.first { entry in
+            DiagnosticTargetIdentity.pathsMatch(entry.projectPath, result.projectPath)
+                && entry.detectedMethods.contains {
+                    $0.className == simple && $0.methodName == result.methodName
+                }
+        }
+        let detected = matchingEntry?.detectedMethods.first {
+            $0.className == simple && $0.methodName == result.methodName
+        }
+        let fullyQualified = result.fullyQualifiedName.isEmpty
+            ? "\(result.className).\(result.methodName)"
+            : result.fullyQualifiedName
+        let display = result.displayName.isEmpty ? result.methodName : result.displayName
+        return TestCaseIdentity(
+            id: result.testID,
+            projectPath: result.projectPath,
+            projectName: result.projectName,
+            framework: result.framework,
+            runner: result.runner,
+            fullyQualifiedName: fullyQualified,
+            displayName: display,
+            isParameterized: result.displayName.contains("("),
+            methodName: result.methodName,
+            className: result.className,
+            sourceFile: matchingEntry?.canonicalPath,
+            sourceLine: detected?.methodLine,
+            traits: detected?.traits ?? []
+        )
+    }
+
+    private func resultMatchesIdentity(
+        _ result: TestCaseResult,
+        _ identity: TestCaseIdentity
+    ) -> Bool {
+        guard !result.methodName.isEmpty, !identity.methodName.isEmpty,
+              result.methodName == identity.methodName else { return false }
+        let resultSimple = Self.simpleClassName(result.className)
+        guard !resultSimple.isEmpty, resultSimple == identity.simpleClassName else {
+            return false
+        }
+        guard DiagnosticTargetIdentity.pathsMatch(result.projectPath, identity.projectPath) else {
+            return false
+        }
+        return Self.frameworksCompatible(result.framework, identity.framework)
+    }
+
+    private func mirrorTargets(
+        for result: TestCaseResult,
+        in tests: [TestCaseIdentity]
+    ) -> [TestCaseIdentity] {
+        tests.filter { $0.id != result.testID && resultMatchesIdentity(result, $0) }
+    }
+
+    @discardableResult
+    private func applyResultToDictionary(
+        _ result: TestCaseResult,
+        into results: inout [String: TestCaseResult],
+        cancellationClear: Bool,
+        mirrorTargets: [TestCaseIdentity],
+        includePrimary: Bool = true
+    ) -> Bool {
+        var changed = false
+        func accepts(_ incoming: TestCaseResult) -> Bool {
+            let existing = results[incoming.testID]
+            if cancellationClear, incoming.outcome == .notRun,
+               let existing,
+               (existing.outcome == .queued || existing.outcome == .running),
+               existing.runID == incoming.runID {
+                return true
+            }
+            return TestExplorerController.shouldAccept(incoming, existing: existing)
+        }
+        if includePrimary {
+            let existing = results[result.testID]
+            if !accepts(result) { return false }
+            if existing != result {
+                results[result.testID] = result
+                changed = true
+            }
+        }
+        for target in mirrorTargets {
+            var copy = result
+            copy.testID = target.id
+            guard accepts(copy) else { continue }
+            if results[target.id] != copy {
+                results[target.id] = copy
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private func reconcileDirectActiveRunResults(_ snapshot: TestRunSnapshot) {
+        guard !snapshot.results.isEmpty else { return }
+        let tests = effectiveTests
+        var updated = latestResultsByTestID
+        var changed = false
+        for result in snapshot.results {
+            let targets = mirrorTargets(for: result, in: tests)
+            if applyResultToDictionary(
+                result,
+                into: &updated,
+                cancellationClear: snapshot.state == .cancelled,
+                mirrorTargets: targets
+            ) {
+                changed = true
+            }
+        }
+        if changed {
+            suppressStateUpdates = true
+            latestResultsByTestID = updated
+            suppressStateUpdates = false
+        }
+    }
+
+    private func sourceFileCanonicalPath(for test: TestCaseIdentity) -> String? {
+        guard let raw = test.sourceFile?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let expanded = (raw as NSString).expandingTildeInPath
+        let resolved: String
+        if expanded.hasPrefix("/") {
+            resolved = expanded
+        } else {
+            resolved = (projectDirectory(for: test.projectPath) as NSString)
+                .appendingPathComponent(expanded)
+        }
+        return DiagnosticTargetIdentity.canonicalPath(resolved)
+    }
+
+    nonisolated private static func simpleClassName(_ className: String) -> String {
+        className.split(separator: ".").last.map(String.init) ?? className
+    }
+
+    nonisolated private static func canonicalProjectPath(_ path: String) -> String {
+        if path.isEmpty { return "" }
+        return DiagnosticTargetIdentity.canonicalPath(path)
+    }
+
+    nonisolated private static func frameworksCompatible(_ lhs: String, _ rhs: String) -> Bool {
+        let left = lhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let right = rhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return left.isEmpty || right.isEmpty || left == right
+    }
+
+    nonisolated private static func retirementKey(for test: TestCaseIdentity) -> String {
+        retirementKey(
+            projectPath: test.projectPath,
+            className: test.className,
+            methodName: test.methodName
+        )
+    }
+
+    nonisolated private static func retirementKey(for result: TestCaseResult) -> String {
+        retirementKey(
+            projectPath: result.projectPath,
+            className: result.className,
+            methodName: result.methodName
+        )
+    }
+
+    nonisolated private static func retirementKey(
+        projectPath: String,
+        className: String,
+        methodName: String
+    ) -> String {
+        "\(canonicalProjectPath(projectPath))|\(simpleClassName(className))|\(methodName)"
+    }
+
+    private static func containsEquivalentTest(
+        _ tests: [TestCaseIdentity],
+        _ candidate: TestCaseIdentity
+    ) -> Bool {
+        containsEquivalentTest(
+            tests,
+            projectPath: candidate.projectPath,
+            framework: candidate.framework,
+            simpleClassName: candidate.simpleClassName,
+            methodName: candidate.methodName
+        )
+    }
+
+    private static func containsEquivalentTest(
+        _ tests: [TestCaseIdentity],
+        projectPath: String,
+        framework: String,
+        simpleClassName: String,
+        methodName: String
+    ) -> Bool {
+        let canonical = canonicalProjectPath(projectPath)
+        return tests.contains { test in
+            canonicalProjectPath(test.projectPath) == canonical
+                && test.simpleClassName == simpleClassName
+                && test.methodName == methodName
+                && frameworksCompatible(test.framework, framework)
+        }
+    }
+
     // MARK: - Inline CodeLens popover
 
     public func openInlineTestLensPopover(_ lens: InlineTestLens) {
@@ -1873,20 +2688,9 @@ public final class TestExplorerController {
         for lens: InlineTestLens
     ) -> InlineTestLensPopoverState {
         let identitiesByID = Dictionary(
-            uniqueKeysWithValues: discoverySnapshot.tests.map { ($0.id, $0) }
-        )
-        let activeResultsByID = Dictionary(
-            (activeRun?.results ?? []).map { ($0.testID, $0) },
+            effectiveTests.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        func effectiveResult(for id: String) -> TestCaseResult? {
-            let latest = latestResultsByTestID[id]
-            let active = activeResultsByID[id]
-            if let latest, let active {
-                return active.runID >= latest.runID ? active : latest
-            }
-            return latest ?? active
-        }
         let testIDs = lens.testIDs
         var cases: [InlineTestLensPopoverCase] = []
         cases.reserveCapacity(testIDs.count)
@@ -1895,7 +2699,6 @@ public final class TestExplorerController {
             let result = effectiveResult(for: id)
             let displayName = identity?.displayName
                 ?? result?.displayName
-                ?? pendingSyntaxTests[id]?.methodName
                 ?? lens.declarationName
             cases.append(
                 InlineTestLensPopoverCase(
@@ -1949,19 +2752,9 @@ public final class TestExplorerController {
         _ test: TestCaseIdentity,
         canonicalDocumentPath: String
     ) -> Bool {
-        if let rawSource = test.sourceFile?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawSource.isEmpty {
-            let expanded = (rawSource as NSString).expandingTildeInPath
-            let resolved: String
-            if expanded.hasPrefix("/") {
-                resolved = expanded
-            } else {
-                let projectDir = projectDirectory(for: test.projectPath)
-                resolved = (projectDir as NSString).appendingPathComponent(expanded)
-            }
-            if DiagnosticTargetIdentity.canonicalPath(resolved) == canonicalDocumentPath {
-                return true
-            }
+        if let sourcePath = sourceFileCanonicalPath(for: test),
+           sourcePath == canonicalDocumentPath {
+            return true
         }
         let projectDir = DiagnosticTargetIdentity.canonicalPath(
             projectDirectory(for: test.projectPath)
@@ -1971,12 +2764,7 @@ public final class TestExplorerController {
     }
 
     private func projectDirectory(for projectPath: String) -> String {
-        let expanded = (projectPath as NSString).expandingTildeInPath
-        let ext = (expanded as NSString).pathExtension.lowercased()
-        if ["csproj", "fsproj", "vbproj"].contains(ext) {
-            return (expanded as NSString).deletingLastPathComponent
-        }
-        return expanded
+        Self.projectDirectoryPath(for: projectPath)
     }
 
     private func isLensActive(
@@ -2019,7 +2807,7 @@ public final class TestExplorerController {
 
     private func groupLensState(testIDs: [String]) -> InlineTestLensState {
         guard testIDs.count > 1 else {
-            return singleLensState(for: testIDs.first.flatMap { latestResultsByTestID[$0] })
+            return singleLensState(for: testIDs.first.flatMap { effectiveResult(for: $0) })
         }
         var passed = 0
         var failed = 0
@@ -2027,7 +2815,7 @@ public final class TestExplorerController {
         var running = 0
         var notRun = 0
         for testID in testIDs {
-            switch latestResultsByTestID[testID]?.outcome ?? .notRun {
+            switch effectiveResult(for: testID)?.outcome ?? .notRun {
             case .notRun: notRun += 1
             case .queued: running += 1
             case .running: running += 1
@@ -2065,10 +2853,16 @@ public final class TestExplorerController {
     private func applyCaseResult(_ result: TestCaseResult) {
         let existing = latestResultsByTestID[result.testID]
         guard TestExplorerController.shouldAccept(result, existing: existing) else { return }
-        if existing == result { return }
-        suppressStateUpdates = true
+        let targets = mirrorTargets(for: result, in: effectiveTests)
         var updated = latestResultsByTestID
-        updated[result.testID] = result
+        let changed = applyResultToDictionary(
+            result,
+            into: &updated,
+            cancellationClear: false,
+            mirrorTargets: targets
+        )
+        guard changed else { return }
+        suppressStateUpdates = true
         latestResultsByTestID = updated
         suppressStateUpdates = false
         invalidateTree()
@@ -2082,18 +2876,18 @@ public final class TestExplorerController {
 
         let priorActive = activeRun
         let priorCompleted = lastCompletedRun
+        let tests = effectiveTests
         var results = latestResultsByTestID
         var resultsChanged = false
+        let cancellationClear = snapshot.state == .cancelled
         for result in snapshot.results {
-            let existing = results[result.testID]
-            let cancellationClear = snapshot.state == .cancelled
-                && result.outcome == .notRun
-                && existing.map { ($0.outcome == .queued || $0.outcome == .running) && $0.runID == result.runID } == true
-            guard cancellationClear || TestExplorerController.shouldAccept(result, existing: existing) else {
-                continue
-            }
-            if existing != result {
-                results[result.testID] = result
+            let targets = mirrorTargets(for: result, in: tests)
+            if applyResultToDictionary(
+                result,
+                into: &results,
+                cancellationClear: cancellationClear,
+                mirrorTargets: targets
+            ) {
                 resultsChanged = true
             }
         }
@@ -2264,6 +3058,7 @@ public final class TestExplorerController {
 
     private func notifyStateChange() {
         invalidateTree()
+        stateRevision &+= 1
         onStateChange?()
     }
 }

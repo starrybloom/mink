@@ -911,9 +911,16 @@ public final class WorkbenchViewModel {
             if let path {
                 referencesController.documentEdited(path: path, revision: updated.recoveryRevision)
             }
+            let version = path.flatMap { languageWorkspace?.version(for: $0) } ?? updated.recoveryRevision
+            if effectiveLanguage(for: updated) == .csharp {
+                testExplorerController.documentDidChange(
+                    path: path,
+                    text: text,
+                    version: version
+                )
+            }
             guard activeDocumentId == id, effectiveLanguage(for: updated) == .csharp,
                   isLanguagePluginEnabled(.csharp) else { return }
-            let version = path.flatMap { languageWorkspace?.version(for: $0) } ?? updated.recoveryRevision
             codeLensController.documentDidChange(
                 documentId: id,
                 path: path,
@@ -921,6 +928,14 @@ public final class WorkbenchViewModel {
                 version: version
             )
         }
+    }
+
+    private func notifyTestExplorerDocumentOpened(_ document: WorkbenchDocument) {
+        let path = document.fileURL?.path
+        let text = DocumentEditorText.resolvedText(for: document).text
+        let version = path.flatMap { languageWorkspace?.version(for: $0) }
+            ?? document.recoveryRevision
+        testExplorerController.documentDidOpen(path: path, text: text, version: version)
     }
 
     // MARK: - Atomic review apply (#79)
@@ -1114,6 +1129,7 @@ public final class WorkbenchViewModel {
         // Phase 4: commit model state, then apply each preflight-approved text
         // edit as a single undoable action in its own document session.
         var changed = false
+        var reviewedDocuments: [WorkbenchDocument] = []
         for target in targets {
             guard case let .open(open) = target, !open.isNoOp,
                   var document = documents[open.documentID] else { continue }
@@ -1131,6 +1147,7 @@ public final class WorkbenchViewModel {
             projectXML.documentChanged(document)
             companionDiagnostics.documentChanged(document)
             spellingDiagnostics.documentChanged(document)
+            reviewedDocuments.append(document)
             changed = true
         }
         for document in newDocuments {
@@ -1143,6 +1160,7 @@ public final class WorkbenchViewModel {
             projectXML.documentChanged(document)
             companionDiagnostics.documentChanged(document)
             spellingDiagnostics.documentChanged(document)
+            reviewedDocuments.append(document)
             changed = true
         }
         if activeDocumentId == nil, let first = newDocuments.first {
@@ -1150,6 +1168,28 @@ public final class WorkbenchViewModel {
         }
         for plan in plans {
             _ = plan.session.applyReviewEdit(plan.edit, preflighted: true)
+        }
+        for document in reviewedDocuments {
+            guard let updated = documents[document.id] else { continue }
+            let path = updated.fileURL?.path
+            let text = DocumentEditorText.resolvedText(for: updated).text
+            let version = path.flatMap { languageWorkspace?.version(for: $0) }
+                ?? updated.recoveryRevision
+            if effectiveLanguage(for: updated) == .csharp {
+                testExplorerController.documentDidChange(
+                    path: path,
+                    text: text,
+                    version: version
+                )
+                if activeDocumentId == updated.id, isLanguagePluginEnabled(.csharp) {
+                    codeLensController.documentDidChange(
+                        documentId: updated.id,
+                        path: path,
+                        text: text,
+                        version: version
+                    )
+                }
+            }
         }
         if changed {
             syncDocumentDerivedState()
@@ -1478,6 +1518,7 @@ public final class WorkbenchViewModel {
         projectXML.documentChanged(updated, replacing: previous)
         companionDiagnostics.documentChanged(updated, replacing: previous)
         spellingDiagnostics.documentChanged(updated, replacing: previous)
+        notifyTestExplorerDocumentOpened(updated)
         syncDocumentDerivedState()
         if fileLocationChanged { notifySessionStateChange() }
     }
@@ -1558,6 +1599,7 @@ public final class WorkbenchViewModel {
         if let document = documents[documentId] {
             companionDiagnostics.documentChanged(document)
             spellingDiagnostics.documentChanged(document)
+            notifyTestExplorerDocumentOpened(document)
         }
         navigation.activeDocumentDidChange(to: documentId, in: self)
         syncDocumentDerivedState()
@@ -1577,6 +1619,9 @@ public final class WorkbenchViewModel {
         pendingDocumentLoad?.cancel()
         pendingDocumentLoad = nil
         activeDocumentId = documentId
+        if let document = documents[documentId] {
+            notifyTestExplorerDocumentOpened(document)
+        }
         navigation.activeDocumentDidChange(to: documentId, in: self)
         syncDocumentDerivedState()
         notifySessionStateChange()
@@ -2072,6 +2117,7 @@ public final class WorkbenchViewModel {
         projectXML.documentChanged(updated, replacing: previous)
         companionDiagnostics.documentChanged(updated, replacing: previous)
         spellingDiagnostics.documentChanged(updated, replacing: previous)
+        notifyTestExplorerDocumentOpened(updated)
         syncDocumentDerivedState()
     }
 
@@ -2251,6 +2297,11 @@ public final class WorkbenchViewModel {
             activeDocumentId = activeID
         } else if activeDocumentId == nil {
             activeDocumentId = openDocumentIds.first
+        }
+        for entry in loaded {
+            if let document = documents[entry.document.id] {
+                notifyTestExplorerDocumentOpened(document)
+            }
         }
         syncDocumentDerivedState()
         if !openDocumentIds.isEmpty { focusedRegion = .editor }
@@ -3116,6 +3167,11 @@ public final class WorkbenchViewModel {
         resetOutlineCache()
         self.openDocumentIds = openDocumentIds
         self.activeDocumentId = activeDocumentId
+        for id in openDocumentIds {
+            if let document = documents[id] {
+                notifyTestExplorerDocumentOpened(document)
+            }
+        }
         if let solutionSelection {
             selectedNodeIds[.solutionView] = solutionSelection
         } else {

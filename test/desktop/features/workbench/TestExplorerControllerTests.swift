@@ -2040,3 +2040,121 @@ struct TestExplorerVisualStudioParityTests {
         #expect(shipsWithData.isParameterized)
     }
 }
+
+@Suite("Test Explorer real-time source sync")
+@MainActor
+struct TestExplorerRealtimeSourceSyncTests {
+    @Test("offline project source scan populates Test Explorer and Test CodeLens without backend calls")
+    func offlineSourceScanPopulatesExplorerAndCodeLens() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MinkOfflineScan-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let projectDir = root.appendingPathComponent("Offline.Tests", isDirectory: true)
+        let projectURL = projectDir.appendingPathComponent("Offline.Tests.csproj")
+        let testsURL = projectDir.appendingPathComponent("OfflineTests.cs")
+        let secondURL = projectDir.appendingPathComponent("SecondTests.cs")
+        let binURL = projectDir.appendingPathComponent("bin/SkippedTests.cs")
+        let objURL = projectDir.appendingPathComponent("obj/SkippedTests.cs")
+        let bigURL = projectDir.appendingPathComponent("BigTests.cs")
+        func write(_ text: String, to url: URL) throws {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        try write("""
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <TargetFramework>net9.0</TargetFramework>
+            <IsTestProject>true</IsTestProject>
+          </PropertyGroup>
+        </Project>
+        """, to: projectURL)
+        let testsSource = """
+        using Xunit;
+        namespace Offline.Tests;
+        public class OfflineTests
+        {
+            [Fact]
+            public void ScansImmediately() { }
+        }
+        """
+        try write(testsSource, to: testsURL)
+        try write("""
+        using Xunit;
+        namespace Offline.Tests;
+        public class SecondTests
+        {
+            [Test]
+            public void SecondScanned() { }
+        }
+        """, to: secondURL)
+        let skippedSource = """
+        using Xunit;
+        namespace Offline.Tests;
+        public class SkippedTests
+        {
+            [Fact]
+            public void SkippedInIgnoredDirectory() { }
+        }
+        """
+        try write(skippedSource, to: binURL)
+        try write(skippedSource, to: objURL)
+        let bigSource = """
+        using Xunit;
+        namespace Offline.Tests;
+        public class BigTests
+        {
+            [Fact]
+            public void OversizedFileSkipped() { }
+        }
+        """
+            + String(repeating: "// filler line\n", count: 120_000)
+        try write(bigSource, to: bigURL)
+
+        let document = try makeWorkbenchDocument(
+            id: testsURL.path,
+            fileName: "OfflineTests.cs",
+            source: testsSource,
+            path: testsURL.path,
+            recoveryRevision: 1
+        )
+        let model = makeWorkbenchModel(documents: [document], active: document.id)
+        let backend = FakeTestExplorerBackend()
+        let controller = model.testExplorerController
+        controller.bind(
+            workspacePath: root.path,
+            backend: backend,
+            isWorkspaceTrusted: false
+        )
+        controller.notifyWorkspaceTargetsReady([
+            DotnetTargetDescriptor(
+                id: projectURL.path,
+                name: "Offline.Tests",
+                path: projectURL.path,
+                frameworks: ["net9.0"]
+            ),
+        ])
+
+        await waitUntil { controller.tree.visibleTests.count >= 2 }
+        let treeTests = controller.tree.visibleTests
+        #expect(treeTests.contains { $0.methodName == "ScansImmediately" })
+        #expect(treeTests.contains { $0.methodName == "SecondScanned" })
+        #expect(!treeTests.contains { $0.methodName == "SkippedInIgnoredDirectory" })
+        #expect(!treeTests.contains { $0.methodName == "OversizedFileSkipped" })
+        #expect(controller.effectiveTests.count == 2)
+
+        model.codeLensController.refresh(in: model)
+        let lenses = model.codeLensController.annotations.compactMap(\.testLens)
+        let lensNames = Set(lenses.map(\.declarationName))
+        #expect(lensNames.contains("ScansImmediately"))
+        #expect(!lensNames.contains("SkippedInIgnoredDirectory"))
+        #expect(!lensNames.contains("OversizedFileSkipped"))
+        let scannedLens = try #require(lenses.first { $0.declarationName == "ScansImmediately" })
+        let treeTest = try #require(treeTests.first { $0.methodName == "ScansImmediately" })
+        #expect(scannedLens.testIDs == [treeTest.id])
+        #expect(backend.discoveryRequests.isEmpty)
+        #expect(backend.startedRunCount == 0)
+    }
+}

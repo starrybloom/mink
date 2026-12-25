@@ -598,4 +598,469 @@ struct TestExplorerCodeLensParityTests {
             return false
         })
     }
+
+    @Test("#115 real-time editor edits sync Test Explorer and Test CodeLens with identical IDs")
+    func realtimeEditorEditsSyncExplorerAndCodeLens() throws {
+        let path = "/ws/Harbor.Api.Tests/LiveEditTests.cs"
+        let project = "/ws/Harbor.Api.Tests/Harbor.Api.Tests.csproj"
+        let source = """
+        using Xunit;
+        namespace Harbor.Api.Tests;
+        public class LiveEditTests
+        {
+            [Fact]
+            public void InitialTest() { }
+        }
+        """
+        let document = try makeWorkbenchDocument(
+            id: "LiveEditTests.cs",
+            fileName: "LiveEditTests.cs",
+            source: source,
+            path: path,
+            recoveryRevision: 1
+        )
+        let model = makeWorkbenchModel(documents: [document], active: document.id)
+        let backend = FakeTestExplorerBackend()
+        model.testExplorerController.bind(
+            workspacePath: "/ws",
+            backend: backend,
+            isWorkspaceTrusted: true
+        )
+        model.testExplorerController.notifyWorkspaceTargetsReady([
+            DotnetTargetDescriptor(
+                id: "harbor",
+                name: "Harbor.Api.Tests",
+                path: project,
+                frameworks: ["net9.0"]
+            ),
+        ])
+        model.testExplorerController.discoverySnapshot = makeTestDiscoverySnapshot(
+            workspacePath: "/ws",
+            state: .ready,
+            tests: []
+        )
+        model.testExplorerController.documentDidOpen(path: path, text: source, version: 1)
+        model.codeLensController.refresh(in: model)
+
+        let initialTreeTest = try #require(
+            model.testExplorerController.tree.visibleTests.first {
+                $0.methodName == "InitialTest"
+            }
+        )
+        let initialLens = try #require(
+            model.codeLensController.annotations.compactMap(\.testLens).first {
+                $0.declarationName == "InitialTest"
+            }
+        )
+        #expect(initialLens.testIDs == [initialTreeTest.id])
+
+        let added = source.replacingOccurrences(
+            of: "    public void InitialTest() { }",
+            with: "    public void InitialTest() { }\n\n    [Fact]\n    public void AddedTest() { }"
+        )
+        model.editDocument(document.id, text: added)
+        let addedTreeTest = try #require(
+            model.testExplorerController.tree.visibleTests.first {
+                $0.methodName == "AddedTest"
+            }
+        )
+        let addedLens = try #require(
+            model.codeLensController.annotations.compactMap(\.testLens).first {
+                $0.declarationName == "AddedTest"
+            }
+        )
+        #expect(addedLens.testIDs == [addedTreeTest.id])
+        #expect(model.testExplorerController.effectiveTests.contains { $0.id == addedTreeTest.id })
+
+        let attributeRemoved = added.replacingOccurrences(
+            of: "    [Fact]\n    public void AddedTest() { }",
+            with: "    public void AddedTest() { }"
+        )
+        model.editDocument(document.id, text: attributeRemoved)
+        #expect(!model.testExplorerController.tree.visibleTests.contains {
+            $0.methodName == "AddedTest"
+        })
+        #expect(!model.codeLensController.annotations.compactMap(\.testLens).contains {
+            $0.declarationName == "AddedTest"
+        })
+        #expect(!model.testExplorerController.effectiveTests.contains {
+            $0.methodName == "AddedTest"
+        })
+
+        let deleted = """
+        using Xunit;
+        namespace Harbor.Api.Tests;
+        public class LiveEditTests
+        {
+        }
+        """
+        model.editDocument(document.id, text: deleted)
+        #expect(model.testExplorerController.tree.visibleTests.isEmpty)
+        #expect(!model.codeLensController.annotations.compactMap(\.testLens).contains {
+            $0.declarationName == "InitialTest"
+        })
+    }
+
+    @Test("#115 CodeLens run before discovery streams live status to Test Explorer, lens and popover")
+    func codeLensRunBeforeDiscoverySyncsStatuses() async throws {
+        let path = "/ws/Harbor.Api.Tests/LiveRunTests.cs"
+        let project = "/ws/Harbor.Api.Tests/Harbor.Api.Tests.csproj"
+        let source = """
+        using Xunit;
+        namespace Harbor.Api.Tests;
+        public class LiveRunTests
+        {
+            [Fact]
+            public void RunsImmediately() { }
+
+            [Fact]
+            public void FailsImmediately() { }
+        }
+        """
+        let document = try makeWorkbenchDocument(
+            id: "LiveRunTests.cs",
+            fileName: "LiveRunTests.cs",
+            source: source,
+            path: path,
+            recoveryRevision: 1
+        )
+        let model = makeWorkbenchModel(documents: [document], active: document.id)
+        let backend = FakeTestExplorerBackend()
+        let controller = model.testExplorerController
+        controller.bind(
+            workspacePath: "/ws",
+            backend: backend,
+            isWorkspaceTrusted: true
+        )
+        controller.notifyWorkspaceTargetsReady([
+            DotnetTargetDescriptor(
+                id: "harbor",
+                name: "Harbor.Api.Tests",
+                path: project,
+                frameworks: ["net9.0"]
+            ),
+        ])
+        model.codeLensController.refresh(in: model)
+
+        let treeTests = controller.tree.visibleTests
+        #expect(controller.discoverySnapshot.state == .idle)
+        let liveRunTest = try #require(treeTests.first { $0.methodName == "RunsImmediately" })
+        let liveFailTest = try #require(treeTests.first { $0.methodName == "FailsImmediately" })
+        let runAnnotation = try #require(model.codeLensController.annotations.first {
+            $0.testLens?.declarationName == "RunsImmediately"
+        })
+        #expect(runAnnotation.testLens?.testIDs == [liveRunTest.id])
+
+        let classLens = try #require(model.codeLensController.annotations.compactMap(\.testLens).first {
+            if case .classGroup(let className, _) = $0.kind {
+                return className == "LiveRunTests"
+            }
+            return false
+        })
+        controller.openInlineTestLensPopover(classLens)
+
+        backend.setGroupRunHandler { _ in
+            TestRunStartResult(started: true, runID: 50)
+        }
+        model.codeLensController.activate(
+            annotationId: runAnnotation.id,
+            action: .runTest,
+            in: model
+        )
+        let request = try #require(backend.groupRunRequests.last)
+        #expect(request.kind == .methodGroup)
+        #expect(request.methodName == "RunsImmediately")
+        #expect(request.className == "Harbor.Api.Tests.LiveRunTests")
+        #expect(request.projectPath == project)
+        #expect(request.framework == "net9.0")
+        #expect(request.testIDs.isEmpty)
+
+        let resolvedRun = makeTestIdentity(
+            id: "rust|runs",
+            projectPath: project,
+            projectName: "Harbor.Api.Tests",
+            framework: "net9.0",
+            runner: .xUnit,
+            className: "Harbor.Api.Tests.LiveRunTests",
+            methodName: "RunsImmediately",
+            displayName: "RunsImmediately",
+            sourceFile: path,
+            sourceLine: 7
+        )
+        backend.emitCase(
+            makeTestResult(
+                resolvedRun,
+                outcome: .running,
+                runID: 50,
+                durationMs: 8,
+                timestampMs: 10
+            )
+        )
+        await waitUntil { controller.latestResultsByTestID[liveRunTest.id]?.outcome == .running }
+        #expect(controller.tree.summary.runningCount == 1)
+        let runningLens = try #require(
+            model.codeLensController.annotations.compactMap(\.testLens).first {
+                $0.declarationName == "RunsImmediately"
+            }
+        )
+        #expect(runningLens.state == .running(elapsedMs: 8))
+        #expect(runningLens.statusText == "Running (8 ms)")
+        #expect(controller.activeCodeLensPopover?.cases.first {
+            $0.testID == liveRunTest.id
+        }?.outcome == .running)
+
+        backend.emitCase(
+            makeTestResult(
+                resolvedRun,
+                outcome: .passed,
+                runID: 50,
+                durationMs: 15,
+                timestampMs: 20
+            )
+        )
+        await waitUntil { controller.latestResultsByTestID[liveRunTest.id]?.outcome == .passed }
+        #expect(controller.tree.summary.passedCount == 1)
+        let passedLens = try #require(
+            model.codeLensController.annotations.compactMap(\.testLens).first {
+                $0.declarationName == "RunsImmediately"
+            }
+        )
+        #expect(passedLens.state == .passed(durationMs: 15))
+        #expect(passedLens.statusText == "Passed (15 ms)")
+        #expect(controller.activeCodeLensPopover?.cases.first {
+            $0.testID == liveRunTest.id
+        }?.outcome == .passed)
+        #expect(controller.activeCodeLensPopover?.cases.first {
+            $0.testID == liveRunTest.id
+        }?.durationMs == 15)
+
+        let resolvedFail = makeTestIdentity(
+            id: "rust|fails",
+            projectPath: project,
+            projectName: "Harbor.Api.Tests",
+            framework: "net9.0",
+            runner: .xUnit,
+            className: "Harbor.Api.Tests.LiveRunTests",
+            methodName: "FailsImmediately",
+            displayName: "FailsImmediately",
+            sourceFile: path,
+            sourceLine: 10
+        )
+        backend.emitCase(
+            makeTestResult(
+                resolvedFail,
+                outcome: .failed,
+                runID: 50,
+                durationMs: 18,
+                errorMessage: "boom",
+                timestampMs: 30
+            )
+        )
+        await waitUntil { controller.latestResultsByTestID[liveFailTest.id]?.outcome == .failed }
+        let failedLens = try #require(
+            model.codeLensController.annotations.compactMap(\.testLens).first {
+                $0.declarationName == "FailsImmediately"
+            }
+        )
+        #expect(failedLens.state == .failed(durationMs: 18, message: "boom"))
+        #expect(failedLens.statusText == "Failed (18 ms)")
+        #expect(controller.tree.summary.failedCount == 1)
+        #expect(controller.activeCodeLensPopover?.cases.first {
+            $0.testID == liveFailTest.id
+        }?.outcome == .failed)
+        #expect(controller.activeCodeLensPopover?.cases.first {
+            $0.testID == liveFailTest.id
+        }?.durationMs == 18)
+    }
+
+    @Test("#115 Test Explorer runs stream queued, running, passed, failed and cancelled to Test CodeLens")
+    func testExplorerRunSyncsCodeLens() async throws {
+        let path = "/ws/Harbor.Api.Tests/RunSyncTests.cs"
+        let project = "/ws/Harbor.Api.Tests/Harbor.Api.Tests.csproj"
+        let source = """
+        using Xunit;
+        namespace Harbor.Api.Tests;
+        public class RunSyncTests
+        {
+            [Fact]
+            public void Passes() { }
+
+            [Fact]
+            public void Fails() { }
+        }
+        """
+        let document = try makeWorkbenchDocument(
+            id: "RunSyncTests.cs",
+            fileName: "RunSyncTests.cs",
+            source: source,
+            path: path,
+            recoveryRevision: 1
+        )
+        let model = makeWorkbenchModel(documents: [document], active: document.id)
+        let backend = FakeTestExplorerBackend()
+        let controller = model.testExplorerController
+        controller.bind(
+            workspacePath: "/ws",
+            backend: backend,
+            isWorkspaceTrusted: true
+        )
+        controller.notifyWorkspaceTargetsReady([
+            DotnetTargetDescriptor(
+                id: "harbor",
+                name: "Harbor.Api.Tests",
+                path: project,
+                frameworks: ["net9.0"]
+            ),
+        ])
+        let pass = makeTestIdentity(
+            id: "disc-pass",
+            projectPath: project,
+            className: "Harbor.Api.Tests.RunSyncTests",
+            methodName: "Passes",
+            displayName: "Passes",
+            sourceFile: path,
+            sourceLine: 7
+        )
+        let fail = makeTestIdentity(
+            id: "disc-fail",
+            projectPath: project,
+            className: "Harbor.Api.Tests.RunSyncTests",
+            methodName: "Fails",
+            displayName: "Fails",
+            sourceFile: path,
+            sourceLine: 10
+        )
+        controller.discoverySnapshot = makeTestDiscoverySnapshot(
+            workspacePath: "/ws",
+            state: .ready,
+            tests: [pass, fail]
+        )
+        model.codeLensController.refresh(in: model)
+
+        func lens(named name: String) throws -> InlineTestLens {
+            try #require(model.codeLensController.annotations.compactMap(\.testLens).first {
+                $0.declarationName == name
+            })
+        }
+
+        backend.setGroupRunHandler { _ in
+            makeTestStartResult(
+                runID: 70,
+                scope: "RunSyncTests",
+                tests: [pass, fail],
+                configuration: .debug,
+                groupKind: .classGroup
+            )
+        }
+        controller.runClass(
+            projectPath: project,
+            framework: "net9.0",
+            className: "Harbor.Api.Tests.RunSyncTests"
+        )
+        #expect(controller.tree.summary.queuedCount == 2)
+        #expect(try lens(named: "Passes").state == .queued)
+        #expect(try lens(named: "Passes").statusText == "Queued")
+        #expect(try lens(named: "Passes").actionTitle == "Cancel")
+        #expect(try lens(named: "Fails").state == .queued)
+
+        backend.emitRun(
+            makeTestRunSnapshot(
+                runID: 70,
+                state: .running,
+                results: [
+                    makeTestResult(
+                        pass,
+                        outcome: .running,
+                        runID: 70,
+                        durationMs: 5,
+                        timestampMs: 2
+                    ),
+                    makeTestResult(fail, outcome: .queued, runID: 70, timestampMs: 3),
+                ],
+                groupKind: .classGroup,
+                scopeLabel: "RunSyncTests"
+            )
+        )
+        await waitUntil { controller.latestResultsByTestID[pass.id]?.outcome == .running }
+        #expect(controller.tree.summary.runningCount == 1)
+        #expect(controller.tree.summary.queuedCount == 1)
+        #expect(try lens(named: "Passes").state == .running(elapsedMs: 5))
+        #expect(try lens(named: "Passes").statusText == "Running (5 ms)")
+        #expect(try lens(named: "Passes").actionTitle == "Cancel")
+
+        backend.emitCase(
+            makeTestResult(
+                fail,
+                outcome: .failed,
+                runID: 70,
+                durationMs: 18,
+                errorMessage: "bad",
+                timestampMs: 4
+            )
+        )
+        await waitUntil { controller.latestResultsByTestID[fail.id]?.outcome == .failed }
+        #expect(try lens(named: "Fails").state == .failed(durationMs: 18, message: "bad"))
+        #expect(try lens(named: "Fails").statusText == "Failed (18 ms)")
+
+        backend.emitCase(
+            makeTestResult(
+                pass,
+                outcome: .passed,
+                runID: 70,
+                durationMs: 12,
+                timestampMs: 5
+            )
+        )
+        await waitUntil { controller.latestResultsByTestID[pass.id]?.outcome == .passed }
+        #expect(try lens(named: "Passes").state == .passed(durationMs: 12))
+        #expect(try lens(named: "Passes").statusText == "Passed (12 ms)")
+        #expect(controller.tree.summary.passedCount == 1)
+        #expect(controller.tree.summary.failedCount == 1)
+
+        backend.setGroupRunHandler { _ in
+            TestRunStartResult(
+                started: true,
+                runID: 71,
+                snapshot: makeTestRunSnapshot(
+                    runID: 71,
+                    state: .running,
+                    results: [
+                        makeTestResult(pass, outcome: .queued, runID: 71, timestampMs: 10),
+                    ],
+                    groupKind: .classGroup,
+                    scopeLabel: "RunSyncTests"
+                )
+            )
+        }
+        backend.setCancelRunHandler { runID in
+            backend.emitRun(
+                makeTestRunSnapshot(
+                    runID: runID,
+                    state: .cancelled,
+                    results: [
+                        makeTestResult(pass, outcome: .queued, runID: runID, timestampMs: 11),
+                    ],
+                    groupKind: .classGroup,
+                    scopeLabel: "RunSyncTests",
+                    message: "Test run was cancelled.",
+                    finishedAtMs: 200
+                )
+            )
+        }
+        controller.runClass(
+            projectPath: project,
+            framework: "net9.0",
+            className: "Harbor.Api.Tests.RunSyncTests"
+        )
+        #expect(controller.latestResultsByTestID[pass.id]?.outcome == .queued)
+        #expect(try lens(named: "Passes").state == .queued)
+        controller.cancelActiveRun()
+        await waitUntil { controller.lastCompletedRun?.state == .cancelled }
+        #expect(controller.activeRun == nil)
+        #expect(try lens(named: "Passes").state == .notRun)
+        #expect(try lens(named: "Passes").statusText == "Not run")
+        #expect(try lens(named: "Passes").actionTitle == "Run")
+        #expect(controller.tree.summary.notRunCount == 1)
+        #expect(controller.tree.summary.failedCount == 1)
+    }
 }

@@ -106,7 +106,7 @@ public struct TestExplorerInspectorView: View {
     }
 
     private var isCachedUnverified: Bool {
-        snapshot.isUnverifiedCache && !snapshot.tests.isEmpty
+        snapshot.isUnverifiedCache && !controller.effectiveTests.isEmpty
     }
 
     private var isStaleDiscovery: Bool {
@@ -114,21 +114,22 @@ public struct TestExplorerInspectorView: View {
     }
 
     private var showsFullBodyMissingRuntime: Bool {
-        snapshot.state == .missingRuntime && snapshot.tests.isEmpty
+        snapshot.state == .missingRuntime && controller.effectiveTests.isEmpty
     }
 
     private var showsFullBodyNoTests: Bool {
-        snapshot.state == .noTests && snapshot.tests.isEmpty
+        snapshot.state == .noTests && controller.effectiveTests.isEmpty
     }
 
     private var showsFullBodyFilterEmpty: Bool {
-        tree.rows.isEmpty && summary.isFiltered && !snapshot.tests.isEmpty && !controller.isDiscovering
+        tree.rows.isEmpty && summary.isFiltered
+            && !controller.effectiveTests.isEmpty && !controller.isDiscovering
     }
 
     private var showsFullBodyIdleEmpty: Bool {
         tree.rows.isEmpty
             && !controller.isDiscovering
-            && snapshot.tests.isEmpty
+            && controller.effectiveTests.isEmpty
             && !showsFullBodyMissingRuntime
             && !showsFullBodyNoTests
     }
@@ -151,14 +152,15 @@ public struct TestExplorerInspectorView: View {
         if !controller.availableTargets.isEmpty {
             return controller.availableTargets
         }
+        let effectiveTests = controller.effectiveTests
         var seen = Set<String>()
         var derived: [DotnetTargetDescriptor] = []
-        for test in snapshot.tests where seen.insert(test.projectPath).inserted {
+        for test in effectiveTests where seen.insert(test.projectPath).inserted {
             let name = test.projectName.isEmpty
                 ? ((test.projectPath as NSString).lastPathComponent as NSString).deletingPathExtension
                 : test.projectName
             let frameworks = Array(Set(
-                snapshot.tests.filter { $0.projectPath == test.projectPath }.map(\.framework)
+                effectiveTests.filter { $0.projectPath == test.projectPath }.map(\.framework)
             )).sorted()
             derived.append(
                 DotnetTargetDescriptor(
@@ -187,6 +189,7 @@ public struct TestExplorerInspectorView: View {
     }
 
     public var body: some View {
+        let _ = controller.stateRevision
         VStack(spacing: 0) {
             headerBar
             hairline
@@ -246,7 +249,7 @@ public struct TestExplorerInspectorView: View {
                 icon: .unfoldVertical,
                 label: "Expand all",
                 identifier: "workbench.tests.header.expandAll",
-                disabled: snapshot.tests.isEmpty
+                disabled: controller.effectiveTests.isEmpty
             ) {
                 controller.expandAll()
             }
@@ -255,7 +258,7 @@ public struct TestExplorerInspectorView: View {
                 icon: .chevronsDownUp,
                 label: "Collapse all",
                 identifier: "workbench.tests.header.collapseAll",
-                disabled: snapshot.tests.isEmpty
+                disabled: controller.effectiveTests.isEmpty
             ) {
                 controller.collapseAll()
             }
@@ -406,7 +409,7 @@ public struct TestExplorerInspectorView: View {
     }
 
     private var canRunAll: Bool {
-        !snapshot.tests.isEmpty
+        !controller.effectiveTests.isEmpty
             && snapshot.state != .missingRuntime
             && !controller.isDiscovering
     }
@@ -738,7 +741,7 @@ public struct TestExplorerInspectorView: View {
     }
 
     private var unverifiedCachedBanner: some View {
-        let countText = TestExplorerViewSupport.formatCount(snapshot.tests.count)
+        let countText = TestExplorerViewSupport.formatCount(controller.effectiveTests.count)
         let relativeAge = snapshot.cachedTimestampMs.map {
             TestExplorerViewSupport.formatRelativeTime(sinceMs: $0)
         } ?? "Previous session"
@@ -1027,7 +1030,7 @@ public struct TestExplorerInspectorView: View {
         if controller.isDiscovering {
             HStack(spacing: 12) {
                 summaryCounter(
-                    text: "\(TestExplorerViewSupport.formatCount(snapshot.tests.count)) found",
+                    text: "\(TestExplorerViewSupport.formatCount(controller.effectiveTests.count)) found",
                     dotColor: MinkPalette.link.color,
                     emphasized: true
                 )
@@ -1368,7 +1371,7 @@ public struct TestExplorerInspectorView: View {
     }
 
     private var missingRuntimeRunnerLabel: String {
-        snapshot.tests.first?.runner.displayName ?? "xUnit"
+        controller.effectiveTests.first?.runner.displayName ?? "xUnit"
     }
 
     private var missingRuntimeStateView: some View {
@@ -1888,7 +1891,7 @@ public struct TestExplorerInspectorView: View {
             return "A single InlineData case can't be isolated. The runner filters by method, so one row would run all \(count) cases."
         }
         if let selected = controller.selectedTest, selected.isParameterized {
-            let count = snapshot.tests.filter { $0.parameterGroupKey == selected.parameterGroupKey }.count
+            let count = controller.effectiveTests.filter { $0.parameterGroupKey == selected.parameterGroupKey }.count
             if count > 1 {
                 return "A single InlineData case can't be isolated. The runner filters by method, so one row would run all \(count) cases."
             }

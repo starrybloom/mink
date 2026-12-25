@@ -27,6 +27,7 @@ public struct CodeLensOverlayView: View {
         let _ = model.editorSoftWrap
         let _ = model.languageStatus.state
         let _ = model.activeDocumentId
+        let _ = model.testExplorerController.stateRevision
         let _ = model.testExplorerController.discoverySnapshot.discoveryID
         let _ = model.testExplorerController.latestResultsByTestID
         let _ = model.testExplorerController.activeRun?.runID
