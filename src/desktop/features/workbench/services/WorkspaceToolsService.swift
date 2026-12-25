@@ -48,6 +48,7 @@ public protocol WorkspaceToolsProviding: Sendable {
     func makeBuildRunBackend(for instance: any WorkspaceToolsInstance) -> (any BuildRunBackend)?
     func makeNuGetBackend(for instance: any WorkspaceToolsInstance) -> (any NuGetBackend)?
     func makeTestExplorerBackend(for instance: any WorkspaceToolsInstance) -> (any TestExplorerBackend)?
+    func makeDebugBackend(for instance: any WorkspaceToolsInstance) -> (any DebugBackend)?
 }
 
 public extension WorkspaceToolsProviding {
@@ -60,6 +61,10 @@ public extension WorkspaceToolsProviding {
     }
 
     func makeTestExplorerBackend(for instance: any WorkspaceToolsInstance) -> (any TestExplorerBackend)? {
+        nil
+    }
+
+    func makeDebugBackend(for instance: any WorkspaceToolsInstance) -> (any DebugBackend)? {
         nil
     }
 }

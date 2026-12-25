@@ -44,6 +44,7 @@ use crate::nuget::mutations::{
 };
 use crate::nuget::{NugetOperationTag, NugetState};
 use crate::testing::*;
+use crate::debug::model::*;
 
 mod trust;
 pub use trust::{TrustedWorkspace, revoke_workspace_trust, trusted_workspaces};
@@ -1115,6 +1116,1065 @@ impl WorkspaceTools {
     pub fn test_resolve_declaration(&self, test_id: String) -> TestDeclarationResolution {
         crate::testing::source::resolve_declaration(self, test_id)
     }
+
+    // -----------------------------------------------------------------------
+    // Debugger (#115–#126, #242, #248, #250–#252, #259, #490, #819, #821–#824)
+    // -----------------------------------------------------------------------
+
+    /// Resolves the bundled (or environment) netcoredbg debugger and Hot
+    /// Reload helper directories without starting a session.
+    pub fn debug_resolve_adapter(
+        &self,
+        bundled_debugger_dir: Option<String>,
+        bundled_hot_reload_dir: Option<String>,
+    ) -> DebugAdapterResolution {
+        crate::debug::resolver::resolve_debugger(
+            bundled_debugger_dir.as_deref().map(Path::new),
+            bundled_hot_reload_dir.as_deref().map(Path::new),
+        )
+    }
+
+    /// Lists local processes available for attach, optionally filtered.
+    pub fn debug_list_processes(
+        &self,
+        dotnet_only: bool,
+        search_query: Option<String>,
+    ) -> Vec<LocalProcessInfo> {
+        crate::debug::processes::list_processes_filtered(
+            dotnet_only,
+            search_query.as_deref().unwrap_or(""),
+            crate::debug::processes::ProcessSort::DotnetFirst,
+        )
+        .unwrap_or_default()
+    }
+
+    /// Launches a .NET project under the debugger.
+    pub fn debug_launch(&self, request: DebugLaunchRequest) -> DebugStartResult {
+        match self.trusted_debug_state("debug launch") {
+            Ok(state) => state.launch(request),
+            Err(error) => debug_rejected_start(error),
+        }
+    }
+
+    /// Attaches the debugger to an already running local .NET process.
+    pub fn debug_attach(&self, request: DebugAttachRequest) -> DebugStartResult {
+        match self.trusted_debug_state("debug attach") {
+            Ok(state) => state.attach(request),
+            Err(error) => debug_rejected_start(error),
+        }
+    }
+
+    /// Restarts a launched debug session using its original launch request.
+    pub fn debug_restart(&self, session_id: u64) -> DebugStartResult {
+        match self.trusted_debug_state("debug restart") {
+            Ok(state) => state.restart(session_id),
+            Err(error) => debug_rejected_start(error),
+        }
+    }
+
+    /// Stops a launched debug session (terminating its debuggee).
+    pub fn debug_stop(&self, session_id: u64) {
+        let state = lock(&self.inner).debug.clone();
+        state.stop(session_id);
+    }
+
+    /// Detaches from an attached debug session without killing its process.
+    pub fn debug_detach(&self, session_id: u64) {
+        let state = lock(&self.inner).debug.clone();
+        state.detach(session_id);
+    }
+
+    /// Resumes execution of a paused debug session.
+    pub fn debug_continue(&self, session_id: u64) {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.sessions.continue_session(session_id);
+    }
+
+    /// Requests a pause of a running debug session.
+    pub fn debug_pause(&self, session_id: u64) {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.sessions.pause_session(session_id);
+    }
+
+    /// Steps into the next statement.
+    pub fn debug_step_into(&self, session_id: u64) {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.sessions.step_into(session_id);
+    }
+
+    /// Steps over the next statement.
+    pub fn debug_step_over(&self, session_id: u64) {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.sessions.step_over(session_id);
+    }
+
+    /// Steps out of the current function.
+    pub fn debug_step_out(&self, session_id: u64) {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.sessions.step_out(session_id);
+    }
+
+    /// Resumes execution until the specified source location is reached.
+    pub fn debug_run_to_location(
+        &self,
+        session_id: u64,
+        canonical_path: String,
+        line: u32,
+    ) -> DebugStartResult {
+        let state = lock(&self.inner).debug.clone();
+        match state.sessions.run_to_location(session_id, &canonical_path, line) {
+            Ok(true) => DebugStartResult {
+                started: true,
+                session_id: Some(session_id),
+                error_state: None,
+                message: "Running to cursor location.".to_string(),
+            },
+            Ok(false) => DebugStartResult {
+                started: false,
+                session_id: Some(session_id),
+                error_state: Some("not-paused".to_string()),
+                message: "Run to cursor requires a paused debug session.".to_string(),
+            },
+            Err(message) => DebugStartResult {
+                started: false,
+                session_id: Some(session_id),
+                error_state: Some("failed".to_string()),
+                message,
+            },
+        }
+    }
+
+    /// Lists all debug sessions owned by this workspace.
+    pub fn debug_list_sessions(&self) -> Vec<DebugSessionSnapshot> {
+        lock(&self.inner)
+            .debug
+            .sessions
+            .list_sessions()
+    }
+
+    /// Selects the active debug session and returns its snapshot.
+    pub fn debug_select_session(&self, session_id: u64) -> Option<DebugSessionSnapshot> {
+        lock(&self.inner)
+            .debug
+            .sessions
+            .select_active_session(session_id)
+            .ok()
+    }
+
+    /// Lists saved source/function breakpoints, optionally filtered by search.
+    pub fn debug_list_breakpoints(&self, search: Option<String>) -> Vec<BreakpointRecord> {
+        let state = lock(&self.inner).debug.clone();
+        let query = search.unwrap_or_default();
+        if query.trim().is_empty() {
+            state.sessions.list_breakpoints()
+        } else {
+            state.sessions.search_breakpoints(query.trim())
+        }
+    }
+
+    /// Toggles a source breakpoint at `path:line`.
+    pub fn debug_toggle_source_breakpoint(
+        &self,
+        path: String,
+        line: u32,
+    ) -> BreakpointUpdateEvent {
+        let state = lock(&self.inner).debug.clone();
+        let result = state.sessions.toggle_source_breakpoint(&path, line);
+        let record = result.into_record();
+        debug_breakpoint_update(&state, Some(&record))
+    }
+
+    /// Creates or updates a source breakpoint.
+    pub fn debug_upsert_source_breakpoint(
+        &self,
+        spec: SourceBreakpointSpec,
+    ) -> BreakpointUpdateEvent {
+        let state = lock(&self.inner).debug.clone();
+        let record = state.sessions.upsert_source_breakpoint(spec);
+        debug_breakpoint_update(&state, Some(&record))
+    }
+
+    /// Creates or updates a function breakpoint.
+    pub fn debug_upsert_function_breakpoint(
+        &self,
+        spec: FunctionBreakpointSpec,
+    ) -> BreakpointUpdateEvent {
+        let state = lock(&self.inner).debug.clone();
+        let record = state.sessions.upsert_function_breakpoint(spec);
+        debug_breakpoint_update(&state, Some(&record))
+    }
+
+    /// Enables or disables one breakpoint by id.
+    pub fn debug_set_breakpoint_enabled(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> BreakpointUpdateEvent {
+        let state = lock(&self.inner).debug.clone();
+        let record = state.sessions.set_breakpoint_enabled(&id, enabled);
+        debug_breakpoint_update(&state, record.as_ref())
+    }
+
+    /// Enables or disables every breakpoint.
+    pub fn debug_set_all_breakpoints_enabled(&self, enabled: bool) -> BreakpointUpdateEvent {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.sessions.set_all_breakpoints_enabled(enabled);
+        debug_breakpoint_update(&state, None)
+    }
+
+    /// Deletes one breakpoint by id.
+    pub fn debug_delete_breakpoint(&self, id: String) -> BreakpointUpdateEvent {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.sessions.delete_breakpoint(&id);
+        debug_breakpoint_update(&state, None)
+    }
+
+    /// Deletes every saved breakpoint.
+    pub fn debug_delete_all_breakpoints(&self) -> BreakpointUpdateEvent {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.sessions.delete_all_breakpoints();
+        debug_breakpoint_update(&state, None)
+    }
+
+    /// Lists exception rules, optionally filtered by search.
+    pub fn debug_list_exception_rules(&self, search: Option<String>) -> Vec<ExceptionRule> {
+        let state = lock(&self.inner).debug.clone();
+        state
+            .sessions
+            .list_exception_rules(search.as_deref().unwrap_or(""))
+    }
+
+    /// Reports exception filter capabilities for a session (or no active
+    /// session when unspecified).
+    pub fn debug_exception_capabilities(
+        &self,
+        session_id: Option<u64>,
+    ) -> ExceptionCapabilities {
+        let state = lock(&self.inner).debug.clone();
+        let capabilities = session_id
+            .and_then(|id| state.sessions.get_session(id))
+            .map(|session| session.capabilities())
+            .unwrap_or_default();
+        crate::tools::lock(&state.exception_settings).compute_capabilities(&capabilities)
+    }
+
+    /// Updates one exception rule and pushes changes to live sessions.
+    pub fn debug_set_exception_rule(
+        &self,
+        exception_type: String,
+        break_when_thrown: bool,
+        break_on_user_unhandled: bool,
+    ) -> Vec<ExceptionRule> {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.sessions.set_exception_rule(
+            &exception_type,
+            break_when_thrown,
+            break_on_user_unhandled,
+        );
+        state.sessions.list_exception_rules("")
+    }
+
+    /// Adds a custom exception rule.
+    pub fn debug_add_custom_exception_rule(
+        &self,
+        exception_type: String,
+    ) -> Vec<ExceptionRule> {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.sessions.add_custom_exception_rule(&exception_type);
+        state.sessions.list_exception_rules("")
+    }
+
+    /// Removes a custom exception rule.
+    pub fn debug_remove_custom_exception_rule(
+        &self,
+        exception_type: String,
+    ) -> Vec<ExceptionRule> {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.sessions.remove_custom_exception_rule(&exception_type);
+        state.sessions.list_exception_rules("")
+    }
+
+    /// Restores default exception rules and pushes them to live sessions.
+    pub fn debug_restore_default_exception_rules(&self) -> Vec<ExceptionRule> {
+        let state = lock(&self.inner).debug.clone();
+        state.sessions.restore_default_exception_rules()
+    }
+
+    /// Lists threads for a paused stop generation.
+    pub fn debug_get_threads(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+    ) -> Vec<DebugThreadInfo> {
+        let state = lock(&self.inner).debug.clone();
+        let Some(session) = state.sessions.get_session(session_id) else {
+            return Vec::new();
+        };
+        let snapshot = session.snapshot();
+        let inspector = crate::debug::SessionDapInspector::new(session);
+        crate::debug::inspection::fetch_threads(
+            session_id,
+            stop_generation,
+            snapshot.active_thread_id,
+            &inspector,
+        )
+        .unwrap_or_default()
+    }
+
+    /// Fetches the call stack for one thread at a stop generation.
+    pub fn debug_get_call_stack(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        thread_id: i64,
+        just_my_code: bool,
+        show_external_code: bool,
+    ) -> Vec<DebugStackFrame> {
+        let state = lock(&self.inner).debug.clone();
+        let Some(session) = state.sessions.get_session(session_id) else {
+            return Vec::new();
+        };
+        let inspector = crate::debug::SessionDapInspector::new(session);
+        crate::debug::inspection::fetch_call_stack(
+            session_id,
+            stop_generation,
+            thread_id,
+            Path::new(&state.workspace_path),
+            just_my_code,
+            show_external_code,
+            &inspector,
+        )
+        .unwrap_or_default()
+    }
+
+    /// Fetches locals and autos for one frame.
+    pub fn debug_get_variables(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        frame_id: i64,
+        source_file: Option<String>,
+        paused_line: Option<u32>,
+    ) -> Option<DebugVariablesSnapshot> {
+        let state = lock(&self.inner).debug.clone();
+        let session = state.sessions.get_session(session_id)?;
+        let inspector = crate::debug::SessionDapInspector::new(session);
+        let mut tracker = crate::tools::lock(&state.change_tracker);
+        crate::debug::inspection::fetch_variables(
+            session_id,
+            stop_generation,
+            frame_id,
+            source_file.as_deref(),
+            paused_line.unwrap_or(0),
+            &mut tracker,
+            &inspector,
+        )
+        .ok()
+    }
+
+    /// Lazily expands child variables for a variables reference.
+    pub fn debug_expand_variable(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        variables_reference: u64,
+        ancestor_refs: Vec<u64>,
+    ) -> Vec<DebugVariableNode> {
+        let state = lock(&self.inner).debug.clone();
+        let Some(session) = state.sessions.get_session(session_id) else {
+            return Vec::new();
+        };
+        let inspector = crate::debug::SessionDapInspector::new(session);
+        let mut tracker = crate::tools::lock(&state.change_tracker);
+        crate::debug::inspection::expand_variable_children(
+            session_id,
+            stop_generation,
+            variables_reference,
+            &ancestor_refs,
+            &mut tracker,
+            &inspector,
+        )
+        .unwrap_or_default()
+    }
+
+    /// Sets a variable value through DAP `setVariable`, keeping the previous
+    /// value on rejection and reporting the error on the returned node.
+    pub fn debug_set_variable(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        parent_variables_reference: u64,
+        name: String,
+        value: String,
+    ) -> DebugVariableNode {
+        let state = lock(&self.inner).debug.clone();
+        let error_node = |message: String| DebugVariableNode {
+            id: format!("set:{parent_variables_reference}:{name}"),
+            name: name.clone(),
+            value: String::new(),
+            type_name: String::new(),
+            evaluate_name: Some(name.clone()),
+            variables_reference: 0,
+            has_children: false,
+            changed: false,
+            error_message: Some(message),
+            can_set_value: false,
+        };
+        let Some(session) = state.sessions.get_session(session_id) else {
+            return error_node(format!("Debug session {session_id} was not found."));
+        };
+        let inspector = crate::debug::SessionDapInspector::new(session);
+        match crate::debug::inspection::set_variable_value(
+            session_id,
+            stop_generation,
+            parent_variables_reference,
+            &name,
+            &value,
+            &inspector,
+        ) {
+            Ok(node) => node,
+            Err(message) => error_node(message),
+        }
+    }
+
+    /// Builds the inline exception helper for the current exception stop.
+    pub fn debug_get_exception_helper(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+    ) -> Option<ExceptionHelperInfo> {
+        let state = lock(&self.inner).debug.clone();
+        let session = state.sessions.get_session(session_id)?;
+        let snapshot = session.snapshot();
+        if snapshot.stage != DebugSessionStage::Paused
+            || snapshot.stop_generation != stop_generation
+        {
+            return None;
+        }
+        let thread_id = snapshot.active_thread_id?;
+        let frame_id = snapshot.active_frame_id.unwrap_or(0);
+        let exception_type = session
+            .client()
+            .exception_info(thread_id)
+            .ok()
+            .flatten()
+            .map(|info| info.exception_id)
+            .unwrap_or_default();
+        let break_when_thrown_enabled = crate::tools::lock(&state.exception_settings)
+            .is_break_when_thrown_enabled(&exception_type);
+        let inspector = crate::debug::SessionDapInspector::new(session);
+        crate::debug::inspection::build_exception_helper(
+            session_id,
+            stop_generation,
+            thread_id,
+            frame_id,
+            snapshot.current_file.as_deref(),
+            snapshot.current_line,
+            break_when_thrown_enabled,
+            &inspector,
+        )
+        .ok()
+    }
+
+    /// Lists saved watches, evaluated against the paused session when present.
+    pub fn debug_list_watches(
+        &self,
+        session_id: Option<u64>,
+        stop_generation: Option<u64>,
+        frame_id: Option<i64>,
+    ) -> Vec<DebugWatchEntry> {
+        let state = lock(&self.inner).debug.clone();
+        debug_watch_rows(&state, session_id, stop_generation, frame_id)
+    }
+
+    /// Adds a watch expression.
+    pub fn debug_add_watch(&self, expression: String) -> Vec<DebugWatchEntry> {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.watch_store.add_watch(&expression);
+        debug_active_watch_rows(&state)
+    }
+
+    /// Updates a watch expression.
+    pub fn debug_update_watch(&self, id: String, expression: String) -> Vec<DebugWatchEntry> {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.watch_store.update_watch(&id, &expression);
+        debug_active_watch_rows(&state)
+    }
+
+    /// Removes one watch expression.
+    pub fn debug_remove_watch(&self, id: String) -> Vec<DebugWatchEntry> {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.watch_store.remove_watch(&id);
+        debug_active_watch_rows(&state)
+    }
+
+    /// Clears every watch expression.
+    pub fn debug_clear_watches(&self) -> Vec<DebugWatchEntry> {
+        let state = lock(&self.inner).debug.clone();
+        state.watch_store.clear_watches();
+        debug_active_watch_rows(&state)
+    }
+
+    /// Evaluates a QuickWatch expression in the active frame.
+    pub fn debug_evaluate_quick_watch(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        frame_id: i64,
+        expression: String,
+    ) -> DebugEvaluateResult {
+        let state = lock(&self.inner).debug.clone();
+        let error_result = |message: String| DebugEvaluateResult {
+            session_id,
+            stop_generation,
+            frame_id,
+            expression: expression.clone(),
+            value: String::new(),
+            type_name: String::new(),
+            variables_reference: 0,
+            has_children: false,
+            error_message: Some(message),
+        };
+        let Some(session) = state.sessions.get_session(session_id) else {
+            return error_result(format!("Debug session {session_id} was not found."));
+        };
+        let inspector = crate::debug::SessionDapInspector::new(session);
+        match crate::debug::inspection::evaluate_quick_watch(
+            session_id,
+            stop_generation,
+            frame_id,
+            &expression,
+            &inspector,
+        ) {
+            Ok(result) => result,
+            Err(message) => error_result(message),
+        }
+    }
+
+    /// Evaluates a hover DataTip expression bound to the active stop.
+    pub fn debug_evaluate_hover_datatip(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        frame_id: i64,
+        expression: String,
+    ) -> Option<DebugEvaluateResult> {
+        let state = lock(&self.inner).debug.clone();
+        let session = state.sessions.get_session(session_id)?;
+        let inspector = crate::debug::SessionDapInspector::new(session);
+        crate::debug::inspection::evaluate_hover_datatip(
+            session_id,
+            stop_generation,
+            frame_id,
+            &expression,
+            &inspector,
+        )
+        .ok()
+        .flatten()
+    }
+
+    /// Lists pinned DataTips, refreshing them against the paused session.
+    pub fn debug_list_pinned_datatips(
+        &self,
+        session_id: Option<u64>,
+        stop_generation: Option<u64>,
+        frame_id: Option<i64>,
+        current_file: Option<String>,
+    ) -> Vec<PinnedDataTipRecord> {
+        let state = lock(&self.inner).debug.clone();
+        let resolved_session = session_id.or_else(|| state.sessions.active_session_id());
+        let mut records = if let (Some(session_id), Some(stop_generation)) =
+            (resolved_session, stop_generation)
+            && let Some(session) = state.sessions.get_session(session_id)
+        {
+            let snapshot = session.snapshot();
+            let resolved_frame = frame_id.or(snapshot.active_frame_id).unwrap_or(0);
+            let inspector = crate::debug::SessionDapInspector::new(session);
+            let mut tracker = crate::tools::lock(&state.change_tracker);
+            state.pinned_datatips.refresh_pinned_datatips(
+                session_id,
+                stop_generation,
+                resolved_frame,
+                current_file.as_deref(),
+                snapshot.stage == DebugSessionStage::Paused,
+                &mut tracker,
+                &inspector,
+            )
+        } else if let Some(file) = current_file.as_deref().filter(|file| !file.trim().is_empty()) {
+            state.pinned_datatips.list_for_file(file)
+        } else {
+            state.pinned_datatips.list_all()
+        };
+        if let Some(file) = current_file.as_deref().filter(|file| !file.trim().is_empty()) {
+            let canonical = crate::debug::breakpoints::canonicalize_or_normalize(file);
+            records.retain(|record| record.canonical_path == canonical);
+        }
+        records
+    }
+
+    /// Pins a DataTip expression to a source location.
+    pub fn debug_pin_datatip(
+        &self,
+        canonical_path: String,
+        line: u32,
+        expression: String,
+    ) -> Vec<PinnedDataTipRecord> {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state
+            .pinned_datatips
+            .pin(&canonical_path, line, &expression);
+        state.pinned_datatips.list_all()
+    }
+
+    /// Removes one pinned DataTip.
+    pub fn debug_unpin_datatip(&self, id: String) -> Vec<PinnedDataTipRecord> {
+        let state = lock(&self.inner).debug.clone();
+        let _ = state.pinned_datatips.unpin(&id);
+        state.pinned_datatips.list_all()
+    }
+
+    /// Removes all pinned DataTips.
+    pub fn debug_clear_pinned_datatips(&self) -> Vec<PinnedDataTipRecord> {
+        let state = lock(&self.inner).debug.clone();
+        state.pinned_datatips.clear_all();
+        state.pinned_datatips.list_all()
+    }
+
+    /// Updates note, position, or collapsed state for a pinned DataTip.
+    pub fn debug_update_pinned_datatip(
+        &self,
+        id: String,
+        note: Option<String>,
+        offset_x: Option<f64>,
+        offset_y: Option<f64>,
+        collapsed: Option<bool>,
+    ) -> Vec<PinnedDataTipRecord> {
+        let state = lock(&self.inner).debug.clone();
+        let current = state
+            .pinned_datatips
+            .list_all()
+            .into_iter()
+            .find(|record| record.id == id);
+        if let Some(record) = current {
+            if let Some(note) = note.as_deref() {
+                let _ = state.pinned_datatips.update_note(&id, note);
+            }
+            if offset_x.is_some() || offset_y.is_some() {
+                let _ = state.pinned_datatips.update_position(
+                    &id,
+                    offset_x.unwrap_or(record.offset_x),
+                    offset_y.unwrap_or(record.offset_y),
+                );
+            }
+            if let Some(collapsed) = collapsed {
+                let _ = state.pinned_datatips.set_collapsed(&id, collapsed);
+            }
+        }
+        state.pinned_datatips.list_all()
+    }
+
+    /// Queries the Debug Console for one session.
+    pub fn debug_query_console(
+        &self,
+        session_id: u64,
+        categories: Vec<DebugConsoleCategory>,
+        search: Option<String>,
+    ) -> Vec<DebugConsoleEntry> {
+        let state = lock(&self.inner).debug.clone();
+        let entries = crate::tools::lock(&state.console_store).query(
+            session_id,
+            None,
+            search.as_deref(),
+        );
+        if categories.is_empty() {
+            entries
+        } else {
+            entries
+                .into_iter()
+                .filter(|entry| categories.contains(&entry.category))
+                .collect()
+        }
+    }
+
+    /// Clears the Debug Console for one session.
+    pub fn debug_clear_console(&self, session_id: u64) {
+        let state = lock(&self.inner).debug.clone();
+        crate::tools::lock(&state.console_store).clear(session_id);
+    }
+
+    /// Evaluates an Immediate Window expression and records console rows.
+    pub fn debug_evaluate_immediate(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        frame_id: i64,
+        expression: String,
+    ) -> DebugConsoleEntry {
+        let state = lock(&self.inner).debug.clone();
+        let mut store = crate::tools::lock(&state.console_store);
+        let prior_seq = store
+            .query(session_id, None, None)
+            .into_iter()
+            .map(|entry| entry.seq)
+            .max()
+            .unwrap_or(0);
+        let outcome = match state.sessions.get_session(session_id) {
+            Some(session) => {
+                let inspector = crate::debug::SessionDapInspector::new(session);
+                crate::debug::inspection::evaluate_immediate(
+                    session_id,
+                    stop_generation,
+                    frame_id,
+                    &expression,
+                    &mut store,
+                    &inspector,
+                )
+            }
+            None => Err(format!("Debug session {session_id} was not found.")),
+        };
+        let appended: Vec<DebugConsoleEntry> = store
+            .query(session_id, None, None)
+            .into_iter()
+            .filter(|entry| entry.seq > prior_seq)
+            .collect();
+        match outcome {
+            Ok(entry) => {
+                drop(store);
+                for appended_entry in appended {
+                    crate::events::dispatch(appended_entry);
+                }
+                entry
+            }
+            Err(message) => {
+                let error_entry = store.append(DebugConsoleEntry {
+                    session_id,
+                    seq: 0,
+                    timestamp_ms: 0,
+                    category: DebugConsoleCategory::ReplError,
+                    message,
+                    variables_reference: 0,
+                    has_children: false,
+                    type_name: None,
+                });
+                drop(store);
+                for appended_entry in appended {
+                    crate::events::dispatch(appended_entry);
+                }
+                crate::events::dispatch(error_entry.clone());
+                error_entry
+            }
+        }
+    }
+
+    /// Returns Immediate Window command history for a session.
+    pub fn debug_console_history(&self, session_id: u64) -> Vec<String> {
+        let state = lock(&self.inner).debug.clone();
+        crate::tools::lock(&state.console_store).history(session_id)
+    }
+
+    /// Returns historical snapshot navigation state for a session.
+    pub fn debug_historical_navigation_state(
+        &self,
+        session_id: u64,
+    ) -> HistoricalNavigationState {
+        let state = lock(&self.inner).debug.clone();
+        crate::tools::lock(&state.history_store).navigation_state(session_id)
+    }
+
+    /// Lists retained historical stop snapshots for a session.
+    pub fn debug_list_historical_snapshots(
+        &self,
+        session_id: u64,
+    ) -> Vec<DebugHistoricalSnapshot> {
+        let state = lock(&self.inner).debug.clone();
+        crate::tools::lock(&state.history_store).list_snapshots(session_id)
+    }
+
+    /// Steps to the previous historical snapshot.
+    pub fn debug_step_backward(&self, session_id: u64) -> Option<DebugHistoricalSnapshot> {
+        let state = lock(&self.inner).debug.clone();
+        let (_, snapshot) = crate::tools::lock(&state.history_store).step_backward(session_id);
+        snapshot
+    }
+
+    /// Steps to the next historical snapshot.
+    pub fn debug_step_forward(&self, session_id: u64) -> Option<DebugHistoricalSnapshot> {
+        let state = lock(&self.inner).debug.clone();
+        let (_, snapshot) = crate::tools::lock(&state.history_store).step_forward(session_id);
+        snapshot
+    }
+
+    /// Selects a historical snapshot by id.
+    pub fn debug_select_historical_snapshot(
+        &self,
+        session_id: u64,
+        snapshot_id: u64,
+    ) -> Option<DebugHistoricalSnapshot> {
+        let state = lock(&self.inner).debug.clone();
+        crate::tools::lock(&state.history_store)
+            .select_snapshot_by_id(session_id, snapshot_id)
+    }
+
+    /// Returns to live mode from historical navigation.
+    pub fn debug_return_to_live(&self, session_id: u64) -> HistoricalNavigationState {
+        let state = lock(&self.inner).debug.clone();
+        crate::tools::lock(&state.history_store).return_to_live(session_id)
+    }
+
+    /// Updates the per-session historical snapshot budget.
+    pub fn debug_set_historical_budget(&self, limit: u32) {
+        let state = lock(&self.inner).debug.clone();
+        crate::tools::lock(&state.history_store).set_budget(limit as usize);
+    }
+
+    /// Queries one session's Diagnostic Tools timeline.
+    pub fn debug_query_timeline_events(
+        &self,
+        session_id: u64,
+        categories: Vec<DiagnosticEventCategory>,
+        search: Option<String>,
+        range_start_ms: Option<u64>,
+        range_end_ms: Option<u64>,
+    ) -> Vec<DiagnosticTimelineEvent> {
+        let state = lock(&self.inner).debug.clone();
+        let categories = if categories.is_empty() {
+            None
+        } else {
+            Some(categories)
+        };
+        let range = match (range_start_ms, range_end_ms) {
+            (None, None) => None,
+            (Some(start), Some(end)) => Some((start, end)),
+            (Some(start), None) => Some((start, u64::MAX)),
+            (None, Some(end)) => Some((0, end)),
+        };
+        crate::tools::lock(&state.timeline_store)
+            .query(
+                session_id,
+                categories.as_deref(),
+                search.as_deref(),
+                range,
+            )
+            .events
+    }
+
+    /// Returns timeline eviction metadata for one session.
+    pub fn debug_timeline_eviction_info(
+        &self,
+        session_id: u64,
+    ) -> DebugTimelineEvictionInfo {
+        let state = lock(&self.inner).debug.clone();
+        let result = crate::tools::lock(&state.timeline_store)
+            .query(session_id, None, None, None);
+        DebugTimelineEvictionInfo {
+            evicted_count: result.evicted_count,
+            retained_from_ms: result.retained_from_ms,
+        }
+    }
+
+    /// Returns recorded telemetry samples for a session range.
+    pub fn debug_get_telemetry_samples(
+        &self,
+        session_id: u64,
+        range_start_ms: Option<u64>,
+        range_end_ms: Option<u64>,
+    ) -> Vec<DiagnosticTelemetrySample> {
+        let state = lock(&self.inner).debug.clone();
+        state.telemetry.samples_in_range(
+            session_id,
+            range_start_ms.unwrap_or(0),
+            range_end_ms.unwrap_or(u64::MAX),
+        )
+    }
+
+    /// Pauses or resumes diagnostic telemetry recording for a session.
+    pub fn debug_set_telemetry_recording(&self, session_id: u64, recording: bool) {
+        let state = lock(&self.inner).debug.clone();
+        state.telemetry.set_recording_paused(session_id, !recording);
+    }
+
+    /// Starts or stops opt-in CPU profiling for a session.
+    pub fn debug_set_cpu_profiling(&self, session_id: u64, enabled: bool) -> bool {
+        match self.trusted_debug_state("CPU profiling") {
+            Ok(state) => state.set_cpu_profiling(session_id, enabled),
+            Err(_) => false,
+        }
+    }
+
+    /// Builds a CPU profile snapshot for a session range.
+    pub fn debug_get_cpu_profile(
+        &self,
+        session_id: u64,
+        range_start_ms: Option<u64>,
+        range_end_ms: Option<u64>,
+        just_my_code: bool,
+        show_external_code: bool,
+    ) -> CpuProfileSnapshot {
+        let state = lock(&self.inner).debug.clone();
+        state.profiler.build_snapshot(
+            session_id,
+            range_start_ms.unwrap_or(0),
+            range_end_ms.unwrap_or(u64::MAX),
+            just_my_code,
+            show_external_code,
+            &|_, _| None,
+        )
+    }
+
+    /// Captures an on-demand managed heap snapshot for a debug session.
+    pub fn debug_take_memory_snapshot(&self, session_id: u64) -> MemorySnapshotSummary {
+        match self.trusted_debug_state("memory snapshot") {
+            Ok(state) => state.take_memory_snapshot(session_id),
+            Err((closed, message)) => MemorySnapshotSummary {
+                snapshot_id: 0,
+                session_id,
+                timestamp_ms: crate::debug::history::now_ms(),
+                relative_ms: 0,
+                total_objects: 0,
+                total_heap_bytes: 0,
+                objects_diff: 0,
+                heap_bytes_diff: 0,
+                status: if closed { "closed" } else { "blocked" }.to_string(),
+                error_message: Some(message),
+            },
+        }
+    }
+
+    /// Lists captured memory snapshots for a session.
+    pub fn debug_list_memory_snapshots(
+        &self,
+        session_id: u64,
+    ) -> Vec<MemorySnapshotSummary> {
+        let state = lock(&self.inner).debug.clone();
+        crate::tools::lock(&state.memory_snapshots).list_snapshots(session_id)
+    }
+
+    /// Compares a memory snapshot against an optional baseline.
+    pub fn debug_compare_memory_snapshots(
+        &self,
+        session_id: u64,
+        snapshot_id: u64,
+        baseline_snapshot_id: Option<u64>,
+        search: Option<String>,
+        hide_system_types: bool,
+    ) -> MemorySnapshotComparison {
+        let state = lock(&self.inner).debug.clone();
+        crate::tools::lock(&state.memory_snapshots).compare_snapshots(
+            session_id,
+            snapshot_id,
+            baseline_snapshot_id,
+            search.as_deref(),
+            hide_system_types,
+        )
+    }
+
+    /// Applies Hot Reload source updates to a running launched session.
+    ///
+    /// `updated_files` carries one entry per changed file where `key` is the
+    /// file path and `value` is the full updated file text.
+    pub fn debug_apply_hot_reload(
+        &self,
+        session_id: u64,
+        updated_files: Vec<DebugEnvVar>,
+    ) -> HotReloadApplyResult {
+        match self.trusted_debug_state("Hot Reload") {
+            Ok(state) => state.apply_hot_reload(session_id, updated_files),
+            Err((_, message)) => HotReloadApplyResult {
+                session_id,
+                applied: false,
+                applied_file_count: 0,
+                summary: message.clone(),
+                rude_edits: Vec::new(),
+                requires_rebuild_and_restart: false,
+                error_message: Some(message),
+            },
+        }
+    }
+}
+
+impl WorkspaceTools {
+    fn trusted_debug_state(
+        &self,
+        action: &str,
+    ) -> Result<crate::debug::DebugState, (bool, String)> {
+        let inner = lock(&self.inner);
+        if inner.closed {
+            return Err((true, self.closed_message(Some(action))));
+        }
+        if !inner.trusted || !self.valid_workspace() {
+            return Err((false, self.restricted_message(Some(action))));
+        }
+        Ok(inner.debug.clone())
+    }
+}
+
+fn debug_rejected_start((closed, message): (bool, String)) -> DebugStartResult {
+    DebugStartResult {
+        started: false,
+        session_id: None,
+        error_state: Some(if closed { "closed" } else { "restricted" }.to_string()),
+        message,
+    }
+}
+
+fn debug_breakpoint_update(
+    state: &crate::debug::DebugState,
+    record: Option<&BreakpointRecord>,
+) -> BreakpointUpdateEvent {
+    let warning_message = record.and_then(|record| {
+        (record.verification_state == BreakpointVerificationState::Rejected)
+            .then(|| record.verification_message.clone())
+            .flatten()
+    });
+    BreakpointUpdateEvent {
+        workspace_path: state.workspace_path.clone(),
+        session_id: None,
+        breakpoints: state.sessions.list_breakpoints(),
+        warning_message,
+    }
+}
+
+fn debug_watch_rows(
+    state: &crate::debug::DebugState,
+    session_id: Option<u64>,
+    stop_generation: Option<u64>,
+    frame_id: Option<i64>,
+) -> Vec<DebugWatchEntry> {
+    let resolved_session = session_id.or_else(|| state.sessions.active_session_id());
+    if let (Some(session_id), Some(stop_generation)) = (resolved_session, stop_generation)
+        && let Some(session) = state.sessions.get_session(session_id)
+    {
+        let resolved_frame = frame_id
+            .or_else(|| session.snapshot().active_frame_id)
+            .unwrap_or(0);
+        let inspector = crate::debug::SessionDapInspector::new(session);
+        let mut tracker = crate::tools::lock(&state.change_tracker);
+        return crate::debug::inspection::evaluate_watches(
+            session_id,
+            stop_generation,
+            resolved_frame,
+            &state.watch_store,
+            &mut tracker,
+            &inspector,
+        );
+    }
+    state.watch_store.list_watches()
+}
+
+fn debug_active_watch_rows(state: &crate::debug::DebugState) -> Vec<DebugWatchEntry> {
+    if let Some(snapshot) = state
+        .sessions
+        .active_session_snapshot()
+        .filter(|snapshot| snapshot.stage == DebugSessionStage::Paused)
+    {
+        return debug_watch_rows(
+            state,
+            Some(snapshot.session_id),
+            Some(snapshot.stop_generation),
+            snapshot.active_frame_id,
+        );
+    }
+    state.watch_store.list_watches()
 }
 
 impl WorkspaceTools {

@@ -476,6 +476,13 @@ pub struct DiagnosticTimelineEvent {
     pub snapshot_id: Option<u64>,
 }
 
+/// Eviction metadata for one session's retained Diagnostic Tools timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Default, uniffi::Record)]
+pub struct DebugTimelineEvictionInfo {
+    pub evicted_count: u64,
+    pub retained_from_ms: Option<u64>,
+}
+
 /// One Diagnostic Tools telemetry sample.
 ///
 /// Memory is stored in exact bytes and CPU in hundredths of a percent

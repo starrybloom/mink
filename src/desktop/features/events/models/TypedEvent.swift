@@ -19,6 +19,25 @@ public typealias DotnetOperationState = MinkRuntime.DotnetOperationState
 public typealias DotnetOperationSnapshot = MinkRuntime.DotnetOperationSnapshot
 public typealias DotnetOutputAppended = MinkRuntime.DotnetOutputAppended
 public typealias DotnetBuildProblemsUpdated = MinkRuntime.DotnetBuildProblemsUpdated
+public typealias DebugSessionSnapshot = MinkRuntime.DebugSessionSnapshot
+public typealias BreakpointUpdateEvent = MinkRuntime.BreakpointUpdateEvent
+public typealias DebugConsoleEntry = MinkRuntime.DebugConsoleEntry
+public typealias ExceptionHelperInfo = MinkRuntime.ExceptionHelperInfo
+public typealias DiagnosticTimelineEvent = MinkRuntime.DiagnosticTimelineEvent
+public typealias DiagnosticTelemetrySample = MinkRuntime.DiagnosticTelemetrySample
+public typealias HotReloadApplyResult = MinkRuntime.HotReloadApplyResult
+public typealias BreakpointRecord = MinkRuntime.BreakpointRecord
+public typealias InnerExceptionSummary = MinkRuntime.InnerExceptionSummary
+public typealias HotReloadRudeEdit = MinkRuntime.HotReloadRudeEdit
+public typealias BreakpointKind = MinkRuntime.BreakpointKind
+public typealias DebugSessionOwnership = MinkRuntime.DebugSessionOwnership
+public typealias DebugSessionStage = MinkRuntime.DebugSessionStage
+public typealias DebugStopReason = MinkRuntime.DebugStopReason
+public typealias DebugBreakpointVerificationState = MinkRuntime.BreakpointVerificationState
+public typealias DebugHitCountOperator = MinkRuntime.HitCountOperator
+public typealias ExceptionBreakMode = MinkRuntime.ExceptionBreakMode
+public typealias DebugConsoleCategory = MinkRuntime.DebugConsoleCategory
+public typealias DiagnosticEventCategory = MinkRuntime.DiagnosticEventCategory
 
 /// A typed payload that maps to one variant of the generated `Event` enum.
 /// Enables generic `dispatch<T>` / `subscribe(T.self)` ergonomics on top of
@@ -143,4 +162,67 @@ extension MinkRuntime.TestCaseResult: TypedEventPayload {
     }
 
     public var event: BackendEvent { .testCaseUpdated(self) }
+}
+
+extension MinkRuntime.DebugSessionSnapshot: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .debugSessionUpdated(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .debugSessionUpdated(self) }
+}
+
+extension MinkRuntime.BreakpointUpdateEvent: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .debugBreakpointsUpdated(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .debugBreakpointsUpdated(self) }
+}
+
+extension MinkRuntime.DebugConsoleEntry: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .debugConsoleAppended(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .debugConsoleAppended(self) }
+}
+
+extension MinkRuntime.ExceptionHelperInfo: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .debugExceptionPaused(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .debugExceptionPaused(self) }
+}
+
+extension MinkRuntime.DiagnosticTimelineEvent: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .debugTimelineEventAppended(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .debugTimelineEventAppended(self) }
+}
+
+extension MinkRuntime.DiagnosticTelemetrySample: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .debugTelemetrySampled(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .debugTelemetrySampled(self) }
+}
+
+extension MinkRuntime.HotReloadApplyResult: TypedEventPayload {
+    public init?(_ event: BackendEvent) {
+        guard case .debugHotReloadUpdated(let payload) = event else { return nil }
+        self = payload
+    }
+
+    public var event: BackendEvent { .debugHotReloadUpdated(self) }
 }

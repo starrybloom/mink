@@ -48,6 +48,16 @@ public struct LiveWorkspaceToolsProvider: WorkspaceToolsProviding {
             workspaceRoot: live.workspaceRoot
         )
     }
+
+    public func makeDebugBackend(
+        for instance: any WorkspaceToolsInstance
+    ) -> (any DebugBackend)? {
+        guard let live = instance as? LiveWorkspaceToolsInstance else { return nil }
+        return LiveDebugBackend(
+            tools: live.sharedTools(),
+            workspaceRoot: live.workspaceRoot
+        )
+    }
 }
 
 final class LiveWorkspaceToolsInstance: WorkspaceToolsInstance, @unchecked Sendable {

@@ -109,3 +109,7 @@ path = "../../../test/backend/runtime/debug/diagnostics_test.rs"
 [[test]]
 name = "debug_hot_reload"
 path = "../../../test/backend/runtime/debug/hot_reload_test.rs"
+
+[[test]]
+name = "debug_runtime_bridge"
+path = "../../../test/backend/runtime/debug/runtime_bridge_test.rs"

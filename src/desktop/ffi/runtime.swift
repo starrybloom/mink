@@ -1112,6 +1112,352 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func close() 
     
     /**
+     * Adds a custom exception rule.
+     */
+    func debugAddCustomExceptionRule(exceptionType: String)  -> [ExceptionRule]
+    
+    /**
+     * Adds a watch expression.
+     */
+    func debugAddWatch(expression: String)  -> [DebugWatchEntry]
+    
+    /**
+     * Applies Hot Reload source updates to a running launched session.
+     *
+     * `updated_files` carries one entry per changed file where `key` is the
+     * file path and `value` is the full updated file text.
+     */
+    func debugApplyHotReload(sessionId: UInt64, updatedFiles: [DebugEnvVar])  -> HotReloadApplyResult
+    
+    /**
+     * Attaches the debugger to an already running local .NET process.
+     */
+    func debugAttach(request: DebugAttachRequest)  -> DebugStartResult
+    
+    /**
+     * Clears the Debug Console for one session.
+     */
+    func debugClearConsole(sessionId: UInt64) 
+    
+    /**
+     * Removes all pinned DataTips.
+     */
+    func debugClearPinnedDatatips()  -> [PinnedDataTipRecord]
+    
+    /**
+     * Clears every watch expression.
+     */
+    func debugClearWatches()  -> [DebugWatchEntry]
+    
+    /**
+     * Compares a memory snapshot against an optional baseline.
+     */
+    func debugCompareMemorySnapshots(sessionId: UInt64, snapshotId: UInt64, baselineSnapshotId: UInt64?, search: String?, hideSystemTypes: Bool)  -> MemorySnapshotComparison
+    
+    /**
+     * Returns Immediate Window command history for a session.
+     */
+    func debugConsoleHistory(sessionId: UInt64)  -> [String]
+    
+    /**
+     * Resumes execution of a paused debug session.
+     */
+    func debugContinue(sessionId: UInt64) 
+    
+    /**
+     * Deletes every saved breakpoint.
+     */
+    func debugDeleteAllBreakpoints()  -> BreakpointUpdateEvent
+    
+    /**
+     * Deletes one breakpoint by id.
+     */
+    func debugDeleteBreakpoint(id: String)  -> BreakpointUpdateEvent
+    
+    /**
+     * Detaches from an attached debug session without killing its process.
+     */
+    func debugDetach(sessionId: UInt64) 
+    
+    /**
+     * Evaluates a hover DataTip expression bound to the active stop.
+     */
+    func debugEvaluateHoverDatatip(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, expression: String)  -> DebugEvaluateResult?
+    
+    /**
+     * Evaluates an Immediate Window expression and records console rows.
+     */
+    func debugEvaluateImmediate(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, expression: String)  -> DebugConsoleEntry
+    
+    /**
+     * Evaluates a QuickWatch expression in the active frame.
+     */
+    func debugEvaluateQuickWatch(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, expression: String)  -> DebugEvaluateResult
+    
+    /**
+     * Reports exception filter capabilities for a session (or no active
+     * session when unspecified).
+     */
+    func debugExceptionCapabilities(sessionId: UInt64?)  -> ExceptionCapabilities
+    
+    /**
+     * Lazily expands child variables for a variables reference.
+     */
+    func debugExpandVariable(sessionId: UInt64, stopGeneration: UInt64, variablesReference: UInt64, ancestorRefs: [UInt64])  -> [DebugVariableNode]
+    
+    /**
+     * Fetches the call stack for one thread at a stop generation.
+     */
+    func debugGetCallStack(sessionId: UInt64, stopGeneration: UInt64, threadId: Int64, justMyCode: Bool, showExternalCode: Bool)  -> [DebugStackFrame]
+    
+    /**
+     * Builds a CPU profile snapshot for a session range.
+     */
+    func debugGetCpuProfile(sessionId: UInt64, rangeStartMs: UInt64?, rangeEndMs: UInt64?, justMyCode: Bool, showExternalCode: Bool)  -> CpuProfileSnapshot
+    
+    /**
+     * Builds the inline exception helper for the current exception stop.
+     */
+    func debugGetExceptionHelper(sessionId: UInt64, stopGeneration: UInt64)  -> ExceptionHelperInfo?
+    
+    /**
+     * Returns recorded telemetry samples for a session range.
+     */
+    func debugGetTelemetrySamples(sessionId: UInt64, rangeStartMs: UInt64?, rangeEndMs: UInt64?)  -> [DiagnosticTelemetrySample]
+    
+    /**
+     * Lists threads for a paused stop generation.
+     */
+    func debugGetThreads(sessionId: UInt64, stopGeneration: UInt64)  -> [DebugThreadInfo]
+    
+    /**
+     * Fetches locals and autos for one frame.
+     */
+    func debugGetVariables(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, sourceFile: String?, pausedLine: UInt32?)  -> DebugVariablesSnapshot?
+    
+    /**
+     * Returns historical snapshot navigation state for a session.
+     */
+    func debugHistoricalNavigationState(sessionId: UInt64)  -> HistoricalNavigationState
+    
+    /**
+     * Launches a .NET project under the debugger.
+     */
+    func debugLaunch(request: DebugLaunchRequest)  -> DebugStartResult
+    
+    /**
+     * Lists saved source/function breakpoints, optionally filtered by search.
+     */
+    func debugListBreakpoints(search: String?)  -> [BreakpointRecord]
+    
+    /**
+     * Lists exception rules, optionally filtered by search.
+     */
+    func debugListExceptionRules(search: String?)  -> [ExceptionRule]
+    
+    /**
+     * Lists retained historical stop snapshots for a session.
+     */
+    func debugListHistoricalSnapshots(sessionId: UInt64)  -> [DebugHistoricalSnapshot]
+    
+    /**
+     * Lists captured memory snapshots for a session.
+     */
+    func debugListMemorySnapshots(sessionId: UInt64)  -> [MemorySnapshotSummary]
+    
+    /**
+     * Lists pinned DataTips, refreshing them against the paused session.
+     */
+    func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?, currentFile: String?)  -> [PinnedDataTipRecord]
+    
+    /**
+     * Lists local processes available for attach, optionally filtered.
+     */
+    func debugListProcesses(dotnetOnly: Bool, searchQuery: String?)  -> [LocalProcessInfo]
+    
+    /**
+     * Lists all debug sessions owned by this workspace.
+     */
+    func debugListSessions()  -> [DebugSessionSnapshot]
+    
+    /**
+     * Lists saved watches, evaluated against the paused session when present.
+     */
+    func debugListWatches(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?)  -> [DebugWatchEntry]
+    
+    /**
+     * Requests a pause of a running debug session.
+     */
+    func debugPause(sessionId: UInt64) 
+    
+    /**
+     * Pins a DataTip expression to a source location.
+     */
+    func debugPinDatatip(canonicalPath: String, line: UInt32, expression: String)  -> [PinnedDataTipRecord]
+    
+    /**
+     * Queries the Debug Console for one session.
+     */
+    func debugQueryConsole(sessionId: UInt64, categories: [DebugConsoleCategory], search: String?)  -> [DebugConsoleEntry]
+    
+    /**
+     * Queries one session's Diagnostic Tools timeline.
+     */
+    func debugQueryTimelineEvents(sessionId: UInt64, categories: [DiagnosticEventCategory], search: String?, rangeStartMs: UInt64?, rangeEndMs: UInt64?)  -> [DiagnosticTimelineEvent]
+    
+    /**
+     * Removes a custom exception rule.
+     */
+    func debugRemoveCustomExceptionRule(exceptionType: String)  -> [ExceptionRule]
+    
+    /**
+     * Removes one watch expression.
+     */
+    func debugRemoveWatch(id: String)  -> [DebugWatchEntry]
+    
+    /**
+     * Resolves the bundled (or environment) netcoredbg debugger and Hot
+     * Reload helper directories without starting a session.
+     */
+    func debugResolveAdapter(bundledDebuggerDir: String?, bundledHotReloadDir: String?)  -> DebugAdapterResolution
+    
+    /**
+     * Restarts a launched debug session using its original launch request.
+     */
+    func debugRestart(sessionId: UInt64)  -> DebugStartResult
+    
+    /**
+     * Restores default exception rules and pushes them to live sessions.
+     */
+    func debugRestoreDefaultExceptionRules()  -> [ExceptionRule]
+    
+    /**
+     * Returns to live mode from historical navigation.
+     */
+    func debugReturnToLive(sessionId: UInt64)  -> HistoricalNavigationState
+    
+    /**
+     * Resumes execution until the specified source location is reached.
+     */
+    func debugRunToLocation(sessionId: UInt64, canonicalPath: String, line: UInt32)  -> DebugStartResult
+    
+    /**
+     * Selects a historical snapshot by id.
+     */
+    func debugSelectHistoricalSnapshot(sessionId: UInt64, snapshotId: UInt64)  -> DebugHistoricalSnapshot?
+    
+    /**
+     * Selects the active debug session and returns its snapshot.
+     */
+    func debugSelectSession(sessionId: UInt64)  -> DebugSessionSnapshot?
+    
+    /**
+     * Enables or disables every breakpoint.
+     */
+    func debugSetAllBreakpointsEnabled(enabled: Bool)  -> BreakpointUpdateEvent
+    
+    /**
+     * Enables or disables one breakpoint by id.
+     */
+    func debugSetBreakpointEnabled(id: String, enabled: Bool)  -> BreakpointUpdateEvent
+    
+    /**
+     * Starts or stops opt-in CPU profiling for a session.
+     */
+    func debugSetCpuProfiling(sessionId: UInt64, enabled: Bool)  -> Bool
+    
+    /**
+     * Updates one exception rule and pushes changes to live sessions.
+     */
+    func debugSetExceptionRule(exceptionType: String, breakWhenThrown: Bool, breakOnUserUnhandled: Bool)  -> [ExceptionRule]
+    
+    /**
+     * Updates the per-session historical snapshot budget.
+     */
+    func debugSetHistoricalBudget(limit: UInt32) 
+    
+    /**
+     * Pauses or resumes diagnostic telemetry recording for a session.
+     */
+    func debugSetTelemetryRecording(sessionId: UInt64, recording: Bool) 
+    
+    /**
+     * Sets a variable value through DAP `setVariable`, keeping the previous
+     * value on rejection and reporting the error on the returned node.
+     */
+    func debugSetVariable(sessionId: UInt64, stopGeneration: UInt64, parentVariablesReference: UInt64, name: String, value: String)  -> DebugVariableNode
+    
+    /**
+     * Steps to the previous historical snapshot.
+     */
+    func debugStepBackward(sessionId: UInt64)  -> DebugHistoricalSnapshot?
+    
+    /**
+     * Steps to the next historical snapshot.
+     */
+    func debugStepForward(sessionId: UInt64)  -> DebugHistoricalSnapshot?
+    
+    /**
+     * Steps into the next statement.
+     */
+    func debugStepInto(sessionId: UInt64) 
+    
+    /**
+     * Steps out of the current function.
+     */
+    func debugStepOut(sessionId: UInt64) 
+    
+    /**
+     * Steps over the next statement.
+     */
+    func debugStepOver(sessionId: UInt64) 
+    
+    /**
+     * Stops a launched debug session (terminating its debuggee).
+     */
+    func debugStop(sessionId: UInt64) 
+    
+    /**
+     * Captures an on-demand managed heap snapshot for a debug session.
+     */
+    func debugTakeMemorySnapshot(sessionId: UInt64)  -> MemorySnapshotSummary
+    
+    /**
+     * Returns timeline eviction metadata for one session.
+     */
+    func debugTimelineEvictionInfo(sessionId: UInt64)  -> DebugTimelineEvictionInfo
+    
+    /**
+     * Toggles a source breakpoint at `path:line`.
+     */
+    func debugToggleSourceBreakpoint(path: String, line: UInt32)  -> BreakpointUpdateEvent
+    
+    /**
+     * Removes one pinned DataTip.
+     */
+    func debugUnpinDatatip(id: String)  -> [PinnedDataTipRecord]
+    
+    /**
+     * Updates note, position, or collapsed state for a pinned DataTip.
+     */
+    func debugUpdatePinnedDatatip(id: String, note: String?, offsetX: Double?, offsetY: Double?, collapsed: Bool?)  -> [PinnedDataTipRecord]
+    
+    /**
+     * Updates a watch expression.
+     */
+    func debugUpdateWatch(id: String, expression: String)  -> [DebugWatchEntry]
+    
+    /**
+     * Creates or updates a function breakpoint.
+     */
+    func debugUpsertFunctionBreakpoint(spec: FunctionBreakpointSpec)  -> BreakpointUpdateEvent
+    
+    /**
+     * Creates or updates a source breakpoint.
+     */
+    func debugUpsertSourceBreakpoint(spec: SourceBreakpointSpec)  -> BreakpointUpdateEvent
+    
+    /**
      * Discovers .NET solutions and projects offline in this workspace.
      */
     func discoverTargets()  -> DotnetWorkspaceTargets
@@ -1423,6 +1769,947 @@ open func close()  {try! rustCall() {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Adds a custom exception rule.
+     */
+open func debugAddCustomExceptionRule(exceptionType: String) -> [ExceptionRule]  {
+    return try!  FfiConverterSequenceTypeExceptionRule.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_add_custom_exception_rule(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(exceptionType),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Adds a watch expression.
+     */
+open func debugAddWatch(expression: String) -> [DebugWatchEntry]  {
+    return try!  FfiConverterSequenceTypeDebugWatchEntry.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_add_watch(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(expression),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Applies Hot Reload source updates to a running launched session.
+     *
+     * `updated_files` carries one entry per changed file where `key` is the
+     * file path and `value` is the full updated file text.
+     */
+open func debugApplyHotReload(sessionId: UInt64, updatedFiles: [DebugEnvVar]) -> HotReloadApplyResult  {
+    return try!  FfiConverterTypeHotReloadApplyResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_apply_hot_reload(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterSequenceTypeDebugEnvVar.lower(updatedFiles),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Attaches the debugger to an already running local .NET process.
+     */
+open func debugAttach(request: DebugAttachRequest) -> DebugStartResult  {
+    return try!  FfiConverterTypeDebugStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_attach(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDebugAttachRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Clears the Debug Console for one session.
+     */
+open func debugClearConsole(sessionId: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_clear_console(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Removes all pinned DataTips.
+     */
+open func debugClearPinnedDatatips() -> [PinnedDataTipRecord]  {
+    return try!  FfiConverterSequenceTypePinnedDataTipRecord.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_clear_pinned_datatips(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Clears every watch expression.
+     */
+open func debugClearWatches() -> [DebugWatchEntry]  {
+    return try!  FfiConverterSequenceTypeDebugWatchEntry.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_clear_watches(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Compares a memory snapshot against an optional baseline.
+     */
+open func debugCompareMemorySnapshots(sessionId: UInt64, snapshotId: UInt64, baselineSnapshotId: UInt64?, search: String?, hideSystemTypes: Bool) -> MemorySnapshotComparison  {
+    return try!  FfiConverterTypeMemorySnapshotComparison_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_compare_memory_snapshots(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(snapshotId),
+        FfiConverterOptionUInt64.lower(baselineSnapshotId),
+        FfiConverterOptionString.lower(search),
+        FfiConverterBool.lower(hideSystemTypes),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns Immediate Window command history for a session.
+     */
+open func debugConsoleHistory(sessionId: UInt64) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_console_history(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Resumes execution of a paused debug session.
+     */
+open func debugContinue(sessionId: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_continue(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Deletes every saved breakpoint.
+     */
+open func debugDeleteAllBreakpoints() -> BreakpointUpdateEvent  {
+    return try!  FfiConverterTypeBreakpointUpdateEvent_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_delete_all_breakpoints(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Deletes one breakpoint by id.
+     */
+open func debugDeleteBreakpoint(id: String) -> BreakpointUpdateEvent  {
+    return try!  FfiConverterTypeBreakpointUpdateEvent_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_delete_breakpoint(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Detaches from an attached debug session without killing its process.
+     */
+open func debugDetach(sessionId: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_detach(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Evaluates a hover DataTip expression bound to the active stop.
+     */
+open func debugEvaluateHoverDatatip(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, expression: String) -> DebugEvaluateResult?  {
+    return try!  FfiConverterOptionTypeDebugEvaluateResult.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_evaluate_hover_datatip(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(stopGeneration),
+        FfiConverterInt64.lower(frameId),
+        FfiConverterString.lower(expression),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Evaluates an Immediate Window expression and records console rows.
+     */
+open func debugEvaluateImmediate(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, expression: String) -> DebugConsoleEntry  {
+    return try!  FfiConverterTypeDebugConsoleEntry_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_evaluate_immediate(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(stopGeneration),
+        FfiConverterInt64.lower(frameId),
+        FfiConverterString.lower(expression),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Evaluates a QuickWatch expression in the active frame.
+     */
+open func debugEvaluateQuickWatch(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, expression: String) -> DebugEvaluateResult  {
+    return try!  FfiConverterTypeDebugEvaluateResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_evaluate_quick_watch(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(stopGeneration),
+        FfiConverterInt64.lower(frameId),
+        FfiConverterString.lower(expression),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Reports exception filter capabilities for a session (or no active
+     * session when unspecified).
+     */
+open func debugExceptionCapabilities(sessionId: UInt64?) -> ExceptionCapabilities  {
+    return try!  FfiConverterTypeExceptionCapabilities_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_exception_capabilities(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Lazily expands child variables for a variables reference.
+     */
+open func debugExpandVariable(sessionId: UInt64, stopGeneration: UInt64, variablesReference: UInt64, ancestorRefs: [UInt64]) -> [DebugVariableNode]  {
+    return try!  FfiConverterSequenceTypeDebugVariableNode.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_expand_variable(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(stopGeneration),
+        FfiConverterUInt64.lower(variablesReference),
+        FfiConverterSequenceUInt64.lower(ancestorRefs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Fetches the call stack for one thread at a stop generation.
+     */
+open func debugGetCallStack(sessionId: UInt64, stopGeneration: UInt64, threadId: Int64, justMyCode: Bool, showExternalCode: Bool) -> [DebugStackFrame]  {
+    return try!  FfiConverterSequenceTypeDebugStackFrame.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_get_call_stack(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(stopGeneration),
+        FfiConverterInt64.lower(threadId),
+        FfiConverterBool.lower(justMyCode),
+        FfiConverterBool.lower(showExternalCode),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Builds a CPU profile snapshot for a session range.
+     */
+open func debugGetCpuProfile(sessionId: UInt64, rangeStartMs: UInt64?, rangeEndMs: UInt64?, justMyCode: Bool, showExternalCode: Bool) -> CpuProfileSnapshot  {
+    return try!  FfiConverterTypeCpuProfileSnapshot_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_get_cpu_profile(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterOptionUInt64.lower(rangeStartMs),
+        FfiConverterOptionUInt64.lower(rangeEndMs),
+        FfiConverterBool.lower(justMyCode),
+        FfiConverterBool.lower(showExternalCode),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Builds the inline exception helper for the current exception stop.
+     */
+open func debugGetExceptionHelper(sessionId: UInt64, stopGeneration: UInt64) -> ExceptionHelperInfo?  {
+    return try!  FfiConverterOptionTypeExceptionHelperInfo.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_get_exception_helper(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(stopGeneration),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns recorded telemetry samples for a session range.
+     */
+open func debugGetTelemetrySamples(sessionId: UInt64, rangeStartMs: UInt64?, rangeEndMs: UInt64?) -> [DiagnosticTelemetrySample]  {
+    return try!  FfiConverterSequenceTypeDiagnosticTelemetrySample.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_get_telemetry_samples(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterOptionUInt64.lower(rangeStartMs),
+        FfiConverterOptionUInt64.lower(rangeEndMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Lists threads for a paused stop generation.
+     */
+open func debugGetThreads(sessionId: UInt64, stopGeneration: UInt64) -> [DebugThreadInfo]  {
+    return try!  FfiConverterSequenceTypeDebugThreadInfo.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_get_threads(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(stopGeneration),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Fetches locals and autos for one frame.
+     */
+open func debugGetVariables(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, sourceFile: String?, pausedLine: UInt32?) -> DebugVariablesSnapshot?  {
+    return try!  FfiConverterOptionTypeDebugVariablesSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_get_variables(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(stopGeneration),
+        FfiConverterInt64.lower(frameId),
+        FfiConverterOptionString.lower(sourceFile),
+        FfiConverterOptionUInt32.lower(pausedLine),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns historical snapshot navigation state for a session.
+     */
+open func debugHistoricalNavigationState(sessionId: UInt64) -> HistoricalNavigationState  {
+    return try!  FfiConverterTypeHistoricalNavigationState_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_historical_navigation_state(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Launches a .NET project under the debugger.
+     */
+open func debugLaunch(request: DebugLaunchRequest) -> DebugStartResult  {
+    return try!  FfiConverterTypeDebugStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_launch(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeDebugLaunchRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Lists saved source/function breakpoints, optionally filtered by search.
+     */
+open func debugListBreakpoints(search: String?) -> [BreakpointRecord]  {
+    return try!  FfiConverterSequenceTypeBreakpointRecord.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_list_breakpoints(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(search),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Lists exception rules, optionally filtered by search.
+     */
+open func debugListExceptionRules(search: String?) -> [ExceptionRule]  {
+    return try!  FfiConverterSequenceTypeExceptionRule.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_list_exception_rules(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(search),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Lists retained historical stop snapshots for a session.
+     */
+open func debugListHistoricalSnapshots(sessionId: UInt64) -> [DebugHistoricalSnapshot]  {
+    return try!  FfiConverterSequenceTypeDebugHistoricalSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_list_historical_snapshots(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Lists captured memory snapshots for a session.
+     */
+open func debugListMemorySnapshots(sessionId: UInt64) -> [MemorySnapshotSummary]  {
+    return try!  FfiConverterSequenceTypeMemorySnapshotSummary.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_list_memory_snapshots(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Lists pinned DataTips, refreshing them against the paused session.
+     */
+open func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?, currentFile: String?) -> [PinnedDataTipRecord]  {
+    return try!  FfiConverterSequenceTypePinnedDataTipRecord.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_list_pinned_datatips(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionUInt64.lower(sessionId),
+        FfiConverterOptionUInt64.lower(stopGeneration),
+        FfiConverterOptionInt64.lower(frameId),
+        FfiConverterOptionString.lower(currentFile),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Lists local processes available for attach, optionally filtered.
+     */
+open func debugListProcesses(dotnetOnly: Bool, searchQuery: String?) -> [LocalProcessInfo]  {
+    return try!  FfiConverterSequenceTypeLocalProcessInfo.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_list_processes(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(dotnetOnly),
+        FfiConverterOptionString.lower(searchQuery),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Lists all debug sessions owned by this workspace.
+     */
+open func debugListSessions() -> [DebugSessionSnapshot]  {
+    return try!  FfiConverterSequenceTypeDebugSessionSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_list_sessions(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Lists saved watches, evaluated against the paused session when present.
+     */
+open func debugListWatches(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?) -> [DebugWatchEntry]  {
+    return try!  FfiConverterSequenceTypeDebugWatchEntry.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_list_watches(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionUInt64.lower(sessionId),
+        FfiConverterOptionUInt64.lower(stopGeneration),
+        FfiConverterOptionInt64.lower(frameId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Requests a pause of a running debug session.
+     */
+open func debugPause(sessionId: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_pause(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Pins a DataTip expression to a source location.
+     */
+open func debugPinDatatip(canonicalPath: String, line: UInt32, expression: String) -> [PinnedDataTipRecord]  {
+    return try!  FfiConverterSequenceTypePinnedDataTipRecord.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_pin_datatip(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(canonicalPath),
+        FfiConverterUInt32.lower(line),
+        FfiConverterString.lower(expression),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Queries the Debug Console for one session.
+     */
+open func debugQueryConsole(sessionId: UInt64, categories: [DebugConsoleCategory], search: String?) -> [DebugConsoleEntry]  {
+    return try!  FfiConverterSequenceTypeDebugConsoleEntry.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_query_console(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterSequenceTypeDebugConsoleCategory.lower(categories),
+        FfiConverterOptionString.lower(search),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Queries one session's Diagnostic Tools timeline.
+     */
+open func debugQueryTimelineEvents(sessionId: UInt64, categories: [DiagnosticEventCategory], search: String?, rangeStartMs: UInt64?, rangeEndMs: UInt64?) -> [DiagnosticTimelineEvent]  {
+    return try!  FfiConverterSequenceTypeDiagnosticTimelineEvent.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_query_timeline_events(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterSequenceTypeDiagnosticEventCategory.lower(categories),
+        FfiConverterOptionString.lower(search),
+        FfiConverterOptionUInt64.lower(rangeStartMs),
+        FfiConverterOptionUInt64.lower(rangeEndMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Removes a custom exception rule.
+     */
+open func debugRemoveCustomExceptionRule(exceptionType: String) -> [ExceptionRule]  {
+    return try!  FfiConverterSequenceTypeExceptionRule.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_remove_custom_exception_rule(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(exceptionType),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Removes one watch expression.
+     */
+open func debugRemoveWatch(id: String) -> [DebugWatchEntry]  {
+    return try!  FfiConverterSequenceTypeDebugWatchEntry.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_remove_watch(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Resolves the bundled (or environment) netcoredbg debugger and Hot
+     * Reload helper directories without starting a session.
+     */
+open func debugResolveAdapter(bundledDebuggerDir: String?, bundledHotReloadDir: String?) -> DebugAdapterResolution  {
+    return try!  FfiConverterTypeDebugAdapterResolution_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_resolve_adapter(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(bundledDebuggerDir),
+        FfiConverterOptionString.lower(bundledHotReloadDir),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Restarts a launched debug session using its original launch request.
+     */
+open func debugRestart(sessionId: UInt64) -> DebugStartResult  {
+    return try!  FfiConverterTypeDebugStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_restart(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Restores default exception rules and pushes them to live sessions.
+     */
+open func debugRestoreDefaultExceptionRules() -> [ExceptionRule]  {
+    return try!  FfiConverterSequenceTypeExceptionRule.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_restore_default_exception_rules(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns to live mode from historical navigation.
+     */
+open func debugReturnToLive(sessionId: UInt64) -> HistoricalNavigationState  {
+    return try!  FfiConverterTypeHistoricalNavigationState_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_return_to_live(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Resumes execution until the specified source location is reached.
+     */
+open func debugRunToLocation(sessionId: UInt64, canonicalPath: String, line: UInt32) -> DebugStartResult  {
+    return try!  FfiConverterTypeDebugStartResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_run_to_location(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterString.lower(canonicalPath),
+        FfiConverterUInt32.lower(line),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Selects a historical snapshot by id.
+     */
+open func debugSelectHistoricalSnapshot(sessionId: UInt64, snapshotId: UInt64) -> DebugHistoricalSnapshot?  {
+    return try!  FfiConverterOptionTypeDebugHistoricalSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_select_historical_snapshot(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(snapshotId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Selects the active debug session and returns its snapshot.
+     */
+open func debugSelectSession(sessionId: UInt64) -> DebugSessionSnapshot?  {
+    return try!  FfiConverterOptionTypeDebugSessionSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_select_session(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Enables or disables every breakpoint.
+     */
+open func debugSetAllBreakpointsEnabled(enabled: Bool) -> BreakpointUpdateEvent  {
+    return try!  FfiConverterTypeBreakpointUpdateEvent_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_set_all_breakpoints_enabled(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(enabled),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Enables or disables one breakpoint by id.
+     */
+open func debugSetBreakpointEnabled(id: String, enabled: Bool) -> BreakpointUpdateEvent  {
+    return try!  FfiConverterTypeBreakpointUpdateEvent_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_set_breakpoint_enabled(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterBool.lower(enabled),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Starts or stops opt-in CPU profiling for a session.
+     */
+open func debugSetCpuProfiling(sessionId: UInt64, enabled: Bool) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_set_cpu_profiling(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterBool.lower(enabled),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Updates one exception rule and pushes changes to live sessions.
+     */
+open func debugSetExceptionRule(exceptionType: String, breakWhenThrown: Bool, breakOnUserUnhandled: Bool) -> [ExceptionRule]  {
+    return try!  FfiConverterSequenceTypeExceptionRule.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_set_exception_rule(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(exceptionType),
+        FfiConverterBool.lower(breakWhenThrown),
+        FfiConverterBool.lower(breakOnUserUnhandled),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Updates the per-session historical snapshot budget.
+     */
+open func debugSetHistoricalBudget(limit: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_set_historical_budget(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(limit),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Pauses or resumes diagnostic telemetry recording for a session.
+     */
+open func debugSetTelemetryRecording(sessionId: UInt64, recording: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_set_telemetry_recording(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterBool.lower(recording),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Sets a variable value through DAP `setVariable`, keeping the previous
+     * value on rejection and reporting the error on the returned node.
+     */
+open func debugSetVariable(sessionId: UInt64, stopGeneration: UInt64, parentVariablesReference: UInt64, name: String, value: String) -> DebugVariableNode  {
+    return try!  FfiConverterTypeDebugVariableNode_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_set_variable(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(stopGeneration),
+        FfiConverterUInt64.lower(parentVariablesReference),
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(value),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Steps to the previous historical snapshot.
+     */
+open func debugStepBackward(sessionId: UInt64) -> DebugHistoricalSnapshot?  {
+    return try!  FfiConverterOptionTypeDebugHistoricalSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_step_backward(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Steps to the next historical snapshot.
+     */
+open func debugStepForward(sessionId: UInt64) -> DebugHistoricalSnapshot?  {
+    return try!  FfiConverterOptionTypeDebugHistoricalSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_step_forward(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Steps into the next statement.
+     */
+open func debugStepInto(sessionId: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_step_into(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Steps out of the current function.
+     */
+open func debugStepOut(sessionId: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_step_out(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Steps over the next statement.
+     */
+open func debugStepOver(sessionId: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_step_over(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Stops a launched debug session (terminating its debuggee).
+     */
+open func debugStop(sessionId: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_stop(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Captures an on-demand managed heap snapshot for a debug session.
+     */
+open func debugTakeMemorySnapshot(sessionId: UInt64) -> MemorySnapshotSummary  {
+    return try!  FfiConverterTypeMemorySnapshotSummary_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_take_memory_snapshot(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns timeline eviction metadata for one session.
+     */
+open func debugTimelineEvictionInfo(sessionId: UInt64) -> DebugTimelineEvictionInfo  {
+    return try!  FfiConverterTypeDebugTimelineEvictionInfo_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_timeline_eviction_info(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Toggles a source breakpoint at `path:line`.
+     */
+open func debugToggleSourceBreakpoint(path: String, line: UInt32) -> BreakpointUpdateEvent  {
+    return try!  FfiConverterTypeBreakpointUpdateEvent_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_toggle_source_breakpoint(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterUInt32.lower(line),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Removes one pinned DataTip.
+     */
+open func debugUnpinDatatip(id: String) -> [PinnedDataTipRecord]  {
+    return try!  FfiConverterSequenceTypePinnedDataTipRecord.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_unpin_datatip(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Updates note, position, or collapsed state for a pinned DataTip.
+     */
+open func debugUpdatePinnedDatatip(id: String, note: String?, offsetX: Double?, offsetY: Double?, collapsed: Bool?) -> [PinnedDataTipRecord]  {
+    return try!  FfiConverterSequenceTypePinnedDataTipRecord.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_update_pinned_datatip(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterOptionString.lower(note),
+        FfiConverterOptionDouble.lower(offsetX),
+        FfiConverterOptionDouble.lower(offsetY),
+        FfiConverterOptionBool.lower(collapsed),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Updates a watch expression.
+     */
+open func debugUpdateWatch(id: String, expression: String) -> [DebugWatchEntry]  {
+    return try!  FfiConverterSequenceTypeDebugWatchEntry.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_update_watch(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterString.lower(expression),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Creates or updates a function breakpoint.
+     */
+open func debugUpsertFunctionBreakpoint(spec: FunctionBreakpointSpec) -> BreakpointUpdateEvent  {
+    return try!  FfiConverterTypeBreakpointUpdateEvent_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_upsert_function_breakpoint(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeFunctionBreakpointSpec_lower(spec),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Creates or updates a source breakpoint.
+     */
+open func debugUpsertSourceBreakpoint(spec: SourceBreakpointSpec) -> BreakpointUpdateEvent  {
+    return try!  FfiConverterTypeBreakpointUpdateEvent_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_upsert_source_breakpoint(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeSourceBreakpointSpec_lower(spec),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -3379,6 +4666,63 @@ public func FfiConverterTypeDebugThreadInfo_lift(_ buf: RustBuffer) throws -> De
 #endif
 @Sendable public func FfiConverterTypeDebugThreadInfo_lower(_ value: DebugThreadInfo) -> RustBuffer {
     return FfiConverterTypeDebugThreadInfo.lower(value)
+}
+
+
+/**
+ * Eviction metadata for one session's retained Diagnostic Tools timeline.
+ */
+public struct DebugTimelineEvictionInfo: Equatable, Hashable {
+    public var evictedCount: UInt64
+    public var retainedFromMs: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(evictedCount: UInt64, retainedFromMs: UInt64?) {
+        self.evictedCount = evictedCount
+        self.retainedFromMs = retainedFromMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DebugTimelineEvictionInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugTimelineEvictionInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugTimelineEvictionInfo {
+        return
+            try DebugTimelineEvictionInfo(
+                evictedCount: FfiConverterUInt64.read(from: &buf), 
+                retainedFromMs: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DebugTimelineEvictionInfo, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.evictedCount, into: &buf)
+        FfiConverterOptionUInt64.write(value.retainedFromMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugTimelineEvictionInfo_lift(_ buf: RustBuffer) throws -> DebugTimelineEvictionInfo {
+    return try FfiConverterTypeDebugTimelineEvictionInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugTimelineEvictionInfo_lower(_ value: DebugTimelineEvictionInfo) -> RustBuffer {
+    return FfiConverterTypeDebugTimelineEvictionInfo.lower(value)
 }
 
 
@@ -13052,6 +14396,30 @@ fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionDouble: FfiConverterRustBuffer {
+    typealias SwiftType = Double?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterDouble.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterDouble.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionBool: FfiConverterRustBuffer {
     typealias SwiftType = Bool?
 
@@ -13092,6 +14460,102 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeDebugEvaluateResult: FfiConverterRustBuffer {
+    typealias SwiftType = DebugEvaluateResult?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDebugEvaluateResult.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDebugEvaluateResult.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeDebugHistoricalSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = DebugHistoricalSnapshot?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDebugHistoricalSnapshot.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDebugHistoricalSnapshot.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeDebugSessionSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = DebugSessionSnapshot?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDebugSessionSnapshot.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDebugSessionSnapshot.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeDebugVariablesSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = DebugVariablesSnapshot?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDebugVariablesSnapshot.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDebugVariablesSnapshot.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -13164,6 +14628,30 @@ fileprivate struct FfiConverterOptionTypeDotnetTargetSelection: FfiConverterRust
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeDotnetTargetSelection.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeExceptionHelperInfo: FfiConverterRustBuffer {
+    typealias SwiftType = ExceptionHelperInfo?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeExceptionHelperInfo.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeExceptionHelperInfo.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -13412,6 +14900,31 @@ fileprivate struct FfiConverterOptionTypeHitCountOperator: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceUInt64: FfiConverterRustBuffer {
+    typealias SwiftType = [UInt64]
+
+    public static func write(_ value: [UInt64], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterUInt64.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UInt64] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UInt64]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterUInt64.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
     typealias SwiftType = [String]
 
@@ -13487,6 +15000,31 @@ fileprivate struct FfiConverterSequenceTypeCpuProfileNode: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeDebugConsoleEntry: FfiConverterRustBuffer {
+    typealias SwiftType = [DebugConsoleEntry]
+
+    public static func write(_ value: [DebugConsoleEntry], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDebugConsoleEntry.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DebugConsoleEntry] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DebugConsoleEntry]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDebugConsoleEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeDebugEnvVar: FfiConverterRustBuffer {
     typealias SwiftType = [DebugEnvVar]
 
@@ -13504,6 +15042,56 @@ fileprivate struct FfiConverterSequenceTypeDebugEnvVar: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeDebugEnvVar.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDebugHistoricalSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = [DebugHistoricalSnapshot]
+
+    public static func write(_ value: [DebugHistoricalSnapshot], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDebugHistoricalSnapshot.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DebugHistoricalSnapshot] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DebugHistoricalSnapshot]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDebugHistoricalSnapshot.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDebugSessionSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = [DebugSessionSnapshot]
+
+    public static func write(_ value: [DebugSessionSnapshot], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDebugSessionSnapshot.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DebugSessionSnapshot] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DebugSessionSnapshot]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDebugSessionSnapshot.read(from: &buf))
         }
         return seq
     }
@@ -13537,6 +15125,31 @@ fileprivate struct FfiConverterSequenceTypeDebugStackFrame: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeDebugThreadInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [DebugThreadInfo]
+
+    public static func write(_ value: [DebugThreadInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDebugThreadInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DebugThreadInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DebugThreadInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDebugThreadInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeDebugVariableNode: FfiConverterRustBuffer {
     typealias SwiftType = [DebugVariableNode]
 
@@ -13554,6 +15167,81 @@ fileprivate struct FfiConverterSequenceTypeDebugVariableNode: FfiConverterRustBu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeDebugVariableNode.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDebugWatchEntry: FfiConverterRustBuffer {
+    typealias SwiftType = [DebugWatchEntry]
+
+    public static func write(_ value: [DebugWatchEntry], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDebugWatchEntry.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DebugWatchEntry] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DebugWatchEntry]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDebugWatchEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDiagnosticTelemetrySample: FfiConverterRustBuffer {
+    typealias SwiftType = [DiagnosticTelemetrySample]
+
+    public static func write(_ value: [DiagnosticTelemetrySample], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDiagnosticTelemetrySample.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DiagnosticTelemetrySample] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DiagnosticTelemetrySample]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDiagnosticTelemetrySample.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDiagnosticTimelineEvent: FfiConverterRustBuffer {
+    typealias SwiftType = [DiagnosticTimelineEvent]
+
+    public static func write(_ value: [DiagnosticTimelineEvent], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDiagnosticTimelineEvent.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DiagnosticTimelineEvent] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DiagnosticTimelineEvent]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDiagnosticTimelineEvent.read(from: &buf))
         }
         return seq
     }
@@ -13629,6 +15317,31 @@ fileprivate struct FfiConverterSequenceTypeDotnetTargetDescriptor: FfiConverterR
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeDotnetTargetDescriptor.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeExceptionRule: FfiConverterRustBuffer {
+    typealias SwiftType = [ExceptionRule]
+
+    public static func write(_ value: [ExceptionRule], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeExceptionRule.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ExceptionRule] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ExceptionRule]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeExceptionRule.read(from: &buf))
         }
         return seq
     }
@@ -13762,6 +15475,31 @@ fileprivate struct FfiConverterSequenceTypeLaunchProfileValidationError: FfiConv
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeLocalProcessInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [LocalProcessInfo]
+
+    public static func write(_ value: [LocalProcessInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLocalProcessInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LocalProcessInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LocalProcessInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLocalProcessInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeMemoryHeapTypeRow: FfiConverterRustBuffer {
     typealias SwiftType = [MemoryHeapTypeRow]
 
@@ -13779,6 +15517,31 @@ fileprivate struct FfiConverterSequenceTypeMemoryHeapTypeRow: FfiConverterRustBu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeMemoryHeapTypeRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMemorySnapshotSummary: FfiConverterRustBuffer {
+    typealias SwiftType = [MemorySnapshotSummary]
+
+    public static func write(_ value: [MemorySnapshotSummary], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMemorySnapshotSummary.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MemorySnapshotSummary] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MemorySnapshotSummary]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMemorySnapshotSummary.read(from: &buf))
         }
         return seq
     }
@@ -14087,6 +15850,31 @@ fileprivate struct FfiConverterSequenceTypeParsedBuildDiagnostic: FfiConverterRu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePinnedDataTipRecord: FfiConverterRustBuffer {
+    typealias SwiftType = [PinnedDataTipRecord]
+
+    public static func write(_ value: [PinnedDataTipRecord], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePinnedDataTipRecord.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PinnedDataTipRecord] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PinnedDataTipRecord]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePinnedDataTipRecord.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeTestCaseIdentity: FfiConverterRustBuffer {
     typealias SwiftType = [TestCaseIdentity]
 
@@ -14304,6 +16092,56 @@ fileprivate struct FfiConverterSequenceTypeUnsavedAffectedFile: FfiConverterRust
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeUnsavedAffectedFile.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDebugConsoleCategory: FfiConverterRustBuffer {
+    typealias SwiftType = [DebugConsoleCategory]
+
+    public static func write(_ value: [DebugConsoleCategory], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDebugConsoleCategory.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DebugConsoleCategory] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DebugConsoleCategory]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDebugConsoleCategory.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDiagnosticEventCategory: FfiConverterRustBuffer {
+    typealias SwiftType = [DiagnosticEventCategory]
+
+    public static func write(_ value: [DiagnosticEventCategory], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDiagnosticEventCategory.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DiagnosticEventCategory] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DiagnosticEventCategory]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDiagnosticEventCategory.read(from: &buf))
         }
         return seq
     }
