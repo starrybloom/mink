@@ -94,6 +94,8 @@ pub(crate) struct Inner {
     pub(crate) dotnet: runner::DotnetState,
     pub(crate) nuget: NugetState,
     pub(crate) testing: crate::testing::TestingState,
+    #[allow(dead_code)]
+    pub(crate) debug: crate::debug::DebugState,
 }
 
 impl Inner {
@@ -152,6 +154,10 @@ impl WorkspaceTools {
                 crate::nuget::path_to_string(&workspace),
                 storage_dir.clone(),
             ),
+            debug: crate::debug::DebugState::new(
+                crate::nuget::path_to_string(&workspace),
+                storage_dir.clone(),
+            ),
         }));
         sessions
             .entry((storage_dir.clone(), scope.clone()))
@@ -197,7 +203,7 @@ impl WorkspaceTools {
     /// Stops all owned processes and ignores late output. The trust decision
     /// is left untouched; reopening the workspace reads the persisted value.
     pub fn close(&self) {
-        let (ops, claimed, dotnet_ops, dotnet_claimed, testing_shutdown) = {
+        let (ops, claimed, dotnet_ops, dotnet_claimed, testing_shutdown, debug_shutdown) = {
             let mut inner = lock(&self.inner);
             if inner.closed {
                 return;
@@ -228,7 +234,18 @@ impl WorkspaceTools {
                 &mut inner,
                 " because the workspace was closed",
             );
-            (ops, claimed, dotnet_ops, dotnet_claimed, testing_shutdown)
+            let debug_shutdown = crate::debug::shutdown_locked(
+                &mut inner,
+                " because the workspace was closed",
+            );
+            (
+                ops,
+                claimed,
+                dotnet_ops,
+                dotnet_claimed,
+                testing_shutdown,
+                debug_shutdown,
+            )
         };
 
         for op in &ops {
@@ -244,6 +261,7 @@ impl WorkspaceTools {
             op.finish_interrupted(" because the workspace was closed");
         }
         crate::testing::finish_shutdown(testing_shutdown);
+        crate::debug::finish_shutdown(debug_shutdown);
     }
 
     /// Cancels a single operation and its entire process group.

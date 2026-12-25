@@ -16,8 +16,16 @@ roslyn:
 companion-tools:
     ./scripts/provision-companion-tools.sh --fetch --require tsgo --require postgres-language-server --require sqls
 
-# Bundle all language servers (Roslyn + companion native servers)
-tools: roslyn companion-tools
+# Bundle the netcoredbg debugger (and sibling runtime/DLL files)
+netcoredbg:
+    ./scripts/provision-netcoredbg.sh --fetch
+
+# Build the offline Hot Reload startup hook and delta helper
+hot-reload:
+    ./scripts/provision-hot-reload.sh
+
+# Bundle all language servers, debugger, and Hot Reload helpers
+tools: roslyn companion-tools netcoredbg hot-reload
 
 # Build a single self-contained Mink.app with all bundled language servers
 bundle:

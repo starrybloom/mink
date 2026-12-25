@@ -81,3 +81,31 @@ path = "../../../test/backend/runtime/testing/runner_test.rs"
 [[test]]
 name = "testing_source"
 path = "../../../test/backend/runtime/testing/source_test.rs"
+
+[[test]]
+name = "debug_resolver"
+path = "../../../test/backend/runtime/debug/resolver_test.rs"
+
+[[test]]
+name = "debug_dap_session"
+path = "../../../test/backend/runtime/debug/dap_session_test.rs"
+
+[[test]]
+name = "debug_breakpoints"
+path = "../../../test/backend/runtime/debug/breakpoints_test.rs"
+
+[[test]]
+name = "debug_inspection"
+path = "../../../test/backend/runtime/debug/inspection_test.rs"
+
+[[test]]
+name = "debug_history"
+path = "../../../test/backend/runtime/debug/history_test.rs"
+
+[[test]]
+name = "debug_diagnostics"
+path = "../../../test/backend/runtime/debug/diagnostics_test.rs"
+
+[[test]]
+name = "debug_hot_reload"
+path = "../../../test/backend/runtime/debug/hot_reload_test.rs"

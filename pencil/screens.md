@@ -210,6 +210,31 @@ Syntax samples use VS Code Dark Modern and Light Modern token colors while Mink 
 
 Package sources resolve offline in priority order from user and workspace `NuGet.config`, marking enabled, disabled, cleared/overridden and malformed entries while stripping credentials from every displayed address and error. Browse stays bound to one selected enabled source and shows explicit Cancel and source-switching cancellation behavior. Install, update and remove confirmations name the exact package, version, source and destination project before writing; updates surface declaration scope and keep Unknown separate from confirmed Up to date results. Failed installs and updates report observed outcomes without claiming an unverified installed state, and Refresh reloads actual resolved state. [#94](./mink-desktop.pen#YjrDR) provides the Save guard when unsaved files exist.
 
+## 33 · Test Explorer and inline test runs
+
+[Milestone 18](https://github.com/starrybloom/mink/milestone/18) · [02 Workbench](./mink-desktop.pen#QeHJo) · [11 Components](./mink-desktop.pen#IfEtO)
+
+| Screen | Issues | Dark | Light |
+| --- | --- | --- | --- |
+| Test Explorer · Populated tree, selected failure & inline run (baseline) | #108, #112, #115 | [Dark](./mink-desktop.pen#K0ECkV) | [Light](./mink-desktop.pen#q1JWzv) |
+| Test Discovery · In progress & multi-target | #107 | [Dark](./mink-desktop.pen#i4kl9) | [Light](./mink-desktop.pen#wwVeR) |
+| Test Discovery · No tests found | #107 | [Dark](./mink-desktop.pen#yKCKg) | [Light](./mink-desktop.pen#x0fQk) |
+| Test Discovery · Missing runtime | #107 | [Dark](./mink-desktop.pen#h65X5e) | [Light](./mink-desktop.pen#C7elOB) |
+| Test Discovery · Failed with stale results | #107 | [Dark](./mink-desktop.pen#ouWWv) | [Light](./mink-desktop.pen#rNCc1) |
+| Test Explorer · Grouping and active filter | #108 | [Dark](./mink-desktop.pen#nX9Ds) | [Light](./mink-desktop.pen#sxed6) |
+| Test Explorer · No matching filter results | #108 | [Dark](./mink-desktop.pen#BZMiK) | [Light](./mink-desktop.pen#vdY7o) |
+| Settings → Testing · Automatic test discovery | #109 | [Dark](./mink-desktop.pen#eFHlo) | [Light](./mink-desktop.pen#F1RdXr) |
+| Test Explorer · Restricted workspace and unverified cached results | #109 | [Dark](./mink-desktop.pen#Ed7gW) | [Light](./mink-desktop.pen#A6z4sb) |
+| Run single test · Ambiguous parameterized selection | #110 | [Dark](./mink-desktop.pen#SmQ4r) | [Light](./mink-desktop.pen#iBiq0) |
+| Group run · In progress and Cancel | #111, #112 | [Dark](./mink-desktop.pen#FIdMl) | [Light](./mink-desktop.pen#nL4Aa) |
+| Group run · Cancelled outcome | #111 | [Dark](./mink-desktop.pen#pefLD) | [Light](./mink-desktop.pen#rLzA1) |
+| Live outcomes · Failure details and skipped test | #112 | [Dark](./mink-desktop.pen#VptoG) | [Light](./mink-desktop.pen#RQJng) |
+| Rerun Failed · Disabled and unavailable test | #113 | [Dark](./mink-desktop.pen#mdC1J) | [Light](./mink-desktop.pen#NRQnK) |
+| Open declaration · Ambiguous match and missing source | #114 | [Dark](./mink-desktop.pen#IiCRN) | [Light](./mink-desktop.pen#Te6zF) |
+| Inline test actions · CodeLens states and focus | #115 | [Dark](./mink-desktop.pen#ghVjw) | [Light](./mink-desktop.pen#x68kg) |
+
+Extends the [Tests / Explorer](./mink-desktop.pen#EXoCS) baseline across multi-targeted discovery (`net8.0` and `net9.0` kept distinct with runner identity), empty/missing-SDK recovery, failed discovery preserving stale results, `Project → Framework → Class` grouping and filtering, opt-in automatic discovery in Settings → Testing, restricted workspaces with unverified cached results, explicit refusal to silently broaden ambiguous `[Theory]`/`[InlineData]` runs, live group execution and cancellation, failure details with clickable stack frames and skipped reasons, disabled/unavailable `Rerun Failed` handling, declaration disambiguation using [Location result row](./mink-desktop.pen#gESmV) with missing-source fallback, and Visual Studio–style inline CodeLens test strips that never shift gutter line numbers.
+
 ## Application shell checkpoint
 
 [Board 10 dark](../pencil/mink-desktop.pen#LR1a1) / [light](../pencil/mink-desktop.pen#GBIvz) shows the [shared workspace toolbar](./mink-desktop.pen#kBALD), [compact toolbar](../pencil/mink-desktop.pen#OW0Qa), [status strip](../pencil/mink-desktop.pen#ZJ0vq) and [Output](../pencil/mink-desktop.pen#vsawX). Sections 23–25 use live instances. These are visual state links, not a clickable prototype.
@@ -351,7 +376,7 @@ Launch artwork studies (not app states): [First Light](../pencil/mink-desktop.pe
 | Companion file editors and diagnostics | [41 · Companion languages](#41--companion-languages) | Provide local syntax support and optional language tools beyond C# without sending files to unrelated providers. | [#84–91](https://github.com/starrybloom/mink/milestone/15) · Companion languages |
 | Build output, run configuration and launch status | [42 · .NET build and run](#42--net-build-and-run) | Select the intended project and framework, build explicitly and inspect each run’s output. | [#92–99](https://github.com/starrybloom/mink/milestone/16) · .NET build and run |
 | NuGet browser, package details and change preview | [43 · NuGet package management](#43--nuget-package-management) | Inspect dependencies offline and make deliberate, project-scoped package changes. | [#100–106](https://github.com/starrybloom/mink/milestone/17) · NuGet package management |
-| Test tree, inline run controls and results | [33 · Dark](./mink-desktop.pen#K0ECkV) / [Light](./mink-desktop.pen#q1JWzv) · Partial | [Tests inspector](./mink-desktop.pen#EXoCS) with 6,248 sample cases across three projects, inline runs and a selected failure. Discovery and in-progress runs remain planned. | [#107–115](https://github.com/starrybloom/mink/milestone/18) · Test Explorer and inline test runs |
+| Test tree, inline run controls and results | [33 · Test Explorer and inline test runs](#33--test-explorer-and-inline-test-runs) | Discover multi-targeted tests, filter and run groups or single cases, inspect failure traces and use synced inline CodeLens actions. | [#107–115](https://github.com/starrybloom/mink/milestone/18) · Test Explorer and inline test runs |
 | Debug toolbar, breakpoint editor and session picker | [dZcUd](../pencil/mink-desktop.pen#dZcUd) | Launch or attach a debugger, control execution and inspect independent sessions. | [#116–126](https://github.com/starrybloom/mink/milestone/19) · .NET debugging and breakpoints |
 | Changes list, staged diff and commit editor | [N6hE4](../pencil/mink-desktop.pen#N6hE4) | Identify the active repository, inspect working tree and staged changes, and review diffs without modifying files. | [#127–130](https://github.com/starrybloom/mink/milestone/20) · Git changes and diff review |
 | Agent setup, chat and approval prompt | [35 · Dark](./mink-desktop.pen#XRGuS) / [Light](./mink-desktop.pen#N2oBG4) · Partial | Choose an agent explicitly, control shared context and review proposed work before it affects the project. | [#131–139](https://github.com/starrybloom/mink/milestone/21) · Optional AI agents and chat |

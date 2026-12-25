@@ -1,0 +1,586 @@
+//! Public UniFFI models for Milestone #19: debugger resolution/status,
+//! sessions, breakpoints, exception settings, inspection, historical
+//! snapshots, diagnostic tools, profiler/memory snapshots, and Hot Reload.
+
+// ---------------------------------------------------------------------------
+// Debugger resolution & status
+// ---------------------------------------------------------------------------
+
+/// Availability and resolution details for the bundled .NET debugger and
+/// Hot Reload helpers.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugAdapterResolution {
+    pub available: bool,
+    pub program_path: Option<String>,
+    pub source: String,
+    pub version: Option<String>,
+    pub hot_reload_dir: Option<String>,
+    pub state: String,
+    pub message: String,
+}
+
+/// One environment variable passed to a launched debuggee.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugEnvVar {
+    pub key: String,
+    pub value: String,
+}
+
+/// Request to launch a .NET project under the debugger.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugLaunchRequest {
+    pub project_path: String,
+    pub target_path: String,
+    pub program_path: String,
+    pub working_dir: String,
+    pub args: Vec<String>,
+    pub env: Vec<DebugEnvVar>,
+    pub configuration: String,
+    pub framework: Option<String>,
+    pub profile_name: Option<String>,
+    pub stop_at_entry: bool,
+    pub just_my_code: bool,
+    pub step_over_properties_and_operators: bool,
+    pub hot_reload_enabled: bool,
+    pub diagnostic_tools_enabled: bool,
+    pub bundled_debugger_dir: Option<String>,
+    pub bundled_hot_reload_dir: Option<String>,
+}
+
+/// Request to attach the debugger to an already running local .NET process.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugAttachRequest {
+    pub pid: u32,
+    pub process_name: Option<String>,
+    pub just_my_code: bool,
+    pub step_over_properties_and_operators: bool,
+    pub diagnostic_tools_enabled: bool,
+    pub bundled_debugger_dir: Option<String>,
+}
+
+/// Outcome of asking to start a debug session.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugStartResult {
+    pub started: bool,
+    pub session_id: Option<u64>,
+    pub error_state: Option<String>,
+    pub message: String,
+}
+
+// ---------------------------------------------------------------------------
+// Process listing (#117)
+// ---------------------------------------------------------------------------
+
+/// One local process discovered for attach (#117).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LocalProcessInfo {
+    pub pid: u32,
+    pub name: String,
+    pub command_line: String,
+    pub architecture: String,
+    pub is_dotnet: bool,
+    pub diagnostic_socket_path: Option<String>,
+    pub user: String,
+}
+
+// ---------------------------------------------------------------------------
+// Session lifecycle (#116, #117, #122, #126)
+// ---------------------------------------------------------------------------
+
+/// Whether the debugger launched the target or attached to an existing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DebugSessionOwnership {
+    Launched,
+    Attached,
+}
+
+/// Lifecycle stage of a debug session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DebugSessionStage {
+    Ready,
+    Starting,
+    Running,
+    Paused,
+    Stopping,
+    Exited,
+    Failed,
+}
+
+/// Why the debuggee stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DebugStopReason {
+    Entry,
+    Breakpoint,
+    FunctionBreakpoint,
+    Step,
+    Pause,
+    Exception,
+    RunToCursor,
+    Other,
+}
+
+/// Immutable snapshot of the active debug session shown in the debug UI.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugSessionSnapshot {
+    pub workspace_path: String,
+    pub session_id: u64,
+    pub project_name: String,
+    pub process_name: String,
+    pub pid: Option<u32>,
+    pub ownership: DebugSessionOwnership,
+    pub stage: DebugSessionStage,
+    pub stop_generation: u64,
+    pub stop_reason: Option<DebugStopReason>,
+    pub active_thread_id: Option<i64>,
+    pub active_frame_id: Option<i64>,
+    pub current_file: Option<String>,
+    pub current_line: Option<u32>,
+    pub current_column: Option<u32>,
+    pub elapsed_since_resume_ms: Option<u64>,
+    pub in_flight_command: Option<String>,
+    pub hot_reload_supported: bool,
+    pub function_breakpoints_supported: bool,
+    pub exception_filters_supported: bool,
+    pub set_variable_supported: bool,
+    pub summary_message: String,
+    pub error_message: Option<String>,
+    pub has_unseen_background_stop: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Breakpoints (#118, #119, #120, #821, #822)
+// ---------------------------------------------------------------------------
+
+/// Whether a breakpoint is bound to a source line or a function name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BreakpointKind {
+    Source,
+    Function,
+}
+
+/// Verification state reported by the debug adapter for one breakpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BreakpointVerificationState {
+    Pending,
+    Verified,
+    Unbound,
+    Warning,
+    Rejected,
+    Disabled,
+}
+
+/// Conditional hit-count comparison operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HitCountOperator {
+    Equal,
+    GreaterOrEqual,
+    MultipleOf,
+}
+
+/// Source breakpoint request payload.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SourceBreakpointSpec {
+    pub id: Option<String>,
+    pub canonical_path: String,
+    pub requested_line: u32,
+    pub enabled: bool,
+    pub condition: Option<String>,
+    pub hit_count_operator: Option<HitCountOperator>,
+    pub hit_count_value: Option<u32>,
+}
+
+/// Function breakpoint request payload.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FunctionBreakpointSpec {
+    pub id: Option<String>,
+    pub function_name: String,
+    pub enabled: bool,
+    pub condition: Option<String>,
+}
+
+/// Canonical breakpoint record emitted to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BreakpointRecord {
+    pub id: String,
+    pub kind: BreakpointKind,
+    pub canonical_path: Option<String>,
+    pub requested_line: Option<u32>,
+    pub bound_line: Option<u32>,
+    pub function_name: Option<String>,
+    pub enabled: bool,
+    pub condition: Option<String>,
+    pub hit_count_operator: Option<HitCountOperator>,
+    pub hit_count_value: Option<u32>,
+    pub verification_state: BreakpointVerificationState,
+    pub verification_message: Option<String>,
+    pub session_id: Option<u64>,
+}
+
+/// Payload for [`crate::events::Event::DebugBreakpointsUpdated`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BreakpointUpdateEvent {
+    pub workspace_path: String,
+    pub session_id: Option<u64>,
+    pub breakpoints: Vec<BreakpointRecord>,
+    pub warning_message: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Exception settings & inline helper (#121, #819)
+// ---------------------------------------------------------------------------
+
+/// Break behavior for an exception filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ExceptionBreakMode {
+    Never,
+    UserUnhandled,
+    Thrown,
+}
+
+/// One exception filter rule (built-in or custom).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExceptionRule {
+    pub exception_type: String,
+    pub category: String,
+    pub break_when_thrown: bool,
+    pub break_on_user_unhandled: bool,
+    pub is_custom: bool,
+}
+
+/// Adapter capability summary for exception filters.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExceptionCapabilities {
+    pub supports_thrown: bool,
+    pub supports_user_unhandled: bool,
+    pub supports_per_type_filters: bool,
+    pub explanation: String,
+}
+
+/// One inner exception shown in the inline exception helper.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct InnerExceptionSummary {
+    pub exception_type: String,
+    pub message: String,
+    pub stack_trace: Option<String>,
+    pub variables_reference: u64,
+}
+
+/// Payload for [`crate::events::Event::DebugExceptionPaused`] (#819).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExceptionHelperInfo {
+    pub session_id: u64,
+    pub stop_generation: u64,
+    pub thread_id: i64,
+    pub break_status: String,
+    pub exception_type: String,
+    pub message: String,
+    pub failure_detail: Option<String>,
+    pub source_file: Option<String>,
+    pub source_line: Option<u32>,
+    pub inner_exceptions: Vec<InnerExceptionSummary>,
+    pub exception_variables_ref: u64,
+    pub break_when_thrown_enabled: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Threads, Call Stack, Variables, Watch, DataTips, Debug Console
+// (#123, #124, #125, #242, #823, #824)
+// ---------------------------------------------------------------------------
+
+/// One thread in the debuggee.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugThreadInfo {
+    pub id: i64,
+    pub name: String,
+    pub top_frame_location: Option<String>,
+    pub is_active: bool,
+}
+
+/// One call stack frame.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugStackFrame {
+    pub stop_generation: u64,
+    pub thread_id: i64,
+    pub frame_id: i64,
+    pub module_name: String,
+    pub method_signature: String,
+    pub source_file: Option<String>,
+    pub source_line: Option<u32>,
+    pub source_column: Option<u32>,
+    pub is_external_code: bool,
+    pub has_source: bool,
+}
+
+/// One variable row (locals, autos, watch, or evaluated expression).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugVariableNode {
+    pub id: String,
+    pub name: String,
+    pub value: String,
+    pub type_name: String,
+    pub evaluate_name: Option<String>,
+    pub variables_reference: u64,
+    pub has_children: bool,
+    pub changed: bool,
+    pub error_message: Option<String>,
+    pub can_set_value: bool,
+}
+
+/// Snapshot of locals and autos for the active frame.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugVariablesSnapshot {
+    pub session_id: u64,
+    pub stop_generation: u64,
+    pub frame_id: i64,
+    pub locals: Vec<DebugVariableNode>,
+    pub autos: Vec<DebugVariableNode>,
+}
+
+/// One watch expression with its latest evaluation state.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugWatchEntry {
+    pub id: String,
+    pub expression: String,
+    pub value: String,
+    pub type_name: String,
+    pub variables_reference: u64,
+    pub has_children: bool,
+    pub changed: bool,
+    pub is_stale: bool,
+    pub error_message: Option<String>,
+}
+
+/// Result of evaluating an expression in the active stack frame.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugEvaluateResult {
+    pub session_id: u64,
+    pub stop_generation: u64,
+    pub frame_id: i64,
+    pub expression: String,
+    pub value: String,
+    pub type_name: String,
+    pub variables_reference: u64,
+    pub has_children: bool,
+    pub error_message: Option<String>,
+}
+
+/// Pinned data tip attached to a source location (#823).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PinnedDataTipRecord {
+    pub id: String,
+    pub canonical_path: String,
+    pub line: u32,
+    pub expression: String,
+    pub note: String,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub collapsed: bool,
+    pub value: String,
+    pub type_name: String,
+    pub variables_reference: u64,
+    pub has_children: bool,
+    pub changed: bool,
+    pub is_available: bool,
+    pub error_message: Option<String>,
+}
+
+/// Category of one Debug Console line (#824).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DebugConsoleCategory {
+    Stdout,
+    Stderr,
+    DebugWrite,
+    Module,
+    Pause,
+    Exception,
+    HotReload,
+    ReplInput,
+    ReplOutput,
+    ReplError,
+}
+
+/// Payload for [`crate::events::Event::DebugConsoleAppended`] (#824).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugConsoleEntry {
+    pub session_id: u64,
+    pub seq: u64,
+    pub timestamp_ms: u64,
+    pub category: DebugConsoleCategory,
+    pub message: String,
+    pub variables_reference: u64,
+    pub has_children: bool,
+    pub type_name: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Historical snapshots (#490)
+// ---------------------------------------------------------------------------
+
+/// Immutable snapshot captured at each debugger stop (#490).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugHistoricalSnapshot {
+    pub snapshot_id: u64,
+    pub session_id: u64,
+    pub stop_generation: u64,
+    pub timestamp_ms: u64,
+    pub reason: DebugStopReason,
+    pub source_file: Option<String>,
+    pub source_line: Option<u32>,
+    pub elapsed_ms: Option<u64>,
+    pub active_thread_id: Option<i64>,
+    pub frames: Vec<DebugStackFrame>,
+    pub locals: Vec<DebugVariableNode>,
+    pub autos: Vec<DebugVariableNode>,
+}
+
+/// Navigation state for the historical snapshot timeline (#490).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HistoricalNavigationState {
+    pub active_snapshot_index: Option<u32>,
+    pub total_snapshots: u32,
+    pub evicted_count: u32,
+    pub live_reverse_execution_supported: bool,
+    pub live_reverse_explanation: String,
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostic Tools (#248, #250, #251, #252)
+// ---------------------------------------------------------------------------
+
+/// Category of one Diagnostic Tools timeline event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DiagnosticEventCategory {
+    Breakpoint,
+    Step,
+    Exception,
+    Output,
+    Lifecycle,
+    GarbageCollection,
+    MemorySnapshot,
+    HotReload,
+}
+
+/// One event on the Diagnostic Tools timeline.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DiagnosticTimelineEvent {
+    pub id: u64,
+    pub session_id: u64,
+    pub timestamp_ms: u64,
+    pub relative_ms: u64,
+    pub elapsed_ms: Option<u64>,
+    pub category: DiagnosticEventCategory,
+    pub title: String,
+    pub detail: String,
+    pub source_file: Option<String>,
+    pub source_line: Option<u32>,
+    pub snapshot_id: Option<u64>,
+}
+
+/// One Diagnostic Tools telemetry sample.
+///
+/// Memory is stored in exact bytes and CPU in hundredths of a percent
+/// (`1250` = 12.50%) so the event payload remains integer-exact and `Eq`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DiagnosticTelemetrySample {
+    pub session_id: u64,
+    pub timestamp_ms: u64,
+    pub relative_ms: u64,
+    pub process_memory_bytes: u64,
+    pub gc_heap_bytes: u64,
+    pub cpu_percent_hundredths: u32,
+    pub is_gap: bool,
+    pub gc_generation: Option<u32>,
+}
+
+/// One node in the CPU profiler call tree.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CpuProfileNode {
+    pub id: String,
+    pub function_name: String,
+    pub module_name: String,
+    pub total_cpu_ms: f64,
+    pub total_cpu_percent: f64,
+    pub self_cpu_ms: f64,
+    pub self_cpu_percent: f64,
+    pub is_external_code: bool,
+    pub is_unresolved: bool,
+    pub source_file: Option<String>,
+    pub source_line: Option<u32>,
+    pub children: Vec<CpuProfileNode>,
+}
+
+/// Result of a CPU profiling session range.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CpuProfileSnapshot {
+    pub session_id: u64,
+    pub is_recording: bool,
+    pub range_start_ms: u64,
+    pub range_end_ms: u64,
+    pub total_samples: u64,
+    pub hot_paths: Vec<CpuProfileNode>,
+    pub call_tree: Vec<CpuProfileNode>,
+}
+
+/// One row in the memory snapshot comparison table.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MemoryHeapTypeRow {
+    pub type_name: String,
+    pub count: u64,
+    pub shallow_size_bytes: u64,
+    pub inclusive_size_bytes: u64,
+    pub count_diff: i64,
+    pub size_diff: i64,
+    pub is_new_type: bool,
+    pub is_system_type: bool,
+    pub paths_to_root: Vec<String>,
+}
+
+/// Summary of one captured memory snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MemorySnapshotSummary {
+    pub snapshot_id: u64,
+    pub session_id: u64,
+    pub timestamp_ms: u64,
+    pub relative_ms: u64,
+    pub total_objects: u64,
+    pub total_heap_bytes: u64,
+    pub objects_diff: i64,
+    pub heap_bytes_diff: i64,
+    pub status: String,
+    pub error_message: Option<String>,
+}
+
+/// Comparison between a memory snapshot and an optional baseline snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MemorySnapshotComparison {
+    pub session_id: u64,
+    pub snapshot_id: u64,
+    pub baseline_snapshot_id: Option<u64>,
+    pub rows: Vec<MemoryHeapTypeRow>,
+    pub error_message: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Hot Reload (#259)
+// ---------------------------------------------------------------------------
+
+/// One structured rude edit reported by Hot Reload.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HotReloadRudeEdit {
+    pub code: String,
+    pub message: String,
+    pub file_path: Option<String>,
+    pub line: Option<u32>,
+}
+
+/// Payload for [`crate::events::Event::DebugHotReloadUpdated`] (#259).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HotReloadApplyResult {
+    pub session_id: u64,
+    pub applied: bool,
+    pub applied_file_count: u32,
+    pub summary: String,
+    pub rude_edits: Vec<HotReloadRudeEdit>,
+    pub requires_rebuild_and_restart: bool,
+    pub error_message: Option<String>,
+}

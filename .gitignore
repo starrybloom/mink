@@ -26,5 +26,17 @@ src/desktop/features/Resources/roslyn-language-server/*
 src/desktop/features/Resources/companion-tools/*
 !src/desktop/features/Resources/companion-tools/.gitkeep
 
+# Provisioned netcoredbg debugger (bundled into the app, not kept in git)
+src/desktop/features/Resources/netcoredbg/*
+!src/desktop/features/Resources/netcoredbg/.gitkeep
+
+# Built Hot Reload helpers (bundled into the app, not kept in git)
+src/desktop/features/Resources/hot-reload/*
+!src/desktop/features/Resources/hot-reload/.gitkeep
+
+# Offline .NET build intermediates for the Hot Reload helper sources
+tools/hot-reload/**/bin/
+tools/hot-reload/**/obj/
+
 # Packaged self-contained application bundles
 /dist

@@ -2,6 +2,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use crate::debug::{
+    BreakpointUpdateEvent, DebugConsoleEntry, DebugSessionSnapshot, DiagnosticTelemetrySample,
+    DiagnosticTimelineEvent, ExceptionHelperInfo, HotReloadApplyResult,
+};
 use crate::dotnet::diagnostics::ParsedBuildDiagnostic;
 use crate::dotnet::transcript::OutputStreamKind;
 pub use crate::nuget::metadata::{
@@ -329,6 +333,13 @@ pub enum Event {
     TestDiscoveryUpdated(TestDiscoverySnapshot),
     TestRunUpdated(TestRunSnapshot),
     TestCaseUpdated(TestCaseResult),
+    DebugSessionUpdated(DebugSessionSnapshot),
+    DebugBreakpointsUpdated(BreakpointUpdateEvent),
+    DebugConsoleAppended(DebugConsoleEntry),
+    DebugExceptionPaused(ExceptionHelperInfo),
+    DebugTimelineEventAppended(DiagnosticTimelineEvent),
+    DebugTelemetrySampled(DiagnosticTelemetrySample),
+    DebugHotReloadUpdated(HotReloadApplyResult),
 }
 
 /// Converts a typed payload into an [`Event`] for dispatching.
@@ -441,6 +452,48 @@ impl IntoEvent for TestRunSnapshot {
 impl IntoEvent for TestCaseResult {
     fn into_event(self) -> Event {
         Event::TestCaseUpdated(self)
+    }
+}
+
+impl IntoEvent for DebugSessionSnapshot {
+    fn into_event(self) -> Event {
+        Event::DebugSessionUpdated(self)
+    }
+}
+
+impl IntoEvent for BreakpointUpdateEvent {
+    fn into_event(self) -> Event {
+        Event::DebugBreakpointsUpdated(self)
+    }
+}
+
+impl IntoEvent for DebugConsoleEntry {
+    fn into_event(self) -> Event {
+        Event::DebugConsoleAppended(self)
+    }
+}
+
+impl IntoEvent for ExceptionHelperInfo {
+    fn into_event(self) -> Event {
+        Event::DebugExceptionPaused(self)
+    }
+}
+
+impl IntoEvent for DiagnosticTimelineEvent {
+    fn into_event(self) -> Event {
+        Event::DebugTimelineEventAppended(self)
+    }
+}
+
+impl IntoEvent for DiagnosticTelemetrySample {
+    fn into_event(self) -> Event {
+        Event::DebugTelemetrySampled(self)
+    }
+}
+
+impl IntoEvent for HotReloadApplyResult {
+    fn into_event(self) -> Event {
+        Event::DebugHotReloadUpdated(self)
     }
 }
 

@@ -3,6 +3,7 @@
 uniffi::setup_scaffolding!();
 
 pub mod capability;
+pub mod debug;
 pub mod dotnet;
 pub mod events;
 pub mod info;

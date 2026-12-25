@@ -101,6 +101,8 @@ let appTargets: [Target] = [
         resources: [
             .copy("Resources/roslyn-language-server"),
             .copy("Resources/companion-tools"),
+            .copy("Resources/netcoredbg"),
+            .copy("Resources/hot-reload"),
         ]
     ),
     .target(

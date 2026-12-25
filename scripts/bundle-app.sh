@@ -43,6 +43,8 @@ if [ "$SKIP_PROVISION" != "1" ]; then
         --require tsgo \
         --require postgres-language-server \
         --require sqls
+    "$ROOT/scripts/provision-netcoredbg.sh" --fetch
+    "$ROOT/scripts/provision-hot-reload.sh"
 fi
 
 echo "==> Building Rust backend and UniFFI bindings"
@@ -120,16 +122,27 @@ for bundle in "$BUILD_DIR"/*.bundle; do
 done
 rm -rf "$APP/Contents/Resources/mink-native_MinkFeatures.bundle/Contents/Resources/roslyn-language-server"
 rm -rf "$APP/Contents/Resources/mink-native_MinkFeatures.bundle/Contents/Resources/companion-tools"
+rm -rf "$APP/Contents/Resources/mink-native_MinkFeatures.bundle/Contents/Resources/netcoredbg"
+rm -rf "$APP/Contents/Resources/mink-native_MinkFeatures.bundle/Contents/Resources/hot-reload"
 rm -rf "$APP/Contents/Resources/mink-native_MinkFeatures.bundle/roslyn-language-server"
 rm -rf "$APP/Contents/Resources/mink-native_MinkFeatures.bundle/companion-tools"
+rm -rf "$APP/Contents/Resources/mink-native_MinkFeatures.bundle/netcoredbg"
+rm -rf "$APP/Contents/Resources/mink-native_MinkFeatures.bundle/hot-reload"
 
-# Copy single authoritative copies of Roslyn and companion servers.
+# Copy single authoritative copies of Roslyn, companion servers, netcoredbg,
+# and the Hot Reload helpers.
 rsync -a --delete --exclude '.gitkeep' \
     "$ROOT/src/desktop/features/Resources/roslyn-language-server/" \
     "$APP/Contents/Resources/roslyn-language-server/"
 rsync -a --delete --exclude '.gitkeep' \
     "$ROOT/src/desktop/features/Resources/companion-tools/" \
     "$APP/Contents/Resources/companion-tools/"
+rsync -a --delete --exclude '.gitkeep' \
+    "$ROOT/src/desktop/features/Resources/netcoredbg/" \
+    "$APP/Contents/Resources/netcoredbg/"
+rsync -a --delete --exclude '.gitkeep' \
+    "$ROOT/src/desktop/features/Resources/hot-reload/" \
+    "$APP/Contents/Resources/hot-reload/"
 
 echo "==> Verifying self-contained bundle"
 for required in \
@@ -137,7 +150,12 @@ for required in \
     "$APP/Contents/Resources/companion-tools/tsgo/tsgo" \
     "$APP/Contents/Resources/companion-tools/tsgo/lib.es5.d.ts" \
     "$APP/Contents/Resources/companion-tools/postgres-language-server/postgres-language-server" \
-    "$APP/Contents/Resources/companion-tools/sqls/sqls"
+    "$APP/Contents/Resources/companion-tools/sqls/sqls" \
+    "$APP/Contents/Resources/netcoredbg/netcoredbg" \
+    "$APP/Contents/Resources/netcoredbg/libdbgshim.dylib" \
+    "$APP/Contents/Resources/netcoredbg/ManagedPart.dll" \
+    "$APP/Contents/Resources/hot-reload/MinkHotReloadHook.dll" \
+    "$APP/Contents/Resources/hot-reload/MinkHotReloadDelta.dll"
 do
     if [ ! -e "$required" ]; then
         echo "error: missing bundled artifact: $required" >&2
@@ -150,7 +168,9 @@ for mach_o in \
     "$APP/Contents/Frameworks/libmink_backend.dylib" \
     "$APP/Contents/Resources/companion-tools/tsgo/tsgo" \
     "$APP/Contents/Resources/companion-tools/postgres-language-server/postgres-language-server" \
-    "$APP/Contents/Resources/companion-tools/sqls/sqls"
+    "$APP/Contents/Resources/companion-tools/sqls/sqls" \
+    "$APP/Contents/Resources/netcoredbg/netcoredbg" \
+    "$APP/Contents/Resources/netcoredbg/libdbgshim.dylib"
 do
     BAD_DYLIBS="$(otool -L "$mach_o" | tail -n +2 | awk '{print $1}' | grep -vE '^(/System/Library/|/usr/lib/|@rpath/|@executable_path/|@loader_path/)' || true)"
     if [ -n "$BAD_DYLIBS" ]; then
@@ -166,10 +186,14 @@ file "$APP/Contents/MacOS/Mink" \
      "$APP/Contents/Resources/roslyn-language-server/Microsoft.CodeAnalysis.LanguageServer" \
      "$APP/Contents/Resources/companion-tools/tsgo/tsgo" \
      "$APP/Contents/Resources/companion-tools/postgres-language-server/postgres-language-server" \
-     "$APP/Contents/Resources/companion-tools/sqls/sqls"
+     "$APP/Contents/Resources/companion-tools/sqls/sqls" \
+     "$APP/Contents/Resources/netcoredbg/netcoredbg" \
+     "$APP/Contents/Resources/netcoredbg/libdbgshim.dylib"
 
 echo "==> Ad-hoc signing $APP"
 codesign --force --sign - "$APP/Contents/Frameworks/libmink_backend.dylib"
+codesign --force --sign - "$APP/Contents/Resources/netcoredbg/libdbgshim.dylib"
+codesign --force --sign - "$APP/Contents/Resources/netcoredbg/netcoredbg"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 du -sh "$APP"
