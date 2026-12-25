@@ -7,43 +7,21 @@ import SwiftUI
 public struct NuGetSheetsView: View {
     @Bindable private var controller: NuGetController
 
-    @State private var dismissedInstallFailure: NuGetInstallFailure?
-    @State private var dismissedUpdateFailure: NuGetUpdateFailure?
-    @State private var dismissedRemoveFailure: NuGetRemoveFailure?
-
     public init(controller: NuGetController) {
         self.controller = controller
-    }
-
-    private var visibleInstallFailure: NuGetInstallFailure? {
-        guard let failure = controller.installFailure,
-              failure != dismissedInstallFailure else { return nil }
-        return failure
-    }
-
-    private var visibleUpdateFailure: NuGetUpdateFailure? {
-        guard let failure = controller.updateFailure,
-              failure != dismissedUpdateFailure else { return nil }
-        return failure
-    }
-
-    private var visibleRemoveFailure: NuGetRemoveFailure? {
-        guard let failure = controller.removeFailure,
-              failure != dismissedRemoveFailure else { return nil }
-        return failure
     }
 
     public var hasActiveSheet: Bool {
         controller.saveGuardState != nil
             || controller.pendingInstallConfirmation != nil
             || controller.activeInstallProgress != nil
-            || visibleInstallFailure != nil
+            || controller.installFailure != nil
             || controller.pendingUpdateConfirmation != nil
             || controller.activeUpdateOperation != nil
-            || visibleUpdateFailure != nil
+            || controller.updateFailure != nil
             || controller.pendingRemoveConfirmation != nil
             || controller.activeRemoveOperation != nil
-            || visibleRemoveFailure != nil
+            || controller.removeFailure != nil
     }
 
     public var body: some View {
@@ -74,19 +52,19 @@ public struct NuGetSheetsView: View {
             installConfirmSheet(confirm)
         } else if let progress = controller.activeInstallProgress {
             installProgressSheet(progress)
-        } else if let failure = visibleInstallFailure {
+        } else if let failure = controller.installFailure {
             installFailedSheet(failure)
         } else if let preview = controller.pendingUpdateConfirmation {
             updateConfirmSheet(preview)
         } else if let progress = controller.activeUpdateOperation {
             updateProgressSheet(progress)
-        } else if let failure = visibleUpdateFailure {
+        } else if let failure = controller.updateFailure {
             updateFailedSheet(failure)
         } else if let confirm = controller.pendingRemoveConfirmation {
             removeConfirmSheet(confirm)
         } else if let progress = controller.activeRemoveOperation {
             removeProgressSheet(progress)
-        } else if let failure = visibleRemoveFailure {
+        } else if let failure = controller.removeFailure {
             removeFailedSheet(failure)
         }
     }
@@ -101,16 +79,16 @@ public struct NuGetSheetsView: View {
             if !busy { controller.cancelSaveGuard() }
         } else if controller.pendingInstallConfirmation != nil {
             controller.cancelInstallConfirmation()
-        } else if let failure = visibleInstallFailure {
-            dismissedInstallFailure = failure
+        } else if controller.installFailure != nil {
+            controller.dismissInstallFailure()
         } else if controller.pendingUpdateConfirmation != nil {
             controller.cancelUpdateConfirmation()
-        } else if let failure = visibleUpdateFailure {
-            dismissedUpdateFailure = failure
+        } else if controller.updateFailure != nil {
+            controller.dismissUpdateFailure()
         } else if controller.pendingRemoveConfirmation != nil {
             controller.cancelRemoveConfirmation()
-        } else if let failure = visibleRemoveFailure {
-            dismissedRemoveFailure = failure
+        } else if controller.removeFailure != nil {
+            controller.dismissRemoveFailure()
         }
     }
 
@@ -272,14 +250,14 @@ public struct NuGetSheetsView: View {
                     role: .secondary,
                     identifier: "nuget.sheet.installFailed.close"
                 ) {
-                    dismissedInstallFailure = failure
+                    controller.dismissInstallFailure()
                 }
                 NuGetActionButton(
                     title: "Retry Install",
                     role: .primary,
                     identifier: "nuget.sheet.installFailed.retry"
                 ) {
-                    dismissedInstallFailure = nil
+                    controller.dismissInstallFailure()
                     if controller.selectedSourceKey != failure.sourceKey {
                         controller.selectedSourceKey = failure.sourceKey
                     }
@@ -496,7 +474,7 @@ public struct NuGetSheetsView: View {
                     role: .secondary,
                     identifier: "nuget.sheet.updateFailed.close"
                 ) {
-                    dismissedUpdateFailure = failure
+                    controller.dismissUpdateFailure()
                 }
                 NuGetActionButton(
                     title: "Refresh Resolved State",
@@ -504,7 +482,6 @@ public struct NuGetSheetsView: View {
                     role: .primary,
                     identifier: "nuget.sheet.updateFailed.refresh"
                 ) {
-                    dismissedUpdateFailure = nil
                     controller.refreshResolvedStateAfterFailure()
                 }
             }
@@ -654,7 +631,7 @@ public struct NuGetSheetsView: View {
                     role: .primary,
                     identifier: "nuget.sheet.removeFailed.close"
                 ) {
-                    dismissedRemoveFailure = failure
+                    controller.dismissRemoveFailure()
                 }
             }
         }

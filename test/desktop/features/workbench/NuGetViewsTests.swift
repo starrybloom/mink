@@ -302,13 +302,15 @@ private func nugetSampleSearchPackages(sourceKey: String = "nuget.org") -> [NuGe
             totalDownloads: 120_000_000
         ),
         NuGetSearchPackage(
-            packageID: "Serilog.Sinks.Console",
-            authors: "Serilog Contributors",
-            description: "A Serilog sink that writes log events to the Windows Console or an ANSI terminal.",
-            latestVersion: "6.0.0",
-            availableVersions: ["6.0.0", "5.0.1"],
+            packageID: "Newtonsoft.Json",
+            authors: "James Newton-King",
+            description: "Json.NET is a popular high-performance JSON framework for .NET.",
+            latestVersion: "13.0.3",
+            availableVersions: ["13.0.3", "13.0.2", "12.0.3"],
             sourceKey: sourceKey,
-            licenseExpression: "Apache-2.0"
+            projectURL: "https://www.newtonsoft.com/json",
+            licenseExpression: "MIT",
+            totalDownloads: 4_500_000_000
         ),
     ]
 }
@@ -477,7 +479,8 @@ private func nugetAssertDistinctAppearances<V: View>(_ view: V, size: CGSize) th
 
 @MainActor
 private func nugetMakeController(
-    includeSerilogDirect: Bool = true
+    includeSerilogDirect: Bool = true,
+    workspaceTools: WorkspaceToolsController? = nil
 ) -> (NuGetController, FakeNuGetBackend) {
     let backend = FakeNuGetBackend(
         sourcesReport: nugetSampleSources(),
@@ -490,6 +493,7 @@ private func nugetMakeController(
     let controller = NuGetController(
         workspacePath: nugetTestWorkspace,
         backend: backend,
+        workspaceTools: workspaceTools,
         projects: nugetSampleProjects()
     )
     controller.loadSourcesOffline()
@@ -506,9 +510,9 @@ private func nugetMakeController(
 @MainActor
 struct NuGetViewsTests {
 
-    // MARK: Base Sidebar (khqBD / bY68k)
+    // MARK: Responsive Sidebar
 
-    @Test("Sidebar renders sections, badges, projects, sources with disabled/malformed indicators, and settings footer in Dark & Light")
+    @Test("Sidebar renders sections, badges, projects, sources with disabled/malformed indicators, and settings footer in Dark & Light at flexible widths")
     func sidebarDarkAndLightAndInteractions() async throws {
         let (controller, backend) = nugetMakeController()
         defer { controller.close() }
@@ -520,7 +524,7 @@ struct NuGetViewsTests {
         backend.emitUpdateCheck(requestID: reqID, report: nugetSampleUpdateReport())
         #expect(await waitForWorkspaceToolsCondition { controller.updateCheckReport != nil })
 
-        let size = CGSize(width: NuGetSidebarView.width, height: 820)
+        let size = CGSize(width: 220, height: 820)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = nugetAudit(NuGetSidebarView(controller: controller), size: size, appearance: appearance)
             let ids = nugetIdentifiers(elements)
@@ -546,7 +550,6 @@ struct NuGetViewsTests {
         }
         try nugetAssertDistinctAppearances(NuGetSidebarView(controller: controller), size: size)
 
-        // Pressing sections, projects, and settings updates controller state.
         nugetWithHost(NuGetSidebarView(controller: controller), size: size) { helper, _ in
             #expect(nugetPress("nuget.sidebar.section.updates", in: helper))
             #expect(controller.selectedSection == .updates)
@@ -562,22 +565,84 @@ struct NuGetViewsTests {
         }
     }
 
-    // MARK: #100 Package sources (K9EPK / vT9oz)
+    // MARK: Unified Visual Studio Top Chrome in NuGetManagerView
 
-    @Test("Sources view renders offline resolved sources in priority order, sanitized URLs, malformed warning, and valid alternatives in Dark & Light")
+    @Test("NuGetManagerView renders Visual Studio top chrome (tabs, project scope, source selector, gear, search bar) without boilerplate banners in Dark & Light")
+    func managerUnifiedVisualStudioChromeDarkAndLight() throws {
+        let (controller, _) = nugetMakeController()
+        defer { controller.close() }
+        controller.selectedSection = .installed
+
+        var restoreTriggered = false
+        let size = CGSize(width: 1120, height: 820)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let view = NuGetManagerView(
+                controller: controller,
+                onRestorePackages: { restoreTriggered = true }
+            )
+            let elements = nugetAudit(view, size: size, appearance: appearance)
+            let ids = nugetIdentifiers(elements)
+            let text = nugetJoinedText(elements)
+
+            #expect(ids.contains("nuget.manager"))
+            #expect(ids.contains("nuget.tab.browse"))
+            #expect(ids.contains("nuget.tab.installed"))
+            #expect(ids.contains("nuget.tab.updates"))
+            #expect(ids.contains("nuget.tab.consolidate"))
+            #expect(ids.contains("nuget.header.projectSelector"))
+            #expect(ids.contains("nuget.header.sourceSelector"))
+            #expect(ids.contains("nuget.header.sourcesGear"))
+            #expect(ids.contains("nuget.searchField"))
+            #expect(ids.contains("nuget.header.includePrerelease"))
+            #expect(ids.contains("nuget.installed.restore"))
+            #expect(ids.contains("nuget.installed.refresh"))
+
+            // Boilerplate lecture banners must be eliminated
+            #expect(!text.contains("Offline project inspection ·"))
+            #expect(!text.contains("Search is scoped to nuget.org only"))
+            #expect(!text.contains("States are separate: Unknown is not treated as current"))
+        }
+        try nugetAssertDistinctAppearances(NuGetManagerView(controller: controller), size: size)
+
+        // Pressing tabs, restore, and gear toggles sections cleanly
+        nugetWithHost(
+            NuGetManagerView(controller: controller, onRestorePackages: { restoreTriggered = true }),
+            size: size
+        ) { helper, _ in
+            #expect(nugetPress("nuget.installed.restore", in: helper))
+            #expect(restoreTriggered)
+
+            #expect(nugetPress("nuget.tab.updates", in: helper))
+            #expect(controller.selectedSection == .updates)
+
+            #expect(nugetPress("nuget.tab.consolidate", in: helper))
+            #expect(controller.selectedSection == .consolidate)
+
+            #expect(nugetPress("nuget.header.sourcesGear", in: helper))
+            #expect(controller.selectedSection == .sources)
+
+            // Pressing gear again returns from sources to prior tab
+            #expect(nugetPress("nuget.header.sourcesGear", in: helper))
+            #expect(controller.selectedSection == .consolidate)
+        }
+    }
+
+    // MARK: #100 Package sources
+
+    @Test("Sources view renders compact table in priority order, sanitized URLs, malformed warning with valid alternatives, and Done/Refresh in Dark & Light")
     func sourcesViewDarkAndLight() throws {
         let (controller, backend) = nugetMakeController()
         defer { controller.close() }
         controller.selectedSection = .sources
 
-        let size = CGSize(width: 1096, height: 900)
+        let size = CGSize(width: 1096, height: 860)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = nugetAudit(NuGetSourcesView(controller: controller), size: size, appearance: appearance)
             let ids = nugetIdentifiers(elements)
             let text = nugetJoinedText(elements)
             #expect(ids.contains("nuget.sources"))
             #expect(ids.contains("nuget.sources.refresh"))
-            #expect(ids.contains("nuget.sources.offlineBanner"))
+            #expect(ids.contains("nuget.sources.done"))
             #expect(ids.contains("nuget.sources.row.nuget.org"))
             #expect(ids.contains("nuget.sources.row.contoso-private"))
             #expect(ids.contains("nuget.sources.row.local-feed"))
@@ -586,20 +651,16 @@ struct NuGetViewsTests {
             #expect(ids.contains("nuget.sources.malformed.internal-mirror"))
             #expect(ids.contains("nuget.sources.alternatives"))
             #expect(ids.contains("nuget.sources.configFiles"))
-            #expect(ids.contains("nuget.sources.credentials"))
 
             #expect(text.contains("Package Sources"))
-            #expect(text.contains("Effective sources resolved offline in priority order"))
             #expect(text.contains("Enabled"))
             #expect(text.contains("Disabled"))
             #expect(text.contains("Cleared"))
             #expect(text.contains("Overridden"))
             #expect(text.contains("Malformed"))
             #expect(text.contains("internal-mirror"))
-            #expect(text.contains("Valid alternatives in priority order"))
-            #expect(text.contains("Config files read"))
-            #expect(text.contains("Credential handling"))
-            // Credentials must NEVER appear in rendered text.
+            #expect(text.contains("Valid alternatives"))
+            #expect(text.contains("Credentials stripped"))
             #expect(!text.contains("supersecret"))
             #expect(!text.contains("secret123"))
         }
@@ -608,61 +669,90 @@ struct NuGetViewsTests {
         let beforeCalls = backend.listSourcesCalls
         nugetWithHost(NuGetSourcesView(controller: controller), size: size) { helper, _ in
             #expect(nugetPress("nuget.sources.refresh", in: helper))
+            #expect(nugetPress("nuget.sources.done", in: helper))
         }
         #expect(backend.listSourcesCalls == beforeCalls + 1)
+        #expect(controller.selectedSection == .installed)
     }
 
-    // MARK: #101 Installed provenance & empty state (WNzzt / gGjlA & AvJ96 / sgyWq)
+    // MARK: #101 Installed (Single-project & Solution-level & Empty)
 
-    @Test("Installed view shows offline provenance badges, unresolved notice, direct details, and triggers remove confirmation in Dark & Light")
-    func installedProvenanceViewDarkAndLight() throws {
+    @Test("Installed single-project view shows split list, non-standard provenance pills, version dropdown, Uninstall, and declaration link in Dark & Light")
+    func installedSingleProjectViewDarkAndLight() throws {
         let (controller, _) = nugetMakeController()
         defer { controller.close() }
         controller.selectedSection = .installed
 
-        var restoreTriggered = false
-        let size = CGSize(width: 1096, height: 860)
+        var openedFile: String?
+        let size = CGSize(width: 1096, height: 840)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let view = NuGetInstalledView(
                 controller: controller,
-                onRestorePackages: { restoreTriggered = true }
+                onOpenFile: { openedFile = $0 }
             )
             let elements = nugetAudit(view, size: size, appearance: appearance)
             let ids = nugetIdentifiers(elements)
             let text = nugetJoinedText(elements)
             #expect(ids.contains("nuget.installed"))
-            #expect(ids.contains("nuget.installed.restore"))
-            #expect(ids.contains("nuget.installed.refresh"))
-            #expect(ids.contains("nuget.installed.provenanceBanner"))
             #expect(ids.contains("nuget.installed.direct.Serilog"))
             #expect(ids.contains("nuget.installed.direct.Microsoft.EntityFrameworkCore"))
             #expect(ids.contains("nuget.installed.direct.Dapper"))
             #expect(ids.contains("nuget.installed.direct.FluentValidation"))
             #expect(ids.contains("nuget.installed.direct.Moq"))
             #expect(ids.contains("nuget.installed.detail.direct"))
+            #expect(ids.contains("nuget.detail.versionPicker"))
             #expect(ids.contains("nuget.installed.detail.removeDirect"))
+            #expect(ids.contains("nuget.detail.openDeclaration"))
 
-            #expect(text.contains("Installed"))
-            #expect(text.contains("Restore Packages"))
-            #expect(text.contains("Inline"))
-            #expect(text.contains("Central · inherited"))
-            #expect(text.contains("Central override"))
+            #expect(text.contains("Central"))
             #expect(text.contains("Conditional"))
-            #expect(text.contains("Unresolved version"))
-            #expect(text.contains("Unresolved version is not a missing dependency"))
+            #expect(text.contains("Unresolved"))
+            #expect(text.contains("Uninstall"))
+            #expect(text.contains("<PackageReference Include=\"Serilog\" Version=\"4.2.0\" />"))
         }
         try nugetAssertDistinctAppearances(NuGetInstalledView(controller: controller), size: size)
 
         nugetWithHost(
-            NuGetInstalledView(controller: controller, onRestorePackages: { restoreTriggered = true }),
+            NuGetInstalledView(controller: controller, onOpenFile: { openedFile = $0 }),
             size: size
         ) { helper, _ in
-            #expect(nugetPress("nuget.installed.restore", in: helper))
-            #expect(restoreTriggered)
+            #expect(nugetPress("nuget.detail.openDeclaration", in: helper))
+            #expect(openedFile == nugetApiPath)
 
             #expect(nugetPress("nuget.installed.detail.removeDirect", in: helper))
             #expect(controller.pendingRemoveConfirmation?.packageID == "Serilog")
         }
+    }
+
+    @Test("Installed solution mode (All Projects) deduplicates packages and renders VS Project Table with version picker in Dark & Light")
+    func installedSolutionProjectTableDarkAndLight() throws {
+        let (controller, _) = nugetMakeController()
+        defer { controller.close() }
+        controller.selectedSection = .installed
+        controller.selectedProjectPath = nil // All Projects (Solution-level)
+
+        let size = CGSize(width: 1120, height: 840)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let elements = nugetAudit(NuGetInstalledView(controller: controller), size: size, appearance: appearance)
+            let ids = nugetIdentifiers(elements)
+            let text = nugetJoinedText(elements)
+
+            // Deduplicated: Serilog appears once in left list
+            let serilogRows = elements.filter { $0.identifier == "nuget.installed.direct.Serilog" }
+            #expect(serilogRows.count == 1)
+
+            // Solution project table in right detail pane
+            #expect(ids.contains("nuget.detail.projectTable"))
+            #expect(ids.contains("nuget.detail.projectRow.Harbor.Api"))
+            #expect(ids.contains("nuget.detail.projectRow.Harbor.Data"))
+            #expect(ids.contains("nuget.detail.projectRow.Harbor.Tests"))
+            #expect(ids.contains("nuget.detail.versionPicker"))
+            #expect(text.contains("Multiple"))
+            #expect(text.contains("Harbor.Api"))
+            #expect(text.contains("Harbor.Data"))
+            #expect(text.contains("net9.0"))
+        }
+        try nugetAssertDistinctAppearances(NuGetInstalledView(controller: controller), size: size)
     }
 
     @Test("Installed empty state displays project-specific copy and routes Browse Packages and Open .csproj in Dark & Light")
@@ -685,8 +775,8 @@ struct NuGetViewsTests {
             #expect(ids.contains("nuget.installed.empty"))
             #expect(ids.contains("nuget.installed.empty.browse"))
             #expect(ids.contains("nuget.installed.empty.openProject"))
-            #expect(text.contains("No direct package references in Harbor.Tests"))
-            #expect(text.contains("Offline inspection succeeded: Harbor.Tests.csproj declares no direct PackageReference entries."))
+            #expect(text.contains("No packages installed in Harbor.Tests"))
+            #expect(text.contains("Harbor.Tests.csproj"))
             #expect(text.contains("Browse Packages"))
             #expect(text.contains("Open Harbor.Tests.csproj"))
         }
@@ -703,15 +793,14 @@ struct NuGetViewsTests {
         }
     }
 
-    // MARK: #106 Transitive-only dependency & post-removal notice (IRvGG / IvZvQ)
+    // MARK: #106 Transitive-only dependency & post-removal notice
 
-    @Test("Transitive-only detail pane shows post-removal banner, resolution chain, and disabled Remove Dependency button in Dark & Light")
+    @Test("Transitive-only detail pane shows dismissible post-removal notice, resolution chain, and disabled Uninstall button in Dark & Light")
     func transitiveOnlyRemovalUnavailableDarkAndLight() async throws {
         let (controller, backend) = nugetMakeController(includeSerilogDirect: true)
         defer { controller.close() }
         controller.selectedSection = .installed
 
-        // Execute a real removal that leaves Serilog transitive.
         #expect(controller.requestRemove(packageID: "Serilog", projectPath: nugetApiPath))
         controller.confirmRemove()
         backend.setReferencesReport(nugetSampleApiReferences(includeSerilogDirect: false))
@@ -736,6 +825,7 @@ struct NuGetViewsTests {
             let ids = nugetIdentifiers(elements)
             let text = nugetJoinedText(elements)
             #expect(ids.contains("nuget.installed.postRemovalBanner"))
+            #expect(ids.contains("nuget.installed.transitiveToggle"))
             #expect(ids.contains("nuget.installed.transitive.Serilog"))
             #expect(ids.contains("nuget.installed.detail.transitive"))
             #expect(ids.contains("nuget.installed.detail.removeTransitive"))
@@ -746,7 +836,6 @@ struct NuGetViewsTests {
 
             #expect(text.contains("Direct reference removed from Harbor.Api.csproj"))
             #expect(text.contains("Transitive only"))
-            #expect(text.contains("Direct reference removed successfully"))
             #expect(text.contains("RESOLVED TRANSITIVELY THROUGH"))
             #expect(text.contains("Serilog.Sinks.Console 6.0.0"))
             #expect(text.contains("Direct removal is disabled because there is no direct PackageReference to remove."))
@@ -754,67 +843,99 @@ struct NuGetViewsTests {
         }
         try nugetAssertDistinctAppearances(NuGetInstalledView(controller: controller), size: size)
 
-        // Pressing Inspect parent switches away from transitive detail.
         nugetWithHost(NuGetInstalledView(controller: controller), size: size) { helper, _ in
+            #expect(nugetPress("nuget.installed.postRemovalDismiss", in: helper))
+            #expect(controller.postRemovalNotice == nil)
+
             #expect(nugetPress("nuget.installed.detail.inspectParent", in: helper))
             #expect(controller.selectedTransitivePackageID == nil)
         }
     }
 
-    // MARK: #102 Browse states (ehFuo/ZEBDI, yCY7P/BGHEE, IvMNW/IILjw)
+    // MARK: #102 Browse (auto-load, untrusted, compact version dropdown, solution table, non-result states)
 
-    @Test("Browse view renders single-source results, version choices, destination project, and triggers install confirmation in Dark & Light")
+    @Test("Browse view renders VS split results with downloads, installed glyphs, compact version picker, and Install/Update actions in Dark & Light")
     func browseResultsDarkAndLight() async throws {
         let (controller, backend) = nugetMakeController()
         defer { controller.close() }
         controller.selectedSection = .browse
-        controller.search(query: "serilog")
+        controller.search(query: "json")
         let reqID = try #require(controller.activeSearchRequestID)
         backend.emitSearch(
             requestID: reqID,
             sourceKey: "nuget.org",
-            query: "serilog",
+            query: "json",
             outcome: .results(packages: nugetSampleSearchPackages(), totalHits: 42)
         )
         #expect(await waitForWorkspaceToolsCondition { !controller.browsePackages.isEmpty })
-        controller.selectBrowsePackage(id: "Serilog")
+        // Select Newtonsoft.Json (not installed -> Install button)
+        controller.selectBrowsePackage(id: "Newtonsoft.Json")
 
-        let size = CGSize(width: 1096, height: 860)
+        let size = CGSize(width: 1120, height: 840)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = nugetAudit(NuGetBrowseView(controller: controller), size: size, appearance: appearance)
             let ids = nugetIdentifiers(elements)
             let text = nugetJoinedText(elements)
             #expect(ids.contains("nuget.browse"))
-            #expect(ids.contains("nuget.browse.sourceSelector"))
             #expect(ids.contains("nuget.browse.results"))
             #expect(ids.contains("nuget.browse.result.Serilog"))
+            #expect(ids.contains("nuget.browse.result.Newtonsoft.Json"))
             #expect(ids.contains("nuget.browse.detail"))
-            #expect(ids.contains("nuget.browse.version.4.3.0"))
-            #expect(ids.contains("nuget.browse.version.4.2.0"))
+            #expect(ids.contains("nuget.detail.versionPicker"))
             #expect(ids.contains("nuget.browse.install"))
 
-            #expect(text.contains("Search is scoped to nuget.org only"))
-            #expect(text.contains("Results from nuget.org"))
-            #expect(text.contains("Available version choices"))
-            #expect(text.contains("Selected"))
-            #expect(text.contains("Currently declared in Harbor.Api"))
-            #expect(text.contains("Install into destination project"))
-            #expect(text.contains("Harbor.Api · exact version 4.3.0 from nuget.org"))
-            #expect(text.contains("Install package…"))
+            #expect(text.contains("120M"))
+            #expect(text.contains("4.5B"))
+            #expect(text.contains("Newtonsoft.Json"))
+            #expect(text.contains("13.0.3"))
+            #expect(text.contains("Install"))
         }
         try nugetAssertDistinctAppearances(NuGetBrowseView(controller: controller), size: size)
 
         nugetWithHost(NuGetBrowseView(controller: controller), size: size) { helper, _ in
-            #expect(nugetPress("nuget.browse.version.4.2.0", in: helper))
-            #expect(controller.selectedBrowseVersion == "4.2.0")
-
             #expect(nugetPress("nuget.browse.install", in: helper))
-            #expect(controller.pendingInstallConfirmation?.packageID == "Serilog")
-            #expect(controller.pendingInstallConfirmation?.version == "4.2.0")
+            #expect(controller.pendingInstallConfirmation?.packageID == "Newtonsoft.Json")
+            #expect(controller.pendingInstallConfirmation?.version == "13.0.3")
         }
+        controller.cancelInstallConfirmation()
+
+        // Switch to All Projects (Solution mode) -> shows project table
+        controller.selectedProjectPath = nil
+        let solutionElements = nugetAudit(NuGetBrowseView(controller: controller), size: size)
+        #expect(nugetIdentifiers(solutionElements).contains("nuget.detail.projectTable"))
     }
 
-    @Test("Browse searching state shows in-progress indicator, empty detail notice, and Cancel button in Dark & Light")
+    @Test("Browse untrusted workspace shows trust prompt instead of auto-loading")
+    func browseUntrustedWorkspaceState() async throws {
+        let provider = FakeNuGetToolsProvider(trusted: false)
+        let tools = WorkspaceToolsController(
+            workspacePath: nugetTestWorkspace,
+            workspaceName: "Harbor",
+            storageDirectory: "/tmp/mink-nuget-views-untrusted",
+            provider: provider,
+            probesAutomatically: false
+        )
+        defer { tools.close() }
+        await tools.ensureTrustLoaded()
+
+        let (controller, backend) = nugetMakeController(workspaceTools: tools)
+        defer { controller.close() }
+        controller.selectedSection = .browse
+
+        let size = CGSize(width: 1096, height: 760)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let elements = nugetAudit(NuGetBrowseView(controller: controller), size: size, appearance: appearance)
+            let ids = nugetIdentifiers(elements)
+            let text = nugetJoinedText(elements)
+            #expect(ids.contains("nuget.browse.state.idle"))
+            #expect(ids.contains("nuget.browse.trustWorkspace"))
+            #expect(text.contains("Trust this workspace to browse nuget.org"))
+            #expect(text.contains("Trust Workspace"))
+        }
+        #expect(backend.searchCalls.isEmpty)
+    }
+
+    @Test("Browse searching state shows skeleton rows and Cancel button in Dark & Light")
     func browseSearchingDarkAndLight() throws {
         let (controller, backend) = nugetMakeController()
         defer { controller.close() }
@@ -827,14 +948,13 @@ struct NuGetViewsTests {
             let ids = nugetIdentifiers(elements)
             let text = nugetJoinedText(elements)
             #expect(ids.contains("nuget.browse.searching"))
-            #expect(ids.contains("nuget.browse.cancelSearch"))
-            #expect(text.contains("Searching nuget.org for “newtonsoft”…"))
-            #expect(text.contains("Partial results are not displayed while a search is in progress."))
-            #expect(text.contains("Cancel search"))
+            #expect(ids.contains("nuget.browse.searching.cancel"))
+            #expect(text.contains("Searching nuget.org"))
+            #expect(text.contains("Cancel"))
         }
 
         nugetWithHost(NuGetBrowseView(controller: controller), size: size) { helper, _ in
-            #expect(nugetPress("nuget.browse.cancelSearch", in: helper))
+            #expect(nugetPress("nuget.browse.searching.cancel", in: helper))
         }
         #expect(!backend.cancelledSearchIDs.isEmpty)
         if case .cancelled = controller.browseState {
@@ -844,7 +964,7 @@ struct NuGetViewsTests {
         }
     }
 
-    @Test("Browse non-result feedback states (empty, authFailed, cancelled, sourceUnavailable, error) render distinct copy & actions in Dark & Light")
+    @Test("Browse non-result feedback states (empty, authFailed, cancelled, sourceUnavailable, error) render compact actionable states in Dark & Light")
     func browseNonResultStatesDarkAndLight() async throws {
         let (controller, backend) = nugetMakeController()
         defer { controller.close() }
@@ -860,9 +980,8 @@ struct NuGetViewsTests {
             let elements = nugetAudit(NuGetBrowseView(controller: controller), size: size, appearance: appearance)
             let text = nugetJoinedText(elements)
             #expect(nugetIdentifiers(elements).contains("nuget.browse.state.empty"))
-            #expect(text.contains("No matching packages"))
-            #expect(text.contains("Clear query"))
-            #expect(text.contains("Search nuget.org"))
+            #expect(text.contains("No packages found"))
+            #expect(text.contains("Clear Search"))
         }
 
         // 2. Auth failed (sanitized)
@@ -899,8 +1018,8 @@ struct NuGetViewsTests {
             let text = nugetJoinedText(elements)
             #expect(nugetIdentifiers(elements).contains("nuget.browse.state.cancelled"))
             #expect(text.contains("Search cancelled"))
-            #expect(text.contains("Discarded before display"))
-            #expect(text.contains("Search again"))
+            #expect(text.contains("Search Again"))
+            #expect(text.contains("Clear Search"))
         }
 
         // 4. Source unavailable
@@ -910,12 +1029,11 @@ struct NuGetViewsTests {
             let elements = nugetAudit(NuGetBrowseView(controller: controller), size: size, appearance: appearance)
             let text = nugetJoinedText(elements)
             #expect(nugetIdentifiers(elements).contains("nuget.browse.state.sourceUnavailable"))
-            #expect(text.contains("Source unavailable"))
-            #expect(text.contains("Manage sources"))
-            #expect(text.contains("Use nuget.org"))
+            #expect(text.contains("local-feed"))
+            #expect(text.contains("Package Sources"))
+            #expect(text.contains("Switch to nuget.org"))
         }
 
-        // Switching to fallback enabled source via action button
         nugetWithHost(NuGetBrowseView(controller: controller), size: size) { helper, _ in
             #expect(nugetPress("nuget.browse.action.useFallbackSource", in: helper))
         }
@@ -936,41 +1054,41 @@ struct NuGetViewsTests {
         #expect(nugetJoinedText(errorElements).contains("Connection reset by peer"))
     }
 
-    // MARK: #104 Updates view (b6gw20 / L1DhIw & s7ut5j / o304H)
+    // MARK: #104 Updates view (VS Split + Separate Unknown + Incomplete Banner)
 
-    @Test("Updates view shows complete check results, separates Unknown from Up to date, and triggers update preview in Dark & Light")
+    @Test("Updates view renders VS split with UPDATES AVAILABLE, UP TO DATE, separate UNKNOWN, version picker, and Update button in Dark & Light")
     func updatesCompleteResultsDarkAndLight() async throws {
         let (controller, backend) = nugetMakeController()
         defer { controller.close() }
         controller.selectedSection = .updates
 
         let preview = NuGetUpdatePreview(
-            packageID: "Microsoft.EntityFrameworkCore",
+            packageID: "Serilog",
             projectPath: nugetApiPath,
             projectName: "Harbor.Api",
-            currentVersion: "9.0.3",
-            targetVersion: "9.0.4",
+            currentVersion: "4.2.0",
+            targetVersion: "4.3.0",
             sourceKey: "nuget.org",
-            declarationFilePath: "/work/Harbor/Directory.Packages.props",
-            declarationFileName: "Directory.Packages.props",
-            declarationLine: 12,
-            isSharedCentral: true,
-            affectedProjectNames: ["Harbor.Api", "Harbor.Data"]
+            declarationFilePath: nugetApiPath,
+            declarationFileName: "Harbor.Api.csproj",
+            declarationLine: 18,
+            isSharedCentral: false,
+            affectedProjectNames: ["Harbor.Api"]
         )
         backend.setPreview(preview)
 
-        // Idle state first
-        let size = CGSize(width: 1096, height: 860)
+        let size = CGSize(width: 1120, height: 860)
+        // Idle state
         let idleElements = nugetAudit(NuGetUpdatesView(controller: controller), size: size)
         #expect(nugetIdentifiers(idleElements).contains("nuget.updates.idle"))
         #expect(nugetJoinedText(idleElements).contains("Check for Updates"))
 
-        // Trigger check -> Checking state
+        // Checking state
         controller.checkForUpdates()
         let checkingElements = nugetAudit(NuGetUpdatesView(controller: controller), size: size)
         #expect(nugetIdentifiers(checkingElements).contains("nuget.updates.checking"))
 
-        // Complete check
+        // Completed report
         let reqID = try #require(controller.activeUpdateCheckRequestID)
         backend.emitUpdateCheck(requestID: reqID, report: nugetSampleUpdateReport(incomplete: false))
         #expect(await waitForWorkspaceToolsCondition { controller.updateCheckReport != nil })
@@ -980,31 +1098,29 @@ struct NuGetViewsTests {
             let ids = nugetIdentifiers(elements)
             let text = nugetJoinedText(elements)
             #expect(ids.contains("nuget.updates"))
-            #expect(ids.contains("nuget.updates.check"))
-            #expect(ids.contains("nuget.updates.confirmedTable"))
-            #expect(ids.contains("nuget.updates.row.Serilog"))
-            #expect(ids.contains("nuget.updates.action.Microsoft.EntityFrameworkCore"))
+            #expect(ids.contains("nuget.updates.section.available"))
+            #expect(ids.contains("nuget.updates.section.upToDate"))
             #expect(ids.contains("nuget.updates.unknownSection"))
+            #expect(ids.contains("nuget.updates.row.Serilog"))
+            #expect(ids.contains("nuget.updates.row.Dapper"))
             #expect(ids.contains("nuget.updates.unknownRow.Npgsql"))
+            #expect(ids.contains("nuget.updates.detail"))
+            #expect(ids.contains("nuget.detail.versionPicker"))
+            #expect(ids.contains("nuget.updates.action.Serilog"))
 
-            #expect(text.contains("Updates"))
-            #expect(text.contains("NuGet SemVer ordering"))
-            #expect(text.contains("2 Update available"))
-            #expect(text.contains("1 Up to date"))
-            #expect(text.contains("1 Unknown"))
-            #expect(text.contains("Update…"))
-            #expect(text.contains("Up to date"))
-            #expect(text.contains("Not compared · kept separate from Up to date"))
+            #expect(text.contains("UPDATES AVAILABLE (2)"))
+            #expect(text.contains("UP TO DATE (1)"))
+            #expect(text.contains("UNKNOWN (1)"))
         }
         try nugetAssertDistinctAppearances(NuGetUpdatesView(controller: controller), size: size)
 
         nugetWithHost(NuGetUpdatesView(controller: controller), size: size) { helper, _ in
-            #expect(nugetPress("nuget.updates.action.Microsoft.EntityFrameworkCore", in: helper))
+            #expect(nugetPress("nuget.updates.action.Serilog", in: helper))
         }
         #expect(controller.pendingUpdateConfirmation == preview)
     }
 
-    @Test("Updates incomplete results show failed feed banner with sanitized URL, Recheck action, and separate Unknown section in Dark & Light")
+    @Test("Updates incomplete results show compact amber banner with sanitized URL, Recheck action, and separate UNKNOWN group in Dark & Light")
     func updatesIncompleteResultsDarkAndLight() async throws {
         let (controller, backend) = nugetMakeController()
         defer { controller.close() }
@@ -1016,7 +1132,7 @@ struct NuGetViewsTests {
         #expect(await waitForWorkspaceToolsCondition { controller.updateCheckReport?.isIncomplete == true })
 
         var openedConfig: String?
-        let size = CGSize(width: 1096, height: 900)
+        let size = CGSize(width: 1120, height: 860)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = nugetAudit(
                 NuGetUpdatesView(controller: controller, onOpenFile: { openedConfig = $0 }),
@@ -1035,7 +1151,7 @@ struct NuGetViewsTests {
             #expect(!text.contains("secret"))
             #expect(text.contains("Recheck failed feed"))
             #expect(text.contains("Open NuGet.config"))
-            #expect(text.contains("Unknown · feed check failed"))
+            #expect(text.contains("UNKNOWN (1)"))
         }
 
         let beforeChecks = backend.checkUpdatesCalls.count
@@ -1052,15 +1168,14 @@ struct NuGetViewsTests {
         #expect(backend.checkUpdatesCalls.last?.onlySourceKey == "contoso-private")
     }
 
-    // MARK: #103, #105, #106, #94 Modal Sheets (YYf1G, n3w5h, dfdo3, bWEoW, oZuQr, TjtoM)
+    // MARK: #103, #105, #106, #94 Modal Sheets
 
-    @Test("Install confirmation, progress, and failed sheets render accurately in Dark & Light and handle actions")
+    @Test("Install confirmation, progress, and failed sheets render accurately in Dark & Light and dismiss directly on controller")
     func installSheetsDarkAndLight() async throws {
         let (controller, backend) = nugetMakeController()
         defer { controller.close() }
         let size = CGSize(width: 1096, height: 820)
 
-        // 1. Install confirmation (YYf1G / nCMmZ)
         #expect(controller.requestInstall(packageID: "Serilog", version: "4.3.0", destinationProjectPath: nugetApiPath))
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = nugetAudit(NuGetSheetsView(controller: controller), size: size, appearance: appearance)
@@ -1071,12 +1186,9 @@ struct NuGetViewsTests {
             #expect(ids.contains("nuget.sheet.installConfirm.confirm"))
             #expect(text.contains("Install Serilog 4.3.0?"))
             #expect(text.contains("From nuget.org into Harbor.Api.csproj. Adds a direct PackageReference."))
-            #expect(text.contains("Cancel"))
-            #expect(text.contains("Install"))
         }
         try nugetAssertDistinctAppearances(NuGetSheetsView(controller: controller), size: size)
 
-        // Confirm starts install -> Progress sheet (n3w5h / fgPh0)
         nugetWithHost(NuGetSheetsView(controller: controller), size: size) { helper, _ in
             #expect(nugetPress("nuget.sheet.installConfirm.confirm", in: helper))
         }
@@ -1101,16 +1213,9 @@ struct NuGetViewsTests {
             let text = nugetJoinedText(elements)
             #expect(nugetIdentifiers(elements).contains("nuget.sheet.installProgress"))
             #expect(text.contains("Installing Serilog 4.3.0…"))
-            #expect(text.contains("Read project and central versions"))
-            #expect(text.contains("Write PackageReference to Harbor.Api.csproj"))
-            #expect(text.contains("Run restore and verify outcome"))
-            #expect(text.contains("Done"))
-            #expect(text.contains("In progress"))
-            #expect(text.contains("Pending"))
             #expect(text.contains("Not yet installed."))
         }
 
-        // Failed restore outcome (dfdo3 / Y19Is)
         backend.emitMutation(NuGetMutationUpdate(
             operationID: opID,
             kind: .install,
@@ -1133,24 +1238,17 @@ struct NuGetViewsTests {
 
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = nugetAudit(NuGetSheetsView(controller: controller), size: size, appearance: appearance)
-            let ids = nugetIdentifiers(elements)
             let text = nugetJoinedText(elements)
-            #expect(ids.contains("nuget.sheet.installFailed"))
-            #expect(ids.contains("nuget.sheet.installFailed.close"))
-            #expect(ids.contains("nuget.sheet.installFailed.retry"))
+            #expect(nugetIdentifiers(elements).contains("nuget.sheet.installFailed"))
             #expect(text.contains("Install failed"))
-            #expect(text.contains("Serilog 4.3.0 → Harbor.Api"))
-            #expect(text.contains("Restore failed · NU1301 (exit code 1)"))
-            #expect(text.contains("4.2.0"))
             #expect(!text.contains("secret"))
-            #expect(text.contains("Retry Install"))
         }
 
-        // Retry opens confirmation again
+        // Close dismisses failure directly on controller
         nugetWithHost(NuGetSheetsView(controller: controller), size: size) { helper, _ in
-            #expect(nugetPress("nuget.sheet.installFailed.retry", in: helper))
+            #expect(nugetPress("nuget.sheet.installFailed.close", in: helper))
         }
-        #expect(controller.pendingInstallConfirmation?.packageID == "Serilog")
+        #expect(controller.installFailure == nil)
     }
 
     @Test("Update confirmation (shared central scope) and Update failed refresh recovery sheets render accurately in Dark & Light")
@@ -1180,23 +1278,15 @@ struct NuGetViewsTests {
             sourceKey: "nuget.org"
         ))
 
-        // 1. Update confirmation (bWEoW / RcYBI)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = nugetAudit(NuGetSheetsView(controller: controller), size: size, appearance: appearance)
-            let ids = nugetIdentifiers(elements)
             let text = nugetJoinedText(elements)
-            #expect(ids.contains("nuget.sheet.updateConfirm"))
-            #expect(ids.contains("nuget.sheet.updateConfirm.cancel"))
-            #expect(ids.contains("nuget.sheet.updateConfirm.confirm"))
+            #expect(nugetIdentifiers(elements).contains("nuget.sheet.updateConfirm"))
             #expect(text.contains("Update Microsoft.EntityFrameworkCore to 9.0.4?"))
-            #expect(text.contains("Harbor.Api · 9.0.3 → 9.0.4 · from nuget.org"))
             #expect(text.contains("Shared Directory.Packages.props version"))
-            #expect(text.contains("Line 12"))
             #expect(text.contains("Affects Harbor.Api and Harbor.Data"))
-            #expect(text.contains("Update Package"))
         }
 
-        // Confirm -> fail update -> Failed & refresh recovery sheet (oZuQr / WevS0)
         nugetWithHost(NuGetSheetsView(controller: controller), size: size) { helper, _ in
             #expect(nugetPress("nuget.sheet.updateConfirm.confirm", in: helper))
         }
@@ -1223,18 +1313,11 @@ struct NuGetViewsTests {
 
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = nugetAudit(NuGetSheetsView(controller: controller), size: size, appearance: appearance)
-            let ids = nugetIdentifiers(elements)
             let text = nugetJoinedText(elements)
-            #expect(ids.contains("nuget.sheet.updateFailed"))
-            #expect(ids.contains("nuget.sheet.updateFailed.close"))
-            #expect(ids.contains("nuget.sheet.updateFailed.refresh"))
-            #expect(text.contains("Update failed"))
-            #expect(text.contains("Microsoft.EntityFrameworkCore 9.0.3 → 9.0.4 · Harbor.Api"))
-            #expect(text.contains("9.0.3 stays visible; 9.0.4 is unverified until Refresh."))
+            #expect(nugetIdentifiers(elements).contains("nuget.sheet.updateFailed"))
             #expect(text.contains("Refresh Resolved State"))
         }
 
-        // Refresh Resolved State clears failure and re-inspects project offline
         let beforeInspect = backend.inspectReferencesCalls.count
         nugetWithHost(NuGetSheetsView(controller: controller), size: size) { helper, _ in
             #expect(nugetPress("nuget.sheet.updateFailed.refresh", in: helper))
@@ -1249,21 +1332,15 @@ struct NuGetViewsTests {
         defer { controller.close() }
         let size = CGSize(width: 1096, height: 820)
 
-        // 1. Remove confirmation (TjtoM / jqUrK)
         #expect(controller.requestRemove(packageID: "Serilog", projectPath: nugetApiPath))
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = nugetAudit(NuGetSheetsView(controller: controller), size: size, appearance: appearance)
-            let ids = nugetIdentifiers(elements)
             let text = nugetJoinedText(elements)
-            #expect(ids.contains("nuget.sheet.removeConfirm"))
-            #expect(ids.contains("nuget.sheet.removeConfirm.cancel"))
-            #expect(ids.contains("nuget.sheet.removeConfirm.confirm"))
+            #expect(nugetIdentifiers(elements).contains("nuget.sheet.removeConfirm"))
             #expect(text.contains("Remove Serilog from Harbor.Api?"))
             #expect(text.contains("Direct reference 4.2.0 in Harbor.Api.csproj. Other projects are not affected."))
-            #expect(text.contains("Remove"))
         }
 
-        // 2. Trigger #94 save guard when dirty workspace files exist
         controller.dirtyDocumentsProvider = {
             [
                 BuildRunDirtyDocument(
@@ -1288,11 +1365,8 @@ struct NuGetViewsTests {
 
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = nugetAudit(NuGetSheetsView(controller: controller), size: size, appearance: appearance)
-            let ids = nugetIdentifiers(elements)
             let text = nugetJoinedText(elements)
-            #expect(ids.contains("nuget.sheet.saveGuard"))
-            #expect(ids.contains("nuget.sheet.saveGuard.cancel"))
-            #expect(ids.contains("nuget.sheet.saveGuard.confirm"))
+            #expect(nugetIdentifiers(elements).contains("nuget.sheet.saveGuard"))
             #expect(text.contains("Harbor.Api.csproj"))
             #expect(text.contains("Save Affected & Continue"))
         }
@@ -1306,15 +1380,14 @@ struct NuGetViewsTests {
         #expect(savedPaths == [nugetApiPath])
     }
 
-    // MARK: Top-level NuGetManagerView & Consolidate
+    // MARK: Consolidate split view & modal overlay
 
-    @Test("NuGetManagerView switches cleanly across all 5 sections including multi-project Consolidate drift and modal overlays in Dark & Light")
+    @Test("Consolidate split view renders multi-project version drift and modal overlay renders above NuGetManagerView in Dark & Light")
     func managerHostAndConsolidateDarkAndLight() throws {
         let (controller, _) = nugetMakeController()
         defer { controller.close() }
-        let size = CGSize(width: 1096, height: 860)
+        let size = CGSize(width: 1120, height: 840)
 
-        // Consolidate shows Serilog drift (4.2.0 in Harbor.Api vs 4.1.0 in Harbor.Data)
         controller.selectedSection = .consolidate
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let elements = nugetAudit(NuGetManagerView(controller: controller), size: size, appearance: appearance)
@@ -1323,6 +1396,7 @@ struct NuGetViewsTests {
             #expect(ids.contains("nuget.manager"))
             #expect(ids.contains("nuget.consolidate"))
             #expect(ids.contains("nuget.consolidate.package.Serilog"))
+            #expect(ids.contains("nuget.consolidate.detail"))
             #expect(text.contains("Consolidate"))
             #expect(text.contains("Serilog"))
             #expect(text.contains("4.2.0"))
@@ -1332,7 +1406,6 @@ struct NuGetViewsTests {
         }
         try nugetAssertDistinctAppearances(NuGetManagerView(controller: controller), size: size)
 
-        // Modal overlay renders on top of manager view
         controller.selectedSection = .installed
         #expect(controller.requestRemove(packageID: "Serilog", projectPath: nugetApiPath))
         let overlayElements = nugetAudit(NuGetManagerView(controller: controller), size: size)

@@ -1,20 +1,23 @@
 import MinkDesignSystem
 import SwiftUI
 
-/// #100 Package sources view matching Pencil `K9EPK` / `vT9oz`
-/// (Offline resolved sources in priority order, credential stripping, and
-/// malformed entries alongside valid alternatives).
+/// #100 Visual Studio-style Package Sources view toggled via the top-right gear
+/// button: compact table in priority order, credential stripping, malformed
+/// source alert box with valid alternatives, and read config files footer.
 @MainActor
 public struct NuGetSourcesView: View {
     @Bindable private var controller: NuGetController
     public let onOpenFile: ((String) -> Void)?
+    public let onDone: (() -> Void)?
 
     public init(
         controller: NuGetController,
-        onOpenFile: ((String) -> Void)? = nil
+        onOpenFile: ((String) -> Void)? = nil,
+        onDone: (() -> Void)? = nil
     ) {
         self.controller = controller
         self.onOpenFile = onOpenFile
+        self.onDone = onDone
     }
 
     private var report: NuGetSourcesReport {
@@ -29,49 +32,28 @@ public struct NuGetSourcesView: View {
         report.malformedEntries.count
     }
 
-    private var toolStripSubtitle: String {
-        "\(resolvedCount) resolved · \(malformedCount) malformed · offline"
-    }
-
     private var validAlternatives: [NuGetPackageSource] {
-        report.sources.filter { $0.priority != nil }
+        report.sources
+            .filter { $0.priority != nil }
             .sorted { ($0.priority ?? Int.max) < ($1.priority ?? Int.max) }
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            NuGetToolStrip(title: "Package Sources", subtitle: toolStripSubtitle) {
-                NuGetActionButton(
-                    title: "Refresh Offline",
-                    icon: .refreshCw,
-                    role: .secondary,
-                    identifier: "nuget.sources.refresh",
-                    helpText: "Reload user and workspace NuGet.config files offline"
-                ) {
-                    controller.loadSourcesOffline()
-                }
-            }
+            compactHeader
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 14) {
-                    NuGetBanner(
-                        icon: .shieldCheck,
-                        tone: .info,
-                        title: "Effective sources resolved offline in priority order",
-                        detail: "User NuGet.config → workspace NuGet.config precedence applied. No network requests were made. Credentials are stripped from displayed addresses and errors.",
-                        identifier: "nuget.sources.offlineBanner"
-                    )
-
-                    effectiveSourcesSection
-
                     if !report.malformedEntries.isEmpty {
                         malformedEntriesSection
                     }
 
-                    footerCards
+                    sourcesTableSection
+
+                    configFilesFooter
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -80,27 +62,60 @@ public struct NuGetSourcesView: View {
         .accessibilityIdentifier("nuget.sources")
     }
 
-    // MARK: - Effective sources list
+    // MARK: - Compact header
 
-    private var effectiveSourcesSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                MinkCrispText(
-                    "Effective source list",
-                    size: 13,
-                    weight: .semibold,
-                    color: MinkPalette.ink.color,
-                    lineLimit: 1
-                )
-                MinkCrispText(
-                    "Priority 1 is tried first · <clear /> and overrides applied",
-                    size: 11,
-                    weight: .regular,
-                    color: MinkPalette.sub.color,
-                    lineLimit: 1
-                )
+    private var compactHeader: some View {
+        HStack(spacing: 10) {
+            MinkCrispText(
+                "Package Sources",
+                size: 14,
+                weight: .semibold,
+                color: MinkPalette.ink.color,
+                lineLimit: 1
+            )
+            MinkCrispText(
+                "\(resolvedCount) resolved · \(malformedCount) malformed · offline",
+                size: 11.5,
+                weight: .regular,
+                color: MinkPalette.sub.color,
+                lineLimit: 1
+            )
+            Spacer(minLength: 8)
+            NuGetActionButton(
+                title: "Refresh",
+                icon: .refreshCw,
+                role: .secondary,
+                identifier: "nuget.sources.refresh",
+                helpText: "Reload user and workspace NuGet.config files offline"
+            ) {
+                controller.loadSourcesOffline()
             }
+            NuGetActionButton(
+                title: "Done",
+                role: .primary,
+                identifier: "nuget.sources.done",
+                helpText: "Return to package manager"
+            ) {
+                if let onDone {
+                    onDone()
+                } else {
+                    controller.selectedSection = .installed
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
+        .frame(height: 38)
+        .background(MinkPalette.canvas.color)
+        .overlay(alignment: .bottom) {
+            MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
+        }
+    }
 
+    // MARK: - Visual Studio Source Table
+
+    private var sourcesTableSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if report.sources.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     MinkCrispText(
@@ -111,7 +126,7 @@ public struct NuGetSourcesView: View {
                         lineLimit: 1
                     )
                     MinkCrispText(
-                        "Add a package source in user or workspace NuGet.config, then refresh offline.",
+                        "Add a package source in user or workspace NuGet.config, then refresh.",
                         size: 12,
                         weight: .regular,
                         color: MinkPalette.sub.color,
@@ -120,73 +135,64 @@ public struct NuGetSourcesView: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(MinkPalette.console.color)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(MinkPalette.line.color, lineWidth: 1)
-                )
             } else {
+                // Table header
+                HStack(spacing: 12) {
+                    MinkCrispText("#", size: 10.5, weight: .semibold, color: MinkPalette.sub.color, horizontalAlignment: .center, lineLimit: 1)
+                        .frame(width: 24)
+                    MinkCrispText("Name & Source", size: 10.5, weight: .semibold, color: MinkPalette.sub.color, lineLimit: 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    MinkCrispText("Config", size: 10.5, weight: .semibold, color: MinkPalette.sub.color, lineLimit: 1)
+                        .frame(width: 200, alignment: .leading)
+                    MinkCrispText("Status", size: 10.5, weight: .semibold, color: MinkPalette.sub.color, lineLimit: 1)
+                        .frame(width: 84, alignment: .trailing)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(MinkPalette.bar.color)
+
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(report.sources.enumerated()), id: \.element.id) { index, source in
-                        if index > 0 {
-                            MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                        }
+                    ForEach(report.sources) { source in
+                        MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
                         sourceRow(source)
                     }
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(MinkPalette.console.color)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(MinkPalette.line.color, lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(MinkPalette.console.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
     private func sourceRow(_ source: NuGetPackageSource) -> some View {
         let priorityText = source.priority.map(String.init) ?? "—"
-        let configProvenance: String = {
-            if let line = source.line, !source.configFileLabel.isEmpty {
-                return "\(source.configFileLabel) · line \(line)"
+        let configLabel: String = {
+            let scopeName = source.scope == .user ? "User" : "Workspace"
+            if let line = source.line {
+                return "\(scopeName) · line \(line)"
             }
-            return source.configFileLabel.isEmpty ? source.scope.rawValue.capitalized : source.configFileLabel
-        }()
-        let detailText: String = {
-            if !source.statusDetail.isEmpty {
-                return source.statusDetail
-            }
-            if source.hasCredentials {
-                return "Credentials configured · stripped from display"
-            }
-            switch source.status {
-            case .enabled: return "Active source"
-            case .disabled: return "Disabled in config · skipped"
-            case .cleared: return "Removed by <clear />"
-            case .overridden: return "Overridden by workspace source"
-            }
+            return source.configFileLabel.isEmpty ? scopeName : source.configFileLabel
         }()
 
         return HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(MinkPalette.controlFace.color)
-                MinkCrispText(
-                    priorityText,
-                    size: 11,
-                    weight: .semibold,
-                    color: source.priority != nil ? MinkPalette.link.color : MinkPalette.sub.color,
-                    horizontalAlignment: .center,
-                    lineLimit: 1
-                )
-            }
-            .frame(width: 26, height: 26)
+            MinkCrispText(
+                priorityText,
+                size: 11,
+                weight: .semibold,
+                color: source.priority != nil ? MinkPalette.link.color : MinkPalette.sub.color,
+                horizontalAlignment: .center,
+                lineLimit: 1
+            )
+            .frame(width: 24, height: 24)
+            .background(
+                Circle().fill(MinkPalette.controlFace.color)
+            )
             .overlay(
                 Circle().strokeBorder(MinkPalette.controlBorder.color, lineWidth: 1)
             )
@@ -195,7 +201,7 @@ public struct NuGetSourcesView: View {
                 HStack(spacing: 6) {
                     MinkCrispText(
                         source.key,
-                        size: 13,
+                        size: 12.5,
                         weight: .semibold,
                         color: MinkPalette.ink.color,
                         lineLimit: 1
@@ -216,31 +222,37 @@ public struct NuGetSourcesView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 MinkCrispText(
-                    configProvenance,
-                    size: 11,
-                    weight: .regular,
+                    configLabel,
+                    size: 11.5,
+                    weight: .medium,
                     color: MinkPalette.ink.color,
                     lineLimit: 1,
                     truncationMode: .tail
                 )
-                MinkCrispText(
-                    detailText,
-                    size: 10,
-                    weight: .regular,
-                    color: MinkPalette.sub.color,
-                    lineLimit: 1,
-                    truncationMode: .tail
-                )
+                if !source.statusDetail.isEmpty {
+                    MinkCrispText(
+                        source.statusDetail,
+                        size: 10.5,
+                        weight: .regular,
+                        color: MinkPalette.sub.color,
+                        lineLimit: 1,
+                        truncationMode: .tail
+                    )
+                }
             }
-            .frame(width: 240, alignment: .leading)
+            .frame(width: 200, alignment: .leading)
 
-            NuGetBadge(text: statusTitle(for: source.status), tone: statusTone(for: source.status))
+            HStack {
+                Spacer(minLength: 0)
+                NuGetBadge(text: statusTitle(for: source.status), tone: statusTone(for: source.status))
+            }
+            .frame(width: 84, alignment: .trailing)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .frame(minHeight: 52)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minHeight: 46)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("nuget.sources.row.\(source.key)")
     }
@@ -262,16 +274,16 @@ public struct NuGetSourcesView: View {
         }
     }
 
-    // MARK: - Malformed entries
+    // MARK: - Malformed entries alert box
 
     private var malformedEntriesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(report.malformedEntries) { entry in
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         MinkIcon(
                             .triangleAlert,
-                            size: 15,
+                            size: 14,
                             accessibilityLabel: nil,
                             appliesBakedRotation: false,
                             tint: MinkPalette.fail.color
@@ -280,7 +292,7 @@ public struct NuGetSourcesView: View {
 
                         MinkCrispText(
                             "Malformed entry skipped: \(entry.entryName)",
-                            size: 13,
+                            size: 12.5,
                             weight: .semibold,
                             color: MinkPalette.fail.color,
                             lineLimit: 1
@@ -292,80 +304,63 @@ public struct NuGetSourcesView: View {
                                 title: "Open NuGet.config",
                                 icon: .fileCode,
                                 role: .secondary,
-                                identifier: "nuget.sources.malformed.open.\(entry.entryName)"
+                                identifier: "nuget.sources.malformed.open.\(entry.entryName)",
+                                compact: true
                             ) {
                                 onOpenFile(entry.configFilePath)
                             }
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 3) {
+                    MinkCrispText(
+                        malformedLocationLine(for: entry),
+                        size: 11.5,
+                        weight: .regular,
+                        color: MinkPalette.ink.color,
+                        horizontalAlignment: .leading,
+                        lineLimit: nil
+                    )
+
+                    if let address = entry.sanitizedAddress, !address.isEmpty {
                         MinkCrispText(
-                            malformedLocationLine(for: entry),
-                            size: 12,
+                            "\(address) · credentials stripped",
+                            size: 11,
                             weight: .regular,
-                            color: MinkPalette.ink.color,
+                            family: .monospaced,
+                            color: MinkPalette.sub.color,
                             horizontalAlignment: .leading,
                             lineLimit: nil
                         )
-                        if let address = entry.sanitizedAddress, !address.isEmpty {
-                            MinkCrispText(
-                                "Displayed address: \(address)  ·  Credentials stripped",
-                                size: 11,
-                                weight: .regular,
-                                color: MinkPalette.sub.color,
-                                horizontalAlignment: .leading,
-                                lineLimit: nil
-                            )
-                        } else {
-                            MinkCrispText(
-                                "Credentials stripped from displayed diagnostics.",
-                                size: 11,
-                                weight: .regular,
-                                color: MinkPalette.sub.color,
-                                horizontalAlignment: .leading,
-                                lineLimit: nil
-                            )
-                        }
                     }
 
                     if !validAlternatives.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                MinkCrispText(
-                                    "Valid alternatives in priority order:",
-                                    size: 11,
-                                    weight: .semibold,
-                                    color: MinkPalette.ink.color,
-                                    lineLimit: 1
-                                )
-                                ForEach(validAlternatives) { alt in
-                                    let rank = alt.priority.map(String.init) ?? "•"
-                                    let suffix = alt.status == .disabled ? " (disabled)" : ""
-                                    NuGetBadge(text: "\(rank) \(alt.key)\(suffix)", tone: .info)
-                                }
-                            }
+                        HStack(spacing: 6) {
                             MinkCrispText(
-                                "Malformed entries never hide valid sources. Resolution continues with the remaining enabled sources in priority order.",
+                                "Valid alternatives:",
                                 size: 11,
-                                weight: .regular,
-                                color: MinkPalette.sub.color,
-                                horizontalAlignment: .leading,
-                                lineLimit: nil
+                                weight: .semibold,
+                                color: MinkPalette.ink.color,
+                                lineLimit: 1
                             )
+                            ForEach(validAlternatives) { alt in
+                                let rank = alt.priority.map(String.init) ?? "•"
+                                let suffix = alt.status == .disabled ? " (disabled)" : ""
+                                NuGetBadge(text: "\(rank) \(alt.key)\(suffix)", tone: .info)
+                            }
+                            Spacer(minLength: 0)
                         }
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("nuget.sources.alternatives")
                     }
                 }
-                .padding(14)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(NuGetTone.danger.background)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(NuGetTone.danger.border, lineWidth: 1)
                 )
                 .accessibilityElement(children: .contain)
@@ -381,100 +376,89 @@ public struct NuGetSourcesView: View {
         return entry.reason
     }
 
-    // MARK: - Footer cards
+    // MARK: - Config files footer
 
-    private var footerCards: some View {
-        HStack(alignment: .top, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
+    private var configFilesFooter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 MinkCrispText(
                     "Config files read",
-                    size: 12,
+                    size: 11.5,
                     weight: .semibold,
                     color: MinkPalette.ink.color,
                     lineLimit: 1
                 )
-                if report.configFiles.isEmpty {
-                    MinkCrispText(
-                        "No NuGet.config files reported.",
-                        size: 11,
-                        weight: .regular,
-                        color: MinkPalette.sub.color,
-                        lineLimit: nil
-                    )
-                } else {
-                    ForEach(report.configFiles) { file in
-                        HStack(spacing: 6) {
-                            MinkCrispText(
-                                "\(file.displayName) · \(file.summary)",
-                                size: 11,
-                                weight: .regular,
-                                color: MinkPalette.sub.color,
-                                horizontalAlignment: .leading,
-                                lineLimit: nil
-                            )
-                            Spacer(minLength: 4)
-                            if let onOpenFile, !file.path.isEmpty {
-                                Button("Open") {
-                                    onOpenFile(file.path)
-                                }
-                                .buttonStyle(.plain)
-                                .font(MinkTypography.font(size: 11, weight: .medium, family: .ui))
-                                .foregroundStyle(MinkPalette.link.color)
-                                .accessibilityIdentifier("nuget.sources.configFile.open.\(file.displayName)")
+                Spacer(minLength: 8)
+                MinkCrispText(
+                    "Credentials are stripped from displayed addresses and errors.",
+                    size: 11,
+                    weight: .regular,
+                    color: MinkPalette.sub.color,
+                    lineLimit: 1
+                )
+                .accessibilityIdentifier("nuget.sources.credentials")
+            }
+
+            if report.configFiles.isEmpty {
+                MinkCrispText(
+                    "No NuGet.config files reported.",
+                    size: 11,
+                    weight: .regular,
+                    color: MinkPalette.sub.color,
+                    lineLimit: 1
+                )
+            } else {
+                ForEach(report.configFiles) { file in
+                    HStack(spacing: 8) {
+                        MinkIcon(
+                            .fileCode,
+                            size: 12,
+                            accessibilityLabel: nil,
+                            appliesBakedRotation: false,
+                            tint: MinkPalette.sub.color
+                        )
+                        .accessibilityHidden(true)
+
+                        MinkCrispText(
+                            file.displayName,
+                            size: 11.5,
+                            weight: .medium,
+                            color: MinkPalette.ink.color,
+                            lineLimit: 1
+                        )
+                        MinkCrispText(
+                            file.summary,
+                            size: 11,
+                            weight: .regular,
+                            color: MinkPalette.sub.color,
+                            lineLimit: 1,
+                            truncationMode: .tail
+                        )
+                        Spacer(minLength: 4)
+                        if let onOpenFile, !file.path.isEmpty {
+                            Button("Open") {
+                                onOpenFile(file.path)
                             }
+                            .buttonStyle(.plain)
+                            .font(MinkTypography.font(size: 11.5, weight: .medium, family: .ui))
+                            .foregroundStyle(MinkPalette.link.color)
+                            .accessibilityIdentifier("nuget.sources.configFile.open.\(file.displayName)")
                         }
                     }
                 }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(MinkPalette.console.color)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(MinkPalette.line.color, lineWidth: 1)
-            )
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("nuget.sources.configFiles")
-
-            VStack(alignment: .leading, spacing: 4) {
-                MinkCrispText(
-                    "Credential handling",
-                    size: 12,
-                    weight: .semibold,
-                    color: MinkPalette.ink.color,
-                    lineLimit: 1
-                )
-                MinkCrispText(
-                    "Stripped from displayed addresses",
-                    size: 11,
-                    weight: .medium,
-                    color: MinkPalette.ink.color,
-                    lineLimit: 1
-                )
-                MinkCrispText(
-                    "Username, password, PAT and Authorization headers are never shown in source lists or error diagnostics.",
-                    size: 11,
-                    weight: .regular,
-                    color: MinkPalette.sub.color,
-                    horizontalAlignment: .leading,
-                    lineLimit: nil
-                )
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(MinkPalette.console.color)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(MinkPalette.line.color, lineWidth: 1)
-            )
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("nuget.sources.credentials")
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(MinkPalette.bar.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("nuget.sources.configFiles")
     }
 }

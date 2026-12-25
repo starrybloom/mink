@@ -341,6 +341,57 @@ public struct NuGetTransitiveDependency: Identifiable, Sendable, Equatable {
     }
 }
 
+public struct NuGetInstalledProjectEntry: Identifiable, Sendable, Equatable {
+    public let project: NuGetProjectItem
+    public let reference: NuGetDirectPackageReference
+
+    public var id: String { project.path }
+
+    public init(project: NuGetProjectItem, reference: NuGetDirectPackageReference) {
+        self.project = project
+        self.reference = reference
+    }
+}
+
+public struct NuGetInstalledPackageGroup: Identifiable, Sendable, Equatable {
+    public let packageID: String
+    public let authors: String?
+    public let entries: [NuGetInstalledProjectEntry]
+
+    public var id: String { packageID.lowercased() }
+
+    public var distinctVersions: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for entry in entries {
+            let version = entry.reference.resolvedVersion ?? entry.reference.declaredVersion ?? "Unresolved"
+            if seen.insert(version).inserted {
+                result.append(version)
+            }
+        }
+        return result
+    }
+
+    public var hasMultipleVersions: Bool { distinctVersions.count > 1 }
+
+    public var summaryVersion: String {
+        if distinctVersions.count == 1 {
+            return distinctVersions[0]
+        }
+        return "Multiple versions"
+    }
+
+    public init(
+        packageID: String,
+        authors: String?,
+        entries: [NuGetInstalledProjectEntry]
+    ) {
+        self.packageID = packageID
+        self.authors = authors
+        self.entries = entries
+    }
+}
+
 public struct NuGetProjectReferencesReport: Sendable, Equatable {
     public let projectPath: String
     public let projectName: String

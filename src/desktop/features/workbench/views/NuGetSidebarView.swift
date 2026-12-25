@@ -1,7 +1,8 @@
+import Foundation
 import MinkDesignSystem
 import SwiftUI
 
-// MARK: - Shared NuGet UI chrome helpers
+// MARK: - Shared Visual Studio NuGet UI Primitives
 
 enum NuGetTone {
     case neutral
@@ -41,6 +42,82 @@ enum NuGetTone {
     }
 }
 
+enum NuGetFormatters {
+    static func formatDownloads(_ count: UInt64?) -> String? {
+        guard let count, count > 0 else { return nil }
+        if count >= 1_000_000_000 {
+            return formatCompact(Double(count) / 1_000_000_000.0, suffix: "B")
+        }
+        if count >= 1_000_000 {
+            return formatCompact(Double(count) / 1_000_000.0, suffix: "M")
+        }
+        if count >= 1_000 {
+            return formatCompact(Double(count) / 1_000.0, suffix: "K")
+        }
+        return "\(count)"
+    }
+
+    private static func formatCompact(_ value: Double, suffix: String) -> String {
+        let rounded = (value * 10).rounded() / 10
+        if rounded.truncatingRemainder(dividingBy: 1) == 0 {
+            return "\(Int(rounded))\(suffix)"
+        }
+        return String(format: "%.1f%@", rounded, suffix)
+    }
+
+    static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        if lhs.caseInsensitiveCompare(rhs) == .orderedSame { return .orderedSame }
+        let lhsParts = splitSemVer(lhs)
+        let rhsParts = splitSemVer(rhs)
+        let maxCount = max(lhsParts.numeric.count, rhsParts.numeric.count)
+        for index in 0..<maxCount {
+            let a = index < lhsParts.numeric.count ? lhsParts.numeric[index] : 0
+            let b = index < rhsParts.numeric.count ? rhsParts.numeric[index] : 0
+            if a != b {
+                return a < b ? .orderedAscending : .orderedDescending
+            }
+        }
+        switch (lhsParts.prerelease, rhsParts.prerelease) {
+        case (nil, nil): return .orderedSame
+        case (.some, nil): return .orderedAscending
+        case (nil, .some): return .orderedDescending
+        case let (.some(a), .some(b)):
+            return a.localizedStandardCompare(b)
+        }
+    }
+
+    private static func splitSemVer(_ version: String) -> (numeric: [Int], prerelease: String?) {
+        let clean = version.split(separator: "+", maxSplits: 1).first.map(String.init) ?? version
+        let dashParts = clean.split(separator: "-", maxSplits: 1)
+        let core = String(dashParts[0])
+        let pre = dashParts.count > 1 ? String(dashParts[1]) : nil
+        let nums = core.split(separator: ".").map { Int($0) ?? 0 }
+        return (nums, pre)
+    }
+
+    /// Returns a compact pill only for non-standard provenance (returns `nil`
+    /// for standard inline references so rows stay visually quiet like VS).
+    static func shortProvenanceBadge(_ provenance: NuGetVersionProvenance) -> (String, NuGetTone)? {
+        switch provenance {
+        case .inline: return nil
+        case .centralInherited: return ("Central", .neutral)
+        case .centralOverride: return ("Override", .info)
+        case .conditional: return ("Conditional", .warning)
+        case .unresolved: return ("Unresolved", .danger)
+        }
+    }
+
+    static func fullProvenanceBadge(_ provenance: NuGetVersionProvenance) -> (String, NuGetTone) {
+        switch provenance {
+        case .inline: return ("Inline", .info)
+        case .centralInherited: return ("Central · inherited", .neutral)
+        case .centralOverride: return ("Central override", .info)
+        case .conditional: return ("Conditional", .warning)
+        case .unresolved: return ("Unresolved version", .danger)
+        }
+    }
+}
+
 @MainActor
 struct NuGetBadge: View {
     let text: String
@@ -49,15 +126,15 @@ struct NuGetBadge: View {
     var body: some View {
         MinkCrispText(
             text,
-            size: 11,
+            size: 10.5,
             weight: .semibold,
             color: tone.foreground,
             lineLimit: 1
         )
-        .padding(.horizontal, 7)
-        .frame(height: 22)
+        .padding(.horizontal, 6)
+        .frame(height: 19)
         .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .fill(tone.background)
         )
         .fixedSize(horizontal: true, vertical: false)
@@ -77,6 +154,7 @@ struct NuGetActionButton: View {
     var role: Role = .secondary
     var identifier: String
     var isEnabled: Bool = true
+    var compact: Bool = false
     var helpText: String? = nil
     let action: () -> Void
 
@@ -84,11 +162,11 @@ struct NuGetActionButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: compact ? 4 : 5) {
                 if let icon {
                     MinkIcon(
                         icon,
-                        size: 13,
+                        size: compact ? 11.5 : 12.5,
                         accessibilityLabel: nil,
                         appliesBakedRotation: false,
                         tint: labelColor
@@ -97,7 +175,7 @@ struct NuGetActionButton: View {
                 }
                 MinkCrispText(
                     title,
-                    size: 12,
+                    size: compact ? 11 : 12,
                     weight: role == .primary ? .semibold : .medium,
                     color: labelColor,
                     horizontalAlignment: .center,
@@ -105,8 +183,8 @@ struct NuGetActionButton: View {
                     accessibilityHidden: true
                 )
             }
-            .padding(.horizontal, 12)
-            .frame(height: 28)
+            .padding(.horizontal, compact ? 8 : 11)
+            .frame(height: compact ? 23 : 26)
             .background(backgroundView)
             .contentShape(Rectangle())
         }
@@ -137,13 +215,13 @@ struct NuGetActionButton: View {
     private var backgroundView: some View {
         switch role {
         case .primary:
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(isEnabled ? MinkPalette.dialogPrimaryButtonFill.color : MinkPalette.controlInactiveFill.color)
         case .secondary, .destructive:
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(isHovered && isEnabled ? MinkPalette.controlHoverFill.color : MinkPalette.controlFace.color)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .strokeBorder(MinkPalette.controlBorder.color, lineWidth: 1)
                 )
         }
@@ -151,48 +229,92 @@ struct NuGetActionButton: View {
 }
 
 @MainActor
-struct NuGetToolStrip<Trailing: View>: View {
-    let title: String
-    let subtitle: String
-    @ViewBuilder let trailing: () -> Trailing
+struct NuGetIconButton: View {
+    let icon: MinkIconName
+    let label: String
+    let identifier: String
+    var isActive: Bool = false
+    var isEnabled: Bool = true
+    var showsAlertDot: Bool = false
+    var helpText: String? = nil
+    let action: () -> Void
 
-    init(
-        title: String,
-        subtitle: String,
-        @ViewBuilder trailing: @escaping () -> Trailing
-    ) {
-        self.title = title
-        self.subtitle = subtitle
-        self.trailing = trailing
-    }
+    @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            MinkCrispText(
-                title,
-                size: 16,
-                weight: .semibold,
-                color: MinkPalette.ink.color,
-                lineLimit: 1
-            )
-            MinkCrispText(
-                subtitle,
-                size: 12,
-                weight: .regular,
-                color: MinkPalette.sub.color,
-                lineLimit: 1,
-                truncationMode: .tail
-            )
-            Spacer(minLength: 8)
-            trailing()
+        Button(action: action) {
+            ZStack(alignment: .topTrailing) {
+                MinkIcon(
+                    icon,
+                    size: 14,
+                    accessibilityLabel: nil,
+                    appliesBakedRotation: false,
+                    tint: isActive ? MinkPalette.link.color : MinkPalette.ink.color
+                )
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(backgroundColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(
+                            isActive ? MinkPalette.link.color.opacity(0.35) : Color.clear,
+                            lineWidth: 1
+                        )
+                )
+                .accessibilityHidden(true)
+
+                if showsAlertDot {
+                    Circle()
+                        .fill(MinkPalette.fail.color)
+                        .frame(width: 6, height: 6)
+                        .offset(x: -3, y: 3)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 20)
-        .frame(maxWidth: .infinity)
-        .frame(height: 55)
-        .background(MinkPalette.bar.color)
-        .overlay(alignment: .bottom) {
-            MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : MinkInteractionState.disabled.appearance.contentOpacity)
+        .onHover { isHovered = $0 }
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
+        .help(helpText ?? label)
+    }
+
+    private var backgroundColor: Color {
+        if isActive {
+            return MinkPalette.selection.color
         }
+        if isHovered && isEnabled {
+            return MinkPalette.hoverHighlightFill.color
+        }
+        return Color.clear
+    }
+}
+
+@MainActor
+struct NuGetPackageIcon: View {
+    var size: CGFloat = 28
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size >= 34 ? 7 : 6, style: .continuous)
+                .fill(MinkPalette.controlFace.color)
+            RoundedRectangle(cornerRadius: size >= 34 ? 7 : 6, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+            MinkIcon(
+                .package,
+                size: size >= 34 ? 18 : 14,
+                accessibilityLabel: nil,
+                appliesBakedRotation: false,
+                tint: MinkPalette.iconNuGet.color
+            )
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 
@@ -203,6 +325,8 @@ struct NuGetBanner<Trailing: View>: View {
     let title: String
     let detail: String
     var identifier: String? = nil
+    var dismissIdentifier: String? = nil
+    var onDismiss: (() -> Void)? = nil
     @ViewBuilder let trailing: () -> Trailing
 
     init(
@@ -211,6 +335,8 @@ struct NuGetBanner<Trailing: View>: View {
         title: String,
         detail: String,
         identifier: String? = nil,
+        dismissIdentifier: String? = nil,
+        onDismiss: (() -> Void)? = nil,
         @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }
     ) {
         self.icon = icon
@@ -218,6 +344,8 @@ struct NuGetBanner<Trailing: View>: View {
         self.title = title
         self.detail = detail
         self.identifier = identifier
+        self.dismissIdentifier = dismissIdentifier
+        self.onDismiss = onDismiss
         self.trailing = trailing
     }
 
@@ -225,45 +353,54 @@ struct NuGetBanner<Trailing: View>: View {
         HStack(alignment: .center, spacing: 10) {
             MinkIcon(
                 icon,
-                size: 16,
+                size: 14,
                 accessibilityLabel: nil,
                 appliesBakedRotation: false,
                 tint: tone.foreground
             )
             .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 MinkCrispText(
                     title,
-                    size: 13,
+                    size: 12,
                     weight: .semibold,
                     color: MinkPalette.ink.color,
                     horizontalAlignment: .leading,
                     lineLimit: nil
                 )
-                MinkCrispText(
-                    detail,
-                    size: 11,
-                    weight: .regular,
-                    color: MinkPalette.sub.color,
-                    horizontalAlignment: .leading,
-                    lineLimit: nil
-                )
+                if !detail.isEmpty {
+                    MinkCrispText(
+                        detail,
+                        size: 11,
+                        weight: .regular,
+                        color: MinkPalette.sub.color,
+                        horizontalAlignment: .leading,
+                        lineLimit: nil
+                    )
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             trailing()
+
+            if let onDismiss {
+                NuGetIconButton(
+                    icon: .x,
+                    label: "Dismiss",
+                    identifier: dismissIdentifier ?? "nuget.banner.dismiss",
+                    helpText: "Dismiss notice",
+                    action: onDismiss
+                )
+            }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(tone.background)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(tone.border, lineWidth: 1)
-        )
+        .background(tone.background)
+        .overlay(alignment: .bottom) {
+            MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
+        }
         .modifier(OptionalIdentifierModifier(identifier: identifier))
     }
 }
@@ -279,6 +416,489 @@ private struct OptionalIdentifierModifier: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// Proportional 2-column Visual Studio NuGet split pane (flat native IDE panes
+/// separated by a crisp 1pt hairline divider, zero heavy nested card borders).
+@MainActor
+struct NuGetSplitPane<Left: View, Right: View>: View {
+    @ViewBuilder let left: () -> Left
+    @ViewBuilder let right: () -> Right
+
+    var body: some View {
+        GeometryReader { proxy in
+            let listWidth = min(440, max(270, proxy.size.width * 0.42))
+            HStack(spacing: 0) {
+                left()
+                    .frame(width: listWidth, height: proxy.size.height, alignment: .topLeading)
+                    .background(MinkPalette.canvas.color)
+
+                MinkHairlineDivider(axis: .vertical, color: MinkPalette.line)
+
+                right()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(MinkPalette.canvas.color)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Dense Visual Studio package list row with subtle bottom hairline, hover
+/// highlight, selection tint, and crisp 2pt leading accent bar when selected.
+@MainActor
+struct NuGetSelectablePackageRow<Content: View>: View {
+    let isSelected: Bool
+    let accessibilityLabel: String
+    let identifier: String
+    let action: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 0) {
+                Rectangle()
+                    .fill(isSelected ? MinkPalette.link.color : Color.clear)
+                    .frame(width: 2)
+                    .accessibilityHidden(true)
+
+                content()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+            }
+            .background(rowFill)
+            .overlay(alignment: .bottom) {
+                MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
+                    .opacity(0.65)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var rowFill: Color {
+        if isSelected { return MinkPalette.selection.color }
+        if isHovered { return MinkPalette.hoverHighlightFill.color }
+        return Color.clear
+    }
+}
+
+/// Compact native `Menu` version picker matching Visual Studio's Version dropdown.
+@MainActor
+struct NuGetVersionDropdown: View {
+    let selectedVersion: String
+    let versions: [String]
+    var latestStableVersion: String? = nil
+    var installedVersion: String? = nil
+    var identifier: String = "nuget.detail.versionPicker"
+    let onSelect: (String) -> Void
+
+    private var displayTitle: String {
+        if selectedVersion.isEmpty { return "Select version" }
+        if let latest = latestStableVersion,
+           selectedVersion.caseInsensitiveCompare(latest) == .orderedSame {
+            return "Latest stable \(selectedVersion)"
+        }
+        return selectedVersion
+    }
+
+    var body: some View {
+        Menu {
+            ForEach(versions, id: \.self) { version in
+                Button {
+                    onSelect(version)
+                } label: {
+                    Text(menuLabel(for: version))
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                MinkCrispText(
+                    displayTitle,
+                    size: 12,
+                    weight: .medium,
+                    color: MinkPalette.ink.color,
+                    lineLimit: 1,
+                    truncationMode: .tail
+                )
+                Spacer(minLength: 4)
+                MinkIcon(
+                    .chevronDown,
+                    size: 11,
+                    accessibilityLabel: nil,
+                    appliesBakedRotation: false,
+                    tint: MinkPalette.sub.color
+                )
+                .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 9)
+            .frame(minWidth: 165, maxWidth: 230, minHeight: 26, maxHeight: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(MinkPalette.controlFace.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(MinkPalette.controlBorder.color, lineWidth: 1)
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel("Version: \(displayTitle)")
+        .accessibilityIdentifier(identifier)
+        .help("Choose package version")
+    }
+
+    private func menuLabel(for version: String) -> String {
+        var tags: [String] = []
+        if let latest = latestStableVersion,
+           version.caseInsensitiveCompare(latest) == .orderedSame {
+            tags.append("Latest stable")
+        }
+        if let installed = installedVersion,
+           version.caseInsensitiveCompare(installed) == .orderedSame {
+            tags.append("Installed")
+        }
+        if version.contains("-") {
+            tags.append("Prerelease")
+        }
+        if tags.isEmpty { return version }
+        return "\(version) (\(tags.joined(separator: ", ")))"
+    }
+}
+
+/// Visual Studio Solution-level Project Table (`Project | Framework | Installed | Action`)
+/// used whenever `All Projects` (`controller.selectedProject == nil`) is active.
+@MainActor
+struct NuGetSolutionProjectTable: View {
+    let projects: [NuGetProjectItem]
+    let packageID: String
+    let referencesByProjectPath: [String: NuGetProjectReferencesReport]
+    let selectedProjectPath: String?
+    let targetVersion: String?
+    let onSelectProject: (String) -> Void
+    let onQuickInstall: (NuGetProjectItem, String) -> Void
+    let onQuickUpdate: (NuGetProjectItem, String) -> Void
+    let onQuickUninstall: (NuGetProjectItem) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Header row
+            HStack(spacing: 8) {
+                MinkCrispText("Project", size: 10.5, weight: .semibold, color: MinkPalette.sub.color, lineLimit: 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                MinkCrispText("Framework", size: 10.5, weight: .semibold, color: MinkPalette.sub.color, lineLimit: 1)
+                    .frame(width: 68, alignment: .leading)
+                MinkCrispText("Installed", size: 10.5, weight: .semibold, color: MinkPalette.sub.color, lineLimit: 1)
+                    .frame(width: 96, alignment: .leading)
+                MinkCrispText("Action", size: 10.5, weight: .semibold, color: MinkPalette.sub.color, lineLimit: 1)
+                    .frame(width: 72, alignment: .trailing)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(MinkPalette.console.color)
+
+            ForEach(projects) { project in
+                MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
+                projectRow(project)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(MinkPalette.canvas.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("nuget.detail.projectTable")
+    }
+
+    private func projectRow(_ project: NuGetProjectItem) -> some View {
+        let isSelected = selectedProjectPath == project.path
+        let ref = referencesByProjectPath[project.path]?.directReferences.first {
+            $0.packageID.caseInsensitiveCompare(packageID) == .orderedSame
+        }
+        let installedVersion = ref.flatMap { $0.resolvedVersion ?? $0.declaredVersion }
+        let frameworkLabel = project.frameworks.first ?? "—"
+        let provenanceTag = ref.flatMap { NuGetFormatters.shortProvenanceBadge($0.provenance) }
+
+        return HStack(spacing: 8) {
+            Button {
+                onSelectProject(project.path)
+            } label: {
+                HStack(spacing: 6) {
+                    MinkIcon(
+                        isSelected ? .circleCheck : .circle,
+                        size: 12,
+                        accessibilityLabel: nil,
+                        appliesBakedRotation: false,
+                        tint: isSelected ? MinkPalette.link.color : MinkPalette.sub.color
+                    )
+                    .accessibilityHidden(true)
+
+                    MinkCrispText(
+                        project.name,
+                        size: 12,
+                        weight: isSelected ? .semibold : .regular,
+                        color: isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color,
+                        lineLimit: 1,
+                        truncationMode: .tail
+                    )
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(project.name), \(installedVersion ?? "Not installed")")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityIdentifier("nuget.detail.projectRow.\(project.name)")
+
+            MinkCrispText(
+                frameworkLabel,
+                size: 11,
+                weight: .regular,
+                color: isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color,
+                lineLimit: 1
+            )
+            .frame(width: 68, alignment: .leading)
+
+            HStack(spacing: 4) {
+                if let ref {
+                    MinkCrispText(
+                        installedVersion ?? "Unresolved",
+                        size: 11.5,
+                        weight: .medium,
+                        color: ref.provenance == .unresolved
+                            ? MinkPalette.fail.color
+                            : (isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color),
+                        lineLimit: 1
+                    )
+                    if let tag = provenanceTag {
+                        NuGetBadge(text: tag.0, tone: tag.1)
+                    }
+                } else {
+                    MinkCrispText("—", size: 11.5, weight: .regular, color: MinkPalette.sub.color, lineLimit: 1)
+                }
+            }
+            .frame(width: 96, alignment: .leading)
+
+            Group {
+                if let ref {
+                    if let target = targetVersion,
+                       !target.isEmpty,
+                       let current = installedVersion,
+                       current.caseInsensitiveCompare(target) != .orderedSame {
+                        NuGetActionButton(
+                            title: NuGetFormatters.compareVersions(target, current) == .orderedAscending ? "Downgrade" : "Update",
+                            role: .secondary,
+                            identifier: "nuget.detail.projectAction.update.\(project.name)",
+                            compact: true
+                        ) {
+                            onQuickUpdate(project, target)
+                        }
+                    } else if ref.isEditableDirect {
+                        NuGetActionButton(
+                            title: "Uninstall",
+                            role: .destructive,
+                            identifier: "nuget.detail.projectAction.uninstall.\(project.name)",
+                            compact: true
+                        ) {
+                            onQuickUninstall(project)
+                        }
+                    } else {
+                        MinkCrispText("—", size: 11, weight: .regular, color: MinkPalette.sub.color, lineLimit: 1)
+                    }
+                } else if let target = targetVersion, !target.isEmpty {
+                    NuGetActionButton(
+                        title: "Install",
+                        role: .secondary,
+                        identifier: "nuget.detail.projectAction.install.\(project.name)",
+                        compact: true
+                    ) {
+                        onQuickInstall(project, target)
+                    }
+                } else {
+                    MinkCrispText("—", size: 11, weight: .regular, color: MinkPalette.sub.color, lineLimit: 1)
+                }
+            }
+            .frame(width: 72, alignment: .trailing)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .frame(minHeight: 32)
+        .background(isSelected ? MinkPalette.selection.color : Color.clear)
+    }
+}
+
+@MainActor
+struct NuGetMetadataRow: View {
+    let label: String
+    let value: String
+    var note: String? = nil
+    var linkIdentifier: String? = nil
+    var onLinkTap: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            MinkCrispText(
+                label,
+                size: 11.5,
+                weight: .regular,
+                color: MinkPalette.sub.color,
+                lineLimit: 1
+            )
+            .frame(width: 100, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 1) {
+                if let onLinkTap {
+                    Button(action: onLinkTap) {
+                        MinkCrispText(
+                            value,
+                            size: 12,
+                            weight: .medium,
+                            color: MinkPalette.link.color,
+                            horizontalAlignment: .leading,
+                            lineLimit: 2
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(label): \(value)")
+                    .accessibilityIdentifier(linkIdentifier ?? "nuget.detail.link.\(label)")
+                } else {
+                    MinkCrispText(
+                        value,
+                        size: 12,
+                        weight: .medium,
+                        color: MinkPalette.ink.color,
+                        horizontalAlignment: .leading,
+                        lineLimit: nil
+                    )
+                }
+                if let note, !note.isEmpty {
+                    MinkCrispText(
+                        note,
+                        size: 11,
+                        weight: .regular,
+                        color: MinkPalette.sub.color,
+                        horizontalAlignment: .leading,
+                        lineLimit: nil
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 5)
+    }
+}
+
+@MainActor
+struct NuGetEmptyCenterState<Actions: View>: View {
+    let icon: MinkIconName
+    var tone: NuGetTone = .info
+    let title: String
+    let subtitle: String
+    var detail: String? = nil
+    let identifier: String
+    @ViewBuilder let actions: () -> Actions
+
+    init(
+        icon: MinkIconName,
+        tone: NuGetTone = .info,
+        title: String,
+        subtitle: String,
+        detail: String? = nil,
+        identifier: String,
+        @ViewBuilder actions: @escaping () -> Actions = { EmptyView() }
+    ) {
+        self.icon = icon
+        self.tone = tone
+        self.title = title
+        self.subtitle = subtitle
+        self.detail = detail
+        self.identifier = identifier
+        self.actions = actions
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 24)
+
+            VStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(tone.background)
+                    MinkIcon(
+                        icon,
+                        size: 22,
+                        accessibilityLabel: nil,
+                        appliesBakedRotation: false,
+                        tint: tone.foreground
+                    )
+                }
+                .frame(width: 48, height: 48)
+                .accessibilityHidden(true)
+
+                MinkCrispText(
+                    title,
+                    size: 16,
+                    weight: .semibold,
+                    color: MinkPalette.ink.color,
+                    horizontalAlignment: .center,
+                    lineLimit: nil
+                )
+                .accessibilityIdentifier(identifier)
+
+                MinkCrispText(
+                    subtitle,
+                    size: 12,
+                    weight: .regular,
+                    color: MinkPalette.sub.color,
+                    horizontalAlignment: .center,
+                    lineLimit: nil
+                )
+                .frame(maxWidth: 460)
+
+                if let detail, !detail.isEmpty {
+                    MinkCrispText(
+                        detail,
+                        size: 11,
+                        weight: .regular,
+                        family: .monospaced,
+                        color: tone == .danger ? MinkPalette.fail.color : MinkPalette.sub.color,
+                        horizontalAlignment: .center,
+                        lineLimit: nil
+                    )
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(tone == .danger ? NuGetTone.danger.background : MinkPalette.bar.color)
+                    )
+                    .frame(maxWidth: 520)
+                }
+
+                HStack(spacing: 8) {
+                    actions()
+                }
+                .padding(.top, 4)
+            }
+            .padding(.horizontal, 24)
+
+            Spacer(minLength: 24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(MinkPalette.canvas.color)
     }
 }
 
@@ -346,13 +966,14 @@ enum NuGetConsolidateCalculator {
     }
 }
 
-// MARK: - NuGetSidebarView (`khqBD` / `bY68k`)
+// MARK: - Responsive NuGetSidebarView
 
-/// 264pt NuGet sidebar matching the Pencil `06 NuGet` sidebar across all 16
-/// Dark & Light screens.
+/// Slim, responsive NuGet sidebar synced with `NuGetManagerView`.
+/// `width` provides the default preferred sidebar width for `WorkbenchView`,
+/// while the view itself adapts cleanly to any width without clipping.
 @MainActor
 public struct NuGetSidebarView: View {
-    public static let width: CGFloat = 264
+    public static let width: CGFloat = 240
 
     @Bindable private var controller: NuGetController
 
@@ -361,7 +982,7 @@ public struct NuGetSidebarView: View {
     }
 
     private var installedCount: Int {
-        controller.directReferences.count
+        controller.installedPackageGroups.count
     }
 
     private var availableUpdatesCount: Int {
@@ -387,21 +1008,20 @@ public struct NuGetSidebarView: View {
             sidebarHeader
 
             ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     packagesSection
                     projectsSection
                     sourcesSection
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 10)
+                .padding(.vertical, 8)
             }
 
             MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
 
             settingsFooter
         }
-        .frame(width: Self.width)
-        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(MinkPalette.bar.color)
         .overlay(alignment: .trailing) {
             MinkHairlineDivider(axis: .vertical, color: MinkPalette.hairline)
@@ -410,13 +1030,11 @@ public struct NuGetSidebarView: View {
         .accessibilityIdentifier("nuget.sidebar")
     }
 
-    // MARK: - Header
-
     private var sidebarHeader: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             MinkIcon(
                 .package,
-                size: 16,
+                size: 15,
                 accessibilityLabel: nil,
                 appliesBakedRotation: false,
                 tint: MinkPalette.iconNuGet.color
@@ -425,24 +1043,23 @@ public struct NuGetSidebarView: View {
 
             MinkCrispText(
                 "NuGet Manager",
-                size: 15,
+                size: 13.5,
                 weight: .semibold,
                 color: MinkPalette.ink.color,
-                lineLimit: 1
+                lineLimit: 1,
+                truncationMode: .tail
             )
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
-        .frame(height: 34)
+        .frame(height: 36)
         .overlay(alignment: .bottom) {
             MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
         }
     }
 
-    // MARK: - Packages section
-
     private var packagesSection: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 1) {
             sectionHeading("Packages")
 
             sidebarSectionRow(
@@ -450,7 +1067,7 @@ public struct NuGetSidebarView: View {
                 icon: .search,
                 section: .browse,
                 badgeText: nil,
-                badgeColor: MinkPalette.ink.color,
+                badgeColor: MinkPalette.sub.color,
                 identifier: "nuget.sidebar.section.browse"
             )
 
@@ -459,7 +1076,7 @@ public struct NuGetSidebarView: View {
                 icon: .packageCheck,
                 section: .installed,
                 badgeText: "\(installedCount)",
-                badgeColor: MinkPalette.ink.color,
+                badgeColor: MinkPalette.sub.color,
                 identifier: "nuget.sidebar.section.installed"
             )
 
@@ -468,7 +1085,7 @@ public struct NuGetSidebarView: View {
                 icon: .circleArrowUp,
                 section: .updates,
                 badgeText: availableUpdatesCount > 0 ? "\(availableUpdatesCount)" : nil,
-                badgeColor: MinkPalette.pass.color,
+                badgeColor: MinkPalette.link.color,
                 identifier: "nuget.sidebar.section.updates"
             )
 
@@ -477,16 +1094,14 @@ public struct NuGetSidebarView: View {
                 icon: .layers,
                 section: .consolidate,
                 badgeText: consolidateDriftCount > 0 ? "\(consolidateDriftCount)" : nil,
-                badgeColor: MinkPalette.ink.color,
+                badgeColor: MinkPalette.warn.color,
                 identifier: "nuget.sidebar.section.consolidate"
             )
         }
     }
 
-    // MARK: - Projects section
-
     private var projectsSection: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 1) {
             sectionHeading("Projects")
 
             sidebarSelectableRow(
@@ -495,14 +1110,14 @@ public struct NuGetSidebarView: View {
                 iconTint: MinkPalette.iconSolution.color,
                 isSelected: controller.selectedProjectPath == nil,
                 identifier: "nuget.sidebar.project.all",
-                helpText: "Show packages across all workspace projects"
+                helpText: "Manage packages at solution level"
             ) {
                 controller.selectedProjectPath = nil
             } trailing: {
                 EmptyView()
             }
 
-            LazyVStack(alignment: .leading, spacing: 2) {
+            LazyVStack(alignment: .leading, spacing: 1) {
                 ForEach(controller.projects) { project in
                     let isSelected = controller.selectedProjectPath == project.path
                     sidebarSelectableRow(
@@ -534,17 +1149,15 @@ public struct NuGetSidebarView: View {
         }
     }
 
-    // MARK: - Package Sources section
-
     private var sourcesSection: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 1) {
             Button {
                 controller.selectedSection = .sources
             } label: {
                 HStack(spacing: 6) {
                     MinkCrispText(
                         "Package Sources",
-                        size: 12,
+                        size: 11.5,
                         weight: .semibold,
                         color: controller.selectedSection == .sources ? MinkPalette.link.color : MinkPalette.sub.color,
                         lineLimit: 1,
@@ -555,7 +1168,7 @@ public struct NuGetSidebarView: View {
                         HStack(spacing: 3) {
                             MinkIcon(
                                 .triangleAlert,
-                                size: 11,
+                                size: 10.5,
                                 accessibilityLabel: nil,
                                 appliesBakedRotation: false,
                                 tint: MinkPalette.fail.color
@@ -588,7 +1201,7 @@ public struct NuGetSidebarView: View {
             .accessibilityIdentifier("nuget.sidebar.sourcesHeading")
             .help("Inspect offline resolved package sources")
 
-            LazyVStack(alignment: .leading, spacing: 2) {
+            LazyVStack(alignment: .leading, spacing: 1) {
                 ForEach(effectiveSources) { source in
                     let isSelected = controller.selectedSourceKey == source.key
                     let isDisabled = source.status == .disabled
@@ -608,6 +1221,7 @@ public struct NuGetSidebarView: View {
                             controller.selectedSection = .sources
                         } else {
                             controller.selectedSection = .browse
+                            controller.browseSelectedSourceIfTrusted()
                         }
                     } trailing: {
                         if isDisabled {
@@ -618,8 +1232,8 @@ public struct NuGetSidebarView: View {
                                 color: MinkPalette.sub.color,
                                 lineLimit: 1
                             )
-                            .padding(.horizontal, 6)
-                            .frame(height: 17)
+                            .padding(.horizontal, 5)
+                            .frame(height: 16)
                             .background(
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .fill(MinkPalette.controlFace.color)
@@ -648,8 +1262,8 @@ public struct NuGetSidebarView: View {
                                 color: MinkPalette.fail.color,
                                 lineLimit: 1
                             )
-                            .padding(.horizontal, 6)
-                            .frame(height: 17)
+                            .padding(.horizontal, 5)
+                            .frame(height: 16)
                             .background(
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .fill(MinkPalette.fail.color.opacity(0.15))
@@ -661,8 +1275,6 @@ public struct NuGetSidebarView: View {
         }
     }
 
-    // MARK: - Footer
-
     private var settingsFooter: some View {
         Button {
             controller.selectedSection = .sources
@@ -670,7 +1282,7 @@ public struct NuGetSidebarView: View {
             HStack(spacing: 8) {
                 MinkIcon(
                     .settings,
-                    size: 14,
+                    size: 13.5,
                     accessibilityLabel: nil,
                     appliesBakedRotation: false,
                     tint: controller.selectedSection == .sources ? MinkPalette.link.color : MinkPalette.sub.color
@@ -679,7 +1291,7 @@ public struct NuGetSidebarView: View {
 
                 MinkCrispText(
                     "NuGet Settings…",
-                    size: 13,
+                    size: 12.5,
                     weight: controller.selectedSection == .sources ? .semibold : .regular,
                     color: MinkPalette.ink.color,
                     lineLimit: 1,
@@ -698,12 +1310,10 @@ public struct NuGetSidebarView: View {
         .help("Open Package Sources & NuGet Settings")
     }
 
-    // MARK: - Row primitives
-
     private func sectionHeading(_ title: String) -> some View {
         MinkCrispText(
             title,
-            size: 12,
+            size: 11.5,
             weight: .semibold,
             color: MinkPalette.sub.color,
             lineLimit: 1
@@ -735,7 +1345,7 @@ public struct NuGetSidebarView: View {
             if let badgeText {
                 MinkCrispText(
                     badgeText,
-                    size: 12,
+                    size: 11.5,
                     weight: .medium,
                     color: badgeColor,
                     lineLimit: 1
@@ -756,10 +1366,10 @@ public struct NuGetSidebarView: View {
         @ViewBuilder trailing: () -> Trailing
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 MinkIcon(
                     icon,
-                    size: 14,
+                    size: 13.5,
                     accessibilityLabel: nil,
                     appliesBakedRotation: false,
                     tint: iconTint
@@ -768,21 +1378,21 @@ public struct NuGetSidebarView: View {
 
                 MinkCrispText(
                     title,
-                    size: 13,
+                    size: 12.5,
                     weight: isSelected ? .semibold : .regular,
                     color: isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color,
                     lineLimit: 1,
                     truncationMode: .tail,
                     accessibilityHidden: true
                 )
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
                 trailing()
             }
             .padding(.horizontal, 8)
-            .frame(height: 27)
+            .frame(height: 26)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(isSelected ? MinkPalette.selection.color : Color.clear)
             )
             .contentShape(Rectangle())

@@ -56,6 +56,8 @@ public final class NuGetController {
 
     // MARK: - Browse (#102)
 
+    public var browseQuery = ""
+    public var filterQuery = ""
     public var includePrerelease = false
     public private(set) var browseState: NuGetBrowseState = .idle
     public private(set) var activeSearchRequestID: UInt64?
@@ -63,6 +65,7 @@ public final class NuGetController {
     @ObservationIgnored private var activeSearchQuery: String?
     public private(set) var selectedBrowsePackageID: String?
     public private(set) var selectedBrowseVersion: String?
+    public private(set) var cachedBrowsePackagesByID: [String: NuGetSearchPackage] = [:]
 
     // MARK: - Trust gate (#27)
 
@@ -147,6 +150,50 @@ public final class NuGetController {
             return referencesByProjectPath[selectedProjectPath]?.directReferences ?? []
         }
         return projects.flatMap { referencesByProjectPath[$0.path]?.directReferences ?? [] }
+    }
+
+    /// Groups installed direct references by Package ID across the selected
+    /// project or all workspace projects (deduplicating solution-level lists
+    /// like Visual Studio's Manage NuGet Packages for Solution).
+    public var installedPackageGroups: [NuGetInstalledPackageGroup] {
+        let scopedProjects: [NuGetProjectItem] = {
+            if let selectedProjectPath,
+               let match = projects.first(where: { $0.path == selectedProjectPath }) {
+                return [match]
+            }
+            return projects
+        }()
+        var order: [String] = []
+        var buckets: [String: (packageID: String, authors: String?, entries: [NuGetInstalledProjectEntry])] = [:]
+        for project in scopedProjects {
+            guard let report = referencesByProjectPath[project.path] else { continue }
+            for ref in report.directReferences {
+                let key = ref.packageID.lowercased()
+                if var bucket = buckets[key] {
+                    if bucket.authors == nil { bucket.authors = ref.authors }
+                    bucket.entries.append(NuGetInstalledProjectEntry(project: project, reference: ref))
+                    buckets[key] = bucket
+                } else {
+                    order.append(key)
+                    buckets[key] = (
+                        packageID: ref.packageID,
+                        authors: ref.authors,
+                        entries: [NuGetInstalledProjectEntry(project: project, reference: ref)]
+                    )
+                }
+            }
+        }
+        return order.compactMap { key in
+            guard let bucket = buckets[key] else { return nil }
+            let cachedAuthors = cachedBrowsePackagesByID[key]?.authors
+            let authors = (bucket.authors?.isEmpty == false ? bucket.authors : nil)
+                ?? (cachedAuthors?.isEmpty == false ? cachedAuthors : nil)
+            return NuGetInstalledPackageGroup(
+                packageID: bucket.packageID,
+                authors: authors,
+                entries: bucket.entries
+            )
+        }
     }
 
     public var transitiveDependencies: [NuGetTransitiveDependency] {
@@ -252,6 +299,7 @@ public final class NuGetController {
         guard !isClosed else { return }
         lastError = nil
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        browseQuery = query
 
         guard let sourceKey = selectedSourceKey, enabledSource(forKey: sourceKey) != nil else {
             cancelActiveSearch()
@@ -261,14 +309,6 @@ public final class NuGetController {
                 sourceKey: selectedSourceKey ?? "",
                 reason: "No enabled package source is selected."
             )
-            return
-        }
-
-        guard !trimmed.isEmpty else {
-            cancelActiveSearch()
-            selectedBrowsePackageID = nil
-            selectedBrowseVersion = nil
-            browseState = .empty(sourceKey: sourceKey, query: "")
             return
         }
 
@@ -285,6 +325,82 @@ public final class NuGetController {
             return
         }
         startSearchNow(sourceKey: sourceKey, query: trimmed, includePrerelease: includePrerelease)
+    }
+
+    /// Auto-loads packages from the selected enabled source when Browse opens
+    /// without prompting for trust unexpectedly on an untrusted workspace.
+    public func browseSelectedSourceIfTrusted(query: String? = nil) {
+        guard !isClosed else { return }
+        let targetQuery = (query ?? browseQuery).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let sourceKey = selectedSourceKey, enabledSource(forKey: sourceKey) != nil else {
+            browseState = .sourceUnavailable(
+                sourceKey: selectedSourceKey ?? "",
+                reason: "No enabled package source is selected."
+            )
+            return
+        }
+        if let tools = workspaceTools {
+            guard tools.hasLoadedTrust && tools.isTrusted && !tools.isClosed else {
+                return
+            }
+        }
+        startSearchNow(sourceKey: sourceKey, query: targetQuery, includePrerelease: includePrerelease)
+    }
+
+    public var isWorkspaceRestrictedForOnlineFeeds: Bool {
+        guard let tools = workspaceTools else { return false }
+        return tools.hasLoadedTrust && !tools.isTrusted
+    }
+
+    public func requestWorkspaceTrustForOnlineFeeds() {
+        workspaceTools?.requestWorkspaceTrust()
+    }
+
+    public func knownVersions(forPackageID packageID: String) -> [String] {
+        var versions: [String] = []
+        func appendUnique(_ value: String?) {
+            guard let value, !value.isEmpty else { return }
+            if !versions.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+                versions.append(value)
+            }
+        }
+        if let cached = cachedBrowsePackagesByID[packageID.lowercased()] {
+            for v in cached.availableVersions { appendUnique(v) }
+            appendUnique(cached.latestVersion)
+        }
+        if let report = updateCheckReport {
+            for item in report.items where item.packageID.caseInsensitiveCompare(packageID) == .orderedSame {
+                appendUnique(item.latestVersion)
+                appendUnique(item.installedVersion)
+            }
+        }
+        for report in referencesByProjectPath.values {
+            for ref in report.directReferences where ref.packageID.caseInsensitiveCompare(packageID) == .orderedSame {
+                appendUnique(ref.resolvedVersion)
+                appendUnique(ref.declaredVersion)
+            }
+        }
+        return versions
+    }
+
+    public func cachedMetadata(forPackageID packageID: String) -> NuGetSearchPackage? {
+        cachedBrowsePackagesByID[packageID.lowercased()]
+    }
+
+    public func dismissPostRemovalNotice() {
+        postRemovalNotice = nil
+    }
+
+    public func dismissInstallFailure() {
+        installFailure = nil
+    }
+
+    public func dismissUpdateFailure() {
+        updateFailure = nil
+    }
+
+    public func dismissRemoveFailure() {
+        removeFailure = nil
     }
 
     public func cancelSearch() {
@@ -386,12 +502,19 @@ public final class NuGetController {
         invalidateActiveSearch()
         switch update.outcome {
         case let .results(packages, totalHits):
+            for pkg in packages {
+                cachedBrowsePackagesByID[pkg.packageID.lowercased()] = pkg
+            }
             browseState = .results(
                 sourceKey: update.sourceKey,
                 query: update.query,
                 packages: packages,
                 totalHits: totalHits
             )
+            if selectedBrowsePackageID == nil, let first = packages.first {
+                selectedBrowsePackageID = first.packageID
+                selectedBrowseVersion = first.latestVersion
+            }
         case .empty:
             browseState = .empty(sourceKey: update.sourceKey, query: update.query)
         case let .authFailed(sanitizedURL, message):

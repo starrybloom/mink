@@ -373,10 +373,22 @@ struct NuGetLiveIntegrationTests {
         #expect(controller.selectedSourceKey == "local")
         #expect(controller.browseState == .idle)
 
-        // Empty query performs no backend search and reports the empty state.
+        // Empty query browses all available packages from the selected local source (Visual Studio behavior).
         controller.search(query: "   ")
-        #expect(controller.activeSearchRequestID == nil)
-        #expect(controller.browseState == .empty(sourceKey: "local", query: ""))
+        #expect(controller.activeSearchRequestID != nil)
+        let browseAllArrived = await waitForWorkspaceToolsCondition(timeout: .seconds(10)) {
+            if case .results = controller.browseState { return true }
+            return false
+        }
+        #expect(browseAllArrived)
+
+        // Unmatched query reports the distinct empty state.
+        controller.search(query: "DoesNotExistAnywhere")
+        let unmatchedEmptyArrived = await waitForWorkspaceToolsCondition(timeout: .seconds(10)) {
+            if case .empty = controller.browseState { return true }
+            return false
+        }
+        #expect(unmatchedEmptyArrived)
 
         // Search against the first local folder feed.
         controller.search(query: "Alpha")
