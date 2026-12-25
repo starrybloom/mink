@@ -60,8 +60,7 @@ public final class CodeLensController {
         text: String,
         version: Int
     ) {
-        guard let model = lastModel, model.activeDocumentId == documentId,
-              hasBackend(in: model) else { return }
+        guard let model = lastModel, model.activeDocumentId == documentId else { return }
         let sameSnapshot = currentDocumentId == documentId
             && currentPath == path
             && currentText == text
@@ -71,17 +70,22 @@ public final class CodeLensController {
         }
         let language = resolvedLanguage(documentId: documentId)
         let documentChanged = currentDocumentId != documentId
+        let hasLanguageBackend = resolveBackend(in: model) != nil
         synchronizeSnapshot(
             documentId: documentId,
             path: path,
             text: text,
             version: version,
-            language: language
+            language: language,
+            includeUsageAnnotations: hasLanguageBackend
         )
         if documentChanged {
             visibleLines = nil
         }
-        scheduleRefresh(in: model)
+        mergeTestLenses(in: model)
+        if hasLanguageBackend {
+            scheduleRefresh(in: model)
+        }
     }
 
     // A caller can change in another file without moving the declaration.
@@ -93,10 +97,37 @@ public final class CodeLensController {
         requestTask?.cancel()
         requestTask = nil
         debounceTask?.cancel()
-        guard let model = lastModel, currentDocumentId == model.activeDocumentId,
-              !annotations.isEmpty else { return }
-        restoreCounts(in: model)
-        scheduleRefresh(in: model)
+        guard let model = lastModel, currentDocumentId == model.activeDocumentId else { return }
+        if resolveBackend(in: model) != nil {
+            restoreCounts(in: model)
+            mergeTestLenses(in: model)
+            if !annotations.isEmpty { scheduleRefresh(in: model) }
+        } else {
+            mergeTestLenses(in: model)
+        }
+    }
+
+    /// Lightweight synchronization hook called whenever Test Explorer
+    /// discovery or outcomes change. Updates only inline test lenses and never
+    /// re-tokenizes the document or discards cached usage counts.
+    public func syncInlineTestLenses(in model: WorkbenchViewModel) {
+        lastModel = model
+        guard let documentId = model.activeDocumentId,
+              let document = model.documents[documentId] else {
+            clearTestLenses()
+            return
+        }
+        let language = model.effectiveLanguage(for: document)
+        let text = DocumentEditorText.resolvedText(for: document).text
+        let path = document.fileURL?.path
+        if currentDocumentId != documentId
+            || currentPath != path
+            || currentText != text
+            || currentLanguage != language {
+            refresh(in: model, waitForViewport: true)
+            return
+        }
+        mergeTestLenses(in: model)
     }
 
     private func scheduleRefresh(in model: WorkbenchViewModel) {
@@ -134,16 +165,13 @@ public final class CodeLensController {
             visibleLines = nil
             return
         }
-        guard hasBackend(in: model) else {
-            dismiss()
-            return
-        }
         let text = DocumentEditorText.resolvedText(for: document).text
         let path = document.fileURL?.path
         let language = model.effectiveLanguage(for: document)
         if document.editableText != nil, language == .csharp {
             model.languageWorkspace?.sync(document)
         }
+        let hasLanguageBackend = hasBackend(in: model)
         let documentChanged = currentDocumentId != documentId
         if currentDocumentId != documentId
             || currentPath != path
@@ -154,18 +182,29 @@ public final class CodeLensController {
                 path: path,
                 text: text,
                 version: document.recoveryRevision,
-                language: language
+                language: language,
+                includeUsageAnnotations: hasLanguageBackend
             )
             if documentChanged { visibleLines = nil }
-        } else if annotations.isEmpty, let path, !path.isEmpty, language == .csharp {
-            // Rebuild after a period without a language service.
+        } else if hasLanguageBackend,
+                  !annotations.contains(where: { !$0.isTestLensOnly }),
+                  let path, !path.isEmpty, language == .csharp {
+            // Rebuild usage annotations after a period without a language service.
             rebuildPendingAnnotations(path: path)
-        } else if requestTask != nil {
+        } else if hasLanguageBackend && requestTask != nil {
+            mergeTestLenses(in: model)
             return
         }
 
-        restoreCounts(in: model)
-        if !waitForViewport || visibleLines != nil { requestPendingCounts(in: model) }
+        if hasLanguageBackend {
+            restoreCounts(in: model)
+            mergeTestLenses(in: model)
+            if !waitForViewport || visibleLines != nil { requestPendingCounts(in: model) }
+        } else {
+            annotations.removeAll { !$0.isTestLensOnly }
+            mergeTestLenses(in: model)
+            statusMessage = ""
+        }
     }
 
     /// Updates the visible declaration-line window (zero-based lines). Only
@@ -194,7 +233,8 @@ public final class CodeLensController {
         path: String?,
         text: String,
         version: Int,
-        language: DocumentLanguage
+        language: DocumentLanguage,
+        includeUsageAnnotations: Bool = true
     ) {
         generation += 1
         progressTask?.cancel()
@@ -210,7 +250,11 @@ public final class CodeLensController {
         currentLanguage = language
         statusMessage = ""
         lineStarts = DocumentEditorText.lineStarts(in: text)
-        rebuildPendingAnnotations(path: path)
+        if includeUsageAnnotations {
+            rebuildPendingAnnotations(path: path)
+        } else {
+            annotations = []
+        }
     }
 
     private func restoreCounts(in model: WorkbenchViewModel) {
@@ -220,6 +264,7 @@ public final class CodeLensController {
         var updated = annotations
         for index in annotations.indices {
             let annotation = annotations[index]
+            if annotation.isTestLensOnly { continue }
             if let entry = usageIndex[annotation.id], entry.expires > now,
                entry.count.currentVersion == version, entry.count.path == path,
                entry.count.range == annotation.range {
@@ -260,6 +305,78 @@ public final class CodeLensController {
                 implementations: .calculating
             )
         }
+    }
+
+    private func mergeTestLenses(in model: WorkbenchViewModel) {
+        guard currentLanguage == .csharp, let path = currentPath, !path.isEmpty else {
+            clearTestLenses()
+            return
+        }
+        let lenses = model.testExplorerController.inlineTestLenses(
+            for: path,
+            text: currentText,
+            version: currentVersion
+        )
+        var usedIndices = Set<Int>()
+        var updatedUsage: [CodeLensAnnotation] = []
+        updatedUsage.reserveCapacity(annotations.count)
+        for var annotation in annotations where !annotation.isTestLensOnly {
+            annotation.testLens = nil
+            if let index = lenses.indices.first(where: { index in
+                guard !usedIndices.contains(index) else { return false }
+                let lens = lenses[index]
+                guard lens.declarationLine == annotation.anchorLine else { return false }
+                return lens.declarationName == annotation.name
+                    || annotation.name.hasSuffix("." + lens.declarationName)
+            }) {
+                annotation.testLens = lenses[index]
+                usedIndices.insert(index)
+            } else if let index = lenses.indices.first(where: { index in
+                !usedIndices.contains(index)
+                    && lenses[index].declarationLine == annotation.anchorLine
+            }) {
+                annotation.testLens = lenses[index]
+                usedIndices.insert(index)
+            }
+            updatedUsage.append(annotation)
+        }
+        var testOnly: [CodeLensAnnotation] = []
+        for index in lenses.indices where !usedIndices.contains(index) {
+            let lens = lenses[index]
+            let range = LspRange(
+                start: LspPosition(line: lens.declarationLine, character: 0),
+                end: LspPosition(line: lens.declarationLine, character: 0)
+            )
+            testOnly.append(
+                CodeLensAnnotation(
+                    id: lens.id,
+                    documentId: currentDocumentId,
+                    path: path,
+                    name: lens.declarationName,
+                    qualifiedName: nil,
+                    kind: lens.kind.className != nil ? .type : .method,
+                    range: range,
+                    documentVersion: currentVersion,
+                    references: .unsupported,
+                    implementations: .unsupported,
+                    testLens: lens,
+                    isTestLensOnly: true
+                )
+            )
+        }
+        let merged = updatedUsage + testOnly
+        if merged != annotations {
+            annotations = merged
+        }
+    }
+
+    private func clearTestLenses() {
+        guard annotations.contains(where: { $0.testLens != nil || $0.isTestLensOnly }) else { return }
+        var updated = annotations.filter { !$0.isTestLensOnly }
+        for index in updated.indices where updated[index].testLens != nil {
+            updated[index].testLens = nil
+        }
+        annotations = updated
     }
 
     private func resolvedLanguage(documentId: String) -> DocumentLanguage {
@@ -465,9 +582,22 @@ public final class CodeLensController {
         }
     }
 
-    /// Routes a click on an annotation to its primary actionable count.
+    /// Routes a click on an annotation to its primary actionable count or
+    /// inline test action.
     public func activate(annotationId: String, in model: WorkbenchViewModel) {
         guard let annotation = annotations.first(where: { $0.id == annotationId }) else {
+            return
+        }
+        if let lens = annotation.testLens, !annotation.hasConfirmedCounts {
+            let action: CodeLensAction
+            if lens.actionTitle == "Cancel" {
+                action = .cancelTestRun
+            } else if lens.kind.isGroup {
+                action = .runAllTests
+            } else {
+                action = .runTest
+            }
+            activate(annotationId: annotationId, action: action, in: model)
             return
         }
         let action: CodeLensAction
@@ -479,8 +609,7 @@ public final class CodeLensController {
         activate(annotationId: annotationId, action: action, in: model)
     }
 
-    /// Routes a click on one count label: references open References results,
-    /// implementations open the implementation picker.
+    /// Routes a click on one count label or inline test action.
     public func activate(
         annotationId: String,
         action: CodeLensAction,
@@ -488,6 +617,14 @@ public final class CodeLensController {
     ) {
         guard let annotation = annotations.first(where: { $0.id == annotationId }) else {
             return
+        }
+        switch action {
+        case .runTest, .runAllTests, .cancelTestRun:
+            guard let lens = annotation.testLens else { return }
+            model.testExplorerController.activateInlineTestLens(lens)
+            return
+        case .references, .implementations:
+            break
         }
         guard !annotation.isCalculating,
               annotation.segments.contains(where: { $0.action == action }) else {
@@ -509,6 +646,8 @@ public final class CodeLensController {
                 at: annotation.range.start,
                 documentId: documentId
             )
+        case .runTest, .runAllTests, .cancelTestRun:
+            break
         }
     }
 

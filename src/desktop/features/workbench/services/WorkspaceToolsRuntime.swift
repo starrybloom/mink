@@ -38,6 +38,16 @@ public struct LiveWorkspaceToolsProvider: WorkspaceToolsProviding {
             workspaceRoot: live.workspaceRoot
         )
     }
+
+    public func makeTestExplorerBackend(
+        for instance: any WorkspaceToolsInstance
+    ) -> (any TestExplorerBackend)? {
+        guard let live = instance as? LiveWorkspaceToolsInstance else { return nil }
+        return LiveTestExplorerBackend(
+            tools: live.sharedTools(),
+            workspaceRoot: live.workspaceRoot
+        )
+    }
 }
 
 final class LiveWorkspaceToolsInstance: WorkspaceToolsInstance, @unchecked Sendable {

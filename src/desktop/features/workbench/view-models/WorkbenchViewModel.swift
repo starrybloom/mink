@@ -192,6 +192,8 @@ public final class WorkbenchViewModel {
     // #53: Visual-only editor display options (persisted via DesktopPreferences).
     public var editorSoftWrap: Bool = false
     public var editorShowWhitespace: Bool = false
+    // #109: opt-in automatic test discovery (persisted via DesktopPreferences).
+    public private(set) var testingAutoDiscoveryEnabled: Bool = false
     public var isZoomPopoverOpen: Bool = false
     public var isStatusDetailOpen: Bool = false
     public var statusDetailText: String { activeDocument?.statusDetailText ?? "" }
@@ -221,6 +223,10 @@ public final class WorkbenchViewModel {
     /// Offline package sources, references, browse, update, and mutations
     /// (#100–#106). `nil` when the provider does not expose a NuGet backend.
     public private(set) var nuGet: NuGetController?
+    /// Test Explorer discovery, execution, outcomes, declaration resolution,
+    /// and inline test CodeLens state (#107–#115). Always present; bound to a
+    /// workspace backend when one is available.
+    public let testExplorerController = TestExplorerController()
     /// Last notice that a clean rebuild cleared obsolete Build rows (#97).
     public private(set) var lastClearedBuildRowsNotice: BuildRunClearedNotice?
     @ObservationIgnored private var buildRunTargetsTask: Task<Void, Never>?
@@ -359,6 +365,10 @@ public final class WorkbenchViewModel {
         projectXML.model = self
         companionDiagnostics.model = self
         spellingDiagnostics.model = self
+        testExplorerController.onStateChange = { [weak self] in
+            guard let self else { return }
+            self.codeLensController.syncInlineTestLenses(in: self)
+        }
         refreshIssueDerivedState()
     }
 
@@ -415,6 +425,12 @@ public final class WorkbenchViewModel {
     /// when spelling is enabled (#91).
     public func setEditorSpellingCustomWords(_ words: [String]) {
         editorSpellingCustomWords = words
+    }
+
+    /// Enables or disables opt-in automatic test discovery (#109).
+    public func setTestingAutoDiscoveryEnabled(_ isOn: Bool) {
+        testingAutoDiscoveryEnabled = isOn
+        testExplorerController.setAutoDiscoveryEnabled(isOn)
     }
 
     public func effectiveLanguage(for document: WorkbenchDocument) -> DocumentLanguage {
@@ -2739,9 +2755,13 @@ public final class WorkbenchViewModel {
             self.activeBottomPanelTab = .build
         }
         controller.onTrustChange = { [weak self] in
-            self?.languageWorkspace?.refresh()
-            self?.buildRun?.workspaceTrustDidChange()
-            self?.nuGet?.workspaceTrustDidChange()
+            guard let self else { return }
+            self.languageWorkspace?.refresh()
+            self.buildRun?.workspaceTrustDidChange()
+            self.nuGet?.workspaceTrustDidChange()
+            self.testExplorerController.updateWorkspaceTrust(
+                isTrusted: self.workspaceTools?.isTrusted ?? false
+            )
         }
         controller.onTrustPromptDismissed = { [weak self] in
             self?.buildRun?.cancelPendingActionAfterTrust()
@@ -2775,6 +2795,7 @@ public final class WorkbenchViewModel {
                 await run.loadTargets()
                 guard !Task.isCancelled else { return }
                 self?.syncNuGetProjects()
+                self?.syncTestExplorerTargets()
             }
         }
         if let backend = controller.makeNuGetBackend() {
@@ -2784,6 +2805,21 @@ public final class WorkbenchViewModel {
                 workspaceTools: controller
             )
         }
+        if let testBackend = controller.makeTestExplorerBackend() {
+            testExplorerController.buildConfiguration = buildConfiguration
+            testExplorerController.bind(
+                workspacePath: path,
+                backend: testBackend,
+                workspaceTools: controller,
+                isWorkspaceTrusted: controller.isTrusted
+            )
+            testExplorerController.setAutoDiscoveryEnabled(testingAutoDiscoveryEnabled)
+        }
+    }
+
+    private func syncTestExplorerTargets() {
+        testExplorerController.buildConfiguration = buildConfiguration
+        testExplorerController.notifyWorkspaceTargetsReady(buildRun?.targets ?? [])
     }
 
     private func syncNuGetProjects() {
@@ -2834,6 +2870,7 @@ public final class WorkbenchViewModel {
     public func closeWorkspaceTools() {
         buildRunTargetsTask?.cancel()
         buildRunTargetsTask = nil
+        testExplorerController.close()
         nuGet?.close()
         nuGet = nil
         buildRun?.close()
@@ -2966,10 +3003,12 @@ public final class WorkbenchViewModel {
 
     public func setBuildConfiguration(_ configuration: BuildConfiguration) {
         buildConfiguration = configuration
+        testExplorerController.buildConfiguration = configuration
     }
 
     public func toggleBuildConfiguration() {
         buildConfiguration = buildConfiguration == .debug ? .release : .debug
+        testExplorerController.buildConfiguration = buildConfiguration
     }
 
     // MARK: - Focus

@@ -70,6 +70,9 @@ public enum CodeLensSegment: Sendable, Equatable, Hashable {
 public enum CodeLensAction: Sendable, Equatable, Hashable {
     case references
     case implementations
+    case runTest
+    case runAllTests
+    case cancelTestRun
 }
 
 /// A usage-count annotation attached to a declaration range, never to source
@@ -88,6 +91,8 @@ public struct CodeLensAnnotation: Identifiable, Sendable, Equatable {
     public var references: CodeLensCountState
     var showsProgress = true
     public var implementations: CodeLensCountState
+    public var testLens: InlineTestLens?
+    public let isTestLensOnly: Bool
 
     public init(
         id: String,
@@ -99,7 +104,9 @@ public struct CodeLensAnnotation: Identifiable, Sendable, Equatable {
         range: LspRange,
         documentVersion: Int,
         references: CodeLensCountState = .calculating,
-        implementations: CodeLensCountState = .calculating
+        implementations: CodeLensCountState = .calculating,
+        testLens: InlineTestLens? = nil,
+        isTestLensOnly: Bool = false
     ) {
         self.id = id
         self.documentId = documentId
@@ -111,6 +118,8 @@ public struct CodeLensAnnotation: Identifiable, Sendable, Equatable {
         self.documentVersion = documentVersion
         self.references = references
         self.implementations = implementations
+        self.testLens = testLens
+        self.isTestLensOnly = isTestLensOnly
     }
 
     /// A declaration sits on 0-based line `range.start.line`, so its annotation
@@ -129,10 +138,11 @@ public struct CodeLensAnnotation: Identifiable, Sendable, Equatable {
     }
 
     /// Stale responses are ignored by the controller; unsupported counts are
-    /// hidden. A row remains visible while calculating or when it has at least
-    /// one confirmed (including zero) count.
+    /// hidden. A row remains visible while calculating, when it has at least
+    /// one confirmed (including zero) count, or when an inline test lens is
+    /// attached.
     public var isVisible: Bool {
-        isCalculating || hasConfirmedCounts
+        testLens != nil || isCalculating || hasConfirmedCounts
     }
 
     public var referencesText: String? {

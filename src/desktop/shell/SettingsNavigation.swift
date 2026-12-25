@@ -9,6 +9,12 @@ public extension Notification.Name {
 
     /// Requests a Roslyn language server restart from the Extensions screen.
     static let minkRestartRoslyn = Notification.Name("MinkRestartRoslyn")
+
+    /// Opens Settings directly on Testing (#109).
+    static let minkShowTestingSettings = Notification.Name("MinkShowTestingSettings")
+
+    /// Opens Settings directly on C# & .NET.
+    static let minkShowDotnetSettings = Notification.Name("MinkShowDotnetSettings")
 }
 
 public enum SettingsCategoryGroup: String, CaseIterable, Sendable {
@@ -93,7 +99,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
         switch self {
         case .extensions:
             return "Extension settings apply to all Mink windows and workspaces."
-        case .editor:
+        case .editor, .testing:
             return "User settings apply to all solutions unless overridden."
         default:
             return "Settings apply to all Mink windows."
@@ -106,6 +112,8 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
             return "Reset Plugin Defaults…"
         case .editor:
             return "Reset Editor Defaults…"
+        case .testing:
+            return "Reset Testing Defaults…"
         default:
             return nil
         }
@@ -131,5 +139,13 @@ public final class SettingsNavigationModel {
 
     public func showExtensions() {
         select(.extensions)
+    }
+
+    public func showTesting() {
+        select(.testing)
+    }
+
+    public func showCSharpDotNet() {
+        select(.csharpDotNet)
     }
 }

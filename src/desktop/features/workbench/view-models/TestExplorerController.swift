@@ -1,0 +1,1565 @@
+import Foundation
+import Observation
+
+/// Owns Test Explorer discovery, grouping/filtering, group and single runs,
+/// live outcome ingestion, rerun-failed selection, declaration resolution, and
+/// inline test CodeLens projections for one workspace visit (#107–#115).
+@Observable
+@MainActor
+public final class TestExplorerController {
+    // MARK: - State
+
+    public var discoverySnapshot: TestDiscoverySnapshot = TestDiscoverySnapshot() {
+        didSet {
+            guard !suppressStateUpdates, oldValue != discoverySnapshot else { return }
+            discoverySnapshotDidChange(from: oldValue)
+        }
+    }
+
+    public var latestResultsByTestID: [String: TestCaseResult] = [:] {
+        didSet {
+            guard !suppressStateUpdates, oldValue != latestResultsByTestID else { return }
+            reconcileUnavailableFailedTests()
+            invalidateTree()
+            notifyStateChange()
+        }
+    }
+
+    public var activeRun: TestRunSnapshot? {
+        didSet {
+            guard !suppressStateUpdates, oldValue != activeRun else { return }
+            invalidateTree()
+            notifyStateChange()
+        }
+    }
+
+    public var lastCompletedRun: TestRunSnapshot? {
+        didSet {
+            guard !suppressStateUpdates, oldValue != lastCompletedRun else { return }
+            invalidateTree()
+            notifyStateChange()
+        }
+    }
+
+    public var isWorkspaceTrusted: Bool = false {
+        didSet {
+            guard oldValue != isWorkspaceTrusted else { return }
+            if isWorkspaceTrusted {
+                scheduleAutomaticDiscoveryIfNeeded()
+            }
+        }
+    }
+
+    public var autoDiscoverEnabled: Bool = false {
+        didSet {
+            guard oldValue != autoDiscoverEnabled else { return }
+            if autoDiscoverEnabled {
+                scheduleAutomaticDiscoveryIfNeeded()
+            }
+        }
+    }
+
+    public var availableTargets: [DotnetTargetDescriptor] = [] {
+        didSet {
+            guard oldValue != availableTargets else { return }
+            if let selectedTargetID,
+               !availableTargets.contains(where: { $0.id == selectedTargetID }) {
+                self.selectedTargetID = nil
+            }
+            invalidateTree()
+        }
+    }
+
+    public var selectedTargetID: String? {
+        didSet {
+            guard oldValue != selectedTargetID else { return }
+            invalidateTree()
+        }
+    }
+
+    public var groupingMode: TestGroupingMode = .projectFrameworkClass {
+        didSet {
+            guard oldValue != groupingMode else { return }
+            synchronizeExpansion(with: discoverySnapshot.tests, resetKnown: true)
+            invalidateTree()
+        }
+    }
+
+    public var searchQuery: String = "" {
+        didSet {
+            guard !suppressStateUpdates, oldValue != searchQuery else { return }
+            handleSearchQueryChange(from: oldValue)
+        }
+    }
+
+    public var expandedNodeIDs: Set<String> = [] {
+        didSet {
+            guard !suppressStateUpdates, oldValue != expandedNodeIDs else { return }
+            invalidateTree()
+        }
+    }
+
+    public var selectedTestID: String?
+
+    public var selectedFailureTab: TestFailureDetailTab = .failure
+
+    public var pendingAmbiguity: TestRunAmbiguity?
+
+    public var unavailableFailedTests: [TestUnavailableItem] = []
+
+    public var pendingDeclarationChooser: TestDeclarationChooserState?
+
+    public var missingSourceNotice: TestMissingSourceNotice?
+
+    public var statusNotice: String?
+
+    public var buildConfiguration: BuildConfiguration = .debug
+
+    public var treeBuilder: TestExplorerTreeBuilder = TestExplorerTreeBuilder() {
+        didSet {
+            guard oldValue != treeBuilder else { return }
+            invalidateTree()
+        }
+    }
+
+    // MARK: - Host hooks & backend
+
+    @ObservationIgnored public var onStateChange: (() -> Void)?
+
+    @ObservationIgnored private var backend: (any TestExplorerBackend)?
+    @ObservationIgnored private var workspaceTools: WorkspaceToolsController?
+    @ObservationIgnored private var subscriptionToken: AnyObject?
+    @ObservationIgnored private var bindingGeneration: UInt64 = 0
+    @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private var workspacePath: String = ""
+
+    @ObservationIgnored private var suppressStateUpdates = false
+    @ObservationIgnored private var cachedTree: TestExplorerTree?
+    @ObservationIgnored private var activeDiscoveryID: UInt64 = 0
+
+    @ObservationIgnored private var knownGroupNodeIDs: Set<String> = []
+    @ObservationIgnored private var extraTestBatchesByNodeID: [String: Int] = [:]
+    @ObservationIgnored private var extraClassBatchesByNodeID: [String: Int] = [:]
+    @ObservationIgnored private var savedSearchState: (expanded: Set<String>, selected: String?)?
+
+    @ObservationIgnored private var lastAutomaticDiscoverySignature: String?
+    @ObservationIgnored private var inlineOutlineCache: [String: InlineOutlineCacheEntry] = [:]
+    @ObservationIgnored private var inlineOutlineCacheOrder: [String] = []
+
+    private struct InlineOutlineCacheEntry {
+        let version: Int
+        let textCount: Int
+        let textHash: Int
+        let outline: DocumentOutline
+    }
+
+    public init() {}
+
+    // MARK: - Binding / teardown
+
+    /// Binds a workspace backend, subscribes to typed events, and immediately
+    /// populates the snapshot from the on-disk cache without launching any tool.
+    public func bind(
+        workspacePath: String,
+        backend: any TestExplorerBackend,
+        workspaceTools: WorkspaceToolsController? = nil,
+        isWorkspaceTrusted: Bool = false
+    ) {
+        bindingGeneration &+= 1
+        let generation = bindingGeneration
+        isClosed = false
+        self.backend = backend
+        self.workspaceTools = workspaceTools
+        self.workspacePath = workspacePath
+        lastAutomaticDiscoverySignature = nil
+        activeDiscoveryID = 0
+        inlineOutlineCache.removeAll(keepingCapacity: true)
+        inlineOutlineCacheOrder.removeAll(keepingCapacity: true)
+
+        let trust = workspaceTools?.isTrusted ?? isWorkspaceTrusted
+        suppressStateUpdates = true
+        let resetSnapshot = TestDiscoverySnapshot(workspacePath: workspacePath)
+        discoverySnapshot = resetSnapshot
+        latestResultsByTestID = [:]
+        activeRun = nil
+        lastCompletedRun = nil
+        pendingAmbiguity = nil
+        unavailableFailedTests = []
+        pendingDeclarationChooser = nil
+        missingSourceNotice = nil
+        statusNotice = nil
+        selectedTestID = nil
+        selectedFailureTab = .failure
+        searchQuery = ""
+        savedSearchState = nil
+        expandedNodeIDs = []
+        knownGroupNodeIDs = []
+        extraTestBatchesByNodeID = [:]
+        extraClassBatchesByNodeID = [:]
+        groupingMode = .projectFrameworkClass
+        selectedTargetID = nil
+        availableTargets = []
+        self.isWorkspaceTrusted = trust
+        suppressStateUpdates = false
+        cachedTree = nil
+
+        subscriptionToken = backend.subscribe { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isClosed, self.bindingGeneration == generation else { return }
+                self.handleBackendEvent(event)
+            }
+        }
+
+        var cached = backend.loadCached()
+        if cached.workspacePath.isEmpty { cached.workspacePath = workspacePath }
+        if !trust, !cached.tests.isEmpty, cached.state == .ready {
+            cached.state = .restrictedCached
+        }
+        if !cached.tests.isEmpty || cached.cachedTimestampMs != nil || cached.state == .restrictedCached {
+            cached.isUnverifiedCache = true
+        }
+        var results: [String: TestCaseResult] = [:]
+        results.reserveCapacity(cached.cachedResults.count)
+        for result in cached.cachedResults {
+            if TestExplorerController.shouldAccept(result, existing: results[result.testID]) {
+                results[result.testID] = result
+            }
+        }
+        for result in backend.getLatestResults() {
+            if TestExplorerController.shouldAccept(result, existing: results[result.testID]) {
+                results[result.testID] = result
+            }
+        }
+        suppressStateUpdates = true
+        discoverySnapshot = cached
+        latestResultsByTestID = results
+        suppressStateUpdates = false
+        discoverySnapshotDidChange(from: resetSnapshot)
+    }
+
+    /// Stops event ingestion and drops the workspace backend reference.
+    public func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        bindingGeneration &+= 1
+        if let token = subscriptionToken,
+           let live = backend as? LiveTestExplorerBackend {
+            live.unsubscribe(token)
+        }
+        subscriptionToken = nil
+        backend = nil
+        workspaceTools = nil
+        activeDiscoveryID = 0
+        pendingAmbiguity = nil
+        pendingDeclarationChooser = nil
+        missingSourceNotice = nil
+        unavailableFailedTests = []
+        inlineOutlineCache.removeAll()
+        inlineOutlineCacheOrder.removeAll()
+        suppressStateUpdates = true
+        discoverySnapshot = TestDiscoverySnapshot(workspacePath: workspacePath)
+        latestResultsByTestID = [:]
+        activeRun = nil
+        lastCompletedRun = nil
+        statusNotice = nil
+        selectedTestID = nil
+        selectedFailureTab = .failure
+        searchQuery = ""
+        savedSearchState = nil
+        expandedNodeIDs = []
+        knownGroupNodeIDs = []
+        extraTestBatchesByNodeID = [:]
+        extraClassBatchesByNodeID = [:]
+        selectedTargetID = nil
+        availableTargets = []
+        isWorkspaceTrusted = false
+        lastAutomaticDiscoverySignature = nil
+        suppressStateUpdates = false
+        cachedTree = nil
+        notifyStateChange()
+    }
+
+    public func unbind() {
+        close()
+    }
+
+    public func updateWorkspaceTrust(isTrusted: Bool) {
+        if isWorkspaceTrusted == isTrusted {
+            if isTrusted { scheduleAutomaticDiscoveryIfNeeded() }
+            return
+        }
+        isWorkspaceTrusted = isTrusted
+    }
+
+    public func setAutoDiscoveryEnabled(_ isEnabled: Bool) {
+        autoDiscoverEnabled = isEnabled
+    }
+
+    // MARK: - Derived state
+
+    public var tree: TestExplorerTree {
+        if let cachedTree { return cachedTree }
+        let built = treeBuilder.build(
+            tests: discoverySnapshot.tests,
+            resultsByTestID: latestResultsByTestID,
+            groupingMode: groupingMode,
+            selectedTargetID: selectedTargetID,
+            targets: availableTargets,
+            searchQuery: searchQuery,
+            expandedNodeIDs: expandedNodeIDs,
+            extraTestBatchesByNodeID: extraTestBatchesByNodeID,
+            extraClassBatchesByNodeID: extraClassBatchesByNodeID
+        )
+        cachedTree = built
+        return built
+    }
+
+    public var visibleSummary: TestExplorerSummary {
+        tree.summary
+    }
+
+    public var selectedTest: TestCaseIdentity? {
+        guard let selectedTestID else { return nil }
+        return discoverySnapshot.tests.first { $0.id == selectedTestID }
+    }
+
+    public var selectedResult: TestCaseResult? {
+        guard let selectedTestID else { return nil }
+        return latestResultsByTestID[selectedTestID]
+    }
+
+    public var failedTestsInScope: [TestCaseIdentity] {
+        tree.visibleTests.filter {
+            latestResultsByTestID[$0.id]?.outcome == .failed
+        }
+    }
+
+    public var canRerunFailed: Bool {
+        !failedTestsInScope.isEmpty
+    }
+
+    public var isDiscovering: Bool {
+        discoverySnapshot.state == .discovering
+    }
+
+    public var isRunning: Bool {
+        guard let activeRun else { return false }
+        return !activeRun.state.isTerminal
+    }
+
+    public var notRunCountFromLastCancelledRun: Int {
+        guard let run = lastCompletedRun, run.state == .cancelled else { return 0 }
+        let counted = run.results.filter { $0.outcome == .notRun }.count
+        return counted > 0 ? counted : run.notRunCount
+    }
+
+    public var targetSignature: String {
+        availableTargets
+            .filter { $0.isTestProject && $0.kind == .project }
+            .map { target in
+                let path = DiagnosticTargetIdentity.canonicalPath(target.path)
+                let frameworks = target.frameworks.map { $0.lowercased() }.sorted().joined(separator: ",")
+                return "\(path)|\(frameworks)|\(target.framework?.lowercased() ?? "")"
+            }
+            .sorted()
+            .joined(separator: ";")
+    }
+
+    public var failureNavigationLabel: String? {
+        let failures = failedTestsInScope
+        guard !failures.isEmpty else { return nil }
+        if let selectedTestID,
+           let index = failures.firstIndex(where: { $0.id == selectedTestID }) {
+            return "\(index + 1) of \(failures.count) failures"
+        }
+        return "\(failures.count) failures"
+    }
+
+    public var selectedFailureIndex: Int? {
+        guard let selectedTestID else { return nil }
+        return failedTestsInScope.firstIndex { $0.id == selectedTestID }
+    }
+
+    // MARK: - Discovery (#107, #109)
+
+    public func discoverTests(isAutomatic: Bool = false) {
+        guard !isClosed, let backend else { return }
+        let targets = discoveryTargetsForRequest()
+        let request = TestDiscoveryRequest(
+            targets: targets,
+            configuration: buildConfiguration,
+            isAutomatic: isAutomatic
+        )
+        statusNotice = nil
+        let result = backend.startDiscovery(request: request)
+        if let snapshot = result.snapshot {
+            applyDiscoverySnapshot(snapshot)
+        }
+        if result.started {
+            activeDiscoveryID = result.discoveryID
+        } else if let reason = result.rejectionReason {
+            statusNotice = reason
+        }
+    }
+
+    public func cancelDiscovery() {
+        guard !isClosed, let backend else { return }
+        let id = discoverySnapshot.state == .discovering && discoverySnapshot.discoveryID != 0
+            ? discoverySnapshot.discoveryID
+            : activeDiscoveryID
+        guard id != 0 else { return }
+        backend.cancelDiscovery(discoveryID: id)
+        activeDiscoveryID = 0
+    }
+
+    public func retryDiscovery() {
+        statusNotice = nil
+        discoverTests(isAutomatic: false)
+    }
+
+    public func notifyWorkspaceTargetsReady(_ targets: [DotnetTargetDescriptor]) {
+        let testTargets = targets.filter { $0.isTestProject && $0.kind == .project }
+        if availableTargets != testTargets {
+            availableTargets = testTargets
+        }
+        guard !testTargets.isEmpty else { return }
+        scheduleAutomaticDiscoveryIfNeeded()
+    }
+
+    public func notifyWorkspaceTargetsReady(_ targets: [BuildRunTarget]) {
+        notifyWorkspaceTargetsReady(
+            targets
+                .filter { $0.kind == .project && $0.isTestProject }
+                .map { target in
+                    DotnetTargetDescriptor(
+                        id: target.id,
+                        name: target.name,
+                        path: target.path,
+                        kind: .project,
+                        frameworks: target.frameworks,
+                        isTestProject: true
+                    )
+                }
+        )
+    }
+
+    private func scheduleAutomaticDiscoveryIfNeeded() {
+        guard !isClosed, self.backend != nil else { return }
+        guard isWorkspaceTrusted, autoDiscoverEnabled else { return }
+        let testTargets = availableTargets.filter { $0.isTestProject && $0.kind == .project }
+        guard !testTargets.isEmpty else { return }
+        let signature = targetSignature
+        guard !signature.isEmpty, signature != lastAutomaticDiscoverySignature else { return }
+        // A verified manual discovery already covers these targets.
+        if !discoverySnapshot.isUnverifiedCache,
+           !discoverySnapshot.isAutomatic,
+           discoverySnapshot.workspacePath == workspacePath,
+           (discoverySnapshot.state == .ready || discoverySnapshot.state == .noTests),
+           !discoverySnapshot.tests.isEmpty || discoverySnapshot.state == .noTests {
+            lastAutomaticDiscoverySignature = signature
+            return
+        }
+        lastAutomaticDiscoverySignature = signature
+        discoverTests(isAutomatic: true)
+    }
+
+    private func discoveryTargetsForRequest() -> [TestDiscoveryTarget] {
+        if let selectedTargetID {
+            if let descriptor = availableTargets.first(where: { $0.id == selectedTargetID }) {
+                return [
+                    TestDiscoveryTarget(
+                        targetID: descriptor.id,
+                        projectPath: descriptor.path,
+                        projectName: descriptor.name,
+                        framework: descriptor.framework
+                    ),
+                ]
+            }
+            if selectedTargetID.contains("/") || selectedTargetID.hasSuffix(".csproj") {
+                let file = (selectedTargetID as NSString).lastPathComponent
+                let stem = (file as NSString).deletingPathExtension
+                return [
+                    TestDiscoveryTarget(
+                        targetID: selectedTargetID,
+                        projectPath: selectedTargetID,
+                        projectName: stem.isEmpty ? file : stem
+                    ),
+                ]
+            }
+            return []
+        }
+        let testTargets = availableTargets.filter { $0.isTestProject && $0.kind == .project }
+        guard !testTargets.isEmpty else { return [] }
+        return testTargets.map { target in
+            TestDiscoveryTarget(
+                targetID: target.id,
+                projectPath: target.path,
+                projectName: target.name,
+                framework: target.framework
+            )
+        }
+    }
+
+    private func applyDiscoverySnapshot(_ snapshot: TestDiscoverySnapshot) {
+        guard snapshot != discoverySnapshot else { return }
+        discoverySnapshot = snapshot
+    }
+
+    private func discoverySnapshotDidChange(from oldValue: TestDiscoverySnapshot) {
+        var snapshot = discoverySnapshot
+        if TestExplorerController.preservesStaleTests(snapshot.state),
+           snapshot.tests.isEmpty,
+           !oldValue.tests.isEmpty {
+            snapshot.tests = oldValue.tests
+            snapshot.isStale = true
+            suppressStateUpdates = true
+            discoverySnapshot = snapshot
+            suppressStateUpdates = false
+        }
+        if snapshot.workspacePath.isEmpty, !workspacePath.isEmpty {
+            snapshot.workspacePath = workspacePath
+            suppressStateUpdates = true
+            discoverySnapshot = snapshot
+            suppressStateUpdates = false
+        }
+        synchronizeExpansion(with: snapshot.tests, resetKnown: false)
+        if let selected = selectedTestID,
+           snapshot.state != .discovering,
+           !snapshot.tests.contains(where: { $0.id == selected }) {
+            selectedTestID = nil
+        }
+        reconcileUnavailableFailedTests()
+        invalidateTree()
+        notifyStateChange()
+    }
+
+    private func reconcileUnavailableFailedTests() {
+        let state = discoverySnapshot.state
+        guard state != .idle, state != .discovering else { return }
+        let discoveredIDs = Set(discoverySnapshot.tests.map(\.id))
+        var items = unavailableFailedTests.filter { !discoveredIDs.contains($0.testID) }
+        var knownUnavailableIDs = Set(items.map(\.testID))
+        for result in latestResultsByTestID.values
+            where result.outcome == .failed && !discoveredIDs.contains(result.testID) {
+            if knownUnavailableIDs.insert(result.testID).inserted {
+                items.append(
+                    TestUnavailableItem(
+                        testID: result.testID,
+                        displayName: result.displayName
+                    )
+                )
+            }
+        }
+        if items != unavailableFailedTests {
+            unavailableFailedTests = items
+        }
+    }
+
+    private static func preservesStaleTests(_ state: TestDiscoveryState) -> Bool {
+        switch state {
+        case .failedStale, .missingRuntime, .discovering, .cancelled:
+            return true
+        case .idle, .ready, .noTests, .restrictedCached:
+            return false
+        }
+    }
+
+    private func synchronizeExpansion(
+        with tests: [TestCaseIdentity],
+        resetKnown: Bool
+    ) {
+        let current = TestExplorerTreeBuilder.groupNodeIDs(
+            tests: tests,
+            groupingMode: groupingMode
+        )
+        let newIDs = current.subtracting(knownGroupNodeIDs)
+        if resetKnown {
+            knownGroupNodeIDs = current
+        } else {
+            knownGroupNodeIDs.formUnion(current)
+        }
+        guard !newIDs.isEmpty else { return }
+        suppressStateUpdates = true
+        expandedNodeIDs.formUnion(newIDs)
+        suppressStateUpdates = false
+    }
+
+    // MARK: - Grouping, filtering, pagination (#108)
+
+    public func clearSearch() {
+        guard !searchQuery.isEmpty || savedSearchState != nil else { return }
+        suppressStateUpdates = true
+        searchQuery = ""
+        suppressStateUpdates = false
+        restoreSavedSearchState()
+        invalidateTree()
+    }
+
+    private func handleSearchQueryChange(from oldValue: String) {
+        let wasActive = !oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isActive = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !wasActive && isActive {
+            savedSearchState = (expandedNodeIDs, selectedTestID)
+            invalidateTree()
+            if let selected = selectedTestID,
+               !tree.visibleTests.contains(where: { $0.id == selected }) {
+                selectedTestID = nil
+            }
+        } else if wasActive && !isActive {
+            restoreSavedSearchState()
+            invalidateTree()
+        } else {
+            invalidateTree()
+        }
+    }
+
+    private func restoreSavedSearchState() {
+        guard let saved = savedSearchState else { return }
+        savedSearchState = nil
+        suppressStateUpdates = true
+        expandedNodeIDs = saved.expanded
+        if let selected = saved.selected,
+           discoverySnapshot.tests.contains(where: { $0.id == selected }) {
+            selectedTestID = selected
+        } else {
+            selectedTestID = nil
+        }
+        suppressStateUpdates = false
+    }
+
+    public func revealMoreTests(in nodeID: String) {
+        let parent = Self.parentNodeID(from: nodeID)
+        let allBatches = max(1, Int.max / max(1, treeBuilder.testBatchSize) - 1)
+        extraTestBatchesByNodeID[parent] = max(
+            extraTestBatchesByNodeID[parent, default: 0] + 1,
+            allBatches
+        )
+        invalidateTree()
+    }
+
+    public func revealMoreClasses(in nodeID: String) {
+        let parent = Self.parentNodeID(from: nodeID)
+        let allBatches = max(1, Int.max / max(1, treeBuilder.classBatchSize) - 1)
+        extraClassBatchesByNodeID[parent] = max(
+            extraClassBatchesByNodeID[parent, default: 0] + 1,
+            allBatches
+        )
+        invalidateTree()
+    }
+
+    public func revealMoreTests(in node: TestExplorerNode) {
+        revealMoreTests(in: node.id)
+    }
+
+    public func revealMoreClasses(in node: TestExplorerNode) {
+        revealMoreClasses(in: node.id)
+    }
+
+    private static func parentNodeID(from nodeID: String) -> String {
+        for prefix in ["showMoreTests|", "showMoreClasses|"] where nodeID.hasPrefix(prefix) {
+            return String(nodeID.dropFirst(prefix.count))
+        }
+        return nodeID
+    }
+
+    public func toggleExpanded(_ nodeID: String) {
+        if expandedNodeIDs.contains(nodeID) {
+            expandedNodeIDs.remove(nodeID)
+        } else {
+            expandedNodeIDs.insert(nodeID)
+        }
+    }
+
+    public func setExpanded(_ nodeID: String, isExpanded: Bool) {
+        if isExpanded {
+            expandedNodeIDs.insert(nodeID)
+        } else {
+            expandedNodeIDs.remove(nodeID)
+        }
+    }
+
+    public func selectTest(_ testID: String?) {
+        selectedTestID = testID
+    }
+
+    // MARK: - Single test runs (#110)
+
+    public func runSingleTest(
+        _ testID: String,
+        allowBroadenedParameterizedRun: Bool = false
+    ) {
+        guard !isClosed, let backend else { return }
+        pendingAmbiguity = nil
+        statusNotice = nil
+        let result = backend.startSingleRun(
+            testID: testID,
+            configuration: buildConfiguration,
+            allowBroadenedParameterizedRun: allowBroadenedParameterizedRun
+        )
+        _ = applyRunStartResult(result)
+    }
+
+    public func confirmBroadenedParameterizedRun() {
+        guard let ambiguity = pendingAmbiguity else { return }
+        pendingAmbiguity = nil
+        runSingleTest(
+            ambiguity.selectedTestID,
+            allowBroadenedParameterizedRun: true
+        )
+    }
+
+    public func dismissAmbiguity() {
+        pendingAmbiguity = nil
+    }
+
+    // MARK: - Group runs (#111)
+
+    public func runAllTests() {
+        let scope = selectedTargetScope()
+        runGroup(
+            TestRunGroupRequest(
+                kind: .allTargets,
+                projectPath: scope.projectPath,
+                framework: scope.framework,
+                className: nil,
+                methodName: nil,
+                testIDs: [],
+                configuration: buildConfiguration
+            )
+        )
+    }
+
+    public func runProject(_ projectPath: String) {
+        runGroup(
+            TestRunGroupRequest(
+                kind: .projectGroup,
+                projectPath: projectPath,
+                framework: nil,
+                className: nil,
+                methodName: nil,
+                testIDs: [],
+                configuration: buildConfiguration
+            )
+        )
+    }
+
+    public func runFramework(projectPath: String, framework: String) {
+        runGroup(
+            TestRunGroupRequest(
+                kind: .projectGroup,
+                projectPath: projectPath,
+                framework: framework,
+                className: nil,
+                methodName: nil,
+                testIDs: [],
+                configuration: buildConfiguration
+            )
+        )
+    }
+
+    public func runClass(
+        projectPath: String,
+        framework: String?,
+        className: String
+    ) {
+        runGroup(
+            TestRunGroupRequest(
+                kind: .classGroup,
+                projectPath: projectPath,
+                framework: framework,
+                className: className,
+                methodName: nil,
+                testIDs: [],
+                configuration: buildConfiguration
+            )
+        )
+    }
+
+    public func rerunNotRunTests() {
+        guard !isClosed, let backend else { return }
+        let notRunIDs = tree.visibleTests.compactMap { test -> String? in
+            guard let result = latestResultsByTestID[test.id] else { return test.id }
+            return result.outcome == .notRun ? test.id : nil
+        }
+        guard !notRunIDs.isEmpty else { return }
+        let scope = selectedTargetScope()
+        pendingAmbiguity = nil
+        statusNotice = nil
+        let request = TestRunGroupRequest(
+            kind: .explicitList,
+            projectPath: scope.projectPath,
+            framework: scope.framework,
+            className: nil,
+            methodName: nil,
+            testIDs: notRunIDs,
+            configuration: buildConfiguration
+        )
+        _ = applyRunStartResult(backend.startGroupRun(request: request))
+    }
+
+    public func cancelActiveRun() {
+        guard !isClosed, let backend, let activeRun else { return }
+        let runID = activeRun.runID
+        backend.cancelRun(runID: runID)
+        // If the backend doesn't publish a cancelled snapshot, apply a local
+        // cancelled view on the next main-actor turn. A backend event queued
+        // by `cancelRun` runs first and makes this a no-op.
+        Task { @MainActor [weak self] in
+            guard let self, !self.isClosed,
+                  let current = self.activeRun, current.runID == runID else { return }
+            var cancelled = current
+            cancelled.state = .cancelled
+            cancelled.message = "Test run was cancelled."
+            cancelled.finishedAtMs = cancelled.finishedAtMs ?? cancelled.startedAtMs
+            self.applyRunSnapshot(cancelled)
+        }
+    }
+
+    private func runGroup(_ request: TestRunGroupRequest) {
+        guard !isClosed, let backend else { return }
+        pendingAmbiguity = nil
+        statusNotice = nil
+        let result = backend.startGroupRun(request: request)
+        _ = applyRunStartResult(result)
+    }
+
+    public func activateInlineTestLens(_ lens: InlineTestLens) {
+        if isLensActive(kind: lens.kind, state: lens.state) {
+            cancelActiveRun()
+            return
+        }
+        switch lens.kind {
+        case .singleTest(let testID):
+            runSingleTest(testID)
+        case .classGroup(let className, _):
+            runClass(
+                projectPath: lens.projectPath,
+                framework: lens.framework.isEmpty ? nil : lens.framework,
+                className: className
+            )
+        case .theoryMethod(let methodName, let testIDs):
+            guard !testIDs.isEmpty, let backend else { return }
+            pendingAmbiguity = nil
+            statusNotice = nil
+            let request = TestRunGroupRequest(
+                kind: .methodGroup,
+                projectPath: lens.projectPath,
+                framework: lens.framework.isEmpty ? nil : lens.framework,
+                className: nil,
+                methodName: methodName,
+                testIDs: testIDs,
+                configuration: buildConfiguration
+            )
+            _ = applyRunStartResult(backend.startGroupRun(request: request))
+        }
+    }
+
+    // MARK: - Rerun failed (#113)
+
+    public func rerunFailedTests() {
+        guard !isClosed, canRerunFailed, let backend else { return }
+        let scope = selectedTargetScope()
+        let scopeTests = tree.visibleTests
+        var visibleIDs = Set(scopeTests.map(\.id))
+        let tokens = searchTokens()
+        for result in latestResultsByTestID.values where result.outcome == .failed {
+            if resultMatchesScope(result, scope: scope, tokens: tokens) {
+                visibleIDs.insert(result.testID)
+            }
+        }
+        let request = TestRerunFailedRequest(
+            projectPath: scope.projectPath,
+            framework: scope.framework,
+            className: nil,
+            visibleTestIDs: visibleIDs.sorted(),
+            configuration: buildConfiguration
+        )
+        pendingAmbiguity = nil
+        statusNotice = nil
+        let result = backend.rerunFailed(request: request)
+        let unavailableItems = result.unavailableTestIDs.enumerated().map { index, testID in
+            TestUnavailableItem(
+                testID: testID,
+                displayName: result.unavailableDisplayNames.indices.contains(index)
+                    ? result.unavailableDisplayNames[index]
+                    : testID
+            )
+        }
+        if result.started || !unavailableItems.isEmpty {
+            unavailableFailedTests = unavailableItems
+        }
+        _ = applyRunStartResult(result)
+    }
+
+    // MARK: - Failure navigation (#112)
+
+    public func selectNextFailure() {
+        let failures = failedTestsInScope
+        guard !failures.isEmpty else { return }
+        if let selected = selectedTestID,
+           let index = failures.firstIndex(where: { $0.id == selected }) {
+            selectedTestID = failures[(index + 1) % failures.count].id
+        } else {
+            selectedTestID = failures.first?.id
+        }
+    }
+
+    public func selectPreviousFailure() {
+        let failures = failedTestsInScope
+        guard !failures.isEmpty else { return }
+        if let selected = selectedTestID,
+           let index = failures.firstIndex(where: { $0.id == selected }) {
+            selectedTestID = failures[(index - 1 + failures.count) % failures.count].id
+        } else {
+            selectedTestID = failures.last?.id
+        }
+    }
+
+    public func selectFailure(at index: Int) {
+        let failures = failedTestsInScope
+        guard failures.indices.contains(index) else { return }
+        selectedTestID = failures[index].id
+    }
+
+    // MARK: - Declaration navigation (#114)
+
+    public func openDeclaration(
+        for testID: String,
+        in workbench: WorkbenchViewModel
+    ) async {
+        let identity = discoverySnapshot.tests.first { $0.id == testID }
+        let displayName = identity?.displayName ?? testID
+        let methodName = identity?.methodName ?? displayName
+        guard let backend else {
+            pendingDeclarationChooser = nil
+            missingSourceNotice = makeMissingSourceNotice(
+                testID: testID,
+                displayName: displayName,
+                reason: "The workspace test backend is unavailable."
+            )
+            return
+        }
+        let resolution = backend.resolveDeclaration(testID: testID)
+        switch resolution.state {
+        case .resolved:
+            pendingDeclarationChooser = nil
+            missingSourceNotice = nil
+            guard let candidate = resolution.primaryCandidate else {
+                missingSourceNotice = makeMissingSourceNotice(
+                    testID: testID,
+                    displayName: displayName,
+                    reason: resolution.reason
+                )
+                return
+            }
+            let opened = await open(candidate: candidate, symbol: methodName, in: workbench)
+            if !opened {
+                missingSourceNotice = makeMissingSourceNotice(
+                    testID: testID,
+                    displayName: displayName,
+                    reason: resolution.reason
+                )
+            }
+        case .ambiguous:
+            missingSourceNotice = nil
+            pendingDeclarationChooser = TestDeclarationChooserState(
+                testID: testID,
+                testDisplayName: displayName,
+                methodName: methodName,
+                candidates: resolution.candidates,
+                reason: resolution.reason
+            )
+        case .missing:
+            pendingDeclarationChooser = nil
+            missingSourceNotice = makeMissingSourceNotice(
+                testID: testID,
+                displayName: displayName,
+                reason: resolution.reason
+            )
+        }
+    }
+
+    public func selectDeclarationCandidate(
+        _ candidate: TestDeclarationCandidate,
+        in workbench: WorkbenchViewModel
+    ) async {
+        let symbol = pendingDeclarationChooser?.methodName ?? candidate.signature
+        pendingDeclarationChooser = nil
+        missingSourceNotice = nil
+        _ = await open(candidate: candidate, symbol: symbol, in: workbench)
+    }
+
+    public func dismissDeclarationChooser() {
+        pendingDeclarationChooser = nil
+    }
+
+    public func dismissMissingSourceNotice() {
+        missingSourceNotice = nil
+    }
+
+    public func dismissStatusNotice() {
+        statusNotice = nil
+    }
+
+    public func openStackFrame(
+        _ frame: TestStackFrame,
+        in workbench: WorkbenchViewModel
+    ) async {
+        guard let rawPath = frame.filePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPath.isEmpty else { return }
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded).standardizedFileURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let target = NavigationTarget(
+            uri: url.absoluteString,
+            path: url.path,
+            fileName: frame.fileName ?? url.lastPathComponent,
+            project: nil,
+            folder: nil,
+            line: max(0, (frame.line ?? 1) - 1),
+            character: 0,
+            symbol: frame.symbol,
+            detail: nil,
+            range: nil
+        )
+        _ = await workbench.openLocation(target)
+    }
+
+    private func makeMissingSourceNotice(
+        testID: String,
+        displayName: String,
+        reason: String?
+    ) -> TestMissingSourceNotice {
+        let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let explanation: String
+        if trimmed.isEmpty {
+            explanation = "No source declaration was found for \(displayName)."
+        } else if trimmed.localizedCaseInsensitiveContains(displayName) || trimmed.contains(testID) {
+            explanation = trimmed
+        } else {
+            explanation = "No source declaration was found for \(displayName). \(trimmed)"
+        }
+        return TestMissingSourceNotice(
+            testID: testID,
+            testDisplayName: displayName,
+            explanation: explanation
+        )
+    }
+
+    @discardableResult
+    private func open(
+        candidate: TestDeclarationCandidate,
+        symbol: String,
+        in workbench: WorkbenchViewModel
+    ) async -> Bool {
+        let expanded = (candidate.filePath as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded).standardizedFileURL
+        let target = NavigationTarget(
+            uri: url.absoluteString,
+            path: url.path,
+            fileName: url.lastPathComponent,
+            project: nil,
+            folder: nil,
+            line: max(0, candidate.line - 1),
+            character: max(0, candidate.column - 1),
+            symbol: symbol,
+            detail: candidate.signature,
+            range: nil
+        )
+        return await workbench.openLocation(target)
+    }
+
+    // MARK: - Inline test CodeLens (#115)
+
+    public func inlineTestLenses(
+        for documentPath: String?,
+        text: String,
+        version: Int
+    ) -> [InlineTestLens] {
+        guard let documentPath else { return [] }
+        let expandedPath = (documentPath as NSString).expandingTildeInPath
+        let canonicalDocumentPath = DiagnosticTargetIdentity.canonicalPath(expandedPath)
+        let outline = cachedOutline(
+            for: canonicalDocumentPath,
+            text: text,
+            version: version
+        )
+        guard !outline.isEmpty else { return [] }
+
+        var classes: [(entry: DocumentOutlineEntry, methods: [DocumentOutlineEntry])] = []
+        func collectClasses(_ entries: [DocumentOutlineEntry]) {
+            for entry in entries {
+                switch entry.kind {
+                case .namespace, .module:
+                    collectClasses(entry.children)
+                case .type, .interface:
+                    let methods = entry.children.filter {
+                        $0.kind == .method || $0.kind == .constructor
+                    }
+                    if !methods.isEmpty {
+                        classes.append((entry, methods))
+                    }
+                    for child in entry.children where child.kind == .type || child.kind == .interface {
+                        collectClasses([child])
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        collectClasses(outline.entries)
+        guard !classes.isEmpty else { return [] }
+
+        var testsByClassMethod: [String: [TestCaseIdentity]] = [:]
+        for test in discoverySnapshot.tests {
+            guard testMatchesDocument(
+                test,
+                canonicalDocumentPath: canonicalDocumentPath
+            ) else { continue }
+            let classSimple = test.className
+                .split(separator: ".")
+                .last
+                .map(String.init) ?? test.className
+            guard !classSimple.isEmpty, !test.methodName.isEmpty else { continue }
+            testsByClassMethod["\(classSimple)|\(test.methodName)", default: []].append(test)
+        }
+        guard !testsByClassMethod.isEmpty else { return [] }
+
+        var lenses: [InlineTestLens] = []
+        for classEntry in classes {
+            let className = classEntry.entry.name
+            var classTestIDs: [String] = []
+            var methodLenses: [InlineTestLens] = []
+            for methodEntry in classEntry.methods {
+                guard var matched = testsByClassMethod["\(className)|\(methodEntry.name)"],
+                      !matched.isEmpty else {
+                    continue
+                }
+                matched.sort { lhs, rhs in
+                    if lhs.framework != rhs.framework { return lhs.framework < rhs.framework }
+                    if lhs.displayName != rhs.displayName {
+                        return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+                    }
+                    return lhs.id < rhs.id
+                }
+                let testIDs = matched.map(\.id)
+                classTestIDs.append(contentsOf: testIDs)
+                let first = matched[0]
+                let line = max(0, methodEntry.line - 1)
+                let kind: InlineTestLensKind
+                let state: InlineTestLensState
+                if testIDs.count == 1 {
+                    kind = .singleTest(testID: testIDs[0])
+                    state = singleLensState(for: latestResultsByTestID[testIDs[0]])
+                } else {
+                    kind = .theoryMethod(methodName: methodEntry.name, testIDs: testIDs)
+                    state = groupLensState(testIDs: testIDs)
+                }
+                let lensID = "testlens|\(kind.isGroup ? "method" : "test")|\(first.projectPath)|\(first.framework)|\(className)|\(methodEntry.name)|\(line)"
+                methodLenses.append(
+                    InlineTestLens(
+                        id: lensID,
+                        declarationLine: line,
+                        projectPath: first.projectPath,
+                        framework: first.framework,
+                        kind: kind,
+                        state: state,
+                        declarationName: methodEntry.name
+                    )
+                )
+            }
+            guard !classTestIDs.isEmpty else { continue }
+            var seenClassTestIDs = Set<String>()
+            let sortedClassTestIDs = classTestIDs.filter { seenClassTestIDs.insert($0).inserted }
+            let testsByID = Dictionary(
+                uniqueKeysWithValues: discoverySnapshot.tests.map { ($0.id, $0) }
+            )
+            let classTests = sortedClassTestIDs.compactMap { testsByID[$0] }
+            guard let firstClassTest = classTests.first else { continue }
+            let classLine = max(0, classEntry.entry.line - 1)
+            let classState = groupLensState(testIDs: sortedClassTestIDs)
+            let classKind = InlineTestLensKind.classGroup(
+                className: className,
+                testIDs: sortedClassTestIDs
+            )
+            let classActionTitle = isLensActive(kind: classKind, state: classState)
+                ? "Cancel"
+                : "Run all"
+            let classLensID = "testlens|class|\(firstClassTest.projectPath)|\(firstClassTest.framework)|\(className)|\(classLine)"
+            lenses.append(
+                InlineTestLens(
+                    id: classLensID,
+                    declarationLine: classLine,
+                    projectPath: firstClassTest.projectPath,
+                    framework: firstClassTest.framework,
+                    kind: classKind,
+                    state: classState,
+                    actionTitle: classActionTitle,
+                    declarationName: className
+                )
+            )
+            lenses.append(contentsOf: methodLenses)
+        }
+        lenses.sort { lhs, rhs in
+            if lhs.declarationLine != rhs.declarationLine {
+                return lhs.declarationLine < rhs.declarationLine
+            }
+            if lhs.kind.isGroup != rhs.kind.isGroup {
+                return lhs.kind.isGroup
+            }
+            return lhs.id < rhs.id
+        }
+        return lenses
+    }
+
+    private func cachedOutline(
+        for canonicalPath: String,
+        text: String,
+        version: Int
+    ) -> DocumentOutline {
+        let count = text.utf8.count
+        let hash = text.hashValue
+        if let cached = inlineOutlineCache[canonicalPath],
+           cached.version == version,
+           cached.textCount == count,
+           cached.textHash == hash {
+            return cached.outline
+        }
+        let outline = DocumentOutline.parse(text, language: .csharp)
+        inlineOutlineCache[canonicalPath] = InlineOutlineCacheEntry(
+            version: version,
+            textCount: count,
+            textHash: hash,
+            outline: outline
+        )
+        inlineOutlineCacheOrder.removeAll { $0 == canonicalPath }
+        inlineOutlineCacheOrder.append(canonicalPath)
+        while inlineOutlineCacheOrder.count > 4 {
+            let evicted = inlineOutlineCacheOrder.removeFirst()
+            inlineOutlineCache.removeValue(forKey: evicted)
+        }
+        return outline
+    }
+
+    private func testMatchesDocument(
+        _ test: TestCaseIdentity,
+        canonicalDocumentPath: String
+    ) -> Bool {
+        if let rawSource = test.sourceFile?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawSource.isEmpty {
+            let expanded = (rawSource as NSString).expandingTildeInPath
+            let resolved: String
+            if expanded.hasPrefix("/") {
+                resolved = expanded
+            } else {
+                let projectDir = projectDirectory(for: test.projectPath)
+                resolved = (projectDir as NSString).appendingPathComponent(expanded)
+            }
+            if DiagnosticTargetIdentity.canonicalPath(resolved) == canonicalDocumentPath {
+                return true
+            }
+        }
+        let projectDir = DiagnosticTargetIdentity.canonicalPath(
+            projectDirectory(for: test.projectPath)
+        )
+        let prefix = projectDir.hasSuffix("/") ? projectDir : projectDir + "/"
+        return canonicalDocumentPath.hasPrefix(prefix)
+    }
+
+    private func projectDirectory(for projectPath: String) -> String {
+        let expanded = (projectPath as NSString).expandingTildeInPath
+        let ext = (expanded as NSString).pathExtension.lowercased()
+        if ["csproj", "fsproj", "vbproj"].contains(ext) {
+            return (expanded as NSString).deletingLastPathComponent
+        }
+        return expanded
+    }
+
+    private func isLensActive(
+        kind: InlineTestLensKind,
+        state: InlineTestLensState
+    ) -> Bool {
+        switch kind {
+        case .singleTest, .theoryMethod:
+            return state.isActive
+        case .classGroup(_, let testIDs):
+            guard let active = activeRun, !active.state.isTerminal else { return false }
+            let activeIDs = Set(active.results.map(\.testID))
+            if !activeIDs.isEmpty {
+                return activeIDs == Set(testIDs)
+            }
+            return active.groupKind == .classGroup
+        }
+    }
+
+    private func singleLensState(for result: TestCaseResult?) -> InlineTestLensState {
+        guard let result else { return .notRun }
+        switch result.outcome {
+        case .notRun:
+            return .notRun
+        case .queued:
+            return .queued
+        case .running:
+            let elapsed = result.durationMs
+                ?? activeRun
+                    .flatMap { $0.runID == result.runID && $0.durationMs > 0 ? $0.durationMs : nil }
+            return .running(elapsedMs: elapsed)
+        case .passed:
+            return .passed(durationMs: result.durationMs)
+        case .failed:
+            return .failed(durationMs: result.durationMs, message: result.errorMessage)
+        case .skipped:
+            return .skipped(reason: result.skipReason)
+        }
+    }
+
+    private func groupLensState(testIDs: [String]) -> InlineTestLensState {
+        guard testIDs.count > 1 else {
+            return singleLensState(for: testIDs.first.flatMap { latestResultsByTestID[$0] })
+        }
+        var passed = 0
+        var failed = 0
+        var skipped = 0
+        var running = 0
+        var notRun = 0
+        for testID in testIDs {
+            switch latestResultsByTestID[testID]?.outcome ?? .notRun {
+            case .notRun: notRun += 1
+            case .queued: running += 1
+            case .running: running += 1
+            case .passed: passed += 1
+            case .failed: failed += 1
+            case .skipped: skipped += 1
+            }
+        }
+        if passed == 0 && failed == 0 && skipped == 0 && running == 0 && notRun > 0 {
+            return .notRun
+        }
+        return .mixed(
+            passed: passed,
+            failed: failed,
+            skipped: skipped,
+            running: running,
+            total: testIDs.count
+        )
+    }
+
+    // MARK: - Event ingestion (#112)
+
+    private func handleBackendEvent(_ event: TestExplorerBackendEvent) {
+        guard !isClosed else { return }
+        switch event {
+        case .discoveryUpdated(let snapshot):
+            applyDiscoverySnapshot(snapshot)
+        case .runUpdated(let snapshot):
+            applyRunSnapshot(snapshot)
+        case .caseUpdated(let result):
+            applyCaseResult(result)
+        }
+    }
+
+    private func applyCaseResult(_ result: TestCaseResult) {
+        let existing = latestResultsByTestID[result.testID]
+        guard TestExplorerController.shouldAccept(result, existing: existing) else { return }
+        if existing == result { return }
+        suppressStateUpdates = true
+        var updated = latestResultsByTestID
+        updated[result.testID] = result
+        latestResultsByTestID = updated
+        suppressStateUpdates = false
+        invalidateTree()
+        notifyStateChange()
+    }
+
+    private func applyRunSnapshot(_ rawSnapshot: TestRunSnapshot) {
+        let snapshot = normalizedRunSnapshot(rawSnapshot)
+        if let active = activeRun, snapshot.runID < active.runID { return }
+        if activeRun == nil, let last = lastCompletedRun, snapshot.runID < last.runID { return }
+
+        let priorActive = activeRun
+        let priorCompleted = lastCompletedRun
+        var results = latestResultsByTestID
+        var resultsChanged = false
+        for result in snapshot.results {
+            let existing = results[result.testID]
+            let cancellationClear = snapshot.state == .cancelled
+                && result.outcome == .notRun
+                && existing.map { ($0.outcome == .queued || $0.outcome == .running) && $0.runID == result.runID } == true
+            guard cancellationClear || TestExplorerController.shouldAccept(result, existing: existing) else {
+                continue
+            }
+            if existing != result {
+                results[result.testID] = result
+                resultsChanged = true
+            }
+        }
+        suppressStateUpdates = true
+        if resultsChanged {
+            latestResultsByTestID = results
+        }
+        if snapshot.state.isTerminal {
+            if activeRun == nil || activeRun!.runID <= snapshot.runID {
+                if lastCompletedRun == nil || lastCompletedRun!.runID <= snapshot.runID {
+                    lastCompletedRun = snapshot
+                }
+                activeRun = nil
+            }
+        } else if activeRun == nil || activeRun!.runID <= snapshot.runID {
+            activeRun = snapshot
+        }
+        suppressStateUpdates = false
+        invalidateTree()
+        if resultsChanged || activeRun != priorActive || lastCompletedRun != priorCompleted {
+            notifyStateChange()
+        }
+    }
+
+    private func normalizedRunSnapshot(_ snapshot: TestRunSnapshot) -> TestRunSnapshot {
+        guard snapshot.state == .cancelled else { return snapshot }
+        var normalized = snapshot
+        var passed = 0
+        var failed = 0
+        var skipped = 0
+        var notRun = 0
+        normalized.results = snapshot.results.map { result in
+            var copy = result
+            if result.outcome == .queued || result.outcome == .running {
+                copy.outcome = .notRun
+                copy.durationMs = nil
+                copy.errorMessage = nil
+                copy.expected = nil
+                copy.actual = nil
+                copy.stdout = nil
+                copy.stderr = nil
+                copy.skipReason = nil
+                copy.stackFrames = []
+            }
+            switch copy.outcome {
+            case .passed: passed += 1
+            case .failed: failed += 1
+            case .skipped: skipped += 1
+            case .notRun: notRun += 1
+            case .queued, .running: break
+            }
+            return copy
+        }
+        normalized.passedCount = passed
+        normalized.failedCount = failed
+        normalized.skippedCount = skipped
+        normalized.runningCount = 0
+        normalized.queuedCount = 0
+        normalized.notRunCount = notRun
+        return normalized
+    }
+
+    private static func shouldAccept(
+        _ incoming: TestCaseResult,
+        existing: TestCaseResult?
+    ) -> Bool {
+        guard let existing else { return true }
+        if existing.runID > incoming.runID { return false }
+        if existing.runID == incoming.runID {
+            if incoming.timestampMs < existing.timestampMs { return false }
+            if existing.isTerminalOutcome,
+               !incoming.isTerminalOutcome,
+               incoming.timestampMs <= existing.timestampMs {
+                return false
+            }
+        }
+        return true
+    }
+
+    @discardableResult
+    private func applyRunStartResult(_ result: TestRunStartResult) -> Bool {
+        if let ambiguity = result.ambiguity {
+            pendingAmbiguity = ambiguity
+            return false
+        }
+        if let snapshot = result.snapshot {
+            applyRunSnapshot(snapshot)
+        } else if result.started {
+            let fallback = TestRunSnapshot(
+                workspacePath: workspacePath,
+                runID: result.runID,
+                state: .running,
+                groupKind: .explicitList,
+                scopeLabel: "",
+                results: [],
+                startedAtMs: 0,
+                finishedAtMs: nil,
+                durationMs: 0,
+                message: nil
+            )
+            applyRunSnapshot(fallback)
+        }
+        if result.started {
+            statusNotice = nil
+        } else if let reason = result.rejectionReason {
+            statusNotice = reason
+        }
+        return result.started
+    }
+
+    // MARK: - Scope helpers
+
+    private func selectedTargetDescriptor() -> DotnetTargetDescriptor? {
+        guard let selectedTargetID else { return nil }
+        return availableTargets.first { $0.id == selectedTargetID }
+    }
+
+    private func selectedTargetScope() -> (projectPath: String?, framework: String?) {
+        guard let selectedTargetID else { return (nil, nil) }
+        if let descriptor = selectedTargetDescriptor() {
+            return (descriptor.path, descriptor.framework)
+        }
+        if selectedTargetID.contains("/") || selectedTargetID.hasSuffix(".csproj") {
+            return (selectedTargetID, nil)
+        }
+        return (nil, nil)
+    }
+
+    private func searchTokens() -> [String] {
+        searchQuery
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+    }
+
+    private func resultMatchesScope(
+        _ result: TestCaseResult,
+        scope: (projectPath: String?, framework: String?),
+        tokens: [String]
+    ) -> Bool {
+        if let projectPath = scope.projectPath,
+           !DiagnosticTargetIdentity.pathsMatch(result.projectPath, projectPath) {
+            return false
+        }
+        if let framework = scope.framework, !framework.isEmpty,
+           result.framework != framework {
+            return false
+        }
+        guard !tokens.isEmpty else { return true }
+        let searchable = [
+            result.displayName,
+            result.methodName,
+            result.className,
+            result.projectName,
+            result.framework,
+            result.runner.displayName,
+            result.fullyQualifiedName,
+        ].joined(separator: " ").lowercased()
+        return tokens.allSatisfy { searchable.contains($0) }
+    }
+
+    // MARK: - Notifications
+
+    private func invalidateTree() {
+        cachedTree = nil
+    }
+
+    private func notifyStateChange() {
+        invalidateTree()
+        onStateChange?()
+    }
+}

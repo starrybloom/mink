@@ -19,9 +19,6 @@ public typealias DotnetOperationState = MinkRuntime.DotnetOperationState
 public typealias DotnetOperationSnapshot = MinkRuntime.DotnetOperationSnapshot
 public typealias DotnetOutputAppended = MinkRuntime.DotnetOutputAppended
 public typealias DotnetBuildProblemsUpdated = MinkRuntime.DotnetBuildProblemsUpdated
-public typealias TestDiscoverySnapshot = MinkRuntime.TestDiscoverySnapshot
-public typealias TestRunSnapshot = MinkRuntime.TestRunSnapshot
-public typealias TestCaseResult = MinkRuntime.TestCaseResult
 
 /// A typed payload that maps to one variant of the generated `Event` enum.
 /// Enables generic `dispatch<T>` / `subscribe(T.self)` ergonomics on top of

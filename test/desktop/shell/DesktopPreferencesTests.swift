@@ -414,4 +414,71 @@ struct DesktopPreferencesTests {
         #expect(freshViewModel.editorZoomPercent == 110)
         #expect(freshViewModel.appZoomPercent == 100)
     }
+
+    @Test("Testing auto discovery defaults off, persists, validates and resets (#109)")
+    func testingAutoDiscoveryPreference() throws {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(!DesktopPreferenceDefaults.defaultTestingAutoDiscoveryEnabled)
+        #expect(DesktopPreferenceID.testingAutoDiscoveryEnabled.displayName == "Discover tests automatically")
+        #expect(DesktopPreferenceID.testingAutoDiscoveryEnabled.defaultDescription == "Off")
+        #expect(DesktopPreferenceID.testingAutoDiscoveryEnabled.validRangeDescription == "On or Off")
+        #expect(
+            DesktopPreferenceID.testingAutoDiscoveryEnabled.storageKey
+                == "mink.preferences.testingAutoDiscoveryEnabled"
+        )
+
+        let store = DesktopPreferencesStore(defaults: defaults)
+        #expect(!store.testingAutoDiscoveryEnabled)
+        #expect(store.source(for: .testingAutoDiscoveryEnabled) == .absent)
+        #expect(
+            store.testingAutoDiscoveryEnabledResolution
+                == DesktopPreferenceResolution<Bool>(value: false, source: .absent)
+        )
+
+        // Explicit opt-in persists across relaunch.
+        #expect(store.setTestingAutoDiscoveryEnabled(true))
+        #expect(store.testingAutoDiscoveryEnabled)
+        #expect(store.source(for: .testingAutoDiscoveryEnabled) == .explicit)
+        let stored = try #require(
+            defaults.object(forKey: DesktopPreferenceID.testingAutoDiscoveryEnabled.storageKey) as? NSNumber
+        )
+        #expect(stored.boolValue)
+
+        let reloaded = DesktopPreferencesStore(defaults: defaults)
+        #expect(reloaded.testingAutoDiscoveryEnabled)
+        #expect(reloaded.source(for: .testingAutoDiscoveryEnabled) == .explicit)
+
+        // Workbench forwarding and recording.
+        let viewModel = WorkbenchViewModel()
+        reloaded.apply(to: viewModel)
+        #expect(viewModel.testingAutoDiscoveryEnabled)
+        #expect(viewModel.testExplorerController.autoDiscoverEnabled)
+        #expect(!reloaded.record(from: viewModel))
+        viewModel.setTestingAutoDiscoveryEnabled(false)
+        #expect(reloaded.record(from: viewModel))
+        #expect(!reloaded.testingAutoDiscoveryEnabled)
+        #expect(!viewModel.testExplorerController.autoDiscoverEnabled)
+
+        // Reset removes the saved value and reapplies the default.
+        reloaded.resetToDefault(.testingAutoDiscoveryEnabled)
+        #expect(!reloaded.testingAutoDiscoveryEnabled)
+        #expect(reloaded.source(for: .testingAutoDiscoveryEnabled) == .absent)
+        #expect(defaults.object(forKey: DesktopPreferenceID.testingAutoDiscoveryEnabled.storageKey) == nil)
+        #expect(!viewModel.testingAutoDiscoveryEnabled)
+
+        // Invalid values fall back with a readable warning and can be repaired.
+        defaults.set("sometimes", forKey: DesktopPreferenceID.testingAutoDiscoveryEnabled.storageKey)
+        let damaged = DesktopPreferencesStore(defaults: defaults)
+        #expect(!damaged.testingAutoDiscoveryEnabled)
+        #expect(damaged.source(for: .testingAutoDiscoveryEnabled) == .invalidFallback)
+        let issue = try #require(damaged.issue(for: .testingAutoDiscoveryEnabled))
+        #expect(issue.reason == .notABoolean)
+        #expect(issue.message.localizedCaseInsensitiveContains("discover tests automatically"))
+        #expect(issue.message.contains("sometimes"))
+        damaged.repairInvalidPreferences()
+        #expect(damaged.issue(for: .testingAutoDiscoveryEnabled) == nil)
+        #expect(defaults.object(forKey: DesktopPreferenceID.testingAutoDiscoveryEnabled.storageKey) == nil)
+    }
 }
