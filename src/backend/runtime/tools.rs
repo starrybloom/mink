@@ -1548,32 +1548,27 @@ impl WorkspaceTools {
         let snapshot = session.snapshot();
         if snapshot.stage != DebugSessionStage::Paused
             || snapshot.stop_generation != stop_generation
+            || snapshot.stop_reason != Some(DebugStopReason::Exception)
         {
             return None;
         }
         let thread_id = snapshot.active_thread_id?;
         let frame_id = snapshot.active_frame_id.unwrap_or(0);
-        let exception_type = session
-            .client()
-            .exception_info(thread_id)
-            .ok()
-            .flatten()
-            .map(|info| info.exception_id)
-            .unwrap_or_default();
-        let break_when_thrown_enabled = crate::tools::lock(&state.exception_settings)
-            .is_break_when_thrown_enabled(&exception_type);
         let inspector = crate::debug::SessionDapInspector::new(session);
-        crate::debug::inspection::build_exception_helper(
+        let mut helper = crate::debug::inspection::build_exception_helper(
             session_id,
             stop_generation,
             thread_id,
             frame_id,
             snapshot.current_file.as_deref(),
             snapshot.current_line,
-            break_when_thrown_enabled,
+            false,
             &inspector,
         )
-        .ok()
+        .ok()?;
+        helper.break_when_thrown_enabled = crate::tools::lock(&state.exception_settings)
+            .is_break_when_thrown_enabled(&helper.exception_type);
+        Some(helper)
     }
 
     /// Lists saved watches, evaluated against the paused session when present.

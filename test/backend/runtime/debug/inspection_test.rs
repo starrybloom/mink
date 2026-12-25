@@ -1417,6 +1417,19 @@ fn build_exception_helper_discards_stale_generation() {
     assert!(error.to_lowercase().contains("stale"));
 }
 
+#[test]
+fn build_exception_helper_rejects_empty_adapter_and_eval_without_fabricating() {
+    let mock_none = MockDapInspector::new(1);
+    mock_none.set_exception_info(Ok(None));
+    mock_none.set_evaluate_error("$exception", "no exception");
+    assert!(build_exception_helper(1, 1, 2, 3, None, None, false, &mock_none).is_err());
+
+    let mock_empty_eval = MockDapInspector::new(1);
+    mock_empty_eval.set_exception_info(Err("not paused on exception".to_string()));
+    mock_empty_eval.set_evaluate_ok("$exception", "   ", Some("  "), 0);
+    assert!(build_exception_helper(1, 1, 2, 3, None, None, false, &mock_empty_eval).is_err());
+}
+
 // ---------------------------------------------------------------------------
 // Debug Console & Immediate Window (#824)
 // ---------------------------------------------------------------------------

@@ -3079,3 +3079,81 @@ Console.WriteLine("done");
     );
     assert!(!netcoredbg_process_present(&program_path));
 }
+
+#[test]
+fn fast_exiting_launch_reports_started_and_natural_exit_reassigns_active_session() {
+    let temp = TempDir::new("fast-exit-reassign");
+    let workspace = temp.path();
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        workspace.join("storage"),
+    ));
+
+    // 1. A program that exits cleanly before configurationDone finishes startup
+    //    must report started: true (not "stopped during startup").
+    let (fast_client, _fast_endpoint) = MockEndpoint::spawn(|request, responder| {
+        match request["command"].as_str().unwrap_or("") {
+            "initialize" => {
+                responder.respond(
+                    request,
+                    json!({"capabilities": {"supportsConfigurationDoneRequest": true}}),
+                );
+                responder.emit("initialized", json!({}));
+            }
+            "launch" => {
+                responder.respond(request, json!({}));
+                responder.emit("exited", json!({"exitCode": 0}));
+                responder.emit("terminated", json!({}));
+            }
+            _ => responder.respond(request, json!({})),
+        }
+    });
+    set_launch_queue(&manager, vec![fast_client]);
+    let fast_result = manager.launch_session(sample_launch_request(workspace));
+    assert!(
+        fast_result.started,
+        "clean fast exit should report started=true, got: {fast_result:?}"
+    );
+    assert!(
+        fast_result.error_state.is_none(),
+        "clean fast exit should not report error_state, got: {fast_result:?}"
+    );
+
+    // 2. When the active session exits naturally while another live session
+    //    exists, active_session_id reassigns to the remaining live session.
+    let (client_a, endpoint_a, _) = spawn_mock_bundle();
+    let (client_b, endpoint_b, _) = spawn_mock_bundle();
+    set_launch_queue(&manager, vec![client_a, client_b]);
+
+    let first = manager.launch_session(sample_launch_request(workspace));
+    assert!(first.started);
+    let session_a = first.session_id.unwrap();
+    let second = manager.launch_session(sample_launch_request(workspace));
+    assert!(second.started);
+    let session_b = second.session_id.unwrap();
+    assert_eq!(manager.active_session_id(), Some(session_b));
+
+    endpoint_b.emit("exited", json!({"exitCode": 0}));
+    let _ = wait_for_session(
+        &manager,
+        session_b,
+        |snapshot| snapshot.stage == DebugSessionStage::Exited,
+        Duration::from_secs(5),
+    );
+    assert!(
+        wait_until(
+            || manager.active_session_id() == Some(session_a),
+            Duration::from_secs(3)
+        ),
+        "expected active_session_id to reassign to {session_a}, got {:?}",
+        manager.active_session_id()
+    );
+
+    endpoint_a.emit("exited", json!({"exitCode": 0}));
+    let _ = wait_for_session(
+        &manager,
+        session_a,
+        |snapshot| snapshot.stage == DebugSessionStage::Exited,
+        Duration::from_secs(5),
+    );
+}

@@ -2183,6 +2183,15 @@ pub fn build_exception_helper(
         eval_type = result.type_name.clone().unwrap_or_default();
     }
 
+    if raw_info.is_none()
+        && (evaluation.is_none()
+            || (eval_value.trim().is_empty()
+                && eval_type.trim().is_empty()
+                && exception_variables_ref == 0))
+    {
+        return Err("No active exception is available for this stop.".to_string());
+    }
+
     let break_status = raw_info
         .as_ref()
         .map(|info| info.break_mode.trim())

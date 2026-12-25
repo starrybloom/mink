@@ -433,7 +433,15 @@ class Program {
         .find(|s| s.session_id == session_id)
         .unwrap();
     assert_eq!(snapshot.current_line, Some(breakpoint_line));
+    assert_eq!(snapshot.stop_reason, Some(DebugStopReason::Breakpoint));
     assert!(snapshot.hot_reload_supported, "hot reload should be supported: {snapshot:?}");
+    // A normal breakpoint stop must never fabricate an Exception Helper payload.
+    assert!(
+        tools
+            .debug_get_exception_helper(session_id, snapshot.stop_generation)
+            .is_none(),
+        "breakpoint stop must not return an exception helper"
+    );
 
     assert!(
         wait_until(Duration::from_secs(5), || {

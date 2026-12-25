@@ -1302,7 +1302,7 @@ pub struct DebugSessionManager {
     storage_dir: PathBuf,
     breakpoints: Arc<Mutex<BreakpointStore>>,
     exceptions: Arc<Mutex<ExceptionSettingsStore>>,
-    state: Mutex<ManagerState>,
+    state: Arc<Mutex<ManagerState>>,
     active_session_id: Arc<AtomicU64>,
     launch_launcher: Mutex<Option<LaunchLauncher>>,
     attach_launcher: Mutex<Option<AttachLauncher>>,
@@ -1319,10 +1319,10 @@ impl DebugSessionManager {
             breakpoints: Arc::new(Mutex::new(BreakpointStore::new(&storage_dir))),
             exceptions: Arc::new(Mutex::new(ExceptionSettingsStore::new(&storage_dir))),
             storage_dir,
-            state: Mutex::new(ManagerState {
+            state: Arc::new(Mutex::new(ManagerState {
                 sessions: BTreeMap::new(),
                 next_session_id: 1,
-            }),
+            })),
             active_session_id: Arc::new(AtomicU64::new(0)),
             launch_launcher: Mutex::new(None),
             attach_launcher: Mutex::new(None),
@@ -1404,10 +1404,27 @@ impl DebugSessionManager {
         }
         let weak = Arc::downgrade(&session);
         session.bind_self(weak.clone());
+        let state = Arc::clone(&self.state);
+        let active_session_id = Arc::clone(&self.active_session_id);
         session.client.on_event(move |event| {
             if let Some(session) = weak.upgrade() {
                 let lifecycle_event = SessionLifecycleEvent::from_dap(&event);
+                let is_terminal_event = matches!(
+                    lifecycle_event,
+                    Some(
+                        SessionLifecycleEvent::Exited
+                            | SessionLifecycleEvent::Terminated
+                            | SessionLifecycleEvent::Closed
+                    )
+                );
                 handle_dap_event(&session, event);
+                if is_terminal_event && session.terminal_claimed() {
+                    reassign_active_after_terminal_in(
+                        &state,
+                        &active_session_id,
+                        session.session_id(),
+                    );
+                }
                 if let (Some(listener), Some(lifecycle_event)) = (&lifecycle, lifecycle_event) {
                     listener(&session, lifecycle_event);
                 }
@@ -1891,7 +1908,14 @@ impl DebugSessionManager {
             },
             Some(Err(stage)) => {
                 let stopping = session.read(|state| state.stop_requested);
-                if stopping || matches!(stage, Exited) {
+                if !stopping && matches!(stage, Exited) {
+                    DebugStartResult {
+                        started: true,
+                        session_id: Some(session_id),
+                        error_state: None,
+                        message: "Debugging session ended.".to_string(),
+                    }
+                } else if stopping {
                     DebugStartResult {
                         started: false,
                         session_id: Some(session_id),
@@ -2260,33 +2284,7 @@ impl DebugSessionManager {
     }
 
     fn reassign_active_after_terminal(&self, terminated_id: u64) {
-        let active = self.active_session_id.load(Ordering::SeqCst);
-        if active != 0 && active != terminated_id {
-            return;
-        }
-        let replacement = self.sessions_snapshot().into_iter().find(|session| {
-            session.session_id != terminated_id && !matches!(session.stage(), Exited | Failed)
-        });
-        match replacement {
-            Some(session) => {
-                self.active_session_id
-                    .store(session.session_id, Ordering::SeqCst);
-                let cleared = session.mutate(|state| {
-                    if state.has_unseen_background_stop {
-                        state.has_unseen_background_stop = false;
-                        Some(session.snapshot_from(state))
-                    } else {
-                        None
-                    }
-                });
-                if let Some(snapshot) = cleared {
-                    crate::events::dispatch(snapshot);
-                }
-            }
-            None => {
-                self.active_session_id.store(0, Ordering::SeqCst);
-            }
-        }
+        reassign_active_after_terminal_in(&self.state, &self.active_session_id, terminated_id);
     }
 
     pub fn continue_session(&self, session_id: u64) -> Result<bool, String> {
@@ -2661,6 +2659,46 @@ fn resolve_thread_id(session: &DebugSession, existing: Option<i64>) -> Result<i6
         .next()
         .map(|thread| thread.id)
         .ok_or_else(|| "No active debug thread is available.".to_string())
+}
+
+fn reassign_active_after_terminal_in(
+    state: &Mutex<ManagerState>,
+    active_session_id: &AtomicU64,
+    terminated_id: u64,
+) {
+    let active = active_session_id.load(Ordering::SeqCst);
+    if active != 0 && active != terminated_id {
+        return;
+    }
+    let replacement = {
+        let guard = lock(state);
+        guard
+            .sessions
+            .values()
+            .find(|session| {
+                session.session_id != terminated_id && !matches!(session.stage(), Exited | Failed)
+            })
+            .cloned()
+    };
+    match replacement {
+        Some(session) => {
+            active_session_id.store(session.session_id, Ordering::SeqCst);
+            let cleared = session.mutate(|session_state| {
+                if session_state.has_unseen_background_stop {
+                    session_state.has_unseen_background_stop = false;
+                    Some(session.snapshot_from(session_state))
+                } else {
+                    None
+                }
+            });
+            if let Some(snapshot) = cleared {
+                crate::events::dispatch(snapshot);
+            }
+        }
+        None => {
+            active_session_id.store(0, Ordering::SeqCst);
+        }
+    }
 }
 
 fn begin_resume(session: &DebugSession, in_flight: &str) -> Result<Option<Option<i64>>, String> {

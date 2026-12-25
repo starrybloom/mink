@@ -909,33 +909,29 @@ impl DebugEventSink {
 
     fn capture_exception_helper(&self, session: Arc<DebugSession>, stop_generation: u64) {
         let snapshot = session.snapshot();
-        if snapshot.stop_generation != stop_generation {
+        if snapshot.stage != DebugSessionStage::Paused
+            || snapshot.stop_generation != stop_generation
+            || snapshot.stop_reason != Some(DebugStopReason::Exception)
+        {
             return;
         }
         let session_id = snapshot.session_id;
         let thread_id = snapshot.active_thread_id.unwrap_or(0);
         let frame_id = snapshot.active_frame_id.unwrap_or(0);
         let inspector = SessionDapInspector::new(Arc::clone(&session));
-        let exception_type = session
-            .client()
-            .exception_info(thread_id)
-            .ok()
-            .flatten()
-            .map(|info| info.exception_id)
-            .unwrap_or_default();
-        let break_when_thrown_enabled = lock(&self.exception_settings)
-            .is_break_when_thrown_enabled(&exception_type);
-        if let Ok(info) = inspection::build_exception_helper(
+        if let Ok(mut info) = inspection::build_exception_helper(
             session_id,
             stop_generation,
             thread_id,
             frame_id,
             snapshot.current_file.as_deref(),
             snapshot.current_line,
-            break_when_thrown_enabled,
+            false,
             &inspector,
         ) && session.stop_generation() == stop_generation
         {
+            info.break_when_thrown_enabled = lock(&self.exception_settings)
+                .is_break_when_thrown_enabled(&info.exception_type);
             crate::events::dispatch(info);
         }
     }
