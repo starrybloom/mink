@@ -1,0 +1,851 @@
+import AppKit
+import Foundation
+import MinkDesignSystem
+@testable import MinkFeatures
+@testable import MinkShell
+import SwiftUI
+import Testing
+
+private func makeDebuggerSettingsTestDefaults() -> (defaults: UserDefaults, suiteName: String) {
+    let suiteName = "mink.tests.debug-chrome-views.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    return (defaults, suiteName)
+}
+
+private func makeChromeSession(
+    id: UInt64,
+    projectName: String = "Harbor.Api",
+    processName: String = "Harbor.Api.dll",
+    pid: UInt32? = 4821,
+    ownership: DebugSessionOwnership = .launched,
+    stage: DebugSessionStage = .paused,
+    stopGeneration: UInt64 = 1,
+    stopReason: DebugStopReason? = .breakpoint,
+    currentFile: String? = "/ws/OrderService.cs",
+    currentLine: UInt32? = 42,
+    inFlightCommand: String? = nil,
+    hotReloadSupported: Bool = true,
+    hasUnseenBackgroundStop: Bool = false
+) -> DebugSessionSnapshot {
+    DebugSessionSnapshot(
+        workspacePath: "/ws",
+        sessionId: id,
+        projectName: projectName,
+        processName: processName,
+        pid: pid,
+        ownership: ownership,
+        stage: stage,
+        stopGeneration: stopGeneration,
+        stopReason: stopReason,
+        activeThreadId: stage == .paused ? 1 : nil,
+        activeFrameId: stage == .paused ? 10 : nil,
+        currentFile: currentFile,
+        currentLine: currentLine,
+        currentColumn: 5,
+        elapsedSinceResumeMs: stage == .paused ? 18 : nil,
+        inFlightCommand: inFlightCommand,
+        hotReloadSupported: hotReloadSupported,
+        functionBreakpointsSupported: true,
+        exceptionFiltersSupported: true,
+        setVariableSupported: true,
+        summaryMessage: "\(projectName) (\(stage.displayName))",
+        errorMessage: stage == .failed ? "Process terminated unexpectedly." : nil,
+        hasUnseenBackgroundStop: hasUnseenBackgroundStop
+    )
+}
+
+@MainActor
+private func makeControllerWithBackend() -> (controller: DebugController, backend: MockDebugBackend) {
+    let backend = MockDebugBackend()
+    let controller = DebugController()
+    controller.attachBackend(backend, workspaceRoot: "/ws")
+    return (controller, backend)
+}
+
+@MainActor
+private func activateSession(
+    _ snapshot: DebugSessionSnapshot,
+    in controller: DebugController,
+    backend: MockDebugBackend
+) {
+    backend.setSession(snapshot)
+    controller.selectSession(sessionID: snapshot.sessionId)
+}
+
+extension DesktopAppKitTestSuite {
+    @Suite("Debug Chrome Views (Wave 2B-1: #116, #117, #122, #126, #259, #490)")
+    @MainActor
+    struct DebugChromeViewsTests {
+        private let toolbarSize = CGSize(width: 980, height: 52)
+        private let sheetSize = CGSize(width: 820, height: 560)
+        private let sidebarSize = CGSize(width: 300, height: 760)
+        private let diagnosticSize = CGSize(width: 640, height: 340)
+        private let bannerSize = CGSize(width: 1080, height: 56)
+        private let settingsSize = CGSize(width: 832, height: 701)
+
+        private func audit<V: View>(
+            _ view: V,
+            size: CGSize,
+            appearance: NSAppearance.Name = .darkAqua
+        ) -> [AccessibleElementSnapshot] {
+            AccessibilityAuditHelper.drainMainRunLoopStop()
+            defer { AccessibilityAuditHelper.drainMainRunLoopStop() }
+            return AccessibilityAuditHelper.audit(
+                view,
+                size: size,
+                appearance: appearance
+            )
+        }
+
+        private func allText(in elements: [AccessibleElementSnapshot]) -> String {
+            (elements.compactMap(\.label) + elements.compactMap(\.title) + elements.compactMap(\.value))
+                .joined(separator: "\n")
+        }
+
+        private func drainMainActorEvents() async {
+            for _ in 0..<8 {
+                await Task.yield()
+            }
+        }
+
+        // MARK: - 1. DebugToolbarClusterView (8 Pencil variants, multi-session, attached, Hot Reload)
+
+        @Test("Toolbar renders all 8 Pencil variants with explicit status pills and control enablement in Dark & Light")
+        func toolbarRendersAllEightVariants() throws {
+            let (controller, backend) = makeControllerWithBackend()
+
+            // 1. unavailable (no session)
+            #expect(controller.toolbarDisplayState == .unavailable)
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize, appearance: appearance)
+                let ids = Set(elements.compactMap(\.identifier))
+                #expect(ids.contains("debug.toolbar.cluster"))
+                #expect(ids.contains("debug.toolbar.statusPill"))
+                let pill = try #require(elements.first { $0.identifier == "debug.toolbar.statusPill" })
+                #expect((pill.label ?? pill.title ?? "").contains("Unavailable"))
+                #expect(elements.first { $0.identifier == "debug.toolbar.stepOver" }?.isEnabled == false)
+                #expect(elements.first { $0.identifier == "debug.toolbar.hotReload" }?.isEnabled == false)
+            }
+
+            // 2. starting
+            activateSession(makeChromeSession(id: 1, stage: .starting), in: controller, backend: backend)
+            #expect(controller.toolbarDisplayState == .starting)
+            do {
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize)
+                let pill = try #require(elements.first { $0.identifier == "debug.toolbar.statusPill" })
+                #expect((pill.label ?? pill.title ?? "").contains("Starting"))
+                #expect(elements.first { $0.identifier == "debug.toolbar.stepInto" }?.isEnabled == false)
+                #expect(elements.first { $0.identifier == "debug.toolbar.restart" }?.isEnabled == false)
+            }
+
+            // 3. running (launched)
+            activateSession(makeChromeSession(id: 1, stage: .running), in: controller, backend: backend)
+            #expect(controller.toolbarDisplayState == .running)
+            do {
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize)
+                let pill = try #require(elements.first { $0.identifier == "debug.toolbar.statusPill" })
+                #expect((pill.label ?? pill.title ?? "").contains("Running"))
+                #expect(elements.first { $0.identifier == "debug.toolbar.pause" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.stop" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.restart" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.stepOver" }?.isEnabled == false)
+                #expect(elements.first { $0.identifier == "debug.toolbar.hotReload" }?.isEnabled == true)
+            }
+
+            // 4. paused (launched)
+            backend.setHistoricalNavigationState(
+                HistoricalNavigationState(activeSnapshotIndex: nil, totalSnapshots: 3, evictedCount: 0, liveReverseExecutionSupported: false, liveReverseExplanation: "Snapshots only."),
+                for: 1
+            )
+            activateSession(makeChromeSession(id: 1, stage: .paused), in: controller, backend: backend)
+            #expect(controller.toolbarDisplayState == .paused)
+            do {
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize, appearance: .aqua)
+                let pill = try #require(elements.first { $0.identifier == "debug.toolbar.statusPill" })
+                #expect((pill.label ?? pill.title ?? "").contains("Paused"))
+                #expect(elements.first { $0.identifier == "debug.toolbar.continue" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.stepInto" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.stepOver" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.stepOut" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.showNextStatement" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.stepBackward" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.stepForward" }?.isEnabled == false)
+            }
+
+            // 5. stepping (in-flight step disables step controls)
+            activateSession(makeChromeSession(id: 1, stage: .paused, inFlightCommand: "stepOver"), in: controller, backend: backend)
+            #expect(controller.toolbarDisplayState == .stepping)
+            do {
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize)
+                let pill = try #require(elements.first { $0.identifier == "debug.toolbar.statusPill" })
+                #expect((pill.label ?? pill.title ?? "").contains("Stepping"))
+                #expect(elements.first { $0.identifier == "debug.toolbar.stepOver" }?.isEnabled == false)
+                #expect(elements.first { $0.identifier == "debug.toolbar.stepInto" }?.isEnabled == false)
+            }
+
+            // 6. stopping
+            activateSession(makeChromeSession(id: 1, stage: .stopping), in: controller, backend: backend)
+            #expect(controller.toolbarDisplayState == .stopping)
+            do {
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize)
+                let pill = try #require(elements.first { $0.identifier == "debug.toolbar.statusPill" })
+                #expect((pill.label ?? pill.title ?? "").contains("Stopping"))
+                #expect(elements.first { $0.identifier == "debug.toolbar.stop" }?.isEnabled == false)
+                #expect(elements.first { $0.identifier == "debug.toolbar.restart" }?.isEnabled == false)
+            }
+
+            // 7. attached (Detach is primary disconnect, Restart disabled)
+            activateSession(
+                makeChromeSession(id: 2, projectName: "WorkerService", processName: "dotnet", pid: 9120, ownership: .attached, stage: .running),
+                in: controller,
+                backend: backend
+            )
+            #expect(controller.toolbarDisplayState == .attached)
+            do {
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize)
+                let pill = try #require(elements.first { $0.identifier == "debug.toolbar.statusPill" })
+                #expect((pill.label ?? pill.title ?? "").contains("Attached"))
+                #expect(elements.first { $0.identifier == "debug.toolbar.detach" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.stop" } == nil)
+                #expect(elements.first { $0.identifier == "debug.toolbar.restart" }?.isEnabled == false)
+            }
+
+            // 8. historical
+            let snapshot = DebugHistoricalSnapshot(
+                snapshotID: 55,
+                sessionID: 1,
+                stopGeneration: 1,
+                timestampMs: 1000,
+                reason: .breakpoint,
+                sourceFile: "/ws/OrderService.cs",
+                sourceLine: 42,
+                elapsedMs: 12,
+                activeThreadID: 1,
+                frames: []
+            )
+            backend.setHistoricalSnapshots([snapshot], for: 1)
+            backend.setHistoricalNavigationState(
+                HistoricalNavigationState(activeSnapshotIndex: 0, totalSnapshots: 2, evictedCount: 0, liveReverseExecutionSupported: false, liveReverseExplanation: "Snapshots only."),
+                for: 1
+            )
+            backend.setStepBackwardHandler { _ in snapshot }
+            activateSession(makeChromeSession(id: 1, stage: .paused), in: controller, backend: backend)
+            controller.stepBackward()
+            #expect(controller.toolbarDisplayState == .historical)
+            do {
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize)
+                let pill = try #require(elements.first { $0.identifier == "debug.toolbar.statusPill" })
+                #expect((pill.label ?? pill.title ?? "").contains("Historical"))
+                #expect(elements.first { $0.identifier == "debug.toolbar.stepForward" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.hotReload" }?.isEnabled == false)
+            }
+        }
+
+        @Test("Toolbar surfaces unseen background-stop badge and keeps Detach/disabled Restart when an attached session pauses")
+        func toolbarUnseenStopAndAttachedPausedBehavior() async throws {
+            let (controller, backend) = makeControllerWithBackend()
+            let attachedPaused = makeChromeSession(
+                id: 10,
+                projectName: "BillingWorker",
+                processName: "dotnet",
+                pid: 7401,
+                ownership: .attached,
+                stage: .paused
+            )
+            let backgroundStopped = makeChromeSession(
+                id: 11,
+                projectName: "Harbor.Api",
+                processName: "Harbor.Api.dll",
+                pid: 7402,
+                ownership: .launched,
+                stage: .paused,
+                hasUnseenBackgroundStop: true
+            )
+            backend.setSessions([attachedPaused, backgroundStopped])
+            controller.selectSession(sessionID: 10)
+            backend.emit(.sessionUpdated(backgroundStopped))
+            await drainMainActorEvents()
+
+            let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize)
+            let ids = Set(elements.compactMap(\.identifier))
+            let text = allText(in: elements)
+
+            #expect(ids.contains("debug.toolbar.sessionSwitcher"))
+            #expect(ids.contains("debug.toolbar.sessionSwitcher.unseenBadge"))
+            #expect(ids.contains("debug.toolbar.detach"))
+            #expect(!ids.contains("debug.toolbar.stop"))
+            #expect(elements.first { $0.identifier == "debug.toolbar.restart" }?.isEnabled == false)
+            #expect(text.contains("BillingWorker"))
+            #expect(text.contains("7401"))
+        }
+
+        @Test("Toolbar actions invoke controller execution, hot reload, and settings callbacks")
+        func toolbarActionBindings() {
+            let (controller, backend) = makeControllerWithBackend()
+            activateSession(makeChromeSession(id: 1, stage: .paused), in: controller, backend: backend)
+
+            var openedSettings = false
+            var appliedHotReload = false
+            let view = DebugToolbarClusterView(
+                controller: controller,
+                onApplyCodeChanges: { appliedHotReload = true },
+                onOpenDebuggerSettings: { openedSettings = true }
+            )
+
+            view.performPrimaryExecutionAction()
+            #expect(backend.continueCalls == [1])
+
+            activateSession(makeChromeSession(id: 1, stage: .running), in: controller, backend: backend)
+            view.performPrimaryExecutionAction()
+            #expect(backend.pauseCalls == [1])
+
+            view.performDisconnectAction()
+            #expect(backend.stopCalls == [1])
+
+            activateSession(makeChromeSession(id: 2, ownership: .attached, stage: .running), in: controller, backend: backend)
+            view.performDisconnectAction()
+            #expect(backend.detachCalls == [2])
+
+            view.performHotReloadAction()
+            #expect(appliedHotReload)
+
+            view.performOpenDebuggerSettings()
+            #expect(openedSettings)
+        }
+
+        // MARK: - 2. DebugAttachProcessSheetView (#117)
+
+        @Test("Attach to Process sheet filters, sorts, disambiguates same-named processes, and preserves selection on attach error")
+        func attachProcessSheetFilteringSortingAndErrorRecovery() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            let processes = [
+                LocalProcessInfo(
+                    pid: 4102,
+                    name: "dotnet",
+                    commandLine: "dotnet /srv/Harbor.Api/bin/Debug/net9.0/Harbor.Api.dll --urls http://localhost:5000",
+                    architecture: "arm64",
+                    isDotnet: true,
+                    user: "islam"
+                ),
+                LocalProcessInfo(
+                    pid: 4109,
+                    name: "dotnet",
+                    commandLine: "dotnet /srv/Harbor.Worker/bin/Debug/net9.0/Harbor.Worker.dll --queue orders",
+                    architecture: "arm64",
+                    isDotnet: true,
+                    user: "islam"
+                ),
+                LocalProcessInfo(
+                    pid: 1200,
+                    name: "postgres",
+                    commandLine: "/opt/homebrew/bin/postgres -D /usr/local/var/postgres",
+                    architecture: "x64",
+                    isDotnet: false,
+                    user: "islam"
+                ),
+            ]
+            backend.setProcesses(processes)
+            controller.openAttachProcessDialog()
+
+            // Default .NET filter hides postgres and disambiguates both dotnet processes
+            #expect(controller.filteredProcesses.count == 2)
+
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let elements = audit(
+                    DebugAttachProcessSheetView(controller: controller, initialSelectedPID: 4109),
+                    size: sheetSize,
+                    appearance: appearance
+                )
+                let ids = Set(elements.compactMap(\.identifier))
+                let text = allText(in: elements)
+
+                #expect(ids.contains("debug.attach.sheet"))
+                #expect(ids.contains("debug.attach.search"))
+                #expect(ids.contains("debug.attach.dotnetOnly"))
+                #expect(ids.contains("debug.attach.refresh"))
+                #expect(ids.contains("debug.attach.row.4102"))
+                #expect(ids.contains("debug.attach.row.4109"))
+                #expect(!ids.contains("debug.attach.row.1200"))
+                #expect(ids.contains("debug.attach.confirm"))
+                #expect(ids.contains("debug.attach.cancel"))
+                #expect(elements.first { $0.identifier == "debug.attach.confirm" }?.isEnabled == true)
+                #expect(text.contains("Harbor.Api.dll"))
+                #expect(text.contains("Harbor.Worker.dll"))
+                #expect(text.contains("4102"))
+                #expect(text.contains("4109"))
+                #expect(text.contains(".NET"))
+            }
+
+            // No selection disables Attach button
+            let noSelectionElements = audit(
+                DebugAttachProcessSheetView(controller: controller),
+                size: sheetSize
+            )
+            #expect(noSelectionElements.first { $0.identifier == "debug.attach.confirm" }?.isEnabled == false)
+
+            // Sorting helper covers every column deterministically
+            let byPIDDesc = DebugAttachProcessSheetView.sortProcesses(processes, by: .pid, ascending: false)
+            #expect(byPIDDesc.map(\.pid) == [4109, 4102, 1200])
+
+            let byArchAsc = DebugAttachProcessSheetView.sortProcesses(processes, by: .architecture, ascending: true)
+            #expect(byArchAsc.last?.architecture == "x64")
+
+            let byRuntimeDesc = DebugAttachProcessSheetView.sortProcesses(processes, by: .runtime, ascending: false)
+            let topTwoAreDotnet = byRuntimeDesc.prefix(2).allSatisfy(\.isDotnet)
+            #expect(topTwoAreDotnet)
+            #expect(byRuntimeDesc.last?.isDotnet == false)
+
+            let byCmdAsc = DebugAttachProcessSheetView.sortProcesses(processes, by: .commandLine, ascending: true)
+            #expect(byCmdAsc.first?.pid == 1200)
+
+            // Recoverable attach failure shows inline banner without dismissing dialog or losing selection
+            backend.setAttachResult(
+                DebugStartResult(started: false, sessionID: nil, errorState: "permissionDenied", message: "Permission denied attaching to PID 4109.")
+            )
+            controller.attachToProcess(pid: 4109, processName: "dotnet")
+            #expect(controller.isAttachDialogOpen == true)
+            #expect(controller.attachErrorMessage == "Permission denied attaching to PID 4109.")
+
+            let errorElements = audit(
+                DebugAttachProcessSheetView(controller: controller, initialSelectedPID: 4109),
+                size: sheetSize
+            )
+            let errorBanner = try #require(errorElements.first { $0.identifier == "debug.attach.errorBanner" })
+            #expect((errorBanner.label ?? errorBanner.title ?? allText(in: errorElements)).contains("Permission denied attaching to PID 4109."))
+            #expect(errorElements.first { $0.identifier == "debug.attach.confirm" }?.isEnabled == true)
+        }
+
+        // MARK: - 3. DebugSidebarView (#116, #117, #126)
+
+        @Test("Debug sidebar renders empty state when idle and multi-session controls when active")
+        func debugSidebarEmptyAndPopulatedStates() async throws {
+            let (controller, backend) = makeControllerWithBackend()
+
+            // Empty state
+            do {
+                let elements = audit(DebugSidebarView(controller: controller), size: sidebarSize)
+                let ids = Set(elements.compactMap(\.identifier))
+                let text = allText(in: elements)
+                #expect(ids.contains("debug.sidebar"))
+                #expect(ids.contains("debug.sidebar.emptyState"))
+                #expect(ids.contains("debug.sidebar.startDebugging"))
+                #expect(ids.contains("debug.sidebar.attachProcess"))
+                #expect(text.contains("No active debug sessions"))
+            }
+
+            // Populated multi-session + call stack + breakpoints + watches
+            let launched = makeChromeSession(id: 1, projectName: "Harbor.Api", processName: "Harbor.Api.dll", pid: 5001, ownership: .launched, stage: .paused)
+            let attached = makeChromeSession(id: 2, projectName: "Harbor.Worker", processName: "dotnet", pid: 5002, ownership: .attached, stage: .paused, hasUnseenBackgroundStop: true)
+            backend.setSessions([launched, attached])
+            backend.setThreads([DebugThreadInfo(id: 1, name: "Main Thread", topFrameLocation: "OrderService.Create", isActive: true)])
+            backend.setCallStack([
+                DebugStackFrame(stopGeneration: 1, threadID: 1, frameID: 10, moduleName: "Harbor.Api.dll", methodSignature: "OrderService.Create()", sourceFile: "/ws/OrderService.cs", sourceLine: 42, hasSource: true),
+            ])
+            backend.setBreakpoints([
+                BreakpointRecord(id: "bp-1", kind: .source, canonicalPath: "/ws/OrderService.cs", requestedLine: 42, boundLine: 42, functionName: nil, enabled: true, condition: nil, hitCountOperator: nil, hitCountValue: nil, verificationState: .verified, verificationMessage: nil, sessionId: 1),
+            ])
+            backend.setWatches([
+                DebugWatchEntry(id: "w-1", expression: "order.Total", value: "129.50", typeName: "decimal", isStale: false),
+            ])
+            controller.attachBackend(backend, workspaceRoot: "/ws")
+            controller.selectSession(sessionID: 1)
+            backend.emit(.sessionUpdated(attached))
+            await drainMainActorEvents()
+
+            var openedTabs: [DebugToolWindowTab] = []
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let view = DebugSidebarView(
+                    controller: controller,
+                    onOpenToolWindow: { openedTabs.append($0) }
+                )
+                let elements = audit(view, size: sidebarSize, appearance: appearance)
+                let ids = Set(elements.compactMap(\.identifier))
+                let text = allText(in: elements)
+
+                #expect(ids.contains("debug.sidebar.session.1"))
+                #expect(ids.contains("debug.sidebar.session.2"))
+                #expect(ids.contains("debug.sidebar.session.2.unseenBadge"))
+                #expect(ids.contains("debug.sidebar.session.1.stop"))
+                #expect(ids.contains("debug.sidebar.session.2.detach"))
+                #expect(ids.contains("debug.sidebar.section.callStack"))
+                #expect(ids.contains("debug.sidebar.section.breakpoints"))
+                #expect(ids.contains("debug.sidebar.section.watch"))
+                #expect(ids.contains("debug.sidebar.breakpoints.addFunction"))
+                #expect(ids.contains("debug.sidebar.breakpoint.bp-1.toggle"))
+
+                #expect(text.contains("Harbor.Api"))
+                #expect(text.contains("Harbor.Worker"))
+                #expect(text.contains("Launched"))
+                #expect(text.contains("Attached"))
+                #expect(text.contains("OrderService.Create()"))
+                #expect(text.contains("OrderService.cs:42"))
+                #expect(text.contains("order.Total"))
+                #expect(text.contains("129.50"))
+            }
+
+            // Tool window tab opening helper wires controller + callback
+            let sidebar = DebugSidebarView(
+                controller: controller,
+                onOpenToolWindow: { openedTabs.append($0) }
+            )
+            sidebar.openToolWindowTab(.breakpoints)
+            #expect(controller.activeToolWindowTab == .breakpoints)
+            #expect(openedTabs.last == .breakpoints)
+        }
+
+        // MARK: - 4. DebugUnavailableDiagnosticView (#116)
+
+        @Test("Unavailable diagnostic view displays resolution state, recovery steps, Retry Check, and Run Without Debugger")
+        func unavailableDiagnosticView() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            backend.setResolution(
+                DebugAdapterResolution(
+                    available: false,
+                    programPath: nil,
+                    source: "bundled",
+                    version: nil,
+                    hotReloadDir: nil,
+                    state: "missing",
+                    message: "Bundled netcoredbg executable was not found in the application resources."
+                )
+            )
+            controller.resolveAdapter()
+
+            var ranWithoutDebugger = false
+            var retried = false
+
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let view = DebugUnavailableDiagnosticView(
+                    controller: controller,
+                    onRetryCheck: { retried = true },
+                    onRunWithoutDebugger: { ranWithoutDebugger = true }
+                )
+                let elements = audit(view, size: diagnosticSize, appearance: appearance)
+                let ids = Set(elements.compactMap(\.identifier))
+                let text = allText(in: elements)
+
+                #expect(ids.contains("debug.unavailable.card"))
+                #expect(ids.contains("debug.unavailable.status"))
+                #expect(ids.contains("debug.unavailable.retry"))
+                #expect(ids.contains("debug.unavailable.runWithoutDebugger"))
+                #expect(text.contains("Bundled netcoredbg executable was not found"))
+                #expect(text.contains("Run Without Debugger"))
+                #expect(text.contains("Retry Check"))
+            }
+
+            let view = DebugUnavailableDiagnosticView(
+                controller: controller,
+                onRetryCheck: { retried = true },
+                onRunWithoutDebugger: { ranWithoutDebugger = true }
+            )
+            let beforeCalls = backend.resolveAdapterCalls
+            view.performRetryCheck()
+            #expect(backend.resolveAdapterCalls == beforeCalls + 1)
+            #expect(retried)
+
+            view.performRunWithoutDebugger()
+            #expect(ranWithoutDebugger)
+        }
+
+        // MARK: - 5. DebugHotReloadRudeEditSheetView (#259)
+
+        @Test("Hot Reload rude edit sheet lists every rude edit, keeps edits intact notice, and wires Rebuild/Continue")
+        func hotReloadRudeEditSheet() async {
+            let (controller, backend) = makeControllerWithBackend()
+            activateSession(makeChromeSession(id: 1, stage: .running), in: controller, backend: backend)
+
+            // Hidden when no pending rude edit
+            let emptyElements = audit(DebugHotReloadRudeEditSheetView(controller: controller), size: sheetSize)
+            #expect(!emptyElements.contains { $0.identifier == "debug.hotReload.rudeEditSheet" })
+
+            // Emit rude edit result
+            let result = HotReloadApplyResult(
+                sessionId: 1,
+                applied: false,
+                appliedFileCount: 0,
+                summary: "2 edits require a rebuild and restart.",
+                rudeEdits: [
+                    HotReloadRudeEdit(
+                        code: "ENC0020",
+                        message: "Renaming a method parameter requires restarting the application.",
+                        filePath: "/ws/OrderService.cs",
+                        line: 34
+                    ),
+                    HotReloadRudeEdit(
+                        code: "ENC0033",
+                        message: "Changing a generic constraint requires restarting the application.",
+                        filePath: "/ws/PricingEngine.cs",
+                        line: 88
+                    ),
+                ],
+                requiresRebuildAndRestart: true,
+                errorMessage: nil
+            )
+            backend.emit(.hotReloadUpdated(result))
+            await drainMainActorEvents()
+            #expect(controller.pendingRudeEditResult == result)
+
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let elements = audit(DebugHotReloadRudeEditSheetView(controller: controller), size: sheetSize, appearance: appearance)
+                let ids = Set(elements.compactMap(\.identifier))
+                let text = allText(in: elements)
+
+                #expect(ids.contains("debug.hotReload.rudeEditSheet"))
+                #expect(ids.contains("debug.hotReload.rudeEdit.0"))
+                #expect(ids.contains("debug.hotReload.rudeEdit.1"))
+                #expect(ids.contains("debug.hotReload.editsIntactNotice"))
+                #expect(ids.contains("debug.hotReload.rebuildAndRestart"))
+                #expect(ids.contains("debug.hotReload.continueEditing"))
+
+                #expect(text.contains("ENC0020"))
+                #expect(text.contains("ENC0033"))
+                #expect(text.contains("OrderService.cs:34"))
+                #expect(text.contains("PricingEngine.cs:88"))
+                #expect(text.contains("remain intact"))
+            }
+
+            controller.continueEditingAfterRudeEdit()
+            #expect(controller.pendingRudeEditResult == nil)
+
+            backend.emit(.hotReloadUpdated(result))
+            await drainMainActorEvents()
+            controller.rebuildAndRestartAfterRudeEdit()
+            #expect(controller.pendingRudeEditResult == nil)
+            #expect(backend.restartCalls == [1])
+        }
+
+        // MARK: - 6. DebugHistoricalBannerView (#490)
+
+        @Test("Historical banner displays snapshot position, stop reason, eviction notice, and live reverse explanation")
+        func historicalBannerView() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            activateSession(makeChromeSession(id: 1, stage: .paused), in: controller, backend: backend)
+
+            // Hidden when live
+            let liveElements = audit(DebugHistoricalBannerView(controller: controller), size: bannerSize)
+            #expect(!liveElements.contains { $0.identifier == "debug.historical.banner" })
+
+            // Enter historical mode at snapshot 1 of 4 with 2 evicted
+            let snap = DebugHistoricalSnapshot(
+                snapshotID: 7,
+                sessionID: 1,
+                stopGeneration: 3,
+                timestampMs: 5_000,
+                reason: .step,
+                sourceFile: "/ws/OrderService.cs",
+                sourceLine: 51,
+                elapsedMs: 24,
+                activeThreadID: 1,
+                frames: []
+            )
+            let explanation = "True reverse execution is unavailable for netcoredbg; viewing read-only stop snapshots."
+            backend.setHistoricalSnapshots([snap], for: 1)
+            backend.setHistoricalNavigationState(
+                HistoricalNavigationState(
+                    activeSnapshotIndex: 0,
+                    totalSnapshots: 4,
+                    evictedCount: 2,
+                    liveReverseExecutionSupported: false,
+                    liveReverseExplanation: explanation
+                ),
+                for: 1
+            )
+            backend.setStepBackwardHandler { _ in snap }
+            controller.stepBackward()
+            #expect(controller.isHistoricalMode == true)
+
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let elements = audit(DebugHistoricalBannerView(controller: controller), size: bannerSize, appearance: appearance)
+                let ids = Set(elements.compactMap(\.identifier))
+                let text = allText(in: elements)
+
+                #expect(ids.contains("debug.historical.banner"))
+                #expect(ids.contains("debug.historical.position"))
+                #expect(ids.contains("debug.historical.evictedNotice"))
+                #expect(ids.contains("debug.historical.stepBackward"))
+                #expect(ids.contains("debug.historical.stepForward"))
+                #expect(ids.contains("debug.historical.returnToLive"))
+                #expect(ids.contains("debug.historical.liveReverseInfo"))
+
+                // At index 0, Step Backward is disabled; Step Forward and Return to Live are enabled
+                #expect(elements.first { $0.identifier == "debug.historical.stepBackward" }?.isEnabled == false)
+                #expect(elements.first { $0.identifier == "debug.historical.stepForward" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.historical.returnToLive" }?.isEnabled == true)
+
+                #expect(text.contains("Historical Snapshot"))
+                #expect(text.contains("Read-only"))
+                #expect(text.contains("1 / 4"))
+                #expect(text.contains("Step"))
+                #expect(text.contains("OrderService.cs:51"))
+                #expect(text.contains("24 ms"))
+                #expect(text.contains("2 older"))
+                #expect(text.contains(explanation))
+            }
+
+            controller.returnToLiveDebugging()
+            #expect(controller.isHistoricalMode == false)
+        }
+
+        // MARK: - 7. DebuggerSettingsView (#116, #259, #250, #490)
+
+        @Test("Debugger settings view binds all 5 preferences, shows provenance badges, adapter status, and resets defaults")
+        func debuggerSettingsViewBindingsAndReset() throws {
+            let (defaults, suiteName) = makeDebuggerSettingsTestDefaults()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let store = DesktopPreferencesStore(defaults: defaults)
+            let resolution = DebugAdapterResolution(
+                available: true,
+                programPath: "/Applications/Mink.app/Contents/Resources/netcoredbg/netcoredbg",
+                source: "bundled",
+                version: "3.1.2",
+                hotReloadDir: "/Applications/Mink.app/Contents/Resources/hot-reload",
+                state: "available",
+                message: "Bundled netcoredbg 3.1.2 is ready."
+            )
+
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let view = DebuggerSettingsView(
+                    preferences: store,
+                    adapterResolution: resolution
+                )
+                let elements = audit(view, size: settingsSize, appearance: appearance)
+                let ids = Set(elements.compactMap(\.identifier))
+                let text = allText(in: elements)
+
+                #expect(ids.contains("settings.debugger.panel"))
+                #expect(ids.contains("settings.debugger.justMyCode.toggle"))
+                #expect(ids.contains("settings.debugger.justMyCode.source"))
+                #expect(ids.contains("settings.debugger.stepOverProperties.toggle"))
+                #expect(ids.contains("settings.debugger.hotReloadOnSave.toggle"))
+                #expect(ids.contains("settings.debugger.diagnosticTools.toggle"))
+                #expect(ids.contains("settings.debugger.historicalLimit.value"))
+                #expect(ids.contains("settings.debugger.adapterStatus"))
+                #expect(ids.contains("settings.debugger.resetDefaults"))
+
+                #expect(elements.first { $0.identifier == "settings.debugger.justMyCode.toggle" }?.value == "1")
+                #expect(elements.first { $0.identifier == "settings.debugger.stepOverProperties.toggle" }?.value == "1")
+                #expect(elements.first { $0.identifier == "settings.debugger.hotReloadOnSave.toggle" }?.value == "0")
+                #expect(elements.first { $0.identifier == "settings.debugger.diagnosticTools.toggle" }?.value == "1")
+                #expect(text.contains("64"))
+                #expect(text.contains("Default"))
+                #expect(text.contains("3.1.2"))
+                #expect(text.contains("bundled"))
+                #expect(text.contains("Available"))
+            }
+
+            // Mutate preferences -> Saved provenance reflects immediately
+            store.setDebuggerJustMyCode(false)
+            store.setDebuggerStepOverPropertiesAndOperators(false)
+            store.setDebuggerHotReloadOnFileSave(true)
+            store.setDebuggerDiagnosticToolsEnabled(false)
+            store.setDebuggerHistoricalSnapshotLimit(128)
+
+            let modifiedElements = audit(
+                DebuggerSettingsView(preferences: store, adapterResolution: resolution),
+                size: settingsSize
+            )
+            let modifiedText = allText(in: modifiedElements)
+            #expect(modifiedElements.first { $0.identifier == "settings.debugger.justMyCode.toggle" }?.value == "0")
+            #expect(modifiedElements.first { $0.identifier == "settings.debugger.hotReloadOnSave.toggle" }?.value == "1")
+            #expect(modifiedText.contains("128"))
+            #expect(modifiedText.contains("Saved"))
+
+            // Reset Debugger Defaults restores all 5 preferences to absent/default
+            let settingsView = DebuggerSettingsView(preferences: store, adapterResolution: resolution)
+            settingsView.resetDebuggerDefaults()
+            #expect(store.debuggerJustMyCode == true)
+            #expect(store.debuggerStepOverPropertiesAndOperators == true)
+            #expect(store.debuggerHotReloadOnFileSave == false)
+            #expect(store.debuggerDiagnosticToolsEnabled == true)
+            #expect(store.debuggerHistoricalSnapshotLimit == 64)
+            #expect(store.source(for: .debuggerJustMyCode) == .absent)
+            #expect(store.source(for: .debuggerHistoricalSnapshotLimit) == .absent)
+        }
+
+        @Test("Incompatible debugger diagnostic and Hot Reload error-reason fallback render recovery guidance")
+        func incompatibleDiagnosticAndHotReloadErrorFallback() async throws {
+            let (controller, backend) = makeControllerWithBackend()
+            backend.setResolution(
+                DebugAdapterResolution(
+                    available: false,
+                    programPath: "/usr/local/bin/netcoredbg",
+                    source: "path",
+                    version: "3.0.0",
+                    hotReloadDir: nil,
+                    state: "incompatible",
+                    message: "netcoredbg x86_64 binary cannot execute on arm64 without Rosetta."
+                )
+            )
+            controller.resolveAdapter()
+
+            let diagElements = audit(
+                DebugUnavailableDiagnosticView(controller: controller),
+                size: diagnosticSize
+            )
+            let diagStatus = try #require(diagElements.first { $0.identifier == "debug.unavailable.status" })
+            #expect((diagStatus.label ?? diagStatus.title ?? "").contains("Incompatible"))
+            #expect(allText(in: diagElements).contains("Apple Silicon"))
+
+            // Hot Reload error reason when rudeEdits array is empty
+            activateSession(makeChromeSession(id: 1, stage: .running), in: controller, backend: backend)
+            let errorResult = HotReloadApplyResult(
+                sessionId: 1,
+                applied: false,
+                appliedFileCount: 0,
+                summary: "Hot Reload delta apply failed.",
+                rudeEdits: [],
+                requiresRebuildAndRestart: true,
+                errorMessage: "Metadata update handler returned E_FAIL (0x80004005)."
+            )
+            backend.emit(.hotReloadUpdated(errorResult))
+            await drainMainActorEvents()
+
+            let hotReloadElements = audit(
+                DebugHotReloadRudeEditSheetView(controller: controller),
+                size: sheetSize
+            )
+            #expect(hotReloadElements.contains { $0.identifier == "debug.hotReload.errorReason" })
+            #expect(allText(in: hotReloadElements).contains("E_FAIL"))
+        }
+
+        @Test("Historical banner enables both Step Backward and Step Forward on middle snapshots")
+        func historicalBannerMiddleSnapshotEnablesBothDirections() {
+            let (controller, backend) = makeControllerWithBackend()
+            activateSession(makeChromeSession(id: 1, stage: .paused), in: controller, backend: backend)
+
+            let snap = DebugHistoricalSnapshot(
+                snapshotID: 12,
+                sessionID: 1,
+                stopGeneration: 5,
+                timestampMs: 8_000,
+                reason: .breakpoint,
+                sourceFile: "/ws/OrderService.cs",
+                sourceLine: 64,
+                elapsedMs: 9,
+                activeThreadID: 1,
+                frames: []
+            )
+            backend.setHistoricalSnapshots([snap], for: 1)
+            backend.setHistoricalNavigationState(
+                HistoricalNavigationState(
+                    activeSnapshotIndex: 2,
+                    totalSnapshots: 5,
+                    evictedCount: 0,
+                    liveReverseExecutionSupported: false,
+                    liveReverseExplanation: "Snapshots only."
+                ),
+                for: 1
+            )
+            backend.setStepBackwardHandler { _ in snap }
+            controller.stepBackward()
+
+            let elements = audit(DebugHistoricalBannerView(controller: controller), size: bannerSize)
+            #expect(elements.first { $0.identifier == "debug.historical.stepBackward" }?.isEnabled == true)
+            #expect(elements.first { $0.identifier == "debug.historical.stepForward" }?.isEnabled == true)
+            #expect(allText(in: elements).contains("3 / 5"))
+            #expect(!elements.contains { $0.identifier == "debug.historical.evictedNotice" })
+        }
+    }
+}

@@ -1,0 +1,874 @@
+import AppKit
+import Foundation
+@testable import MinkFeatures
+import SwiftUI
+import Testing
+
+@Suite("Debug Tool Windows & Diagnostic Tools Views")
+@MainActor
+struct DebugToolWindowsTests {
+
+    // MARK: - Helpers
+
+    private func makePausedSession(
+        sessionID: UInt64 = 1,
+        stopGeneration: UInt64 = 1,
+        activeThreadID: Int64 = 10,
+        activeFrameID: Int64 = 100
+    ) -> DebugSessionSnapshot {
+        DebugSessionSnapshot(
+            workspacePath: "/work",
+            sessionId: sessionID,
+            projectName: "ShopApp",
+            processName: "ShopApp",
+            pid: 4242,
+            ownership: .launched,
+            stage: .paused,
+            stopGeneration: stopGeneration,
+            stopReason: .breakpoint,
+            activeThreadId: activeThreadID,
+            activeFrameId: activeFrameID,
+            currentFile: "/work/OrderService.cs",
+            currentLine: 42,
+            currentColumn: 5,
+            elapsedSinceResumeMs: 18,
+            inFlightCommand: nil,
+            hotReloadSupported: true,
+            functionBreakpointsSupported: true,
+            exceptionFiltersSupported: true,
+            setVariableSupported: true,
+            summaryMessage: "Paused at OrderService.cs:42",
+            errorMessage: nil,
+            hasUnseenBackgroundStop: false
+        )
+    }
+
+    private func makeRunningSession(sessionID: UInt64 = 1) -> DebugSessionSnapshot {
+        var session = makePausedSession(sessionID: sessionID)
+        session.stage = .running
+        session.stopReason = nil
+        return session
+    }
+
+    private func attachPausedController(
+        sessionID: UInt64 = 1,
+        frames: [DebugStackFrame] = [],
+        threads: [DebugThreadInfo] = [],
+        locals: [DebugVariableNode] = [],
+        autos: [DebugVariableNode] = []
+    ) -> (DebugController, MockDebugBackend) {
+        let backend = MockDebugBackend()
+        let session = makePausedSession(sessionID: sessionID)
+        backend.setSession(session)
+        backend.setThreads(threads)
+        backend.setCallStack(frames, forThread: session.activeThreadId ?? 10)
+        backend.setVariables(
+            DebugVariablesSnapshot(
+                sessionID: sessionID,
+                stopGeneration: session.stopGeneration,
+                frameID: session.activeFrameId ?? 100,
+                locals: locals,
+                autos: autos
+            ),
+            forFrame: session.activeFrameId ?? 100
+        )
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.selectSession(sessionID: sessionID)
+        return (controller, backend)
+    }
+
+    // MARK: - 1. DebugVariablesTreeView & Support (#124, #125)
+
+    @Test("Variable tree flattens nested children lazily with cycle protection")
+    func variableTreeFlatteningAndCycleGuard() {
+        let rootA = DebugVariableNode(
+            id: "a",
+            name: "order",
+            value: "Order { Id = 7 }",
+            typeName: "ShopApp.Order",
+            evaluateName: "order",
+            variablesReference: 10,
+            hasChildren: true,
+            changed: false,
+            canSetValue: false
+        )
+        let childItems = DebugVariableNode(
+            id: "items",
+            name: "Items",
+            value: "Count = 2",
+            typeName: "List<OrderItem>",
+            evaluateName: "order.Items",
+            variablesReference: 20,
+            hasChildren: true,
+            changed: true,
+            canSetValue: false
+        )
+        let cyclicBackRef = DebugVariableNode(
+            id: "parent",
+            name: "Parent",
+            value: "Order { Id = 7 }",
+            typeName: "ShopApp.Order",
+            evaluateName: "order.Items.Parent",
+            variablesReference: 10,
+            hasChildren: true,
+            changed: false,
+            canSetValue: false
+        )
+        let leafCount = DebugVariableNode(
+            id: "count",
+            name: "Count",
+            value: "2",
+            typeName: "int",
+            evaluateName: "order.Items.Count",
+            variablesReference: 0,
+            hasChildren: false,
+            changed: true,
+            canSetValue: true
+        )
+
+        let rows = DebugVariableTreeSupport.flattenTree(
+            roots: [rootA],
+            expandedChildren: [
+                10: [childItems],
+                20: [cyclicBackRef, leafCount],
+            ],
+            expandingRefs: [],
+            expansionErrors: [:]
+        )
+
+        #expect(rows.count == 4)
+        #expect(rows[0].depth == 0)
+        #expect(rows[0].isExpanded == true)
+        #expect(rows[0].ancestors == [])
+        #expect(rows[1].depth == 1)
+        #expect(rows[1].parentReference == 10)
+        #expect(rows[1].ancestors == [10])
+        #expect(rows[2].depth == 2)
+        #expect(rows[2].node.name == "Parent")
+        // Cycle guard stops cyclicBackRef (ref 10 already in ancestors [10, 20]) from re-expanding.
+        #expect(rows[2].isExpanded == false)
+        #expect(rows[3].depth == 2)
+        #expect(rows[3].node.name == "Count")
+        #expect(rows[3].parentReference == 20)
+    }
+
+    @Test("Variable tree row expansion error preserves sibling rows")
+    func variableTreeRowScopedExpansionError() {
+        let first = DebugVariableNode(
+            id: "bad",
+            name: "brokenProp",
+            value: "{...}",
+            typeName: "MyType",
+            variablesReference: 55,
+            hasChildren: true
+        )
+        let sibling = DebugVariableNode(
+            id: "good",
+            name: "total",
+            value: "42.50m",
+            typeName: "decimal",
+            variablesReference: 0,
+            hasChildren: false
+        )
+
+        let rows = DebugVariableTreeSupport.flattenTree(
+            roots: [first, sibling],
+            expandedChildren: [:],
+            expandingRefs: [],
+            expansionErrors: [55: "Evaluation timed out"]
+        )
+
+        #expect(rows.count == 2)
+        #expect(rows[0].expansionError == "Evaluation timed out")
+        #expect(rows[1].node.name == "total")
+        #expect(rows[1].expansionError == nil)
+    }
+
+    @Test("Variable copyable expression and non-color accessibility description")
+    func variableTreeCopyAndAccessibility() {
+        let nodeWithEval = DebugVariableNode(
+            id: "1",
+            name: "[0]",
+            value: "\"SKU-1\"",
+            typeName: "string",
+            evaluateName: "items[0]",
+            changed: true
+        )
+        let nodeWithoutEval = DebugVariableNode(
+            id: "2",
+            name: "total",
+            value: "10",
+            typeName: "int",
+            evaluateName: nil,
+            changed: false
+        )
+
+        #expect(DebugVariableTreeSupport.copyableExpression(for: nodeWithEval) == "items[0]")
+        #expect(DebugVariableTreeSupport.copyableExpression(for: nodeWithoutEval) == "total")
+
+        let changedDesc = DebugVariableTreeSupport.accessibilityValueDescription(for: nodeWithEval)
+        #expect(changedDesc.contains("Changed"))
+        #expect(changedDesc.contains("string"))
+        #expect(changedDesc.contains("\"SKU-1\""))
+
+        let normalDesc = DebugVariableTreeSupport.accessibilityValueDescription(for: nodeWithoutEval)
+        #expect(!normalDesc.contains("Changed"))
+    }
+
+    // MARK: - 2. DebugBreakpointsWindowView & Support (#821, #118-#120)
+
+    @Test("Breakpoint formatting covers source, bound shift, function, conditions, and glyphs")
+    func breakpointFormattingAndGlyphs() {
+        let sourceCond = BreakpointRecord(
+            id: "bp-1",
+            kind: .source,
+            canonicalPath: "/work/src/OrderService.cs",
+            requestedLine: 40,
+            boundLine: 42,
+            functionName: nil,
+            enabled: true,
+            condition: "order.Total > 100",
+            hitCountOperator: .greaterOrEqual,
+            hitCountValue: 3,
+            verificationState: .verified,
+            verificationMessage: "Bound at line 42",
+            sessionId: 1
+        )
+        let disabledBp = BreakpointRecord(
+            id: "bp-2",
+            kind: .source,
+            canonicalPath: "/work/src/Program.cs",
+            requestedLine: 12,
+            boundLine: 12,
+            functionName: nil,
+            enabled: false,
+            condition: nil,
+            hitCountOperator: nil,
+            hitCountValue: nil,
+            verificationState: .verified,
+            verificationMessage: nil,
+            sessionId: 1
+        )
+        let funcWarning = BreakpointRecord(
+            id: "bp-3",
+            kind: .function,
+            canonicalPath: nil,
+            requestedLine: nil,
+            boundLine: nil,
+            functionName: "ShopApp.OrderService.Submit",
+            enabled: true,
+            condition: nil,
+            hitCountOperator: .equal,
+            hitCountValue: 5,
+            verificationState: .warning,
+            verificationMessage: "No symbols loaded for module",
+            sessionId: 1
+        )
+
+        #expect(DebugBreakpointsWindowSupport.glyphState(for: sourceCond) == .verified)
+        #expect(DebugBreakpointsWindowSupport.hasConditionOrHitCount(sourceCond) == true)
+        #expect(DebugBreakpointsWindowSupport.locationDisplay(for: sourceCond) == "OrderService.cs, line 42")
+        let summary = DebugBreakpointsWindowSupport.conditionSummary(for: sourceCond)
+        #expect(summary?.contains("order.Total > 100") == true)
+        #expect(summary?.contains(">= 3") == true)
+
+        #expect(DebugBreakpointsWindowSupport.glyphState(for: disabledBp) == .disabled)
+        #expect(DebugBreakpointsWindowSupport.hasConditionOrHitCount(disabledBp) == false)
+        #expect(DebugBreakpointsWindowSupport.conditionSummary(for: disabledBp) == nil)
+
+        #expect(DebugBreakpointsWindowSupport.glyphState(for: funcWarning) == .warning)
+        #expect(DebugBreakpointsWindowSupport.locationDisplay(for: funcWarning) == "ShopApp.OrderService.Submit")
+        #expect(DebugBreakpointsWindowSupport.conditionSummary(for: funcWarning)?.contains("= 5") == true)
+        #expect(DebugBreakpointsWindowSupport.tooltipText(for: funcWarning).contains("No symbols loaded"))
+
+        #expect(DebugBreakpointsWindowSupport.areAllEnabled([sourceCond, funcWarning]) == true)
+        #expect(DebugBreakpointsWindowSupport.areAllEnabled([sourceCond, disabledBp]) == false)
+        #expect(DebugBreakpointsWindowSupport.areAllEnabled([]) == false)
+    }
+
+    @Test("Breakpoints controller search, toggle all, navigation, and conditions peek")
+    func breakpointsControllerBindings() {
+        let backend = MockDebugBackend()
+        let bp1 = BreakpointRecord(
+            id: "bp-1",
+            kind: .source,
+            canonicalPath: "/work/OrderService.cs",
+            requestedLine: 42,
+            boundLine: 42,
+            functionName: nil,
+            enabled: true,
+            condition: "x > 0",
+            hitCountOperator: nil,
+            hitCountValue: nil,
+            verificationState: .verified,
+            verificationMessage: nil,
+            sessionId: nil
+        )
+        let bp2 = BreakpointRecord(
+            id: "bp-2",
+            kind: .function,
+            canonicalPath: nil,
+            requestedLine: nil,
+            boundLine: nil,
+            functionName: "Checkout.Pay",
+            enabled: true,
+            condition: nil,
+            hitCountOperator: nil,
+            hitCountValue: nil,
+            verificationState: .pending,
+            verificationMessage: nil,
+            sessionId: nil
+        )
+        backend.setBreakpoints([bp1, bp2])
+
+        let controller = DebugController()
+        var opened: (String, UInt32)?
+        controller.onOpenLocation = { path, line, _ in opened = (path, line) }
+        controller.attachBackend(backend, workspaceRoot: "/work")
+
+        controller.breakpointsSearchQuery = "Checkout"
+        #expect(controller.filteredBreakpoints.map(\.id) == ["bp-2"])
+        controller.breakpointsSearchQuery = ""
+        #expect(controller.filteredBreakpoints.count == 2)
+
+        controller.navigateToBreakpoint(bp1)
+        #expect(opened?.0 == "/work/OrderService.cs")
+        #expect(opened?.1 == 42)
+
+        controller.openBreakpointSettingsPeek(breakpointID: "bp-1")
+        #expect(controller.editingBreakpointID == "bp-1")
+        #expect(controller.editingCondition == "x > 0")
+
+        controller.setAllBreakpointsEnabled(false)
+        #expect(controller.breakpoints.allSatisfy { !$0.enabled })
+    }
+
+    // MARK: - 3. DebugExceptionSettingsView & Support (#121)
+
+    @Test("Exception rules group under CLR first and sort alphabetically")
+    func exceptionSettingsGroupingAndCapabilities() {
+        let rules = [
+            ExceptionRule(exceptionType: "System.NullReferenceException", category: "Common Language Runtime Exceptions", breakWhenThrown: true, breakOnUserUnhandled: true),
+            ExceptionRule(exceptionType: "System.ArgumentException", category: "Common Language Runtime Exceptions", breakWhenThrown: false, breakOnUserUnhandled: true),
+            ExceptionRule(exceptionType: "MyApp.DomainException", category: "Custom Exceptions", breakWhenThrown: true, breakOnUserUnhandled: false, isCustom: true),
+        ]
+
+        let groups = DebugExceptionSettingsSupport.groupRules(rules)
+        #expect(groups.count == 2)
+        #expect(groups[0].category == "Common Language Runtime Exceptions")
+        #expect(groups[0].rules.map(\.exceptionType) == [
+            "System.ArgumentException",
+            "System.NullReferenceException",
+        ])
+        #expect(groups[0].thrownCount == 1)
+        #expect(groups[0].userUnhandledCount == 2)
+        #expect(groups[1].category == "Custom Exceptions")
+
+        let limitedCaps = ExceptionCapabilities(
+            supportsThrown: true,
+            supportsUserUnhandled: false,
+            supportsPerTypeFilters: false,
+            explanation: "netcoredbg supports all-thrown and user-unhandled categories without per-type filtering."
+        )
+        #expect(DebugExceptionSettingsSupport.canToggleThrown(limitedCaps) == true)
+        #expect(DebugExceptionSettingsSupport.canToggleUserUnhandled(limitedCaps) == false)
+        #expect(DebugExceptionSettingsSupport.canAddCustomExceptions(limitedCaps) == false)
+        #expect(DebugExceptionSettingsSupport.capabilityBannerMessage(for: limitedCaps)?.contains("per-type filtering") == true)
+
+        let fullCaps = ExceptionCapabilities(
+            supportsThrown: true,
+            supportsUserUnhandled: true,
+            supportsPerTypeFilters: true,
+            explanation: "All supported"
+        )
+        #expect(DebugExceptionSettingsSupport.capabilityBannerMessage(for: fullCaps) == nil)
+    }
+
+    // MARK: - 4. DebugCallStackThreadsView & Support (#123, #822)
+
+    @Test("Call stack collapses external frames, highlights active and caller frames, formats source")
+    func callStackDisplayItemsAndIndicators() {
+        let topFrame = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 100,
+            moduleName: "ShopApp.dll",
+            methodSignature: "OrderService.Submit(Order order)",
+            sourceFile: "/work/OrderService.cs",
+            sourceLine: 42,
+            isExternalCode: false,
+            hasSource: true
+        )
+        let ext1 = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 101,
+            moduleName: "System.Private.CoreLib.dll",
+            methodSignature: "System.Threading.Tasks.Task.Execute()",
+            isExternalCode: true,
+            hasSource: false
+        )
+        let ext2 = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 102,
+            moduleName: "Microsoft.AspNetCore.dll",
+            methodSignature: "Middleware.InvokeAsync()",
+            isExternalCode: true,
+            hasSource: false
+        )
+        let callerFrame = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 103,
+            moduleName: "ShopApp.dll",
+            methodSignature: "CheckoutController.Post()",
+            sourceFile: "/work/CheckoutController.cs",
+            sourceLine: 19,
+            isExternalCode: false,
+            hasSource: true
+        )
+        let allFrames = [topFrame, ext1, ext2, callerFrame]
+
+        let collapsed = DebugCallStackSupport.buildDisplayItems(
+            frames: allFrames,
+            activeFrame: topFrame,
+            selectedCallerFrame: callerFrame,
+            showExternalCode: false
+        )
+        #expect(collapsed.count == 3)
+        if case .frame(let f0, let ind0) = collapsed[0] {
+            #expect(f0.frameID == 100)
+            #expect(ind0 == .activeExecution)
+        } else {
+            Issue.record("Expected top frame at index 0")
+        }
+        if case .collapsedExternal(_, let count, let firstID) = collapsed[1] {
+            #expect(count == 2)
+            #expect(firstID == 101)
+        } else {
+            Issue.record("Expected collapsed external code row at index 1")
+        }
+        if case .frame(let f2, let ind2) = collapsed[2] {
+            #expect(f2.frameID == 103)
+            #expect(ind2 == .selectedCaller)
+        } else {
+            Issue.record("Expected caller frame at index 2")
+        }
+
+        let expanded = DebugCallStackSupport.buildDisplayItems(
+            frames: allFrames,
+            activeFrame: topFrame,
+            selectedCallerFrame: callerFrame,
+            showExternalCode: true
+        )
+        #expect(expanded.count == 4)
+
+        #expect(DebugCallStackSupport.sourceLocationLabel(for: topFrame) == "OrderService.cs:42")
+        #expect(DebugCallStackSupport.sourceLocationLabel(for: ext1) == "Source not available")
+        #expect(DebugCallStackSupport.formattedCopyLine(for: topFrame) == "ShopApp.dll!OrderService.Submit(Order order) (OrderService.cs:42)")
+    }
+
+    @Test("Selecting caller frame and thread updates DebugController inspection")
+    func callStackAndThreadSelectionBindings() {
+        let topFrame = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 100,
+            moduleName: "ShopApp.dll",
+            methodSignature: "OrderService.Submit()",
+            sourceFile: "/work/OrderService.cs",
+            sourceLine: 42,
+            hasSource: true
+        )
+        let callerFrame = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 101,
+            moduleName: "ShopApp.dll",
+            methodSignature: "Program.Main()",
+            sourceFile: "/work/Program.cs",
+            sourceLine: 10,
+            hasSource: true
+        )
+        let threads = [
+            DebugThreadInfo(id: 10, name: "Main Thread", topFrameLocation: "OrderService.Submit()", isActive: true),
+            DebugThreadInfo(id: 20, name: "Worker Pool", topFrameLocation: "BackgroundQueue.Run()", isActive: false),
+        ]
+
+        let (controller, backend) = attachPausedController(frames: [topFrame, callerFrame], threads: threads)
+        var openedPath: String?
+        controller.onOpenLocation = { path, _, _ in openedPath = path }
+
+        controller.selectFrame(101, navigateToSource: true)
+        #expect(controller.selectedCallerFrame?.frameID == 101)
+        #expect(openedPath == "/work/Program.cs")
+
+        let workerFrame = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 20,
+            frameID: 200,
+            moduleName: "ShopApp.dll",
+            methodSignature: "BackgroundQueue.Run()",
+            hasSource: false
+        )
+        backend.setCallStack([workerFrame], forThread: 20)
+        controller.selectThread(20)
+        #expect(controller.selectedThreadID == 20)
+        #expect(controller.callStack.first?.frameID == 200)
+    }
+
+    // MARK: - 5. DebugAutosLocalsView & Support (#124)
+
+    @Test("Autos and Locals empty states distinguish idle, running, paused, and historical")
+    func autosLocalsEmptyStates() {
+        let idle = DebugAutosLocalsSupport.emptyState(kind: "Locals", stage: nil, isHistorical: false)
+        #expect(idle.title.contains("No active"))
+
+        let running = DebugAutosLocalsSupport.emptyState(kind: "Autos", stage: .running, isHistorical: false)
+        #expect(running.title.contains("running") || running.detail.contains("Pause"))
+
+        let paused = DebugAutosLocalsSupport.emptyState(kind: "Locals", stage: .paused, isHistorical: false)
+        #expect(paused.title.contains("No locals"))
+
+        let historical = DebugAutosLocalsSupport.emptyState(kind: "Autos", stage: .paused, isHistorical: true)
+        #expect(historical.detail.contains("snapshot"))
+
+        #expect(DebugAutosLocalsSupport.headerCountLabel(0) == "0")
+        #expect(DebugAutosLocalsSupport.headerCountLabel(12) == "12")
+    }
+
+    // MARK: - 6. DebugWatchQuickWatchView & Support (#125)
+
+    @Test("Watch and QuickWatch helpers handle stale values, isolated errors, and promotion")
+    func watchAndQuickWatchHelpersAndBindings() {
+        let staleEmpty = DebugWatchEntry(id: "w1", expression: "order.Id", value: "", typeName: "", isStale: true)
+        let errored = DebugWatchEntry(id: "w2", expression: "badExpr()", value: "", typeName: "", isStale: false, errorMessage: "Identifier not found")
+        let valid = DebugWatchEntry(id: "w3", expression: "count", value: "7", typeName: "int", changed: true, isStale: false)
+
+        #expect(DebugWatchSupport.displayValue(for: staleEmpty) == "<unavailable>")
+        #expect(DebugWatchSupport.staleStatusLabel(for: staleEmpty) == "Stale")
+        #expect(DebugWatchSupport.displayValue(for: errored) == "Identifier not found")
+        #expect(DebugWatchSupport.displayValue(for: valid) == "7")
+        #expect(DebugWatchSupport.staleStatusLabel(for: valid) == nil)
+        #expect(DebugWatchSupport.normalizedWatchExpression("  order.Total  ") == "order.Total")
+        #expect(DebugWatchSupport.normalizedWatchExpression("   ") == nil)
+
+        let evalResult = DebugEvaluateResult(
+            sessionID: 1,
+            stopGeneration: 1,
+            frameID: 100,
+            expression: "order.Items",
+            value: "Count = 3",
+            typeName: "List<Item>",
+            variablesReference: 77,
+            hasChildren: true
+        )
+        let rootNode = DebugWatchSupport.rootNode(from: evalResult)
+        #expect(rootNode.name == "order.Items")
+        #expect(rootNode.variablesReference == 77)
+        #expect(rootNode.hasChildren == true)
+
+        let (controller, _) = attachPausedController()
+        controller.openQuickWatch(expression: "order.Total")
+        #expect(controller.isQuickWatchOpen == true)
+        #expect(controller.quickWatchResult?.expression == "order.Total")
+        controller.promoteQuickWatchToWatch()
+        #expect(controller.isQuickWatchOpen == false)
+        #expect(controller.watches.contains { $0.expression == "order.Total" })
+    }
+
+    // MARK: - 7. DebugConsoleImmediateView & Support (#824)
+
+    @Test("Console timestamp, category list, expandable replOutput, and prompt history/error retention")
+    func consoleFormattingHistoryAndErrorRetention() {
+        #expect(DebugConsoleSupport.formatTimestamp(milliseconds: 3_723_045) == "01:02:03.045")
+        #expect(DebugConsoleSupport.allCategories.count == 10)
+        #expect(DebugConsoleSupport.promptDisabledAnnotation(stage: .paused, isHistorical: false) == nil)
+        #expect(DebugConsoleSupport.promptDisabledAnnotation(stage: .running, isHistorical: false) == "Pause execution to evaluate expressions")
+        #expect(DebugConsoleSupport.promptDisabledAnnotation(stage: nil, isHistorical: false) == "Pause execution to evaluate expressions")
+        #expect(DebugConsoleSupport.promptDisabledAnnotation(stage: .paused, isHistorical: true)?.contains("read-only") == true)
+
+        let expandableResult = DebugConsoleEntry(
+            sessionId: 1,
+            seq: 1,
+            timestampMs: 100,
+            category: .replOutput,
+            message: "Order { Id = 7 }",
+            variablesReference: 44,
+            hasChildren: true,
+            typeName: "ShopApp.Order"
+        )
+        let plainStdout = DebugConsoleEntry(
+            sessionId: 1,
+            seq: 2,
+            timestampMs: 101,
+            category: .stdout,
+            message: "Listening on :5000",
+            variablesReference: 0,
+            hasChildren: false,
+            typeName: nil
+        )
+        #expect(DebugConsoleSupport.canExpandConsoleEntry(expandableResult) == true)
+        #expect(DebugConsoleSupport.canExpandConsoleEntry(plainStdout) == false)
+
+        let (controller, backend) = attachPausedController()
+        backend.setImmediateHandler { sessionID, _, _, expr in
+            if expr.contains("invalid") {
+                return DebugConsoleEntry(
+                    sessionId: sessionID,
+                    seq: 99,
+                    timestampMs: 500,
+                    category: .replError,
+                    message: "CS0103: The name 'invalid' does not exist",
+                    variablesReference: 0,
+                    hasChildren: false,
+                    typeName: nil
+                )
+            }
+            return DebugConsoleEntry(
+                sessionId: sessionID,
+                seq: 100,
+                timestampMs: 501,
+                category: .replOutput,
+                message: "42",
+                variablesReference: 0,
+                hasChildren: false,
+                typeName: "int"
+            )
+        }
+
+        controller.immediateInput = "? order.Total"
+        controller.submitImmediateExpression()
+        #expect(controller.immediateInput.isEmpty)
+        #expect(controller.immediatePromptError == nil)
+
+        controller.immediateInput = "invalid()"
+        controller.submitImmediateExpression()
+        // Failed expression remains editable without clearing.
+        #expect(controller.immediateInput == "invalid()")
+        #expect(controller.immediatePromptError?.contains("CS0103") == true)
+
+        // Command history recall Up / Down.
+        controller.recallPreviousImmediateCommand()
+        #expect(controller.immediateInput == "? order.Total")
+        controller.recallNextImmediateCommand()
+        #expect(controller.immediateInput == "")
+    }
+
+    // MARK: - 8. DebugDiagnosticToolsView & Support (#248, #250, #251, #252)
+
+    @Test("segmentTelemetryRuns splits samples cleanly at gap markers without dropping to zero")
+    func telemetryGapPathSegmentation() {
+        func sample(_ ms: UInt64, memMB: UInt64 = 50, cpu: UInt32 = 1200, isGap: Bool = false) -> DiagnosticTelemetrySample {
+            DiagnosticTelemetrySample(
+                sessionId: 1,
+                timestampMs: ms,
+                relativeMs: ms,
+                processMemoryBytes: memMB * 1_048_576,
+                gcHeapBytes: (memMB / 2) * 1_048_576,
+                cpuPercentHundredths: cpu,
+                isGap: isGap,
+                gcGeneration: nil
+            )
+        }
+
+        #expect(segmentTelemetryRuns([]).isEmpty)
+        #expect(segmentTelemetryRuns([sample(100, isGap: true), sample(200, isGap: true)]).isEmpty)
+
+        let mixed = [
+            sample(0, isGap: true),
+            sample(100),
+            sample(200),
+            sample(300, isGap: true),
+            sample(400, isGap: true),
+            sample(500),
+            sample(600),
+            sample(700),
+            sample(800, isGap: true),
+        ]
+
+        let runs = segmentTelemetryRuns(mixed)
+        #expect(runs.count == 2)
+        #expect(runs[0].map(\.relativeMs) == [100, 200])
+        #expect(runs[1].map(\.relativeMs) == [500, 600, 700])
+
+        let gaps = telemetryGapIntervals(mixed)
+        #expect(gaps.count == 3)
+        #expect(gaps[1] == DiagnosticGapInterval(startMs: 300, endMs: 400))
+    }
+
+    @Test("Diagnostic brush range, eviction banner, CPU call tree flattening, and Memory diff formatting")
+    func diagnosticHelpersFormattingAndCallTree() {
+        let domain: ClosedRange<UInt64> = 0...10_000
+        let forward = DiagnosticFormatting.timeRangeForBrush(startX: 100, endX: 300, width: 400, domain: domain)
+        #expect(forward == 2_500...7_500)
+
+        let reverse = DiagnosticFormatting.timeRangeForBrush(startX: 300, endX: 100, width: 400, domain: domain)
+        #expect(reverse == 2_500...7_500)
+
+        let tiny = DiagnosticFormatting.timeRangeForBrush(startX: 100, endX: 101, width: 400, domain: domain)
+        #expect(tiny == nil)
+
+        #expect(DiagnosticFormatting.evictionBannerText(evictedCount: 0, retainedFromMs: 0) == nil)
+        #expect(
+            DiagnosticFormatting.evictionBannerText(evictedCount: 15, retainedFromMs: 4_200)
+                == "Showing events from 4200 ms (15 older events evicted)"
+        )
+
+        let leaf = CpuProfileNode(
+            id: "leaf",
+            functionName: "HashSet.Add",
+            moduleName: "System.Collections.dll",
+            totalCpuMs: 25,
+            totalCpuPercent: 12.5,
+            selfCpuMs: 25,
+            selfCpuPercent: 12.5,
+            isExternalCode: true,
+            isUnresolved: false
+        )
+        let unresolved = CpuProfileNode(
+            id: "unres",
+            functionName: "[Native Frame 0x7ff]",
+            moduleName: "<unknown>",
+            totalCpuMs: 10,
+            totalCpuPercent: 5.0,
+            selfCpuMs: 10,
+            selfCpuPercent: 5.0,
+            isExternalCode: true,
+            isUnresolved: true
+        )
+        let root = CpuProfileNode(
+            id: "root",
+            functionName: "OrderService.ProcessBatch",
+            moduleName: "ShopApp.dll",
+            totalCpuMs: 200,
+            totalCpuPercent: 100.0,
+            selfCpuMs: 165,
+            selfCpuPercent: 82.5,
+            sourceFile: "/work/OrderService.cs",
+            sourceLine: 88,
+            children: [leaf, unresolved]
+        )
+
+        let collapsed = flattenCpuCallTree([root], expandedIDs: [])
+        #expect(collapsed.count == 1)
+        #expect(collapsed[0].hasChildren == true)
+        #expect(collapsed[0].isExpanded == false)
+
+        let expanded = flattenCpuCallTree([root], expandedIDs: ["root"])
+        #expect(expanded.count == 3)
+        #expect(expanded[1].depth == 1)
+        #expect(expanded[1].node.id == "leaf")
+        #expect(expanded[2].node.isUnresolved == true)
+
+        #expect(DiagnosticFormatting.formatBytes(512) == "512 B")
+        #expect(DiagnosticFormatting.formatBytes(2_048) == "2.0 KB")
+        #expect(DiagnosticFormatting.formatBytes(3 * 1_048_576) == "3.0 MB")
+        #expect(DiagnosticFormatting.formatSignedBytesDiff(1_048_576) == "+1.0 MB")
+        #expect(DiagnosticFormatting.formatSignedBytesDiff(-2_048) == "-2.0 KB")
+        #expect(DiagnosticFormatting.formatSignedBytesDiff(0) == "0 B")
+        #expect(DiagnosticFormatting.formatSignedCountDiff(14) == "+14")
+        #expect(DiagnosticFormatting.formatSignedCountDiff(-3) == "-3")
+        #expect(DiagnosticFormatting.formatSignedCountDiff(0) == "0")
+        #expect(DiagnosticFormatting.formatMilliseconds(250) == "250 ms")
+        #expect(DiagnosticFormatting.formatMilliseconds(1_500) == "1.50 s")
+
+        let failedSnap = MemorySnapshotSummary(
+            snapshotID: 2,
+            sessionID: 1,
+            status: "failed",
+            errorMessage: "Target runtime does not expose GC heap dump socket."
+        )
+        #expect(DiagnosticFormatting.snapshotErrorBanner(snapshot: failedSnap, comparison: nil)?.contains("GC heap dump") == true)
+    }
+
+    @Test("Diagnostic timeline selection navigates without mutating live execution state")
+    func diagnosticTimelineSelectionNonMutating() {
+        let (controller, backend) = attachPausedController()
+        let event = DiagnosticTimelineEvent(
+            id: 7,
+            sessionId: 1,
+            timestampMs: 1_500,
+            relativeMs: 1_500,
+            elapsedMs: 42,
+            category: .breakpoint,
+            title: "Breakpoint hit",
+            detail: "OrderService.cs:42",
+            sourceFile: "/work/OrderService.cs",
+            sourceLine: 42,
+            snapshotId: 1
+        )
+        backend.setTimelineEvents(
+            [event],
+            eviction: DebugTimelineEvictionInfo(evictedCount: 4, retainedFromMs: 1_000),
+            for: 1
+        )
+        controller.refreshTimeline()
+
+        #expect(controller.timelineEvictedCount == 4)
+        #expect(controller.timelineRetainedFromMs == 1_000)
+
+        controller.selectTimelineEvent(id: 7)
+        #expect(controller.selectedTimelineEventID == 7)
+        #expect(controller.activeSession?.stage == .paused)
+        #expect(controller.isHistoricalMode == false)
+
+        controller.setSelectedTimeRange(1_000...2_000)
+        #expect(controller.selectedTimeRangeMs == 1_000...2_000)
+        controller.setSelectedTimeRange(nil)
+        #expect(controller.selectedTimeRangeMs == nil)
+    }
+
+    // MARK: - 9. SwiftUI View Instantiation Smoke Tests (Dark & Light)
+
+    @Test("All debug tool window views instantiate cleanly for both Dark and Light appearances")
+    func allDebugToolWindowViewsInstantiateCleanly() {
+        let (controller, _) = attachPausedController()
+
+        let variablesView = DebugVariablesTreeView(
+            nodes: [],
+            expandedChildren: [:],
+            expandingRefs: [],
+            expansionErrors: [:],
+            setVariableError: nil,
+            isReadOnly: false,
+            accessibilityPrefix: "debug.locals",
+            onExpand: { _, _ in },
+            onCollapse: { _ in }
+        )
+        let breakpointsView = DebugBreakpointsWindowView(controller: controller)
+        let exceptionsView = DebugExceptionSettingsView(controller: controller)
+        let callStackView = DebugCallStackView(controller: controller)
+        let threadsView = DebugThreadsView(controller: controller)
+        let autosView = DebugAutosView(controller: controller)
+        let localsView = DebugLocalsView(controller: controller)
+        let watchView = DebugWatchView(controller: controller)
+        let quickWatchView = DebugQuickWatchDialogView(controller: controller)
+        let consoleView = DebugConsoleImmediateView(controller: controller)
+        let diagnosticsView = DebugDiagnosticToolsView(controller: controller)
+
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let container = VStack {
+                variablesView
+                breakpointsView
+                exceptionsView
+                callStackView
+                threadsView
+                autosView
+                localsView
+                watchView
+                quickWatchView
+                consoleView
+                diagnosticsView
+            }
+            .environment(\.colorScheme, scheme)
+
+            let hosting = NSHostingView(rootView: container)
+            hosting.frame = NSRect(x: 0, y: 0, width: 900, height: 1200)
+            hosting.layoutSubtreeIfNeeded()
+            #expect(hosting.bounds.width == 900)
+        }
+    }
+}

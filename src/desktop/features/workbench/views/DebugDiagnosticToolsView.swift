@@ -1,0 +1,1517 @@
+import Foundation
+import MinkDesignSystem
+import SwiftUI
+
+// MARK: - Pure Telemetry & Diagnostic Helpers
+
+/// Contiguous gap interval in a diagnostic telemetry stream.
+public struct DiagnosticGapInterval: Sendable, Equatable, Hashable {
+    public let startMs: UInt64
+    public let endMs: UInt64
+
+    public init(startMs: UInt64, endMs: UInt64) {
+        self.startMs = startMs
+        self.endMs = endMs
+    }
+}
+
+/// Splits telemetry samples into contiguous non-gap runs so Canvas plots render
+/// explicit visual gaps wherever `sample.isGap == true` instead of dropping to zero (#250).
+public func segmentTelemetryRuns(_ samples: [DiagnosticTelemetrySample]) -> [[DiagnosticTelemetrySample]] {
+    var runs: [[DiagnosticTelemetrySample]] = []
+    var current: [DiagnosticTelemetrySample] = []
+    for sample in samples {
+        if sample.isGap {
+            if !current.isEmpty {
+                runs.append(current)
+                current.removeAll(keepingCapacity: true)
+            }
+        } else {
+            current.append(sample)
+        }
+    }
+    if !current.isEmpty {
+        runs.append(current)
+    }
+    return runs
+}
+
+/// Computes contiguous `[startMs, endMs]` intervals for gap markers in a telemetry stream.
+public func telemetryGapIntervals(_ samples: [DiagnosticTelemetrySample]) -> [DiagnosticGapInterval] {
+    var intervals: [DiagnosticGapInterval] = []
+    var currentStart: UInt64?
+    var currentEnd: UInt64 = 0
+
+    for sample in samples {
+        if sample.isGap {
+            if currentStart == nil {
+                currentStart = sample.relativeMs
+            }
+            currentEnd = sample.relativeMs
+        } else if let start = currentStart {
+            intervals.append(DiagnosticGapInterval(startMs: start, endMs: currentEnd))
+            currentStart = nil
+        }
+    }
+    if let start = currentStart {
+        intervals.append(DiagnosticGapInterval(startMs: start, endMs: currentEnd))
+    }
+    return intervals
+}
+
+/// A flattened row in the CPU Usage expandable Call Tree (#251).
+public struct FlattenedCpuProfileRow: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let node: CpuProfileNode
+    public let depth: Int
+    public let isExpanded: Bool
+
+    public var hasChildren: Bool { !node.children.isEmpty }
+
+    public init(id: String, node: CpuProfileNode, depth: Int, isExpanded: Bool) {
+        self.id = id
+        self.node = node
+        self.depth = depth
+        self.isExpanded = isExpanded
+    }
+}
+
+/// Flattens a hierarchical `CpuProfileNode` tree respecting `expandedIDs`.
+public func flattenCpuCallTree(
+    _ roots: [CpuProfileNode],
+    expandedIDs: Set<String>
+) -> [FlattenedCpuProfileRow] {
+    var result: [FlattenedCpuProfileRow] = []
+
+    func walk(_ nodes: [CpuProfileNode], depth: Int) {
+        for node in nodes {
+            let expanded = !node.children.isEmpty && expandedIDs.contains(node.id)
+            result.append(
+                FlattenedCpuProfileRow(
+                    id: node.id,
+                    node: node,
+                    depth: depth,
+                    isExpanded: expanded
+                )
+            )
+            if expanded {
+                walk(node.children, depth: depth + 1)
+            }
+        }
+    }
+
+    walk(roots, depth: 0)
+    return result
+}
+
+/// Pure formatting and range-mapping helpers for Diagnostic Tools (#248, #250–#252).
+public enum DiagnosticFormatting {
+    public static let allEventCategories: [DiagnosticEventCategory] = [
+        .breakpoint,
+        .step,
+        .exception,
+        .output,
+        .lifecycle,
+        .garbageCollection,
+        .memorySnapshot,
+        .hotReload,
+    ]
+
+    public static func formatBytes(_ bytes: UInt64) -> String {
+        if bytes < 1_024 {
+            return "\(bytes) B"
+        }
+        let kb = Double(bytes) / 1_024.0
+        if kb < 1_024.0 {
+            return String(format: "%.1f KB", locale: Locale(identifier: "en_US_POSIX"), kb)
+        }
+        let mb = kb / 1_024.0
+        if mb < 1_024.0 {
+            return String(format: "%.1f MB", locale: Locale(identifier: "en_US_POSIX"), mb)
+        }
+        let gb = mb / 1_024.0
+        return String(format: "%.2f GB", locale: Locale(identifier: "en_US_POSIX"), gb)
+    }
+
+    public static func formatSignedBytesDiff(_ bytes: Int64) -> String {
+        if bytes == 0 { return "0 B" }
+        let prefix = bytes > 0 ? "+" : "-"
+        return prefix + formatBytes(bytes.magnitude)
+    }
+
+    public static func formatSignedCountDiff(_ count: Int64) -> String {
+        if count == 0 { return "0" }
+        return count > 0 ? "+\(count)" : "\(count)"
+    }
+
+    public static func formatMilliseconds(_ ms: UInt64) -> String {
+        if ms < 1_000 {
+            return "\(ms) ms"
+        }
+        let seconds = Double(ms) / 1_000.0
+        return String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), seconds)
+    }
+
+    public static func evictionBannerText(
+        evictedCount: UInt64,
+        retainedFromMs: UInt64?
+    ) -> String? {
+        guard evictedCount > 0 else { return nil }
+        let fromMs = retainedFromMs ?? 0
+        return "Showing events from \(fromMs) ms (\(evictedCount) older events evicted)"
+    }
+
+    public static func timeRangeForBrush(
+        startX: CGFloat,
+        endX: CGFloat,
+        width: CGFloat,
+        domain: ClosedRange<UInt64>,
+        minimumPixelWidth: CGFloat = 4
+    ) -> ClosedRange<UInt64>? {
+        guard width > 0, domain.upperBound > domain.lowerBound else { return nil }
+        let lowX = min(max(0, min(startX, endX)), width)
+        let highX = min(max(0, max(startX, endX)), width)
+        guard highX - lowX >= minimumPixelWidth else { return nil }
+        let span = Double(domain.upperBound - domain.lowerBound)
+        let startMs = domain.lowerBound + UInt64((Double(lowX / width) * span).rounded())
+        let endMs = domain.lowerBound + UInt64((Double(highX / width) * span).rounded())
+        guard endMs > startMs else { return nil }
+        return startMs...endMs
+    }
+
+    public static func telemetryTimeDomain(
+        samples: [DiagnosticTelemetrySample],
+        events: [DiagnosticTimelineEvent]
+    ) -> ClosedRange<UInt64> {
+        let allTimes = samples.map(\.relativeMs) + events.map(\.relativeMs)
+        guard let minT = allTimes.min(), let maxT = allTimes.max() else {
+            return 0...1_000
+        }
+        if maxT <= minT {
+            return minT...(minT + 1_000)
+        }
+        return minT...maxT
+    }
+
+    public static func snapshotErrorBanner(
+        snapshot: MemorySnapshotSummary?,
+        comparison: MemorySnapshotComparison?
+    ) -> String? {
+        if let compError = comparison?.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !compError.isEmpty {
+            return compError
+        }
+        if let snap = snapshot {
+            if let snapError = snap.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !snapError.isEmpty {
+                return snapError
+            }
+            let normalizedStatus = snap.status.lowercased()
+            if normalizedStatus != "ok" && normalizedStatus != "complete" && normalizedStatus != "ready" && !normalizedStatus.isEmpty {
+                return "Memory snapshot #\(snap.snapshotID) status: \(snap.status)."
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - Diagnostic Tools Main View
+
+/// Visual Studio–fidelity Diagnostic Tools window with synchronized Canvas graphs
+/// and Events / CPU Usage / Memory Usage tabs (`Z8Rvpp` / `Jui8b`, `V2FW4x` / `MzZww`,
+/// `i7uxoJ` / `fj8Kb`, #248, #250, #251, #252).
+@MainActor
+public struct DebugDiagnosticToolsView: View {
+    @Bindable private var controller: DebugController
+
+    @State private var brushStartX: CGFloat?
+    @State private var brushCurrentX: CGFloat?
+    @State private var expandedCpuNodeIDs: Set<String> = []
+    @State private var expandedMemoryRootTypeNames: Set<String> = []
+    @State private var hoveredRowID: String?
+
+    public init(controller: DebugController) {
+        self.controller = controller
+    }
+
+    private var timeDomain: ClosedRange<UInt64> {
+        if let selected = controller.selectedTimeRangeMs {
+            return selected
+        }
+        return DiagnosticFormatting.telemetryTimeDomain(
+            samples: controller.telemetrySamples,
+            events: controller.timelineEvents
+        )
+    }
+
+    private var selectedMemorySnapshot: MemorySnapshotSummary? {
+        guard let id = controller.selectedMemorySnapshotID else {
+            return controller.memorySnapshots.last
+        }
+        return controller.memorySnapshots.first { $0.snapshotID == id }
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            headerToolbar
+            MinkHairlineDivider()
+            synchronizedGraphsSection
+            MinkHairlineDivider()
+            detailTabStrip
+            MinkHairlineDivider()
+            detailTabContent
+        }
+        .background(MinkPalette.canvas.color)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("debug.diagnostics.view")
+    }
+
+    // MARK: - Header Toolbar
+
+    private var headerToolbar: some View {
+        HStack(spacing: 8) {
+            MinkIcon(.activity, size: 14, tint: MinkPalette.accent.color)
+            Text("Diagnostic Tools")
+                .font(MinkTypography.font(for: .groupHeading))
+                .foregroundStyle(MinkPalette.ink.color)
+
+            Button {
+                controller.toggleTelemetryRecording()
+            } label: {
+                HStack(spacing: 4) {
+                    MinkIcon(
+                        controller.isTelemetryRecording ? .pause : .play,
+                        size: 11,
+                        tint: controller.isTelemetryRecording ? MinkPalette.warn.color : MinkPalette.pass.color
+                    )
+                    Text(controller.isTelemetryRecording ? "Pause Recording" : "Resume Recording")
+                        .font(MinkTypography.font(for: .badge))
+                        .foregroundStyle(MinkPalette.ink.color)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: MinkMetrics.badgeCornerRadius)
+                        .fill(MinkPalette.controlFace.color)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: MinkMetrics.badgeCornerRadius)
+                        .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(controller.activeSession == nil)
+            .accessibilityIdentifier("debug.diagnostics.recordingToggle")
+
+            Spacer(minLength: 8)
+
+            if let range = controller.selectedTimeRangeMs {
+                HStack(spacing: 6) {
+                    Text(
+                        "\(DiagnosticFormatting.formatMilliseconds(range.lowerBound)) – \(DiagnosticFormatting.formatMilliseconds(range.upperBound))"
+                    )
+                    .font(MinkTypography.font(size: 11, weight: .medium, family: .monospaced))
+                    .foregroundStyle(MinkPalette.accent.color)
+
+                    Button {
+                        controller.setSelectedTimeRange(nil)
+                    } label: {
+                        HStack(spacing: 3) {
+                            MinkIcon(.x, size: 10, tint: MinkPalette.accent.color)
+                            Text("Show Full Session")
+                                .font(MinkTypography.font(for: .badge))
+                                .foregroundStyle(MinkPalette.accent.color)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("debug.diagnostics.clearTimeRange")
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule()
+                        .fill(MinkPalette.accent.color.opacity(0.14))
+                )
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: MinkTypography.toolHeaderHeight + 4)
+        .background(MinkPalette.bar.color)
+    }
+
+    // MARK: - Synchronized Multi-Track Graphs (Canvas)
+
+    private var synchronizedGraphsSection: some View {
+        let domain = timeDomain
+        let runs = segmentTelemetryRuns(controller.telemetrySamples)
+        let gaps = telemetryGapIntervals(controller.telemetrySamples)
+        let maxMemoryMB = max(
+            16.0,
+            (controller.telemetrySamples.filter { !$0.isGap }.map(\.processMemoryMB).max() ?? 0) * 1.15
+        )
+        let latestSample = controller.telemetrySamples.last { !$0.isGap }
+
+        return GeometryReader { geometry in
+            let chartWidth = max(1, geometry.size.width)
+            ZStack(alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Track 1: Process Memory (MB) + GC ticks
+                    trackHeader(
+                        title: "Process Memory (MB)",
+                        value: latestSample.map {
+                            String(format: "%.1f MB", locale: Locale(identifier: "en_US_POSIX"), $0.processMemoryMB)
+                        } ?? "—",
+                        tint: MinkPalette.accent.color
+                    )
+                    memoryCanvas(
+                        runs: runs,
+                        gaps: gaps,
+                        domain: domain,
+                        maxMemoryMB: maxMemoryMB
+                    )
+                    .frame(height: 54)
+                    .accessibilityIdentifier("debug.diagnostics.memoryGraph")
+
+                    MinkHairlineDivider()
+
+                    // Track 2: CPU (% of all processors)
+                    trackHeader(
+                        title: "CPU (% of all processors)",
+                        value: latestSample.map {
+                            String(format: "%.1f%%", locale: Locale(identifier: "en_US_POSIX"), $0.cpuPercent)
+                        } ?? "—",
+                        tint: MinkPalette.pass.color
+                    )
+                    cpuCanvas(
+                        runs: runs,
+                        gaps: gaps,
+                        domain: domain
+                    )
+                    .frame(height: 46)
+                    .accessibilityIdentifier("debug.diagnostics.cpuGraph")
+
+                    MinkHairlineDivider()
+
+                    // Track 3: Events marker strip
+                    trackHeader(
+                        title: "Events",
+                        value: "\(controller.timelineEvents.count)",
+                        tint: MinkPalette.warn.color
+                    )
+                    eventsStripCanvas(
+                        events: controller.timelineEvents,
+                        domain: domain
+                    )
+                    .frame(height: 22)
+                    .accessibilityIdentifier("debug.diagnostics.eventsTrack")
+                }
+
+                // Interactive brush overlay
+                if let startX = brushStartX, let currentX = brushCurrentX {
+                    let minX = max(0, min(startX, currentX))
+                    let maxX = min(chartWidth, max(startX, currentX))
+                    Rectangle()
+                        .fill(MinkPalette.accent.color.opacity(0.18))
+                        .overlay(
+                            Rectangle()
+                                .stroke(MinkPalette.accent.color, lineWidth: 1)
+                        )
+                        .frame(width: max(1, maxX - minX), height: geometry.size.height)
+                        .offset(x: minX)
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { value in
+                        brushStartX = value.startLocation.x
+                        brushCurrentX = value.location.x
+                    }
+                    .onEnded { value in
+                        if let range = DiagnosticFormatting.timeRangeForBrush(
+                            startX: value.startLocation.x,
+                            endX: value.location.x,
+                            width: chartWidth,
+                            domain: domain
+                        ) {
+                            controller.setSelectedTimeRange(range)
+                        }
+                        brushStartX = nil
+                        brushCurrentX = nil
+                    }
+            )
+        }
+        .frame(height: 178)
+        .background(MinkPalette.console.color)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("debug.diagnostics.graphs")
+    }
+
+    private func trackHeader(title: String, value: String, tint: Color) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(tint)
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(MinkTypography.font(for: .badge))
+                .foregroundStyle(MinkPalette.sub.color)
+            Spacer(minLength: 4)
+            Text(value)
+                .font(MinkTypography.font(size: 11, weight: .medium, family: .monospaced))
+                .foregroundStyle(MinkPalette.ink.color)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 18)
+        .background(MinkPalette.rail.color)
+    }
+
+    private func memoryCanvas(
+        runs: [[DiagnosticTelemetrySample]],
+        gaps: [DiagnosticGapInterval],
+        domain: ClosedRange<UInt64>,
+        maxMemoryMB: Double
+    ) -> some View {
+        let lineColor = MinkPalette.accent.color
+        let fillColor = MinkPalette.accent.color.opacity(0.18)
+        let gcColor = MinkPalette.warn.color
+        let gapColor = MinkPalette.muted.color.opacity(0.22)
+        let gridColor = MinkPalette.line.color.opacity(0.55)
+
+        return Canvas { context, size in
+            drawHorizontalGrid(in: &context, size: size, color: gridColor)
+            drawGapRegions(gaps, domain: domain, in: &context, size: size, color: gapColor)
+
+            for run in runs {
+                guard !run.isEmpty else { continue }
+                var linePath = Path()
+                var areaPath = Path()
+                for (index, sample) in run.enumerated() {
+                    let x = xPosition(for: sample.relativeMs, domain: domain, width: size.width)
+                    let y = size.height - CGFloat(min(1.0, max(0.0, sample.processMemoryMB / maxMemoryMB))) * (size.height - 6) - 3
+                    let pt = CGPoint(x: x, y: y)
+                    if index == 0 {
+                        linePath.move(to: pt)
+                        areaPath.move(to: CGPoint(x: x, y: size.height))
+                        areaPath.addLine(to: pt)
+                    } else {
+                        linePath.addLine(to: pt)
+                        areaPath.addLine(to: pt)
+                    }
+                    if index == run.count - 1 {
+                        areaPath.addLine(to: CGPoint(x: x, y: size.height))
+                        areaPath.closeSubpath()
+                    }
+                }
+                if run.count == 1, let only = run.first {
+                    let x = xPosition(for: only.relativeMs, domain: domain, width: size.width)
+                    let y = size.height - CGFloat(min(1.0, max(0.0, only.processMemoryMB / maxMemoryMB))) * (size.height - 6) - 3
+                    context.fill(Path(ellipseIn: CGRect(x: x - 2.5, y: y - 2.5, width: 5, height: 5)), with: .color(lineColor))
+                } else {
+                    context.fill(areaPath, with: .color(fillColor))
+                    context.stroke(linePath, with: .color(lineColor), lineWidth: 1.5)
+                }
+
+                // GC generation marker ticks
+                for sample in run where sample.gcGeneration != nil {
+                    let x = xPosition(for: sample.relativeMs, domain: domain, width: size.width)
+                    var tick = Path()
+                    tick.move(to: CGPoint(x: x, y: 2))
+                    tick.addLine(to: CGPoint(x: x + 3, y: 6))
+                    tick.addLine(to: CGPoint(x: x, y: 10))
+                    tick.addLine(to: CGPoint(x: x - 3, y: 6))
+                    tick.closeSubpath()
+                    context.fill(tick, with: .color(gcColor))
+                }
+            }
+        }
+    }
+
+    private func cpuCanvas(
+        runs: [[DiagnosticTelemetrySample]],
+        gaps: [DiagnosticGapInterval],
+        domain: ClosedRange<UInt64>
+    ) -> some View {
+        let lineColor = MinkPalette.pass.color
+        let fillColor = MinkPalette.pass.color.opacity(0.16)
+        let gapColor = MinkPalette.muted.color.opacity(0.22)
+        let gridColor = MinkPalette.line.color.opacity(0.55)
+
+        return Canvas { context, size in
+            drawHorizontalGrid(in: &context, size: size, color: gridColor)
+            drawGapRegions(gaps, domain: domain, in: &context, size: size, color: gapColor)
+
+            for run in runs {
+                guard !run.isEmpty else { continue }
+                var linePath = Path()
+                var areaPath = Path()
+                for (index, sample) in run.enumerated() {
+                    let x = xPosition(for: sample.relativeMs, domain: domain, width: size.width)
+                    let ratio = min(1.0, max(0.0, sample.cpuPercent / 100.0))
+                    let y = size.height - CGFloat(ratio) * (size.height - 6) - 3
+                    let pt = CGPoint(x: x, y: y)
+                    if index == 0 {
+                        linePath.move(to: pt)
+                        areaPath.move(to: CGPoint(x: x, y: size.height))
+                        areaPath.addLine(to: pt)
+                    } else {
+                        linePath.addLine(to: pt)
+                        areaPath.addLine(to: pt)
+                    }
+                    if index == run.count - 1 {
+                        areaPath.addLine(to: CGPoint(x: x, y: size.height))
+                        areaPath.closeSubpath()
+                    }
+                }
+                if run.count == 1, let only = run.first {
+                    let x = xPosition(for: only.relativeMs, domain: domain, width: size.width)
+                    let ratio = min(1.0, max(0.0, only.cpuPercent / 100.0))
+                    let y = size.height - CGFloat(ratio) * (size.height - 6) - 3
+                    context.fill(Path(ellipseIn: CGRect(x: x - 2.5, y: y - 2.5, width: 5, height: 5)), with: .color(lineColor))
+                } else {
+                    context.fill(areaPath, with: .color(fillColor))
+                    context.stroke(linePath, with: .color(lineColor), lineWidth: 1.5)
+                }
+            }
+        }
+    }
+
+    private func eventsStripCanvas(
+        events: [DiagnosticTimelineEvent],
+        domain: ClosedRange<UInt64>
+    ) -> some View {
+        let bpColor = MinkPalette.breakpointFill.color
+        let excColor = MinkPalette.fail.color
+        let stepColor = MinkPalette.paused.color
+        let gcColor = MinkPalette.warn.color
+        let memColor = MinkPalette.accent.color
+        let defaultColor = MinkPalette.sub.color
+
+        return Canvas { context, size in
+            let midY = size.height / 2
+            for event in events {
+                let x = xPosition(for: event.relativeMs, domain: domain, width: size.width)
+                switch event.category {
+                case .breakpoint:
+                    // Diamond
+                    var p = Path()
+                    p.move(to: CGPoint(x: x, y: midY - 4.5))
+                    p.addLine(to: CGPoint(x: x + 4.5, y: midY))
+                    p.addLine(to: CGPoint(x: x, y: midY + 4.5))
+                    p.addLine(to: CGPoint(x: x - 4.5, y: midY))
+                    p.closeSubpath()
+                    context.fill(p, with: .color(bpColor))
+                case .exception:
+                    // Triangle
+                    var p = Path()
+                    p.move(to: CGPoint(x: x, y: midY - 4.5))
+                    p.addLine(to: CGPoint(x: x + 4.5, y: midY + 4))
+                    p.addLine(to: CGPoint(x: x - 4.5, y: midY + 4))
+                    p.closeSubpath()
+                    context.fill(p, with: .color(excColor))
+                case .step:
+                    context.fill(Path(ellipseIn: CGRect(x: x - 3.5, y: midY - 3.5, width: 7, height: 7)), with: .color(stepColor))
+                case .garbageCollection:
+                    context.fill(Path(CGRect(x: x - 3, y: midY - 3, width: 6, height: 6)), with: .color(gcColor))
+                case .memorySnapshot:
+                    context.fill(Path(CGRect(x: x - 3.5, y: midY - 4.5, width: 7, height: 9)), with: .color(memColor))
+                case .output, .lifecycle, .hotReload:
+                    context.fill(Path(ellipseIn: CGRect(x: x - 2.5, y: midY - 2.5, width: 5, height: 5)), with: .color(defaultColor))
+                }
+            }
+        }
+    }
+
+    private func xPosition(for ms: UInt64, domain: ClosedRange<UInt64>, width: CGFloat) -> CGFloat {
+        guard domain.upperBound > domain.lowerBound else { return 0 }
+        let clamped = min(max(ms, domain.lowerBound), domain.upperBound)
+        let ratio = Double(clamped - domain.lowerBound) / Double(domain.upperBound - domain.lowerBound)
+        return CGFloat(ratio) * width
+    }
+
+    private func drawHorizontalGrid(in context: inout GraphicsContext, size: CGSize, color: Color) {
+        var grid = Path()
+        let midY = (size.height / 2).rounded() + 0.5
+        grid.move(to: CGPoint(x: 0, y: midY))
+        grid.addLine(to: CGPoint(x: size.width, y: midY))
+        context.stroke(grid, with: .color(color), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+    }
+
+    private func drawGapRegions(
+        _ gaps: [DiagnosticGapInterval],
+        domain: ClosedRange<UInt64>,
+        in context: inout GraphicsContext,
+        size: CGSize,
+        color: Color
+    ) {
+        for gap in gaps {
+            let startX = xPosition(for: gap.startMs, domain: domain, width: size.width)
+            let endX = max(startX + 4, xPosition(for: gap.endMs, domain: domain, width: size.width))
+            let rect = CGRect(x: startX, y: 0, width: endX - startX, height: size.height)
+            context.fill(Path(rect), with: .color(color))
+
+            // Subtle diagonal hatching to distinguish recording gap from 0 values.
+            var hatch = Path()
+            var x = rect.minX - rect.height
+            while x < rect.maxX {
+                hatch.move(to: CGPoint(x: max(rect.minX, x), y: rect.maxY))
+                hatch.addLine(to: CGPoint(x: min(rect.maxX, x + rect.height), y: rect.minY))
+                x += 8
+            }
+            context.stroke(hatch, with: .color(color.opacity(1.5)), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+        }
+    }
+
+    // MARK: - Detail Tab Strip
+
+    private var detailTabStrip: some View {
+        HStack(spacing: 4) {
+            ForEach(DebugController.DiagnosticToolsTab.allCases) { tab in
+                let isSelected = controller.activeDiagnosticTab == tab
+                Button {
+                    controller.activeDiagnosticTab = tab
+                    switch tab {
+                    case .events:
+                        controller.refreshTimeline()
+                    case .cpuUsage:
+                        controller.refreshCPUProfile()
+                    case .memoryUsage:
+                        controller.refreshMemorySnapshots()
+                    }
+                } label: {
+                    Text(tab.title)
+                        .font(MinkTypography.font(
+                            size: 12,
+                            weight: isSelected ? .semibold : .medium,
+                            family: .ui
+                        ))
+                        .foregroundStyle(isSelected ? MinkPalette.ink.color : MinkPalette.sub.color)
+                        .padding(.horizontal, 10)
+                        .frame(height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(isSelected ? MinkPalette.activeToolTabFill.color : Color.clear)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("debug.diagnostics.tab.\(tab.rawValue)")
+            }
+            Spacer(minLength: 8)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 30)
+        .background(MinkPalette.bar.color)
+    }
+
+    @ViewBuilder
+    private var detailTabContent: some View {
+        switch controller.activeDiagnosticTab {
+        case .events:
+            eventsTabView
+        case .cpuUsage:
+            cpuUsageTabView
+        case .memoryUsage:
+            memoryUsageTabView
+        }
+    }
+
+    // MARK: - Events Tab (#248)
+
+    private var eventsTabView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Filter bar
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    MinkIcon(.search, size: 12, tint: MinkPalette.sub.color)
+                    TextField("Search events", text: $controller.timelineSearchQuery)
+                        .textFieldStyle(.plain)
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.ink.color)
+                        .accessibilityIdentifier("debug.diagnostics.events.search")
+                }
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .frame(maxWidth: 200)
+                .background(
+                    RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
+                        .fill(MinkPalette.filterFieldBackground.color)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
+                        .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
+                )
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(DiagnosticFormatting.allEventCategories, id: \.self) { category in
+                            let active = controller.timelineCategoryFilters.contains(category)
+                            Button {
+                                if active {
+                                    controller.timelineCategoryFilters.remove(category)
+                                } else {
+                                    controller.timelineCategoryFilters.insert(category)
+                                }
+                            } label: {
+                                Text(category.displayName)
+                                    .font(MinkTypography.font(for: .badge))
+                                    .foregroundStyle(active ? MinkPalette.accent.color : MinkPalette.sub.color)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule()
+                                            .fill(active ? MinkPalette.accent.color.opacity(0.15) : MinkPalette.controlFace.color)
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(active ? MinkPalette.accent.color.opacity(0.5) : MinkPalette.controlBorder.color, lineWidth: 1)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(MinkPalette.rail.color)
+
+            if let evictionText = DiagnosticFormatting.evictionBannerText(
+                evictedCount: controller.timelineEvictedCount,
+                retainedFromMs: controller.timelineRetainedFromMs
+            ) {
+                MinkHairlineDivider()
+                HStack(spacing: 6) {
+                    MinkIcon(.info, size: 12, tint: MinkPalette.warn.color)
+                    Text(evictionText)
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.ink.color)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(MinkPalette.homeMissingCardFill.color)
+                .accessibilityIdentifier("debug.diagnostics.events.evictionBanner")
+            }
+
+            MinkHairlineDivider()
+
+            if controller.timelineEvents.isEmpty {
+                VStack(spacing: 6) {
+                    MinkIcon(.activity, size: 18, tint: MinkPalette.muted.color)
+                    Text("No diagnostic events recorded")
+                        .font(MinkTypography.font(for: .control))
+                        .foregroundStyle(MinkPalette.ink.color)
+                    Text("Breakpoints, steps, exceptions, GC cycles, and memory snapshots appear chronologically here.")
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.sub.color)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(20)
+            } else {
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(controller.timelineEvents, id: \.id) { event in
+                            timelineEventRow(event)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("debug.diagnostics.events.list")
+            }
+        }
+    }
+
+    private func timelineEventRow(_ event: DiagnosticTimelineEvent) -> some View {
+        let isSelected = controller.selectedTimelineEventID == event.id
+        let isHovered = hoveredRowID == "ev-\(event.id)"
+
+        return HStack(spacing: 8) {
+            Text(DiagnosticFormatting.formatMilliseconds(event.relativeMs))
+                .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
+                .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.gutter.color)
+                .frame(width: 68, alignment: .trailing)
+
+            Text(event.category.displayName)
+                .font(MinkTypography.font(for: .badge))
+                .foregroundStyle(eventCategoryColor(event.category))
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(eventCategoryColor(event.category).opacity(0.14))
+                )
+                .frame(width: 78, alignment: .center)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(event.title)
+                    .font(MinkTypography.font(for: .label))
+                    .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color)
+                    .lineLimit(1)
+                if !event.detail.isEmpty {
+                    Text(event.detail)
+                        .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
+                        .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let elapsed = event.elapsedMs {
+                Text("≤ \(elapsed) ms")
+                    .font(MinkTypography.font(size: 11, weight: .medium, family: .monospaced))
+                    .foregroundStyle(MinkPalette.pausedBadge.color)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(MinkPalette.paused.color.opacity(0.15))
+                    )
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(
+            isSelected
+                ? MinkPalette.selection.color
+                : (isHovered ? MinkPalette.hoverHighlightFill.color : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            hoveredRowID = hovering ? "ev-\(event.id)" : (hoveredRowID == "ev-\(event.id)" ? nil : hoveredRowID)
+        }
+        .onTapGesture {
+            controller.selectTimelineEvent(id: event.id)
+            if let file = event.sourceFile, let line = event.sourceLine {
+                controller.onOpenLocation?(file, line, nil)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("debug.diagnostics.events.row.\(event.id)")
+    }
+
+    private func eventCategoryColor(_ category: DiagnosticEventCategory) -> Color {
+        switch category {
+        case .breakpoint: return MinkPalette.breakpointFill.color
+        case .step: return MinkPalette.paused.color
+        case .exception: return MinkPalette.fail.color
+        case .garbageCollection: return MinkPalette.warn.color
+        case .memorySnapshot: return MinkPalette.accent.color
+        case .hotReload: return MinkPalette.hotReload.color
+        case .lifecycle: return MinkPalette.pass.color
+        case .output: return MinkPalette.sub.color
+        }
+    }
+
+    // MARK: - CPU Usage Tab (#251)
+
+    private var cpuUsageTabView: some View {
+        let snapshot = controller.cpuProfileSnapshot
+        let flattened = flattenCpuCallTree(snapshot?.callTree ?? [], expandedIDs: expandedCpuNodeIDs)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    controller.toggleCPUProfiling()
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(controller.isCPUProfilingRecording ? MinkPalette.fail.color : MinkPalette.sub.color)
+                            .frame(width: 8, height: 8)
+                        Text(controller.isCPUProfilingRecording ? "Stop CPU Profile" : "Record CPU Profile")
+                            .font(MinkTypography.font(for: .label))
+                            .foregroundStyle(MinkPalette.ink.color)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: MinkMetrics.badgeCornerRadius)
+                            .fill(MinkPalette.controlFace.color)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MinkMetrics.badgeCornerRadius)
+                            .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(controller.activeSession == nil)
+                .accessibilityIdentifier("debug.diagnostics.cpu.recordToggle")
+
+                Button {
+                    controller.toggleCPUShowExternalCode()
+                } label: {
+                    Text(controller.cpuShowExternalCode ? "Showing External Code" : "Just My Code")
+                        .font(MinkTypography.font(for: .badge))
+                        .foregroundStyle(controller.cpuShowExternalCode ? MinkPalette.accent.color : MinkPalette.sub.color)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: MinkMetrics.badgeCornerRadius)
+                                .fill(
+                                    controller.cpuShowExternalCode
+                                        ? MinkPalette.accent.color.opacity(0.14)
+                                        : MinkPalette.controlFace.color
+                                )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: MinkMetrics.badgeCornerRadius)
+                                .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("debug.diagnostics.cpu.externalCodeToggle")
+
+                Spacer(minLength: 8)
+
+                if let totalSamples = snapshot?.totalSamples, totalSamples > 0 {
+                    Text("\(totalSamples) samples")
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.sub.color)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(MinkPalette.rail.color)
+
+            MinkHairlineDivider()
+
+            if let snapshot, (!snapshot.hotPaths.isEmpty || !flattened.isEmpty) {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !snapshot.hotPaths.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Top Functions / Hot Path")
+                                    .font(MinkTypography.font(for: .sectionHeader))
+                                    .foregroundStyle(MinkPalette.sub.color)
+                                    .padding(.horizontal, 10)
+
+                                ForEach(snapshot.hotPaths) { node in
+                                    HStack(spacing: 8) {
+                                        MinkIcon(.localFireDepartment, size: 12, tint: MinkPalette.hotReload.color)
+                                        Text(node.functionName)
+                                            .font(MinkTypography.font(size: 12, weight: .medium, family: .monospaced))
+                                            .foregroundStyle(node.isUnresolved ? MinkPalette.muted.color : MinkPalette.ink.color)
+                                            .italic(node.isUnresolved)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Spacer(minLength: 4)
+                                        Text(String(format: "%.1f%% (%.0f ms)", locale: Locale(identifier: "en_US_POSIX"), node.totalCpuPercent, node.totalCpuMs))
+                                            .font(MinkTypography.font(size: 11.5, weight: .semibold, family: .monospaced))
+                                            .foregroundStyle(MinkPalette.hotReload.color)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 3)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture(count: 2) {
+                                        openCpuNodeSource(node)
+                                    }
+                                }
+                            }
+                            .padding(.top, 8)
+                            .accessibilityIdentifier("debug.diagnostics.cpu.hotPaths")
+
+                            MinkHairlineDivider()
+                        }
+
+                        // Call Tree header
+                        HStack(spacing: 0) {
+                            Text("Function Name")
+                                .font(MinkTypography.font(for: .sectionHeader))
+                                .foregroundStyle(MinkPalette.sub.color)
+                                .padding(.horizontal, 10)
+                                .frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+                            Text("Total CPU")
+                                .font(MinkTypography.font(for: .sectionHeader))
+                                .foregroundStyle(MinkPalette.sub.color)
+                                .padding(.horizontal, 6)
+                                .frame(width: 112, alignment: .trailing)
+                            Text("Self CPU")
+                                .font(MinkTypography.font(for: .sectionHeader))
+                                .foregroundStyle(MinkPalette.sub.color)
+                                .padding(.horizontal, 6)
+                                .frame(width: 112, alignment: .trailing)
+                            Text("Module")
+                                .font(MinkTypography.font(for: .sectionHeader))
+                                .foregroundStyle(MinkPalette.sub.color)
+                                .padding(.horizontal, 8)
+                                .frame(width: 130, alignment: .leading)
+                        }
+                        .frame(height: 22)
+                        .background(MinkPalette.bar.color)
+
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(flattened) { row in
+                                cpuCallTreeRow(row)
+                            }
+                        }
+                        .accessibilityIdentifier("debug.diagnostics.cpu.callTree")
+                    }
+                }
+            } else {
+                VStack(spacing: 6) {
+                    MinkIcon(.activity, size: 20, tint: MinkPalette.muted.color)
+                    Text(controller.isCPUProfilingRecording ? "Recording CPU samples…" : "CPU Profiling is off")
+                        .font(MinkTypography.font(for: .control))
+                        .foregroundStyle(MinkPalette.ink.color)
+                    Text("Click Record CPU Profile to collect opt-in managed CPU samples for the active session.")
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.sub.color)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(20)
+            }
+        }
+    }
+
+    private func cpuCallTreeRow(_ row: FlattenedCpuProfileRow) -> some View {
+        let isHovered = hoveredRowID == "cpu-\(row.id)"
+        return HStack(spacing: 0) {
+            HStack(spacing: 4) {
+                if row.hasChildren {
+                    Button {
+                        if row.isExpanded {
+                            expandedCpuNodeIDs.remove(row.id)
+                        } else {
+                            expandedCpuNodeIDs.insert(row.id)
+                        }
+                    } label: {
+                        MinkIcon(
+                            row.isExpanded ? .chevronDown : .chevronRight,
+                            size: 10,
+                            tint: MinkPalette.sub.color
+                        )
+                        .frame(width: 14, height: 14)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Color.clear.frame(width: 14, height: 14)
+                }
+
+                Text(row.node.functionName)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
+                    .italic(row.node.isUnresolved)
+                    .foregroundStyle(
+                        row.node.isUnresolved || row.node.isExternalCode
+                            ? MinkPalette.muted.color
+                            : MinkPalette.ink.color
+                    )
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if row.node.isUnresolved {
+                    Text("Unresolved")
+                        .font(MinkTypography.font(for: .badge))
+                        .foregroundStyle(MinkPalette.muted.color)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(MinkPalette.controlInactiveFill.color)
+                        )
+                }
+            }
+            .padding(.leading, 10 + CGFloat(row.depth) * 14)
+            .padding(.trailing, 8)
+            .frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+
+            Text(String(format: "%.1f%% · %.0f ms", locale: Locale(identifier: "en_US_POSIX"), row.node.totalCpuPercent, row.node.totalCpuMs))
+                .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
+                .foregroundStyle(MinkPalette.ink.color)
+                .padding(.horizontal, 6)
+                .frame(width: 112, alignment: .trailing)
+
+            Text(String(format: "%.1f%% · %.0f ms", locale: Locale(identifier: "en_US_POSIX"), row.node.selfCpuPercent, row.node.selfCpuMs))
+                .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
+                .foregroundStyle(MinkPalette.sub.color)
+                .padding(.horizontal, 6)
+                .frame(width: 112, alignment: .trailing)
+
+            Text(row.node.moduleName)
+                .font(MinkTypography.font(for: .meta))
+                .foregroundStyle(MinkPalette.sub.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 8)
+                .frame(width: 130, alignment: .leading)
+        }
+        .frame(minHeight: 23)
+        .background(isHovered ? MinkPalette.hoverHighlightFill.color : Color.clear)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            hoveredRowID = hovering ? "cpu-\(row.id)" : (hoveredRowID == "cpu-\(row.id)" ? nil : hoveredRowID)
+        }
+        .onTapGesture(count: 2) {
+            openCpuNodeSource(row.node)
+        }
+        .accessibilityIdentifier("debug.diagnostics.cpu.row.\(row.id)")
+    }
+
+    private func openCpuNodeSource(_ node: CpuProfileNode) {
+        guard let file = node.sourceFile, let line = node.sourceLine else { return }
+        controller.onOpenLocation?(file, line, nil)
+    }
+
+    // MARK: - Memory Usage Tab (#252)
+
+    private var memoryUsageTabView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Controls bar
+            HStack(spacing: 8) {
+                Button {
+                    controller.takeMemorySnapshot()
+                } label: {
+                    HStack(spacing: 4) {
+                        MinkIcon(.plus, size: 12, tint: MinkPalette.ink.color)
+                        Text("Take Snapshot")
+                            .font(MinkTypography.font(for: .label))
+                            .foregroundStyle(MinkPalette.ink.color)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: MinkMetrics.badgeCornerRadius)
+                            .fill(MinkPalette.controlFace.color)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MinkMetrics.badgeCornerRadius)
+                            .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(controller.activeSession == nil)
+                .accessibilityIdentifier("debug.diagnostics.memory.takeSnapshot")
+
+                HStack(spacing: 5) {
+                    MinkIcon(.search, size: 12, tint: MinkPalette.sub.color)
+                    TextField("Filter heap types", text: $controller.memorySearchQuery)
+                        .textFieldStyle(.plain)
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.ink.color)
+                        .accessibilityIdentifier("debug.diagnostics.memory.search")
+                }
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .frame(maxWidth: 200)
+                .background(
+                    RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
+                        .fill(MinkPalette.filterFieldBackground.color)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
+                        .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
+                )
+
+                Toggle("Hide System Types", isOn: $controller.memoryHideSystemTypes)
+                    .toggleStyle(.checkbox)
+                    .font(MinkTypography.font(for: .meta))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .accessibilityIdentifier("debug.diagnostics.memory.hideSystemTypes")
+
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(MinkPalette.rail.color)
+
+            if let errorBanner = DiagnosticFormatting.snapshotErrorBanner(
+                snapshot: selectedMemorySnapshot,
+                comparison: controller.memoryComparison
+            ) {
+                MinkHairlineDivider()
+                HStack(spacing: 6) {
+                    MinkIcon(.triangleAlert, size: 13, tint: MinkPalette.fail.color)
+                    Text(errorBanner)
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.fail.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(MinkPalette.fail.color.opacity(0.12))
+                .accessibilityIdentifier("debug.diagnostics.memory.errorBanner")
+            }
+
+            if !controller.memorySnapshots.isEmpty {
+                MinkHairlineDivider()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(controller.memorySnapshots) { snapshot in
+                            memorySnapshotCard(snapshot)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                }
+                .background(MinkPalette.console.color)
+                .accessibilityIdentifier("debug.diagnostics.memory.snapshots")
+            }
+
+            MinkHairlineDivider()
+
+            if let comparison = controller.memoryComparison, !comparison.rows.isEmpty {
+                memoryHeapTableHeader
+                MinkHairlineDivider()
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(comparison.rows) { row in
+                            memoryHeapRowBlock(row)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("debug.diagnostics.memory.table")
+            } else {
+                VStack(spacing: 6) {
+                    MinkIcon(.layers, size: 20, tint: MinkPalette.muted.color)
+                    Text(controller.memorySnapshots.isEmpty ? "No memory snapshots taken" : "Select a snapshot to inspect the managed heap")
+                        .font(MinkTypography.font(for: .control))
+                        .foregroundStyle(MinkPalette.ink.color)
+                    Text("Capture snapshots to inspect managed heap allocations, diffs, and retention paths to GC roots.")
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.sub.color)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(20)
+            }
+        }
+    }
+
+    private func memorySnapshotCard(_ snapshot: MemorySnapshotSummary) -> some View {
+        let isSelected = controller.selectedMemorySnapshotID == snapshot.snapshotID
+        let baselines = controller.memorySnapshots.filter { $0.snapshotID < snapshot.snapshotID }
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text("Snapshot #\(snapshot.snapshotID)")
+                    .font(MinkTypography.font(for: .sectionHeader))
+                    .foregroundStyle(MinkPalette.ink.color)
+                Spacer(minLength: 4)
+                Text(DiagnosticFormatting.formatMilliseconds(snapshot.relativeMs))
+                    .font(MinkTypography.font(size: 10.5, weight: .regular, family: .monospaced))
+                    .foregroundStyle(MinkPalette.sub.color)
+            }
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Objects (Diff)")
+                        .font(MinkTypography.font(for: .badge))
+                        .foregroundStyle(MinkPalette.sub.color)
+                    Text("\(snapshot.totalObjects) (\(DiagnosticFormatting.formatSignedCountDiff(snapshot.objectsDiff)))")
+                        .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))
+                        .foregroundStyle(MinkPalette.ink.color)
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Heap Size (Diff)")
+                        .font(MinkTypography.font(for: .badge))
+                        .foregroundStyle(MinkPalette.sub.color)
+                    Text("\(DiagnosticFormatting.formatBytes(snapshot.totalHeapBytes)) (\(DiagnosticFormatting.formatSignedBytesDiff(snapshot.heapBytesDiff)))")
+                        .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))
+                        .foregroundStyle(MinkPalette.ink.color)
+                }
+            }
+
+            if !baselines.isEmpty {
+                Menu {
+                    Button("No Baseline") {
+                        controller.compareMemorySnapshots(snapshotID: snapshot.snapshotID, baselineID: nil)
+                    }
+                    ForEach(baselines) { base in
+                        Button("Compare to Snapshot #\(base.snapshotID)") {
+                            controller.compareMemorySnapshots(
+                                snapshotID: snapshot.snapshotID,
+                                baselineID: base.snapshotID
+                            )
+                        }
+                    }
+                } label: {
+                    Text(
+                        isSelected && controller.baselineMemorySnapshotID != nil
+                            ? "Baseline: #\(controller.baselineMemorySnapshotID!)"
+                            : "Compare Baseline…"
+                    )
+                    .font(MinkTypography.font(for: .badge))
+                    .foregroundStyle(MinkPalette.link.color)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+        }
+        .padding(8)
+        .frame(minWidth: 210, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isSelected ? MinkPalette.selection.color : MinkPalette.controlFace.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(
+                    isSelected ? MinkPalette.accent.color : MinkPalette.controlBorder.color,
+                    lineWidth: isSelected ? 1.5 : 1
+                )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            let defaultBaseline = baselines.last?.snapshotID
+            controller.compareMemorySnapshots(snapshotID: snapshot.snapshotID, baselineID: defaultBaseline)
+        }
+        .accessibilityIdentifier("debug.diagnostics.memory.snapshot.\(snapshot.snapshotID)")
+    }
+
+    private var memoryHeapTableHeader: some View {
+        HStack(spacing: 0) {
+            Text("Object Type")
+                .font(MinkTypography.font(for: .sectionHeader))
+                .foregroundStyle(MinkPalette.sub.color)
+                .padding(.horizontal, 8)
+                .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
+            Text("Count")
+                .font(MinkTypography.font(for: .sectionHeader))
+                .foregroundStyle(MinkPalette.sub.color)
+                .padding(.horizontal, 6)
+                .frame(width: 68, alignment: .trailing)
+            Text("Size")
+                .font(MinkTypography.font(for: .sectionHeader))
+                .foregroundStyle(MinkPalette.sub.color)
+                .padding(.horizontal, 6)
+                .frame(width: 82, alignment: .trailing)
+            Text("Inclusive")
+                .font(MinkTypography.font(for: .sectionHeader))
+                .foregroundStyle(MinkPalette.sub.color)
+                .padding(.horizontal, 6)
+                .frame(width: 82, alignment: .trailing)
+            Text("Count Diff")
+                .font(MinkTypography.font(for: .sectionHeader))
+                .foregroundStyle(MinkPalette.sub.color)
+                .padding(.horizontal, 6)
+                .frame(width: 74, alignment: .trailing)
+            Text("Size Diff")
+                .font(MinkTypography.font(for: .sectionHeader))
+                .foregroundStyle(MinkPalette.sub.color)
+                .padding(.horizontal, 6)
+                .frame(width: 86, alignment: .trailing)
+        }
+        .frame(height: 24)
+        .background(MinkPalette.bar.color)
+    }
+
+    private func memoryHeapRowBlock(_ row: MemoryHeapTypeRow) -> some View {
+        let hasRoots = !row.pathsToRoot.isEmpty
+        let isExpanded = hasRoots && expandedMemoryRootTypeNames.contains(row.typeName)
+        let isHovered = hoveredRowID == "mem-\(row.typeName)"
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                HStack(spacing: 5) {
+                    if hasRoots {
+                        Button {
+                            if isExpanded {
+                                expandedMemoryRootTypeNames.remove(row.typeName)
+                            } else {
+                                expandedMemoryRootTypeNames.insert(row.typeName)
+                            }
+                        } label: {
+                            MinkIcon(
+                                isExpanded ? .chevronDown : .chevronRight,
+                                size: 10,
+                                tint: MinkPalette.sub.color
+                            )
+                            .frame(width: 14, height: 14)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isExpanded ? "Hide paths to root" : "Show paths to root")
+                    } else {
+                        Color.clear.frame(width: 14, height: 14)
+                    }
+
+                    Text(row.typeName)
+                        .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
+                        .foregroundStyle(row.isSystemType ? MinkPalette.sub.color : MinkPalette.type.color)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if row.isNewType {
+                        Text("New")
+                            .font(MinkTypography.font(for: .badge))
+                            .foregroundStyle(MinkPalette.pass.color)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(MinkPalette.pass.color.opacity(0.16))
+                            )
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
+
+                Text("\(row.count)")
+                    .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .padding(.horizontal, 6)
+                    .frame(width: 68, alignment: .trailing)
+
+                Text(DiagnosticFormatting.formatBytes(row.shallowSizeBytes))
+                    .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .padding(.horizontal, 6)
+                    .frame(width: 82, alignment: .trailing)
+
+                Text(DiagnosticFormatting.formatBytes(row.inclusiveSizeBytes))
+                    .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
+                    .foregroundStyle(MinkPalette.sub.color)
+                    .padding(.horizontal, 6)
+                    .frame(width: 82, alignment: .trailing)
+
+                Text(DiagnosticFormatting.formatSignedCountDiff(row.countDiff))
+                    .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))
+                    .foregroundStyle(diffColor(row.countDiff))
+                    .padding(.horizontal, 6)
+                    .frame(width: 74, alignment: .trailing)
+
+                Text(DiagnosticFormatting.formatSignedBytesDiff(row.sizeDiff))
+                    .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))
+                    .foregroundStyle(diffColor(row.sizeDiff))
+                    .padding(.horizontal, 6)
+                    .frame(width: 86, alignment: .trailing)
+            }
+            .frame(minHeight: 24)
+            .background(isHovered ? MinkPalette.hoverHighlightFill.color : Color.clear)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                hoveredRowID = hovering ? "mem-\(row.typeName)" : (hoveredRowID == "mem-\(row.typeName)" ? nil : hoveredRowID)
+            }
+            .accessibilityIdentifier("debug.diagnostics.memory.row.\(row.typeName)")
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Paths to Root")
+                        .font(MinkTypography.font(for: .badge))
+                        .foregroundStyle(MinkPalette.sub.color)
+                    ForEach(Array(row.pathsToRoot.enumerated()), id: \.offset) { _, path in
+                        HStack(spacing: 5) {
+                            MinkIcon(.arrowRight, size: 10, tint: MinkPalette.muted.color)
+                            Text(path)
+                                .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
+                                .foregroundStyle(MinkPalette.code.color)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+                .padding(.leading, 30)
+                .padding(.trailing, 10)
+                .padding(.vertical, 6)
+                .background(MinkPalette.rail.color.opacity(0.6))
+            }
+        }
+    }
+
+    private func diffColor(_ delta: Int64) -> Color {
+        if delta > 0 { return MinkPalette.fail.color }
+        if delta < 0 { return MinkPalette.pass.color }
+        return MinkPalette.sub.color
+    }
+}
