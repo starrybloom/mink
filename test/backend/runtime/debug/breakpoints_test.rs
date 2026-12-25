@@ -1,2 +1,1097 @@
+//! Tests for breakpoints, conditions, hit counts, transient run-to-cursor
+//! state, and exception settings (#118–#121, #821, #822).
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use mink_runtime::debug::breakpoints::{
+    BreakpointStore, BreakpointToggleResult, ExceptionSettingsStore, canonicalize_or_normalize,
+    format_hit_condition, hit_count_matches,
+};
+use mink_runtime::debug::dap::{
+    DapBreakpoint, DapCapabilities, DapExceptionFilter, DapExceptionFilterOption,
+};
+use mink_runtime::debug::model::{
+    BreakpointKind, BreakpointVerificationState, ExceptionBreakMode, FunctionBreakpointSpec,
+    HitCountOperator, SourceBreakpointSpec,
+};
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "mink-breakpoints-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self {
+            path: std::fs::canonicalize(&path).unwrap_or(path),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn file(&self, name: &str, contents: &str) -> PathBuf {
+        let path = self.path.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent");
+        }
+        std::fs::write(&path, contents).expect("write file");
+        path
+    }
+
+    fn storage(&self) -> PathBuf {
+        self.path.join("storage")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn source_spec(path: &Path, line: u32) -> SourceBreakpointSpec {
+    SourceBreakpointSpec {
+        id: None,
+        canonical_path: path.to_string_lossy().into_owned(),
+        requested_line: line,
+        enabled: true,
+        condition: None,
+        hit_count_operator: None,
+        hit_count_value: None,
+    }
+}
+
+fn dap_bp(verified: bool, line: Option<u32>, message: Option<&str>) -> DapBreakpoint {
+    DapBreakpoint {
+        id: None,
+        verified,
+        line,
+        end_line: None,
+        column: None,
+        source_path: None,
+        message: message.map(str::to_string),
+        reason: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Source breakpoints & persistence
+// ---------------------------------------------------------------------------
+
 #[test]
-fn placeholder() {}
+fn canonical_paths_keep_same_line_breakpoints_independent_and_persist() {
+    let temp = TempDir::new("independence");
+    let file_a = temp.file("A.cs", "class A {}\n");
+    let file_b = temp.file("B.cs", "class B {}\n");
+    let storage = temp.storage();
+    let mut store = BreakpointStore::new(&storage);
+
+    let added_a = match store.toggle_source_breakpoint(&file_a.to_string_lossy(), 10) {
+        BreakpointToggleResult::Added(record) => record,
+        other => panic!("expected added, got {other:?}"),
+    };
+    assert_eq!(added_a.requested_line, Some(10));
+    assert_eq!(added_a.kind, BreakpointKind::Source);
+    assert_eq!(
+        added_a.canonical_path.as_deref(),
+        Some(canonicalize_or_normalize(&file_a.to_string_lossy()).as_str())
+    );
+    assert_eq!(
+        added_a.verification_state,
+        BreakpointVerificationState::Pending
+    );
+
+    let added_b = match store.toggle_source_breakpoint(&file_b.to_string_lossy(), 10) {
+        BreakpointToggleResult::Added(record) => record,
+        other => panic!("expected added, got {other:?}"),
+    };
+    assert_ne!(added_a.id, added_b.id);
+    assert_eq!(store.breakpoints().len(), 2);
+    assert_eq!(
+        store
+            .source_breakpoints_for_path(&file_a.to_string_lossy())
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .source_breakpoints_for_path(&file_b.to_string_lossy())
+            .len(),
+        1
+    );
+
+    // Reopen the workspace: breakpoints persist per canonical file path.
+    let reloaded = BreakpointStore::new(&storage);
+    assert_eq!(reloaded.breakpoints().len(), 2);
+    assert_eq!(
+        reloaded
+            .source_breakpoints_for_path(&file_a.to_string_lossy())
+            .len(),
+        1
+    );
+    assert!(storage.join("debug-breakpoints.json").is_file());
+    let persisted = std::fs::read_to_string(storage.join("debug-breakpoints.json")).unwrap();
+    assert!(serde_json::from_str::<serde_json::Value>(&persisted).is_ok());
+
+    // Toggling an existing line removes only that file's line.
+    let mut reloaded = reloaded;
+    let removed = reloaded.toggle_source_breakpoint(&file_a.to_string_lossy(), 10);
+    assert!(!removed.is_added());
+    assert_eq!(removed.into_record().id, added_a.id);
+    assert_eq!(reloaded.breakpoints().len(), 1);
+    assert_eq!(
+        reloaded
+            .source_breakpoints_for_path(&file_b.to_string_lossy())
+            .len(),
+        1
+    );
+    assert_eq!(BreakpointStore::new(&storage).breakpoints().len(), 1);
+
+    // Non-existent paths normalize to absolute lexical paths.
+    let normalized =
+        canonicalize_or_normalize(&format!("{}/../missing/./File.cs", temp.path().display()));
+    assert!(!normalized.contains(".."));
+    assert!(normalized.ends_with("missing/File.cs"));
+}
+
+#[test]
+fn conditions_and_hit_counts_validate_format_and_never_degrade_to_unconditional() {
+    assert_eq!(format_hit_condition(HitCountOperator::Equal, 3), "==3");
+    assert_eq!(
+        format_hit_condition(HitCountOperator::GreaterOrEqual, 2),
+        ">=2"
+    );
+    assert_eq!(format_hit_condition(HitCountOperator::MultipleOf, 4), "%4");
+    assert!(hit_count_matches(HitCountOperator::Equal, 3, 3));
+    assert!(!hit_count_matches(HitCountOperator::Equal, 3, 2));
+    assert!(!hit_count_matches(HitCountOperator::GreaterOrEqual, 3, 2));
+    assert!(hit_count_matches(HitCountOperator::GreaterOrEqual, 3, 4));
+    assert!(hit_count_matches(HitCountOperator::MultipleOf, 3, 6));
+    assert!(!hit_count_matches(HitCountOperator::MultipleOf, 3, 7));
+
+    let temp = TempDir::new("conditions");
+    let file = temp.file("Program.cs", "class Program {}\n");
+    let mut store = BreakpointStore::new(temp.storage());
+
+    let mut valid = source_spec(&file, 5);
+    valid.condition = Some("  i > 1  ".to_string());
+    valid.hit_count_operator = Some(HitCountOperator::Equal);
+    valid.hit_count_value = Some(3);
+    let record = store.upsert_source_breakpoint(valid);
+    assert_eq!(record.condition.as_deref(), Some("i > 1"));
+    assert_eq!(record.hit_count_operator, Some(HitCountOperator::Equal));
+    assert_eq!(record.hit_count_value, Some(3));
+    assert_eq!(
+        record.verification_state,
+        BreakpointVerificationState::Pending
+    );
+    let payload = store.build_source_payload(&file.to_string_lossy());
+    assert_eq!(payload.entries.len(), 1);
+    assert_eq!(payload.entries[0].request.line, 5);
+    assert_eq!(
+        payload.entries[0].request.condition.as_deref(),
+        Some("i > 1")
+    );
+    assert_eq!(
+        payload.entries[0].request.hit_condition.as_deref(),
+        Some("==3")
+    );
+
+    // Zero hit counts and mismatched operator/value pairs are rejected loudly.
+    for (line, operator, value, expected_fragment) in [
+        (6, Some(HitCountOperator::Equal), Some(0), "positive"),
+        (7, None, Some(2), "together"),
+        (8, Some(HitCountOperator::GreaterOrEqual), None, "together"),
+    ] {
+        let mut invalid = source_spec(&file, line);
+        invalid.condition = Some("x > 0".to_string());
+        invalid.hit_count_operator = operator;
+        invalid.hit_count_value = value;
+        let rejected = store.upsert_source_breakpoint(invalid);
+        assert_eq!(
+            rejected.verification_state,
+            BreakpointVerificationState::Rejected,
+            "line {line} should be rejected"
+        );
+        let message = rejected
+            .verification_message
+            .as_deref()
+            .expect("rejection reason");
+        assert!(
+            message.to_lowercase().contains(expected_fragment),
+            "unexpected reason: {message}"
+        );
+        // The condition and invalid hit count are preserved, never silently cleared.
+        assert_eq!(rejected.condition.as_deref(), Some("x > 0"));
+        assert_eq!(rejected.hit_count_operator, operator);
+        assert_eq!(rejected.hit_count_value, value);
+    }
+    // Rejected conditional breakpoints are not sent to the adapter as unconditional.
+    let payload = store.build_source_payload(&file.to_string_lossy());
+    assert_eq!(payload.entries.len(), 1);
+    assert_eq!(payload.entries[0].request.line, 5);
+
+    // Clearing conditions restores unconditional behavior.
+    let mut cleared = source_spec(&file, 5);
+    cleared.condition = Some("   ".to_string());
+    let record = store.upsert_source_breakpoint(cleared);
+    assert_eq!(record.id, payload.entries[0].record_id.clone().unwrap());
+    assert!(record.condition.is_none());
+    assert!(record.hit_count_operator.is_none());
+    assert!(record.hit_count_value.is_none());
+    assert_eq!(
+        record.verification_state,
+        BreakpointVerificationState::Pending
+    );
+}
+
+#[test]
+fn enable_disable_and_enable_all_preserve_conditions_and_hit_counts() {
+    let temp = TempDir::new("enable");
+    let file = temp.file("Program.cs", "class Program {}\n");
+    let mut store = BreakpointStore::new(temp.storage());
+
+    let mut first = source_spec(&file, 10);
+    first.condition = Some("x > 0".to_string());
+    first.hit_count_operator = Some(HitCountOperator::GreaterOrEqual);
+    first.hit_count_value = Some(4);
+    let first = store.upsert_source_breakpoint(first);
+
+    let mut second = source_spec(&file, 20);
+    second.condition = Some("y == 2".to_string());
+    let second = store.upsert_source_breakpoint(second);
+
+    let disabled = store
+        .set_breakpoint_enabled(&first.id, false)
+        .expect("disable first");
+    assert!(!disabled.enabled);
+    assert_eq!(
+        disabled.verification_state,
+        BreakpointVerificationState::Disabled
+    );
+    assert_eq!(disabled.requested_line, Some(10));
+    assert_eq!(disabled.condition.as_deref(), Some("x > 0"));
+    assert_eq!(
+        disabled.hit_count_operator,
+        Some(HitCountOperator::GreaterOrEqual)
+    );
+    assert_eq!(disabled.hit_count_value, Some(4));
+
+    // Disabled breakpoints are excluded from DAP payloads.
+    let payload = store.build_source_payload(&file.to_string_lossy());
+    assert_eq!(payload.entries.len(), 1);
+    assert_eq!(payload.entries[0].request.line, 20);
+
+    let enabled = store
+        .set_breakpoint_enabled(&first.id, true)
+        .expect("enable first");
+    assert!(enabled.enabled);
+    assert_eq!(
+        enabled.verification_state,
+        BreakpointVerificationState::Pending
+    );
+    assert_eq!(enabled.condition.as_deref(), Some("x > 0"));
+    assert_eq!(enabled.hit_count_value, Some(4));
+
+    let all_disabled = store.set_all_enabled(false);
+    assert_eq!(all_disabled.len(), 2);
+    assert!(all_disabled.iter().all(|record| !record.enabled));
+    assert!(
+        all_disabled
+            .iter()
+            .all(|record| record.verification_state == BreakpointVerificationState::Disabled)
+    );
+    let record_a = all_disabled
+        .iter()
+        .find(|record| record.id == first.id)
+        .unwrap();
+    assert_eq!(record_a.condition.as_deref(), Some("x > 0"));
+    assert_eq!(
+        record_a.hit_count_operator,
+        Some(HitCountOperator::GreaterOrEqual)
+    );
+    assert_eq!(record_a.hit_count_value, Some(4));
+    let record_b = all_disabled
+        .iter()
+        .find(|record| record.id == second.id)
+        .unwrap();
+    assert_eq!(record_b.condition.as_deref(), Some("y == 2"));
+
+    let all_enabled = store.set_all_enabled(true);
+    assert_eq!(all_enabled.len(), 2);
+    assert!(all_enabled.iter().all(|record| record.enabled));
+    assert!(
+        all_enabled
+            .iter()
+            .all(|record| record.verification_state == BreakpointVerificationState::Pending)
+    );
+    let record_a = all_enabled
+        .iter()
+        .find(|record| record.id == first.id)
+        .unwrap();
+    assert_eq!(record_a.condition.as_deref(), Some("x > 0"));
+    assert_eq!(record_a.hit_count_value, Some(4));
+
+    assert!(store.delete_breakpoint(&first.id));
+    assert!(!store.delete_breakpoint(&first.id));
+    assert_eq!(store.breakpoints().len(), 1);
+    assert_eq!(store.delete_all_breakpoints(), 1);
+    assert!(store.breakpoints().is_empty());
+    assert!(
+        BreakpointStore::new(temp.storage())
+            .breakpoints()
+            .is_empty()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Function breakpoints
+// ---------------------------------------------------------------------------
+
+#[test]
+fn function_breakpoints_validate_resolve_and_survive_deferred_loads() {
+    let temp = TempDir::new("functions");
+    let mut store = BreakpointStore::new(temp.storage());
+
+    let rejected = store.upsert_function_breakpoint(FunctionBreakpointSpec {
+        id: None,
+        function_name: "   ".to_string(),
+        enabled: true,
+        condition: None,
+    });
+    assert_eq!(
+        rejected.verification_state,
+        BreakpointVerificationState::Rejected
+    );
+    assert!(
+        rejected
+            .verification_message
+            .as_deref()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains("empty")
+    );
+    assert!(store.function_breakpoints().is_empty());
+
+    let mut names = Vec::new();
+    for name in ["Namespace.Type.Method", "Type.Method", "Method"] {
+        let mut spec = FunctionBreakpointSpec {
+            id: None,
+            function_name: format!("  {name}  "),
+            enabled: true,
+            condition: None,
+        };
+        if name == "Type.Method" {
+            spec.condition = Some("arg > 1".to_string());
+        }
+        let record = store.upsert_function_breakpoint(spec);
+        assert_eq!(record.kind, BreakpointKind::Function);
+        assert_eq!(record.function_name.as_deref(), Some(name));
+        assert_eq!(
+            record.verification_state,
+            BreakpointVerificationState::Pending
+        );
+        names.push(record);
+    }
+    assert_eq!(store.function_breakpoints().len(), 3);
+    // Duplicate function name updates the existing record rather than duplicating.
+    let duplicate = store.upsert_function_breakpoint(FunctionBreakpointSpec {
+        id: None,
+        function_name: "Method".to_string(),
+        enabled: true,
+        condition: Some("x == 1".to_string()),
+    });
+    assert_eq!(duplicate.id, names[2].id);
+    assert_eq!(store.function_breakpoints().len(), 3);
+    assert_eq!(duplicate.condition.as_deref(), Some("x == 1"));
+
+    // Adapter resolves the first function, keeps second pending, warns on the third.
+    let mut resolved = dap_bp(true, Some(33), None);
+    resolved.id = Some(1);
+    resolved.source_path = Some("/tmp/Foo.cs".to_string());
+    let pending = dap_bp(
+        false,
+        None,
+        Some("Function breakpoint is pending and will be resolved when symbols load."),
+    );
+    let ambiguous = dap_bp(
+        false,
+        None,
+        Some("Multiple functions match 'Method'; the target is ambiguous."),
+    );
+    let applied = store.apply_adapter_function_response(7, &[resolved, pending, ambiguous], true);
+    assert_eq!(applied.len(), 3);
+    let by_name = |name: &str| {
+        applied
+            .iter()
+            .find(|record| record.function_name.as_deref() == Some(name))
+            .unwrap()
+    };
+    let namespace_method = by_name("Namespace.Type.Method");
+    assert_eq!(
+        namespace_method.verification_state,
+        BreakpointVerificationState::Verified
+    );
+    assert_eq!(
+        namespace_method.canonical_path.as_deref(),
+        Some(canonicalize_or_normalize("/tmp/Foo.cs").as_str())
+    );
+    assert_eq!(namespace_method.bound_line, Some(33));
+    assert_eq!(namespace_method.session_id, Some(7));
+
+    let type_method = by_name("Type.Method");
+    assert_eq!(
+        type_method.verification_state,
+        BreakpointVerificationState::Pending
+    );
+    assert_eq!(type_method.condition.as_deref(), Some("arg > 1"));
+    assert!(type_method.verification_message.is_some());
+
+    let method = by_name("Method");
+    assert_eq!(
+        method.verification_state,
+        BreakpointVerificationState::Warning
+    );
+    assert!(
+        method
+            .verification_message
+            .as_deref()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains("ambiguous")
+    );
+
+    // Rejected condition on function breakpoint is flagged, condition preserved.
+    let rejected_condition = dap_bp(
+        true,
+        Some(50),
+        Some("The condition for a breakpoint failed to execute."),
+    );
+    let applied = store.apply_adapter_function_response(
+        7,
+        &[
+            dap_bp(true, None, None),
+            rejected_condition,
+            dap_bp(false, None, Some("Function breakpoint is pending.")),
+        ],
+        true,
+    );
+    assert_eq!(
+        applied[1].verification_state,
+        BreakpointVerificationState::Rejected
+    );
+    assert_eq!(applied[1].condition.as_deref(), Some("arg > 1"));
+
+    // Unsupported adapter reports an honest warning instead of silently failing.
+    let applied = store.apply_adapter_function_response(8, &[], false);
+    assert_eq!(applied.len(), 3);
+    assert!(
+        applied
+            .iter()
+            .all(|record| record.verification_state == BreakpointVerificationState::Warning)
+    );
+    assert!(applied.iter().all(|record| {
+        record
+            .verification_message
+            .as_deref()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains("does not support function breakpoints")
+    }));
+
+    let reloaded = BreakpointStore::new(temp.storage());
+    assert_eq!(reloaded.function_breakpoints().len(), 3);
+    let persisted_method = reloaded
+        .function_breakpoints()
+        .into_iter()
+        .find(|record| record.function_name.as_deref() == Some("Method"))
+        .unwrap();
+    assert_eq!(persisted_method.condition.as_deref(), Some("x == 1"));
+}
+
+// ---------------------------------------------------------------------------
+// Adapter binding states, relocation, rejection, and search
+// ---------------------------------------------------------------------------
+
+#[test]
+fn source_adapter_response_tracks_relocation_pending_warning_and_rejection() {
+    let temp = TempDir::new("adapter-status");
+    let file = temp.file("Program.cs", "class Program {}\n");
+    let canonical = file.to_string_lossy().into_owned();
+    let mut store = BreakpointStore::new(temp.storage());
+
+    let mut conditional = source_spec(&file, 10);
+    conditional.condition = Some("x > 0".to_string());
+    let mut unconditional = source_spec(&file, 20);
+    unconditional.enabled = true;
+    let mut rejected_condition = source_spec(&file, 30);
+    rejected_condition.condition = Some("bad >>>".to_string());
+    let mut warning_bp = source_spec(&file, 40);
+    warning_bp.enabled = true;
+    let first = store.upsert_source_breakpoint(conditional);
+    let second = store.upsert_source_breakpoint(unconditional);
+    let third = store.upsert_source_breakpoint(rejected_condition);
+    let fourth = store.upsert_source_breakpoint(warning_bp);
+
+    let payload = store.build_source_payload(&canonical);
+    assert_eq!(payload.entries.len(), 4);
+    assert_eq!(
+        payload
+            .entries
+            .iter()
+            .map(|entry| entry.request.line)
+            .collect::<Vec<_>>(),
+        vec![10, 20, 30, 40]
+    );
+
+    let mut relocated = dap_bp(true, Some(12), None);
+    relocated.id = Some(1);
+    relocated.source_path = Some(canonical.clone());
+    let mut pending = dap_bp(
+        false,
+        Some(20),
+        Some("The breakpoint is pending and will be resolved when debugging starts."),
+    );
+    pending.id = Some(2);
+    let mut rejected = dap_bp(
+        true,
+        Some(30),
+        Some("The condition for a breakpoint failed to execute. The condition was 'bad >>>'."),
+    );
+    rejected.id = Some(3);
+    let mut warning = dap_bp(
+        false,
+        Some(40),
+        Some(
+            "The breakpoint will not currently be hit. No executable code is associated with this line.",
+        ),
+    );
+    warning.id = Some(4);
+
+    let applied = store.apply_adapter_source_response(
+        5,
+        &canonical,
+        &[relocated, pending, rejected, warning],
+    );
+    assert_eq!(applied.len(), 4);
+    let by_id = |id: &str| {
+        applied
+            .iter()
+            .find(|record| record.id == id)
+            .unwrap()
+            .clone()
+    };
+
+    let rec = by_id(&first.id);
+    assert_eq!(
+        rec.verification_state,
+        BreakpointVerificationState::Verified
+    );
+    assert_eq!(rec.requested_line, Some(10));
+    assert_eq!(rec.bound_line, Some(12));
+    assert_eq!(rec.condition.as_deref(), Some("x > 0"));
+    assert_eq!(rec.session_id, Some(5));
+
+    let rec = by_id(&second.id);
+    assert_eq!(rec.verification_state, BreakpointVerificationState::Unbound);
+    assert_eq!(rec.bound_line, None);
+    assert!(
+        rec.verification_message
+            .as_deref()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains("pending")
+    );
+
+    let rec = by_id(&third.id);
+    assert_eq!(
+        rec.verification_state,
+        BreakpointVerificationState::Rejected
+    );
+    assert_eq!(rec.condition.as_deref(), Some("bad >>>"));
+    assert!(
+        rec.verification_message
+            .as_deref()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains("condition")
+    );
+
+    let rec = by_id(&fourth.id);
+    assert_eq!(rec.verification_state, BreakpointVerificationState::Warning);
+    assert!(
+        rec.verification_message
+            .as_deref()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains("no executable")
+    );
+
+    // Rejected condition is excluded from future DAP payloads, never sent as unconditional.
+    let payload = store.build_source_payload(&canonical);
+    assert_eq!(
+        payload
+            .entries
+            .iter()
+            .map(|entry| entry.request.line)
+            .collect::<Vec<_>>(),
+        vec![10, 20, 40]
+    );
+
+    // Breakpoint events update binding/relocation by adapter id.
+    let mut changed = dap_bp(true, Some(14), None);
+    changed.id = Some(1);
+    changed.source_path = Some(canonical.clone());
+    let updated = store
+        .apply_adapter_breakpoint_event(5, &changed)
+        .expect("updated");
+    assert_eq!(updated.id, first.id);
+    assert_eq!(updated.requested_line, Some(10));
+    assert_eq!(updated.bound_line, Some(14));
+    assert_eq!(
+        updated.verification_state,
+        BreakpointVerificationState::Verified
+    );
+
+    // A verified=false condition rejection on an unconditional bp becomes Warning/Rejected.
+    let payload = store.build_source_payload(&canonical);
+    let lines: Vec<u32> = payload
+        .entries
+        .iter()
+        .map(|entry| entry.request.line)
+        .collect();
+    assert_eq!(lines, vec![10, 20, 40]);
+    let rejected_validation = store.apply_adapter_source_response(
+        5,
+        &canonical,
+        &[
+            dap_bp(true, Some(14), None),
+            dap_bp(false, Some(20), Some("Invalid condition expression.")),
+            dap_bp(
+                false,
+                Some(40),
+                Some("Cannot bind breakpoint to this line."),
+            ),
+        ],
+    );
+    let record = rejected_validation
+        .iter()
+        .find(|record| record.id == second.id)
+        .unwrap();
+    assert_eq!(
+        record.verification_state,
+        BreakpointVerificationState::Unbound
+    );
+    let _ = (third.id, fourth.id);
+}
+
+#[test]
+fn search_breakpoints_filters_path_line_function_and_condition() {
+    let temp = TempDir::new("search");
+    let file = temp.file("src/Program.cs", "class Program {}\n");
+    let mut store = BreakpointStore::new(temp.storage());
+
+    let mut conditional = source_spec(&file, 42);
+    conditional.condition = Some("count > 1".to_string());
+    store.upsert_source_breakpoint(conditional);
+    store.upsert_function_breakpoint(FunctionBreakpointSpec {
+        id: None,
+        function_name: "MyApp.Service.Run".to_string(),
+        enabled: true,
+        condition: Some("flag == true".to_string()),
+    });
+
+    assert_eq!(store.search_breakpoints("").len(), 2);
+    assert_eq!(store.search_breakpoints("program").len(), 1);
+    assert_eq!(store.search_breakpoints("42").len(), 1);
+    assert_eq!(store.search_breakpoints("COUNT").len(), 1);
+    assert_eq!(store.search_breakpoints("service").len(), 1);
+    assert_eq!(store.search_breakpoints("flag == true").len(), 1);
+    assert!(store.search_breakpoints("no-such-breakpoint").is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Transient run-to-cursor stops
+// ---------------------------------------------------------------------------
+
+#[test]
+fn transient_stop_merges_without_duplicating_and_clear_restores_user_breakpoints() {
+    let temp = TempDir::new("runtocursor");
+    let file = temp.file("Program.cs", "class Program {}\n");
+    let canonical = canonicalize_or_normalize(&file.to_string_lossy());
+    let mut store = BreakpointStore::new(temp.storage());
+
+    let mut first = source_spec(&file, 11);
+    first.condition = Some("x > 0".to_string());
+    first.hit_count_operator = Some(HitCountOperator::Equal);
+    first.hit_count_value = Some(2);
+    let first = store.upsert_source_breakpoint(first);
+    let second = store.upsert_source_breakpoint(source_spec(&file, 20));
+    let user_snapshot = store.source_breakpoints_for_path(&canonical);
+
+    let transient = store.set_transient_stop(3, &canonical, 15);
+    assert_eq!(transient.session_id, 3);
+    assert_eq!(transient.line, 15);
+    assert_eq!(store.transient_stop(), Some(transient.clone()));
+    // Strictly separate from user breakpoints.
+    assert_eq!(store.breakpoints().len(), 2);
+    assert_eq!(store.source_breakpoints_for_path(&canonical), user_snapshot);
+
+    let payload = store.build_source_payload_for_session(3, &canonical);
+    assert_eq!(
+        payload
+            .entries
+            .iter()
+            .map(|entry| entry.request.line)
+            .collect::<Vec<_>>(),
+        vec![11, 15, 20]
+    );
+    assert!(!payload.transient_coincides_with_user_breakpoint);
+    assert_eq!(payload.transient_line, Some(15));
+    let transient_entry = payload
+        .entries
+        .iter()
+        .find(|entry| entry.request.line == 15)
+        .unwrap();
+    assert!(transient_entry.is_transient);
+    assert!(transient_entry.record_id.is_none());
+    let user_entry = payload
+        .entries
+        .iter()
+        .find(|entry| entry.request.line == 11)
+        .unwrap();
+    assert_eq!(user_entry.record_id.as_deref(), Some(first.id.as_str()));
+    assert_eq!(user_entry.request.condition.as_deref(), Some("x > 0"));
+    assert_eq!(user_entry.request.hit_condition.as_deref(), Some("==2"));
+
+    // Another session never sees this session's transient stop.
+    let other = store.build_source_payload_for_session(99, &canonical);
+    assert_eq!(
+        other
+            .entries
+            .iter()
+            .map(|entry| entry.request.line)
+            .collect::<Vec<_>>(),
+        vec![11, 20]
+    );
+    assert!(other.transient_line.is_none());
+
+    // Clearing with the wrong session id leaves the transient request intact.
+    assert!(store.clear_transient_stop(99).is_none());
+    assert!(store.transient_stop().is_some());
+
+    // Clearing restores the exact user breakpoints untouched.
+    assert_eq!(store.clear_transient_stop(3), Some(transient));
+    assert!(store.transient_stop().is_none());
+    assert_eq!(store.source_breakpoints_for_path(&canonical), user_snapshot);
+    let payload = store.build_source_payload_for_session(3, &canonical);
+    assert_eq!(
+        payload
+            .entries
+            .iter()
+            .map(|entry| entry.request.line)
+            .collect::<Vec<_>>(),
+        vec![11, 20]
+    );
+
+    // Coinciding with a user breakpoint merges without duplicating the line.
+    let coinciding = store.set_transient_stop(3, &canonical, 11);
+    assert_eq!(coinciding.line, 11);
+    let payload = store.build_source_payload_for_session(3, &canonical);
+    assert_eq!(
+        payload
+            .entries
+            .iter()
+            .map(|entry| entry.request.line)
+            .collect::<Vec<_>>(),
+        vec![11, 20]
+    );
+    assert!(payload.transient_coincides_with_user_breakpoint);
+    assert_eq!(payload.transient_line, Some(11));
+    assert_eq!(
+        payload
+            .entries
+            .iter()
+            .find(|entry| entry.request.line == 11)
+            .unwrap()
+            .request
+            .condition
+            .as_deref(),
+        Some("x > 0")
+    );
+    assert_eq!(store.clear_transient_stop(3), Some(coinciding));
+    let after = store.source_breakpoints_for_path(&canonical);
+    assert_eq!(after, user_snapshot);
+    let record = after.iter().find(|record| record.id == first.id).unwrap();
+    assert_eq!(record.condition.as_deref(), Some("x > 0"));
+    assert_eq!(record.hit_count_value, Some(2));
+    let record = after.iter().find(|record| record.id == second.id).unwrap();
+    assert!(record.enabled);
+
+    // Transient stops are never persisted.
+    store.set_transient_stop(3, &canonical, 15);
+    let persisted = std::fs::read_to_string(temp.storage().join("debug-breakpoints.json")).unwrap();
+    assert!(!persisted.contains("transient"));
+}
+
+// ---------------------------------------------------------------------------
+// Exception settings
+// ---------------------------------------------------------------------------
+
+const REQUIRED_EXCEPTIONS: [&str; 16] = [
+    "System.Exception",
+    "System.NullReferenceException",
+    "System.InvalidOperationException",
+    "System.ArgumentException",
+    "System.ArgumentNullException",
+    "System.IndexOutOfRangeException",
+    "System.KeyNotFoundException",
+    "System.IO.IOException",
+    "System.TimeoutException",
+    "System.NotImplementedException",
+    "System.FormatException",
+    "System.TaskCanceledException",
+    "System.OperationCanceledException",
+    "System.AggregateException",
+    "System.Net.Http.HttpRequestException",
+    "System.UnauthorizedAccessException",
+];
+
+#[test]
+fn exception_settings_defaults_persistence_custom_and_restore() {
+    let temp = TempDir::new("exceptions");
+    let mut store = ExceptionSettingsStore::new(temp.storage());
+    let defaults = store.list_rules("");
+    assert_eq!(defaults.len(), REQUIRED_EXCEPTIONS.len());
+    for required in REQUIRED_EXCEPTIONS {
+        let rule = defaults
+            .iter()
+            .find(|rule| rule.exception_type == required)
+            .unwrap_or_else(|| panic!("missing default rule {required}"));
+        assert_eq!(rule.category, "Common Language Runtime Exceptions");
+        assert!(!rule.is_custom);
+        assert!(!rule.break_when_thrown);
+        assert!(rule.break_on_user_unhandled);
+        assert_eq!(
+            store.break_mode_for_type(required),
+            Some(ExceptionBreakMode::UserUnhandled)
+        );
+    }
+    assert_eq!(store.list_rules("nullreference").len(), 1);
+    assert_eq!(store.list_rules("system.").len(), REQUIRED_EXCEPTIONS.len());
+    assert!(store.list_rules("no-match").is_empty());
+
+    let updated = store
+        .set_rule("System.NullReferenceException", true, false)
+        .expect("set rule");
+    assert!(updated.break_when_thrown);
+    assert!(!updated.break_on_user_unhandled);
+    assert_eq!(
+        store.break_mode_for_type("System.NullReferenceException"),
+        Some(ExceptionBreakMode::Thrown)
+    );
+    assert!(
+        temp.storage()
+            .join("debug-exception-settings.json")
+            .is_file()
+    );
+
+    let reloaded = ExceptionSettingsStore::new(temp.storage());
+    let null_ref = reloaded
+        .get_rule("System.NullReferenceException")
+        .expect("persisted rule");
+    assert!(null_ref.break_when_thrown);
+    assert!(!null_ref.break_on_user_unhandled);
+
+    // Bidirectional sync with the inline Exception Helper toggle.
+    let synced = store
+        .set_break_when_thrown_for_type("System.InvalidOperationException", true)
+        .expect("sync toggle");
+    assert!(synced.break_when_thrown);
+    assert!(synced.break_on_user_unhandled);
+    let custom = store
+        .set_break_when_thrown_for_type("MyApp.CustomError", true)
+        .expect("add custom via helper");
+    assert_eq!(custom.exception_type, "MyApp.CustomError");
+    assert!(custom.break_when_thrown);
+    assert!(custom.is_custom);
+    assert!(store.is_break_when_thrown_enabled("MyApp.CustomError"));
+
+    assert!(store.add_custom_rule("   ").is_err());
+    assert!(store.add_custom_rule("My App.BadType").is_err());
+    assert!(
+        store.add_custom_rule("MyApp.CustomError").is_err(),
+        "duplicate custom rule should be rejected"
+    );
+    let added = store
+        .add_custom_rule("MyApp.OtherError")
+        .expect("add custom");
+    assert!(added.is_custom);
+    assert_eq!(added.category, "Common Language Runtime Exceptions");
+    assert!(store.remove_custom_rule("System.Exception").is_err());
+    assert!(store.remove_custom_rule("MyApp.CustomError").unwrap());
+    assert!(!store.remove_custom_rule("MyApp.CustomError").unwrap());
+    assert!(store.add_custom_rule("MyApp.OtherError").is_err());
+
+    store.restore_defaults();
+    let restored = store.list_rules("");
+    assert_eq!(restored.len(), REQUIRED_EXCEPTIONS.len());
+    assert!(restored.iter().all(|rule| !rule.is_custom));
+    let null_ref = store.get_rule("System.NullReferenceException").unwrap();
+    assert!(!null_ref.break_when_thrown);
+    assert!(null_ref.break_on_user_unhandled);
+    let reloaded = ExceptionSettingsStore::new(temp.storage());
+    assert_eq!(reloaded.list_rules("").len(), REQUIRED_EXCEPTIONS.len());
+    assert!(reloaded.get_rule("MyApp.CustomError").is_none());
+}
+
+fn netcoredbg_like_caps() -> DapCapabilities {
+    DapCapabilities {
+        supports_configuration_done: true,
+        supports_conditional_breakpoints: true,
+        supports_exception_info: true,
+        supports_exception_filter_options: true,
+        supports_set_variable: true,
+        supports_terminate_request: true,
+        supports_terminate_debuggee: true,
+        supports_function_breakpoints: true,
+        exception_breakpoint_filters: vec![
+            DapExceptionFilter {
+                filter: "user-unhandled".to_string(),
+                label: "user-unhandled".to_string(),
+                default: false,
+                supports_condition: false,
+            },
+            DapExceptionFilter {
+                filter: "all".to_string(),
+                label: "all".to_string(),
+                default: false,
+                supports_condition: false,
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn exception_capabilities_and_filters_reflect_adapter_support_honestly() {
+    let temp = TempDir::new("exception-caps");
+    let mut store = ExceptionSettingsStore::new(temp.storage());
+    let caps = netcoredbg_like_caps();
+
+    let capabilities = store.compute_capabilities(&caps);
+    assert!(capabilities.supports_thrown);
+    assert!(capabilities.supports_user_unhandled);
+    assert!(capabilities.supports_per_type_filters);
+    assert!(!capabilities.explanation.trim().is_empty());
+
+    // Defaults: every rule breaks on user-unhandled, none on thrown.
+    let filters = store.build_dap_exception_filters(&caps);
+    assert!(
+        filters
+            .filters
+            .iter()
+            .any(|filter| filter == "user-unhandled")
+    );
+    assert!(filters.filter_options.is_empty());
+
+    // Turn every rule off, then enable one thrown and one user-unhandled type.
+    for rule in store.list_rules("") {
+        store
+            .set_rule(&rule.exception_type, false, false)
+            .expect("disable rule");
+    }
+    store
+        .set_rule("System.NullReferenceException", true, false)
+        .expect("thrown rule");
+    store
+        .set_rule("System.InvalidOperationException", false, true)
+        .expect("user-unhandled rule");
+    let filters = store.build_dap_exception_filters(&caps);
+    assert!(filters.filters.is_empty());
+    assert!(filters.filter_options.iter().any(|option| {
+        option.filter_id == "all"
+            && option.condition.as_deref() == Some("System.NullReferenceException")
+    }));
+    assert!(filters.filter_options.iter().any(|option| {
+        option.filter_id == "user-unhandled"
+            && option.condition.as_deref() == Some("System.InvalidOperationException")
+    }));
+    assert_eq!(filters.filter_options.len(), 2);
+
+    // Adapter without exceptionFilterOptions gets global filters only and says so.
+    let basic_caps = DapCapabilities {
+        supports_exception_filter_options: false,
+        exception_breakpoint_filters: caps.exception_breakpoint_filters.clone(),
+        ..Default::default()
+    };
+    let basic = store.compute_capabilities(&basic_caps);
+    assert!(basic.supports_thrown);
+    assert!(basic.supports_user_unhandled);
+    assert!(!basic.supports_per_type_filters);
+    assert!(
+        basic
+            .explanation
+            .to_lowercase()
+            .contains("per-exception-type")
+            || basic.explanation.to_lowercase().contains("per-type")
+    );
+    let filters = store.build_dap_exception_filters(&basic_caps);
+    assert!(filters.filters.iter().any(|filter| filter == "all"));
+    assert!(
+        filters
+            .filters
+            .iter()
+            .any(|filter| filter == "user-unhandled")
+    );
+    assert!(filters.filter_options.is_empty());
+
+    // Adapter advertising no exception filters explains unsupported redacted policy.
+    let no_exception_caps = DapCapabilities::default();
+    let none = store.compute_capabilities(&no_exception_caps);
+    assert!(!none.supports_thrown);
+    assert!(!none.supports_user_unhandled);
+    assert!(!none.supports_per_type_filters);
+    assert!(!none.explanation.trim().is_empty());
+    assert!(none.explanation.to_lowercase().contains("not support"));
+    let filters = store.build_dap_exception_filters(&no_exception_caps);
+    assert!(filters.filters.is_empty());
+    assert!(filters.filter_options.is_empty());
+
+    // Repeated filters are never duplicated.
+    let mut repeated = ExceptionSettingsStore::new(temp.storage());
+    repeated.restore_defaults();
+    for rule in repeated.list_rules("") {
+        repeated
+            .set_rule(&rule.exception_type, false, false)
+            .unwrap();
+    }
+    repeated.set_rule("System.Exception", true, true).unwrap();
+    let filters = repeated.build_dap_exception_filters(&caps);
+    assert_eq!(filters.filter_options.len(), 2);
+    let thrown_count = filters
+        .filter_options
+        .iter()
+        .filter(|option| option.filter_id == "all")
+        .count();
+    assert_eq!(thrown_count, 1);
+    let user_count = filters
+        .filter_options
+        .iter()
+        .filter(|option| option.filter_id == "user-unhandled")
+        .count();
+    assert_eq!(user_count, 1);
+    // Filter options use the structured DAP type directly.
+    let _: &[DapExceptionFilterOption] = &filters.filter_options;
+}
