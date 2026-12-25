@@ -756,4 +756,511 @@ struct DebugEditorViewsTests {
         #expect(DebugEditorOverlayHostLayout.breakpointPeekLine(controller: pausedController, filePath: otherFile) == nil)
         #expect(DebugEditorOverlayHostLayout.hoverDataTipLine(controller: pausedController, filePath: otherFile) == nil)
     }
+
+    // MARK: - 7. Idle Gutter Breakpoints, Redraws, Menus, Tooltips & Highlights (#118, #119, #122, #822)
+
+    private static func makeLineBitmap(
+        of view: NSView,
+        appearanceName: NSAppearance.Name
+    ) throws -> NSBitmapImageRep {
+        let bounds = view.bounds
+        let width = max(1, Int(ceil(bounds.width)))
+        let height = max(1, Int(ceil(bounds.height)))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            throw NSError(domain: "DebugEditorViewsTests", code: 1)
+        }
+        rep.size = bounds.size
+        let previousAppearance = view.appearance
+        let appearance = NSAppearance(named: appearanceName)
+        view.appearance = appearance
+        defer { view.appearance = previousAppearance }
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance {
+                view.cacheDisplay(in: bounds, to: rep)
+            }
+        } else {
+            view.cacheDisplay(in: bounds, to: rep)
+        }
+        return rep
+    }
+
+    private static func lineYRange(
+        forLine line: Int,
+        in textView: NSTextView,
+        relativeTo targetView: NSView
+    ) throws -> ClosedRange<Int> {
+        let layoutManager = try #require(textView.layoutManager)
+        let textContainer = try #require(textView.textContainer)
+        layoutManager.ensureLayout(for: textContainer)
+        let text = textView.string as NSString
+        let starts = DocumentEditorText.lineStarts(in: text)
+        let index = line - 1
+        guard index >= 0, index < starts.count else {
+            throw NSError(domain: "DebugEditorViewsTests", code: 2)
+        }
+        let location = min(starts[index], max(0, text.length - 1))
+        let glyphIndex = layoutManager.glyphIndexForCharacter(at: location)
+        let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+        let origin = textView.textContainerOrigin
+        let viewRect = NSRect(
+            x: 0,
+            y: origin.y + lineRect.minY,
+            width: max(1, targetView.bounds.width),
+            height: max(1, lineRect.height)
+        )
+        let converted = targetView.convert(viewRect, from: textView)
+        let maxY = max(0, Int(ceil(targetView.bounds.height)) - 1)
+        let minRow = min(max(0, Int(floor(converted.minY))), maxY)
+        let maxRow = min(max(minRow, Int(ceil(converted.maxY))), maxY)
+        return minRow...maxRow
+    }
+
+    private static func countRedPixels(
+        in rep: NSBitmapImageRep,
+        rows: ClosedRange<Int>,
+        xRange: ClosedRange<Int>
+    ) -> Int {
+        let maxX = max(0, rep.pixelsWide - 1)
+        let maxY = max(0, rep.pixelsHigh - 1)
+        var count = 0
+        for y in max(0, rows.lowerBound)...min(maxY, rows.upperBound) {
+            for x in max(0, xRange.lowerBound)...min(maxX, xRange.upperBound) {
+                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                if color.redComponent > color.greenComponent + 0.18,
+                   color.redComponent > color.blueComponent + 0.18,
+                   color.redComponent > 0.55 {
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
+    private static func countAmberPixels(
+        in rep: NSBitmapImageRep,
+        rows: ClosedRange<Int>,
+        xRange: ClosedRange<Int>
+    ) -> Int {
+        let maxX = max(0, rep.pixelsWide - 1)
+        let maxY = max(0, rep.pixelsHigh - 1)
+        var count = 0
+        for y in max(0, rows.lowerBound)...min(maxY, rows.upperBound) {
+            for x in max(0, xRange.lowerBound)...min(maxX, xRange.upperBound) {
+                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                // Next statement wash/edge has noticeably warmer red+green than blue.
+                if color.redComponent > color.blueComponent + 0.08,
+                   color.greenComponent > color.blueComponent + 0.04,
+                   color.redComponent >= color.greenComponent {
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
+    private static func makeSyntheticMouseEvent(
+        type: NSEvent.EventType,
+        pointInView: NSPoint,
+        in view: NSView,
+        window: NSWindow
+    ) throws -> NSEvent {
+        let windowPoint = view.convert(pointInView, to: nil)
+        guard let event = NSEvent.mouseEvent(
+            with: type,
+            location: windowPoint,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ) else {
+            throw NSError(domain: "DebugEditorViewsTests", code: 3)
+        }
+        return event
+    }
+
+    private static func makeFortyLineCSharpFixture() -> String {
+        (1...40).map { line in
+            switch line {
+            case 13: return "    {"
+            case 20: return "        var disabledLine = 20;"
+            case 22: return "        decrypted.Should().Be(originalText);"
+            case 32: return "    {"
+            default: return "        var value\(line) = \(line);"
+            }
+        }.joined(separator: "\n")
+    }
+
+    private func hostEditorForTest(
+        filePath: String,
+        text: String,
+        controller: DebugController,
+        cursorLine: Int = 1,
+        diagnosticMarkers: [WorkbenchDiagnosticMarker] = []
+    ) -> (
+        window: NSWindow,
+        scrollView: NativeEditorScrollView,
+        coordinator: DocumentEditorCoordinator,
+        session: DocumentEditorSession,
+        geometry: DebugEditorGeometryModel,
+        ruler: LineNumberRulerView
+    ) {
+        let window = NSWindow(
+            contentRect: NSRect(x: -5000, y: -5000, width: 600, height: 900),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let coordinator = DocumentEditorCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 600, height: 900)
+        window.contentView = scrollView
+        let session = DocumentEditorSession()
+        let geometry = DebugEditorGeometryModel()
+        coordinator.update(
+            session: session,
+            documentId: filePath,
+            text: text,
+            isEditable: true,
+            lineEnding: "LF",
+            cursorLine: cursorLine,
+            cursorColumn: 1,
+            scrollOffset: 0,
+            zoomPercent: 100,
+            isFocused: true,
+            selection: nil,
+            language: .csharp,
+            documentPath: filePath,
+            documentFileName: (filePath as NSString).lastPathComponent
+        )
+        if !diagnosticMarkers.isEmpty {
+            session.textView.diagnosticMarkers = diagnosticMarkers
+        }
+        scrollView.tile()
+        window.layoutIfNeeded()
+        coordinator.layoutDidChange()
+        coordinator.updateDebugState(
+            controller: controller,
+            documentPath: filePath,
+            hoveredGutterLine: nil,
+            geometry: geometry
+        )
+        window.displayIfNeeded()
+        return (window, scrollView, coordinator, session, geometry, coordinator.rulerView!)
+    }
+
+    @Test("Classifies idle pending breakpoints as solid red glyphs while preserving active pending state")
+    func idleBreakpointGlyphClassification() {
+        let pending = Self.makeSourceBreakpoint(boundLine: nil, state: .pending)
+        #expect(DebugGutterOverlayHelpers.glyphKind(for: pending, atLine: 42, isSessionActive: false) == .verified)
+        #expect(DebugGutterOverlayHelpers.glyphKind(for: pending, atLine: 42, isSessionActive: true) == .pending)
+
+        let condPending = Self.makeSourceBreakpoint(boundLine: nil, condition: "i > 2", state: .pending)
+        #expect(DebugGutterOverlayHelpers.glyphKind(for: condPending, atLine: 42, isSessionActive: false) == .conditionalVerified)
+        #expect(DebugGutterOverlayHelpers.glyphKind(for: condPending, atLine: 42, isSessionActive: true) == .conditionalPending)
+
+        let disabled = Self.makeSourceBreakpoint(boundLine: nil, enabled: false, state: .disabled)
+        #expect(DebugGutterOverlayHelpers.glyphKind(for: disabled, atLine: 42, isSessionActive: false) == .disabled)
+
+        let condDisabled = Self.makeSourceBreakpoint(boundLine: nil, enabled: false, condition: "i > 2", state: .disabled)
+        #expect(DebugGutterOverlayHelpers.glyphKind(for: condDisabled, atLine: 42, isSessionActive: false) == .conditionalDisabled)
+
+        let rejected = Self.makeSourceBreakpoint(boundLine: nil, state: .rejected, message: "Invalid condition")
+        #expect(DebugGutterOverlayHelpers.glyphKind(for: rejected, atLine: 42, isSessionActive: false) == .rejected)
+
+        let idleLine = DebugGutterOverlayHelpers.lineState(
+            for: "/workspace/OrderService.cs",
+            line: 42,
+            breakpoints: [pending],
+            activeExecutionFrame: nil,
+            selectedCallerFrame: nil,
+            activeException: nil,
+            isPaused: false,
+            hoveredLine: nil,
+            isSessionActive: false
+        )
+        #expect(idleLine.breakpointGlyph == .verified)
+        #expect(idleLine.tooltip?.contains("Breakpoint") == true)
+    }
+
+    @Test("Renders idle source breakpoints in LineNumberRulerView in Light and Dark modes including lines with diagnostics")
+    func idleBreakpointsRenderInRulerBitmap() throws {
+        _ = NSApplication.shared
+        let file = "/ws/ExtensionTests.cs"
+        let backend = MockDebugBackend()
+        backend.setBreakpoints([
+            Self.makeSourceBreakpoint(id: "bp-13", path: file, requestedLine: 13, boundLine: nil, state: .pending),
+            Self.makeSourceBreakpoint(id: "bp-20", path: file, requestedLine: 20, boundLine: nil, enabled: false, state: .disabled),
+            Self.makeSourceBreakpoint(id: "bp-22", path: file, requestedLine: 22, boundLine: nil, state: .pending),
+            Self.makeSourceBreakpoint(id: "bp-32", path: file, requestedLine: 32, boundLine: nil, state: .pending),
+        ])
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/ws")
+        #expect(controller.activeSession == nil)
+
+        let diag = WorkbenchDiagnostic(
+            code: "INFO001",
+            message: "Info diagnostic on line 22",
+            fileName: "ExtensionTests.cs",
+            line: 22,
+            severity: .info,
+            path: file
+        )
+        let diagMarker = WorkbenchDiagnosticMarker(diagnostic: diag, characterRange: NSRange(location: 0, length: 1))
+        let hosted = hostEditorForTest(
+            filePath: file,
+            text: Self.makeFortyLineCSharpFixture(),
+            controller: controller,
+            cursorLine: 13,
+            diagnosticMarkers: [diagMarker]
+        )
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+
+        #expect(hosted.ruler.debugStateProvider?(13)?.breakpointGlyph == .verified)
+        #expect(hosted.ruler.debugStateProvider?(20)?.breakpointGlyph == .disabled)
+        #expect(hosted.ruler.debugStateProvider?(22)?.breakpointGlyph == .verified)
+        #expect(hosted.ruler.debugStateProvider?(32)?.breakpointGlyph == .verified)
+        #expect(hosted.ruler.debugStateProvider?(14) == nil)
+
+        let rows13 = try Self.lineYRange(forLine: 13, in: hosted.session.textView, relativeTo: hosted.ruler)
+        let rows14 = try Self.lineYRange(forLine: 14, in: hosted.session.textView, relativeTo: hosted.ruler)
+        let rows22 = try Self.lineYRange(forLine: 22, in: hosted.session.textView, relativeTo: hosted.ruler)
+        let rows32 = try Self.lineYRange(forLine: 32, in: hosted.session.textView, relativeTo: hosted.ruler)
+        let glyphXRange = 0...min(20, max(0, Int(ceil(hosted.ruler.bounds.width)) - 1))
+
+        for appearanceName in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
+            let rep = try Self.makeLineBitmap(of: hosted.ruler, appearanceName: appearanceName)
+            #expect(Self.countRedPixels(in: rep, rows: rows13, xRange: glyphXRange) >= 12)
+            #expect(Self.countRedPixels(in: rep, rows: rows22, xRange: glyphXRange) >= 12)
+            #expect(Self.countRedPixels(in: rep, rows: rows32, xRange: glyphXRange) >= 12)
+            #expect(Self.countRedPixels(in: rep, rows: rows14, xRange: glyphXRange) == 0)
+        }
+    }
+
+    @Test("Supports idle gutter context menu, tooltip on hover, and full-row click toggle")
+    func idleGutterMenuTooltipAndClickToggle() throws {
+        _ = NSApplication.shared
+        let file = "/ws/ExtensionTests.cs"
+        let backend = MockDebugBackend()
+        backend.setBreakpoints([
+            Self.makeSourceBreakpoint(
+                id: "bp-13",
+                path: file,
+                requestedLine: 13,
+                boundLine: nil,
+                condition: "count > 0",
+                state: .pending
+            ),
+        ])
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/ws")
+        #expect(controller.activeSession == nil)
+
+        let hosted = hostEditorForTest(
+            filePath: file,
+            text: Self.makeFortyLineCSharpFixture(),
+            controller: controller
+        )
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+
+        let rows13 = try Self.lineYRange(forLine: 13, in: hosted.session.textView, relativeTo: hosted.ruler)
+        let rows14 = try Self.lineYRange(forLine: 14, in: hosted.session.textView, relativeTo: hosted.ruler)
+        let rows15 = try Self.lineYRange(forLine: 15, in: hosted.session.textView, relativeTo: hosted.ruler)
+
+        let midY13 = CGFloat(rows13.lowerBound + rows13.upperBound) / 2
+        let midY14 = CGFloat(rows14.lowerBound + rows14.upperBound) / 2
+        let midY15 = CGFloat(rows15.lowerBound + rows15.upperBound) / 2
+
+        let rightClick13 = try Self.makeSyntheticMouseEvent(
+            type: .rightMouseDown,
+            pointInView: NSPoint(x: 8, y: midY13),
+            in: hosted.ruler,
+            window: hosted.window
+        )
+        let bpMenu = try #require(hosted.ruler.menu(for: rightClick13))
+        let bpTitles = Set(bpMenu.items.compactMap { $0.isSeparatorItem ? nil : $0.title })
+        #expect(bpTitles.contains("Delete Breakpoint"))
+        #expect(bpTitles.contains("Disable Breakpoint"))
+        #expect(bpTitles.contains("Conditions…"))
+        #expect(bpTitles.contains("Run to Cursor"))
+        #expect(bpTitles.contains("New Function Breakpoint…"))
+
+        let rightClick14 = try Self.makeSyntheticMouseEvent(
+            type: .rightMouseDown,
+            pointInView: NSPoint(x: 8, y: midY14),
+            in: hosted.ruler,
+            window: hosted.window
+        )
+        let emptyMenu = try #require(hosted.ruler.menu(for: rightClick14))
+        let emptyTitles = Set(emptyMenu.items.compactMap { $0.isSeparatorItem ? nil : $0.title })
+        #expect(emptyTitles.contains("Toggle Breakpoint"))
+
+        let hover13 = try Self.makeSyntheticMouseEvent(
+            type: .mouseMoved,
+            pointInView: NSPoint(x: 8, y: midY13),
+            in: hosted.ruler,
+            window: hosted.window
+        )
+        hosted.ruler.mouseMoved(with: hover13)
+        #expect(hosted.ruler.toolTip?.contains("Conditional breakpoint") == true)
+        #expect(hosted.ruler.toolTip?.contains("count > 0") == true)
+
+        // Click on the right half of the gutter row on line 15 toggles breakpoint
+        let click15 = try Self.makeSyntheticMouseEvent(
+            type: .leftMouseDown,
+            pointInView: NSPoint(x: max(4, hosted.ruler.bounds.width - 8), y: midY15),
+            in: hosted.ruler,
+            window: hosted.window
+        )
+        hosted.ruler.mouseDown(with: click15)
+        #expect(controller.breakpointsForFile(file).contains(where: { $0.requestedLine == 15 }))
+        hosted.coordinator.updateDebugState(
+            controller: controller,
+            documentPath: file,
+            hoveredGutterLine: nil,
+            geometry: hosted.geometry
+        )
+        #expect(hosted.ruler.debugStateProvider?(15)?.breakpointGlyph == .verified)
+    }
+
+    @Test("Renders paused Next Statement highlight wash visibly above the active caret line")
+    func pausedHighlightRendersAboveCaretLine() throws {
+        _ = NSApplication.shared
+        let file = "/ws/ExtensionTests.cs"
+        let sessionSnapshot = Self.makeSession(
+            stage: .paused,
+            currentFile: file,
+            currentLine: 13
+        )
+        let frame = Self.makeFrame(frameID: 100, file: file, line: 13)
+        let (controller, _) = makePausedController(
+            session: sessionSnapshot,
+            frames: [frame],
+            breakpoints: [Self.makeSourceBreakpoint(path: file, requestedLine: 13, boundLine: 13, state: .verified)]
+        )
+        let hosted = hostEditorForTest(
+            filePath: file,
+            text: Self.makeFortyLineCSharpFixture(),
+            controller: controller,
+            cursorLine: 13
+        )
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+
+        let rows13 = try Self.lineYRange(forLine: 13, in: hosted.session.textView, relativeTo: hosted.session.textView)
+        let rep = try Self.makeLineBitmap(of: hosted.session.textView, appearanceName: .aqua)
+        let xEnd = min(200, max(0, rep.pixelsWide - 1))
+        #expect(Self.countAmberPixels(in: rep, rows: rows13, xRange: 0...xEnd) >= 20)
+    }
+
+    @Test("DebugEditorRenderSignature tracks breakpoint and execution changes and allows idle overlays")
+    func debugRenderSignatureAndIdleOverlayVisibility() {
+        let file = "/ws/ExtensionTests.cs"
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/ws")
+
+        let base = DebugEditorRenderSignature.make(
+            controller: controller,
+            filePath: file,
+            hoveredGutterLine: nil
+        )
+        #expect(!NativeDocumentEditor.shouldShowDebugOverlay(
+            controller: controller,
+            filePath: file,
+            fileBreakpoints: [],
+            filePinnedDataTips: [],
+            hoveredGutterLine: nil
+        ))
+
+        controller.toggleSourceBreakpoint(filePath: file, line: 13)
+        let afterAdd = DebugEditorRenderSignature.make(
+            controller: controller,
+            filePath: file,
+            hoveredGutterLine: nil
+        )
+        #expect(afterAdd != base)
+
+        let fileBps = controller.breakpointsForFile(file)
+        #expect(NativeDocumentEditor.shouldShowDebugOverlay(
+            controller: controller,
+            filePath: file,
+            fileBreakpoints: fileBps,
+            filePinnedDataTips: [],
+            hoveredGutterLine: 13
+        ))
+
+        controller.openBreakpointSettingsPeek(filePath: file, line: 13)
+        #expect(NativeDocumentEditor.shouldShowDebugOverlay(
+            controller: controller,
+            filePath: file,
+            fileBreakpoints: fileBps,
+            filePinnedDataTips: [],
+            hoveredGutterLine: nil
+        ))
+        controller.dismissBreakpointSettingsPeek()
+
+        let bpID = fileBps[0].id
+        controller.setBreakpointEnabled(id: bpID, enabled: false)
+        let afterDisable = DebugEditorRenderSignature.make(
+            controller: controller,
+            filePath: file,
+            hoveredGutterLine: nil
+        )
+        #expect(afterDisable != afterAdd)
+
+        controller.toggleSourceBreakpoint(filePath: file, line: 13)
+        let afterRemove = DebugEditorRenderSignature.make(
+            controller: controller,
+            filePath: file,
+            hoveredGutterLine: nil
+        )
+        #expect(afterRemove == base)
+
+        // Session state & frame transitions change the signature
+        let pausedSession = Self.makeSession(stage: .paused, stopGeneration: 1, currentFile: file, currentLine: 13)
+        backend.setSession(pausedSession)
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", topFrameLocation: "Foo", isActive: true)])
+        backend.setCallStack([
+            Self.makeFrame(frameID: 100, file: file, line: 13),
+            Self.makeFrame(frameID: 101, file: file, line: 32),
+        ], forThread: 10)
+        controller.selectSession(sessionID: pausedSession.sessionId)
+        let pausedSig = DebugEditorRenderSignature.make(
+            controller: controller,
+            filePath: file,
+            hoveredGutterLine: nil
+        )
+        #expect(pausedSig != base)
+
+        controller.selectFrame(101)
+        let callerSig = DebugEditorRenderSignature.make(
+            controller: controller,
+            filePath: file,
+            hoveredGutterLine: nil
+        )
+        #expect(callerSig != pausedSig)
+    }
 }

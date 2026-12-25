@@ -783,6 +783,7 @@ final class NativeDocumentTextView: NSTextView {
     var debugFilePath: String = ""
     var debugHoveredLine: UInt32?
     var debugLineStateProvider: (@MainActor (UInt32) -> DebugGutterLineState?)?
+    private var debugRenderSignature: DebugEditorRenderSignature?
     private var debugHoverTask: Task<Void, Never>?
     private var debugDismissTask: Task<Void, Never>?
     private var debugContextMenuLine: UInt32 = 1
@@ -926,15 +927,14 @@ final class NativeDocumentTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        drawDebugLineHighlights(in: rect)
         let selection = selectedRange()
-        guard selection.length == 0,
-              let lineRect = activeCaretLineRect(for: selection.location),
-              lineRect.intersects(rect) else {
-            return
+        if selection.length == 0,
+           let lineRect = activeCaretLineRect(for: selection.location),
+           lineRect.intersects(rect) {
+            MinkPalette.rail.dynamicNSColor.setFill()
+            lineRect.intersection(rect).fill()
         }
-        MinkPalette.rail.dynamicNSColor.setFill()
-        lineRect.intersection(rect).fill()
+        drawDebugLineHighlights(in: rect)
     }
 
     private func activeCaretLineRect(for utf16Location: Int) -> NSRect? {
@@ -972,15 +972,18 @@ final class NativeDocumentTextView: NSTextView {
         controller: DebugController,
         filePath: String,
         hoveredLine: UInt32?,
-        lineStateProvider: (@MainActor (UInt32) -> DebugGutterLineState?)?
+        lineStateProvider: (@MainActor (UInt32) -> DebugGutterLineState?)?,
+        renderSignature: DebugEditorRenderSignature? = nil
     ) {
         let stateChanged = debugController !== controller
             || debugFilePath != filePath
             || debugHoveredLine != hoveredLine
+            || debugRenderSignature != renderSignature
         debugController = controller
         debugFilePath = filePath
         debugHoveredLine = hoveredLine
         debugLineStateProvider = lineStateProvider
+        debugRenderSignature = renderSignature
         if stateChanged {
             needsDisplay = true
         }
@@ -1726,8 +1729,8 @@ final class LineNumberRulerView: NSRulerView {
         let sample = String(repeating: "8", count: digits)
         let measured = MinkTypography.measuredTextWidth(sample, font: font)
         let width = max(
-            ceil(48 * scale),
-            ceil(measured + ceil(29 * scale))
+            ceil(54 * scale),
+            ceil(measured + ceil(36 * scale))
         )
         if abs(ruleThickness - width) > 0.5 {
             ruleThickness = width
@@ -1751,7 +1754,16 @@ final class LineNumberRulerView: NSRulerView {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        guard let line = debugLine(atRulerPoint: convert(event.locationInWindow, from: nil)) else { return }
+        guard let line = debugLine(atRulerPoint: convert(event.locationInWindow, from: nil)) else {
+            toolTip = nil
+            if debugHoveredLine != nil {
+                debugHoveredLine = nil
+                onDebugHoverLineChange?(nil)
+                needsDisplay = true
+            }
+            return
+        }
+        toolTip = debugStateProvider?(line)?.tooltip
         if debugHoveredLine != line {
             debugHoveredLine = line
             onDebugHoverLineChange?(line)
@@ -1761,6 +1773,7 @@ final class LineNumberRulerView: NSRulerView {
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        toolTip = nil
         if debugHoveredLine != nil {
             debugHoveredLine = nil
             onDebugHoverLineChange?(nil)
@@ -1772,16 +1785,22 @@ final class LineNumberRulerView: NSRulerView {
         guard let textView = clientView as? NSTextView,
               let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer else { return nil }
-        let windowPoint = convert(point, to: nil)
-        let viewPoint = textView.convert(windowPoint, from: nil)
         let origin = textView.textContainerOrigin
-        let containerPoint = CGPoint(x: viewPoint.x - origin.x, y: viewPoint.y - origin.y)
+        let relativePoint = convert(NSPoint.zero, from: textView)
+        let baseY = relativePoint.y + origin.y
+        let containerY = point.y - baseY
         let usedRect = layoutManager.usedRect(for: textContainer)
-        guard containerPoint.y >= -1, containerPoint.y <= usedRect.maxY + 200 else { return nil }
+        let extraRect = layoutManager.extraLineFragmentRect
+        let maxContentY = max(usedRect.maxY, extraRect.maxY)
+        guard containerY >= -1, containerY <= maxContentY + 200 else { return nil }
         let text = textView.string
         let starts = lineStarts(matching: text)
         if text.isEmpty { return 1 }
         layoutManager.ensureLayout(for: textContainer)
+        if extraRect.height > 0, containerY >= extraRect.minY, containerY <= extraRect.maxY {
+            return UInt32(max(1, starts.count))
+        }
+        let containerPoint = CGPoint(x: 0, y: max(0, containerY))
         var glyphIndex = layoutManager.glyphIndex(
             for: containerPoint,
             in: textContainer,
@@ -1794,8 +1813,6 @@ final class LineNumberRulerView: NSRulerView {
             forGlyphAt: glyphIndex,
             effectiveRange: nil
         )
-        let relativePoint = convert(NSPoint.zero, from: textView)
-        let baseY = relativePoint.y + origin.y
         let lineTop = baseY + lineRect.minY
         if point.y < lineTop, glyphIndex > 0 {
             let previous = layoutManager.lineFragmentRect(
@@ -1818,14 +1835,10 @@ final class LineNumberRulerView: NSRulerView {
         ))
     }
 
-    private func debugGlyphColumnWidth() -> CGFloat {
-        min(max(26 * scale, ruleThickness * 0.48), 34 * scale)
-    }
-
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if let line = debugLine(atRulerPoint: point),
-           point.x <= debugGlyphColumnWidth(),
+        if point.x >= 0, point.x <= bounds.width,
+           let line = debugLine(atRulerPoint: point),
            let controller = debugController,
            !debugFilePath.isEmpty {
             if let state = debugStateProvider?(line), state.showRunToClickGlyph {
@@ -1833,6 +1846,7 @@ final class LineNumberRulerView: NSRulerView {
             } else {
                 controller.toggleSourceBreakpoint(filePath: debugFilePath, line: line)
             }
+            needsDisplay = true
             return
         }
         if let textView = clientView as? NSTextView, let window = textView.window {
@@ -1844,7 +1858,6 @@ final class LineNumberRulerView: NSRulerView {
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let controller = debugController,
               !debugFilePath.isEmpty,
-              controller.activeSession != nil || controller.isHistoricalMode,
               let line = debugLine(atRulerPoint: convert(event.locationInWindow, from: nil)) else {
             return super.menu(for: event)
         }
@@ -1932,11 +1945,13 @@ final class LineNumberRulerView: NSRulerView {
         debugController?.openNewFunctionBreakpointSheet()
     }
 
-    private func drawDebugGutterMarker(for line: Int, lineTop: CGFloat, lineHeight: CGFloat) {
-        guard let provider = debugStateProvider,
-              let state = provider(UInt32(line)) else { return }
+    private func drawDebugGutterMarker(
+        state: DebugGutterLineState,
+        lineTop: CGFloat,
+        lineHeight: CGFloat
+    ) {
         let side = ceil(11 * scale)
-        let baseX = max(2, ceil(4 * scale))
+        let baseX = ceil(4.5 * scale)
         let y = lineTop + max(0, (lineHeight - side) / 2)
         let glyphRect = NSRect(x: baseX, y: y, width: side, height: side)
         if let glyph = state.breakpointGlyph {
@@ -1947,9 +1962,7 @@ final class LineNumberRulerView: NSRulerView {
             || state.showCallerArrow
             || state.showRunToClickGlyph
         guard hasMarker else { return }
-        let markerX = state.breakpointGlyph != nil
-            ? min(max(2, bounds.width - side - 2), baseX + side * 0.9)
-            : baseX
+        let markerX = state.breakpointGlyph != nil ? baseX + ceil(1 * scale) : baseX
         let markerRect = NSRect(x: markerX, y: y, width: side, height: side)
         if state.showExceptionBadge {
             DebugGutterAppKitDrawing.drawExceptionBadge(in: markerRect)
@@ -1999,7 +2012,7 @@ final class LineNumberRulerView: NSRulerView {
         let baseY = relativePoint.y + containerOrigin.y
         let normalColor = MinkPalette.gutter.dynamicNSColor
         let currentColor = MinkPalette.code.dynamicNSColor
-        let rightPadding = ceil(12 * scale)
+        let rightPadding = ceil(10 * scale)
 
         func drawNumber(_ number: Int, lineRect: NSRect) {
             let color = currentLine == number ? currentColor : normalColor
@@ -2014,20 +2027,24 @@ final class LineNumberRulerView: NSRulerView {
             guard y + size.height >= bounds.minY - 1,
                   y <= bounds.maxY + 1 else { return }
             attributed.draw(at: NSPoint(x: x, y: y))
-            drawDebugGutterMarker(
-                for: number,
-                lineTop: baseY + lineRect.minY,
-                lineHeight: lineRect.height
-            )
+            let debugState = debugStateProvider?(UInt32(number))
+            let hasDebugMarker = debugState.map {
+                $0.breakpointGlyph != nil
+                    || $0.showExceptionBadge
+                    || $0.showNextStatementArrow
+                    || $0.showCallerArrow
+                    || $0.showRunToClickGlyph
+            } ?? false
             if let severity = (textView as? NativeDocumentTextView)?.lineSeverities[number] {
                 let iconName: MinkIconName = switch severity {
                 case .error: .circleX
                 case .warning: .triangleAlert
                 case .info: .info
                 }
-                let side = ceil(15 * scale)
+                let side = hasDebugMarker ? ceil(10 * scale) : ceil(14 * scale)
+                let iconX = hasDebugMarker ? ceil(17.5 * scale) : ceil(4 * scale)
                 let iconRect = CGRect(
-                    x: ceil(4 * scale),
+                    x: iconX,
                     y: y + (size.height - side) / 2,
                     width: side,
                     height: side
@@ -2040,6 +2057,13 @@ final class LineNumberRulerView: NSRulerView {
                     cgContext.fillPath()
                     cgContext.restoreGState()
                 }
+            }
+            if let debugState {
+                drawDebugGutterMarker(
+                    state: debugState,
+                    lineTop: baseY + lineRect.minY,
+                    lineHeight: lineRect.height
+                )
             }
         }
 
@@ -2102,7 +2126,59 @@ final class LineNumberRulerView: NSRulerView {
     }
 }
 
-// MARK: - Debug editor geometry bridge
+// MARK: - Debug editor render signature & geometry bridge
+
+/// Value-typed snapshot of all debug state affecting an editor's gutter,
+/// line highlights, and hover controls so SwiftUI `updateNSView` and AppKit
+/// `needsDisplay` invalidate whenever breakpoints or execution state change.
+struct DebugEditorRenderSignature: Equatable {
+    let filePath: String
+    let fileBreakpoints: [BreakpointRecord]
+    let activeSessionID: UInt64?
+    let activeSessionStage: DebugSessionStage?
+    let stopGeneration: UInt64?
+    let selectedFrameID: Int64?
+    let activeExecutionFile: String?
+    let activeExecutionLine: UInt32?
+    let selectedCallerFile: String?
+    let selectedCallerLine: UInt32?
+    let activeExceptionFile: String?
+    let activeExceptionLine: UInt32?
+    let activeExceptionType: String?
+    let isHistoricalMode: Bool
+    let hoveredGutterLine: UInt32?
+
+    @MainActor
+    static func make(
+        controller: DebugController,
+        filePath: String,
+        hoveredGutterLine: UInt32?,
+        prefilteredBreakpoints: [BreakpointRecord]? = nil
+    ) -> DebugEditorRenderSignature {
+        let breakpoints = prefilteredBreakpoints ?? (filePath.isEmpty ? [] : controller.breakpointsForFile(filePath))
+        let activeSession = controller.activeSession
+        let executionFrame = controller.activeExecutionFrame
+        let callerFrame = controller.selectedCallerFrame
+        let exception = controller.activeExceptionHelper
+        return DebugEditorRenderSignature(
+            filePath: filePath,
+            fileBreakpoints: breakpoints,
+            activeSessionID: controller.activeSessionID,
+            activeSessionStage: activeSession?.stage,
+            stopGeneration: activeSession?.stopGeneration,
+            selectedFrameID: controller.selectedFrameID,
+            activeExecutionFile: executionFrame?.sourceFile,
+            activeExecutionLine: executionFrame?.sourceLine,
+            selectedCallerFile: callerFrame?.sourceFile,
+            selectedCallerLine: callerFrame?.sourceLine,
+            activeExceptionFile: exception?.sourceFile,
+            activeExceptionLine: exception?.sourceLine,
+            activeExceptionType: exception?.exceptionType,
+            isHistoricalMode: controller.isHistoricalMode,
+            hoveredGutterLine: hoveredGutterLine
+        )
+    }
+}
 
 /// Connects the live AppKit text view geometry to the SwiftUI debug overlay
 /// host without changing source line numbering or layering.
@@ -2131,6 +2207,10 @@ final class DebugEditorGeometryModel {
 
     func setPointerInDebugPopover(_ inside: Bool) {
         coordinator?.setPointerInDebugPopover(inside)
+    }
+
+    func setPointerInDebugGutterHoverBar(_ inside: Bool) {
+        coordinator?.setPointerInDebugGutterHoverBar(inside)
     }
 }
 
@@ -2182,7 +2262,10 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private weak var debugGeometry: DebugEditorGeometryModel?
     private var debugHoveredGutterLine: UInt32?
     private var lastDebugStopSignature: String?
+    private var lastDebugRenderSignature: DebugEditorRenderSignature?
     private var debugGeometryNotifyScheduled = false
+    private var debugGutterHoverDismissTask: Task<Void, Never>?
+    private var isPointerInDebugGutterHoverBar = false
 
     private static func visibleViewportSize(of clipView: NSClipView) -> NSSize {
         let boundsSize = clipView.bounds.size
@@ -2618,6 +2701,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     func dismantle(scrollView: NativeEditorScrollView) {
         saveViewState()
         isReady = false
+        debugGutterHoverDismissTask?.cancel()
+        debugGutterHoverDismissTask = nil
         NotificationCenter.default.removeObserver(self)
         scrollView.contentView.postsBoundsChangedNotifications = false
         if let session {
@@ -3091,29 +3176,55 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         controller: DebugController,
         documentPath: String?,
         hoveredGutterLine: UInt32?,
-        geometry: DebugEditorGeometryModel
+        geometry: DebugEditorGeometryModel,
+        renderSignature: DebugEditorRenderSignature? = nil
     ) {
         debugGeometry = geometry
         geometry.coordinator = self
         if let hoveredGutterLine {
+            debugGutterHoverDismissTask?.cancel()
+            debugGutterHoverDismissTask = nil
             debugHoveredGutterLine = hoveredGutterLine
-        } else if debugHoveredGutterLine != nil {
+        } else if debugHoveredGutterLine != nil, !isPointerInDebugGutterHoverBar {
             debugHoveredGutterLine = nil
         }
         let filePath = documentPath ?? ""
         let isDebugActive = controller.activeSession != nil || controller.isHistoricalMode
+        let fileBreakpoints = renderSignature?.fileBreakpoints
+            ?? (filePath.isEmpty ? [] : controller.breakpointsForFile(filePath))
+        var breakpointsByLine: [UInt32: BreakpointRecord] = [:]
+        breakpointsByLine.reserveCapacity(fileBreakpoints.count * 2)
+        for record in fileBreakpoints {
+            if let requested = record.requestedLine, breakpointsByLine[requested] == nil {
+                breakpointsByLine[requested] = record
+            }
+            if let bound = record.boundLine {
+                breakpointsByLine[bound] = record
+            }
+        }
+        let resolvedSignature = renderSignature ?? DebugEditorRenderSignature.make(
+            controller: controller,
+            filePath: filePath,
+            hoveredGutterLine: debugHoveredGutterLine,
+            prefilteredBreakpoints: fileBreakpoints
+        )
         let provider: @MainActor (UInt32) -> DebugGutterLineState? = { [weak self] line in
-            guard let self, !filePath.isEmpty, isDebugActive else { return nil }
+            guard let self, !filePath.isEmpty else { return nil }
+            let matchingBreakpoint = breakpointsByLine[line]
+            if matchingBreakpoint == nil && !isDebugActive {
+                return nil
+            }
             let isPaused = controller.activeSession?.stage == .paused && !controller.isHistoricalMode
             return DebugGutterOverlayHelpers.lineState(
                 for: filePath,
                 line: line,
-                breakpoints: controller.breakpoints,
-                activeExecutionFrame: controller.activeExecutionFrame,
-                selectedCallerFrame: controller.selectedCallerFrame,
-                activeException: controller.activeExceptionHelper,
+                breakpoints: matchingBreakpoint.map { [$0] } ?? [],
+                activeExecutionFrame: isDebugActive ? controller.activeExecutionFrame : nil,
+                selectedCallerFrame: isDebugActive ? controller.selectedCallerFrame : nil,
+                activeException: isDebugActive ? controller.activeExceptionHelper : nil,
                 isPaused: isPaused,
-                hoveredLine: self.debugHoveredGutterLine
+                hoveredLine: self.debugHoveredGutterLine,
+                isSessionActive: isDebugActive
             )
         }
         if let textView = session?.textView {
@@ -3121,7 +3232,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 controller: controller,
                 filePath: filePath,
                 hoveredLine: debugHoveredGutterLine,
-                lineStateProvider: provider
+                lineStateProvider: provider,
+                renderSignature: resolvedSignature
             )
         }
         if let rulerView {
@@ -3134,6 +3246,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             }
             rulerView.needsDisplay = true
         }
+        lastDebugRenderSignature = resolvedSignature
         let signature = "\(controller.activeSessionID ?? 0):\(controller.activeSession?.stage.displayName ?? ""):\(controller.activeSession?.stopGeneration ?? 0):\(controller.selectedFrameID ?? -1):\(controller.isHistoricalMode)"
         if signature != lastDebugStopSignature {
             lastDebugStopSignature = signature
@@ -3147,15 +3260,48 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     }
 
     private func handleDebugGutterHover(_ line: UInt32?) {
-        debugHoveredGutterLine = line
-        debugGeometry?.hoveredGutterLine = line
-        rulerView?.debugHoveredLine = line
-        rulerView?.needsDisplay = true
-        session?.textView.needsDisplay = true
+        debugGutterHoverDismissTask?.cancel()
+        debugGutterHoverDismissTask = nil
+        if let line {
+            debugHoveredGutterLine = line
+            debugGeometry?.hoveredGutterLine = line
+            rulerView?.debugHoveredLine = line
+            rulerView?.needsDisplay = true
+            session?.textView.needsDisplay = true
+            return
+        }
+        guard !isPointerInDebugGutterHoverBar else { return }
+        scheduleDebugGutterHoverDismiss()
+    }
+
+    private func scheduleDebugGutterHoverDismiss() {
+        debugGutterHoverDismissTask?.cancel()
+        debugGutterHoverDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, let self else { return }
+            guard !self.isPointerInDebugGutterHoverBar,
+                  self.rulerView?.debugHoveredLine == nil else {
+                return
+            }
+            self.debugHoveredGutterLine = nil
+            self.debugGeometry?.hoveredGutterLine = nil
+            self.rulerView?.needsDisplay = true
+            self.session?.textView.needsDisplay = true
+        }
     }
 
     func setPointerInDebugPopover(_ inside: Bool) {
         session?.textView.debugPopoverHoverChanged(inside)
+    }
+
+    func setPointerInDebugGutterHoverBar(_ inside: Bool) {
+        isPointerInDebugGutterHoverBar = inside
+        if inside {
+            debugGutterHoverDismissTask?.cancel()
+            debugGutterHoverDismissTask = nil
+        } else if rulerView?.debugHoveredLine == nil {
+            scheduleDebugGutterHoverDismiss()
+        }
     }
 
     private func notifyDebugGeometryChanged() {
@@ -3194,7 +3340,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         } else {
             let glyphIndex = layoutManager.glyphIndexForCharacter(at: location)
             guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
-            lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            let fragmentRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            let glyphRect = layoutManager.boundingRect(
+                forGlyphRange: NSRange(location: glyphIndex, length: 1),
+                in: textContainer
+            )
+            lineRect = glyphRect.isEmpty ? fragmentRect : glyphRect
         }
         let scrollOrigin = scrollView.contentView.bounds.origin
         let y = origin.y + lineRect.minY - scrollOrigin.y
@@ -3595,6 +3746,24 @@ public struct NativeDocumentEditor: View {
         self.session = session
     }
 
+    static func shouldShowDebugOverlay(
+        controller: DebugController,
+        filePath: String,
+        fileBreakpoints: [BreakpointRecord],
+        filePinnedDataTips: [PinnedDataTipRecord],
+        hoveredGutterLine: UInt32?
+    ) -> Bool {
+        guard !filePath.isEmpty else { return false }
+        if controller.activeSession != nil
+            || controller.isHistoricalMode
+            || controller.editingBreakpointLocation != nil
+            || controller.activeAIContextPreview != nil
+            || !filePinnedDataTips.isEmpty {
+            return true
+        }
+        return hoveredGutterLine != nil && !fileBreakpoints.isEmpty
+    }
+
     public var body: some View {
         let language = viewModel.effectiveLanguage(for: document)
         // #58: Reading issues here makes SwiftUI update the representable
@@ -3607,7 +3776,7 @@ public struct NativeDocumentEditor: View {
         let _ = viewModel.navigation.isTransientOverlayPresented
         let debugController = viewModel.debugController
         let documentPath = document.fileURL?.path ?? ""
-        let _ = debugController.breakpoints.count
+        let _ = debugController.breakpoints
         let _ = debugController.activeSessionID
         let _ = debugController.activeSession?.stage
         let _ = debugController.activeSession?.stopGeneration
@@ -3618,15 +3787,28 @@ public struct NativeDocumentEditor: View {
         let _ = debugController.activeHoverDataTip?.expression
         let _ = debugController.hoverDataTipAnchor?.line
         let _ = debugController.activePerfTipElapsedMs
-        let _ = debugController.pinnedDataTips.count
+        let _ = debugController.pinnedDataTips
         let _ = debugController.activeAIContextPreview?.id
         let _ = debugController.editingBreakpointLocation?.line
         let _ = debugController.isHistoricalMode
         let _ = debugController.isNewFunctionBreakpointOpen
         let _ = debugGeometry.revision
         let hoveredGutterLine = debugGeometry.hoveredGutterLine
-        let showsDebugOverlay = !documentPath.isEmpty
-            && (debugController.activeSession != nil || debugController.isHistoricalMode)
+        let fileBreakpoints = documentPath.isEmpty ? [] : debugController.breakpointsForFile(documentPath)
+        let filePinnedDataTips = documentPath.isEmpty ? [] : debugController.pinnedDataTipsForFile(documentPath)
+        let debugRenderSignature = DebugEditorRenderSignature.make(
+            controller: debugController,
+            filePath: documentPath,
+            hoveredGutterLine: hoveredGutterLine,
+            prefilteredBreakpoints: fileBreakpoints
+        )
+        let showsDebugOverlay = Self.shouldShowDebugOverlay(
+            controller: debugController,
+            filePath: documentPath,
+            fileBreakpoints: fileBreakpoints,
+            filePinnedDataTips: filePinnedDataTips,
+            hoveredGutterLine: hoveredGutterLine
+        )
         ZStack(alignment: .topLeading) {
             NativeDocumentEditorRepresentable(
                 viewModel: viewModel,
@@ -3641,7 +3823,8 @@ public struct NativeDocumentEditor: View {
                 issueNavigationRevealToken: issueNavigationRevealToken, // #57
                 scrollRestoreToken: scrollRestoreToken,
                 hoveredGutterLine: hoveredGutterLine,
-                debugGeometry: debugGeometry
+                debugGeometry: debugGeometry,
+                debugRenderSignature: debugRenderSignature
             )
             if showsDebugOverlay {
                 DebugEditorOverlayHostView(
@@ -3655,6 +3838,9 @@ public struct NativeDocumentEditor: View {
                     showModalSheets: false,
                     onDataTipHoverChange: { inside in
                         debugGeometry.setPointerInDebugPopover(inside)
+                    },
+                    onGutterHoverBarHoverChange: { inside in
+                        debugGeometry.setPointerInDebugGutterHoverBar(inside)
                     }
                 )
             }
@@ -3697,6 +3883,7 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
     let scrollRestoreToken: Int
     let hoveredGutterLine: UInt32?
     let debugGeometry: DebugEditorGeometryModel
+    let debugRenderSignature: DebugEditorRenderSignature
     func makeCoordinator() -> Coordinator {
         DocumentEditorCoordinator()
     }
@@ -3749,7 +3936,8 @@ struct NativeDocumentEditorRepresentable: NSViewRepresentable {
             controller: viewModel.debugController,
             documentPath: document.fileURL?.path,
             hoveredGutterLine: hoveredGutterLine,
-            geometry: debugGeometry
+            geometry: debugGeometry,
+            renderSignature: debugRenderSignature
         )
     }
 }

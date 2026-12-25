@@ -164,7 +164,8 @@ public enum DebugGutterOverlayHelpers {
     /// relocation between `requestedLine` and `boundLine` into account.
     public static func glyphKind(
         for record: BreakpointRecord,
-        atLine line: UInt32? = nil
+        atLine line: UInt32? = nil,
+        isSessionActive: Bool = true
     ) -> DebugGutterGlyphKind {
         let isConditional = hasConditionOrHitCount(record)
 
@@ -191,6 +192,9 @@ public enum DebugGutterOverlayHelpers {
         case .verified:
             return isConditional ? .conditionalVerified : .verified
         case .pending:
+            if !isSessionActive {
+                return isConditional ? .conditionalVerified : .verified
+            }
             return isConditional ? .conditionalPending : .pending
         case .rejected:
             return .rejected
@@ -260,14 +264,17 @@ public enum DebugGutterOverlayHelpers {
         selectedCallerFrame: DebugStackFrame?,
         activeException: ExceptionHelperInfo?,
         isPaused: Bool,
-        hoveredLine: UInt32?
+        hoveredLine: UInt32?,
+        isSessionActive: Bool = true
     ) -> DebugGutterLineState {
         let matchingRecord = breakpoints.first { record in
             guard record.kind == .source, let path = record.canonicalPath else { return false }
             guard DiagnosticTargetIdentity.pathsMatch(path, filePath) else { return false }
             return record.boundLine == line || record.requestedLine == line
         }
-        let glyph = matchingRecord.map { glyphKind(for: $0, atLine: line) }
+        let glyph = matchingRecord.map {
+            glyphKind(for: $0, atLine: line, isSessionActive: isSessionActive)
+        }
         let highlight = lineHighlight(
             for: filePath,
             line: line,
@@ -867,6 +874,11 @@ public struct DebugGutterHoverBarView: View {
             .help("Breakpoint Settings…")
             .accessibilityLabel("Breakpoint Settings")
             .accessibilityIdentifier("debug.gutter.hoverBar.settings")
+
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .frame(width: 1, height: 12)
+                .accessibilityHidden(true)
 
             Button(action: onToggleEnabled) {
                 MinkIcon(

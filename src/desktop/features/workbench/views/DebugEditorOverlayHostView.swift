@@ -166,6 +166,7 @@ public struct DebugEditorOverlayHostView: View {
     public let hoveredGutterLine: UInt32?
     public let showModalSheets: Bool
     public let onDataTipHoverChange: ((Bool) -> Void)?
+    public let onGutterHoverBarHoverChange: ((Bool) -> Void)?
 
     public init(
         controller: DebugController,
@@ -176,7 +177,8 @@ public struct DebugEditorOverlayHostView: View {
         gutterWidth: CGFloat = 56,
         hoveredGutterLine: UInt32? = nil,
         showModalSheets: Bool = true,
-        onDataTipHoverChange: ((Bool) -> Void)? = nil
+        onDataTipHoverChange: ((Bool) -> Void)? = nil,
+        onGutterHoverBarHoverChange: ((Bool) -> Void)? = nil
     ) {
         self.controller = controller
         self.filePath = filePath
@@ -187,6 +189,7 @@ public struct DebugEditorOverlayHostView: View {
         self.hoveredGutterLine = hoveredGutterLine
         self.showModalSheets = showModalSheets
         self.onDataTipHoverChange = onDataTipHoverChange
+        self.onGutterHoverBarHoverChange = onGutterHoverBarHoverChange
     }
 
     private var filePinnedDataTips: [PinnedDataTipRecord] {
@@ -245,12 +248,18 @@ public struct DebugEditorOverlayHostView: View {
                                 controller.setBreakpointEnabled(id: record.id, enabled: !record.enabled)
                             }
                         )
+                        .onHover { hovering in
+                            onGutterHoverBarHoverChange?(hovering)
+                        }
                         .offset(x: origin.x, y: origin.y)
                     } else if controller.activeSession?.stage == .paused,
                               !controller.isHistoricalMode,
                               controller.activeExecutionFrame?.sourceLine != hoveredLine {
                         DebugRunToClickGlyphView(line: hoveredLine) {
                             controller.runToClick(filePath: filePath, line: hoveredLine)
+                        }
+                        .onHover { hovering in
+                            onGutterHoverBarHoverChange?(hovering)
                         }
                         .offset(x: gutterWidth + 4, y: lineY + max(0, (lineHeight - 18) / 2))
                     }
