@@ -242,34 +242,135 @@ pub fn run_restore_process(
             }
         }
         Ok(status) => {
-            let summary = sanitize_text(&format!(
-                "dotnet restore failed ({}).",
-                exit_description(status)
-            ));
-            let output = if stderr.trim().is_empty() {
-                stdout.trim()
-            } else {
-                stderr.trim()
-            };
-            let detail = if output.is_empty() {
-                None
-            } else {
-                Some(truncate_chars(&sanitize_text(output), 1200))
-            };
+            let (summary, detail) =
+                format_restore_failure_output(&exit_description(status), &stdout, &stderr);
             RestoreOutcome::Failed { summary, detail }
         }
         Err(summary) => {
-            let detail = if stderr.trim().is_empty() {
-                None
-            } else {
-                Some(truncate_chars(&sanitize_text(stderr.trim()), 1200))
-            };
+            let (_, detail) = format_restore_failure_output("error", &stdout, &stderr);
             RestoreOutcome::Failed {
                 summary: sanitize_text(&summary),
                 detail,
             }
         }
     }
+}
+
+fn strip_trailing_msbuild_project_tag(line: &str) -> &str {
+    let trimmed = line.trim_end();
+    if let Some(open) = trimmed.rfind(" [")
+        && trimmed.ends_with(']')
+    {
+        let inside = &trimmed[open + 2..trimmed.len() - 1];
+        if inside.ends_with(".csproj")
+            || inside.ends_with(".fsproj")
+            || inside.ends_with(".vbproj")
+            || inside.ends_with(".sln")
+            || inside.ends_with(".slnx")
+        {
+            return trimmed[..open].trim_end();
+        }
+    }
+    trimmed
+}
+
+fn extract_error_code(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    for i in 0..bytes.len().saturating_sub(4) {
+        if (bytes[i..].starts_with(b"NU") || bytes[i..].starts_with(b"MSB"))
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            let prefix_len = if bytes[i..].starts_with(b"MSB") { 3 } else { 2 };
+            let rest = &text[i + prefix_len..];
+            let digits: String = rest
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect();
+            if digits.len() == 4 {
+                return Some(format!("{}{}", &text[i..i + prefix_len], digits));
+            }
+        }
+    }
+    None
+}
+
+/// Extracts concise, deduplicated MSBuild/NuGet error lines from `dotnet restore`
+/// output so real failures (such as `NU1301` 403/401 auth errors at the end of
+/// stdout) are never buried or truncated behind early `Restored ...` lines.
+pub fn format_restore_failure_output(
+    exit_desc: &str,
+    stdout: &str,
+    stderr: &str,
+) -> (String, Option<String>) {
+    let combined = match (stderr.trim(), stdout.trim()) {
+        ("", "") => String::new(),
+        ("", out) => out.to_string(),
+        (err, "") => err.to_string(),
+        (err, out) => format!("{err}\n{out}"),
+    };
+    let lower = combined.to_ascii_lowercase();
+    let mut extracted: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut first_code: Option<String> = None;
+
+    for raw_line in combined.lines() {
+        let cleaned = strip_trailing_msbuild_project_tag(raw_line);
+        if cleaned.trim().is_empty() {
+            continue;
+        }
+        if let Some(pos) = cleaned.find(": error ") {
+            let err_part = cleaned[pos + 2..].trim();
+            if first_code.is_none() {
+                first_code = extract_error_code(err_part);
+            }
+            let sanitized = sanitize_text(err_part);
+            if seen.insert(sanitized.clone()) {
+                extracted.push(sanitized);
+            }
+        } else if cleaned.to_ascii_lowercase().contains("could not be authenticated") {
+            let trimmed = cleaned
+                .find(": warning")
+                .map(|pos| cleaned[pos + 2..].trim())
+                .unwrap_or_else(|| cleaned.trim());
+            let sanitized = sanitize_text(trimmed);
+            if seen.insert(sanitized.clone()) {
+                extracted.push(sanitized);
+            }
+        }
+    }
+
+    let is_auth_failure = lower.contains("401 (unauthorized)")
+        || lower.contains("403 (forbidden)")
+        || lower.contains("401 unauthorized")
+        || lower.contains("403 forbidden")
+        || lower.contains("could not be authenticated");
+
+    let summary = if first_code.as_deref() == Some("NU1301") && is_auth_failure {
+        "Restore failed: package source authentication rejected (NU1301).".to_string()
+    } else if first_code.as_deref() == Some("NU1301") {
+        "Restore failed: package source unreachable (NU1301).".to_string()
+    } else if let Some(code) = &first_code {
+        format!("Restore failed ({code}, {exit_desc}).")
+    } else {
+        format!("dotnet restore failed ({exit_desc}).")
+    };
+
+    let detail = if !extracted.is_empty() {
+        Some(truncate_chars(&extracted.join("\n"), 1600))
+    } else if !combined.is_empty() {
+        let sanitized = sanitize_text(&combined);
+        let chars: Vec<char> = sanitized.chars().collect();
+        if chars.len() > 1400 {
+            let tail: String = chars[chars.len() - 1400..].iter().collect();
+            Some(format!("...{tail}"))
+        } else {
+            Some(sanitized)
+        }
+    } else {
+        None
+    };
+
+    (sanitize_text(&summary), detail)
 }
 
 // ---------------------------------------------------------------------------

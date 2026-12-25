@@ -101,7 +101,7 @@ public struct NuGetManagerView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(MinkPalette.canvas.color)
 
-            NuGetSheetsView(controller: controller)
+            NuGetSheetsView(controller: controller, onOpenFile: onOpenFile)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MinkPalette.canvas.color)

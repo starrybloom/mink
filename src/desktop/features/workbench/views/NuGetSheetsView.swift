@@ -6,9 +6,47 @@ import SwiftUI
 @MainActor
 public struct NuGetSheetsView: View {
     @Bindable private var controller: NuGetController
+    public let onOpenFile: ((String) -> Void)?
 
-    public init(controller: NuGetController) {
+    public init(
+        controller: NuGetController,
+        onOpenFile: ((String) -> Void)? = nil
+    ) {
         self.controller = controller
+        self.onOpenFile = onOpenFile
+    }
+
+    private var workspaceConfigPath: String? {
+        controller.sourcesReport?.configFiles.first(where: { $0.scope == .workspace })?.path
+            ?? controller.sourcesReport?.configFiles.first?.path
+    }
+
+    private func isSourceAuthFailure(summary: String, detail: String) -> Bool {
+        let combined = "\(summary) \(detail)".lowercased()
+        return combined.contains("nu1301")
+            || combined.contains("401")
+            || combined.contains("403")
+            || combined.contains("authenticated")
+    }
+
+    private func scrollableFailureDetail(_ text: String) -> some View {
+        ScrollView(.vertical) {
+            Text(text)
+                .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
+                .foregroundStyle(MinkPalette.sub.color)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+        }
+        .frame(minHeight: 56, maxHeight: 170)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(MinkPalette.console.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
+        )
     }
 
     public var hasActiveSheet: Bool {
@@ -216,7 +254,7 @@ public struct NuGetSheetsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 MinkCrispText(
                     failure.summary,
                     size: 13,
@@ -225,14 +263,9 @@ public struct NuGetSheetsView: View {
                     horizontalAlignment: .leading,
                     lineLimit: nil
                 )
-                MinkCrispText(
-                    failure.detail,
-                    size: 12,
-                    weight: .regular,
-                    color: MinkPalette.sub.color,
-                    horizontalAlignment: .leading,
-                    lineLimit: nil
-                )
+                if !failure.detail.isEmpty {
+                    scrollableFailureDetail(failure.detail)
+                }
                 MinkCrispText(
                     retainedNote,
                     size: 12,
@@ -244,6 +277,19 @@ public struct NuGetSheetsView: View {
             }
 
             HStack(spacing: 8) {
+                if isSourceAuthFailure(summary: failure.summary, detail: failure.detail),
+                   let configPath = workspaceConfigPath,
+                   let onOpenFile {
+                    NuGetActionButton(
+                        title: "Open NuGet.config",
+                        icon: .fileCode,
+                        role: .secondary,
+                        identifier: "nuget.sheet.installFailed.openConfig"
+                    ) {
+                        controller.dismissInstallFailure()
+                        onOpenFile(configPath)
+                    }
+                }
                 Spacer(minLength: 0)
                 NuGetActionButton(
                     title: "Close",
@@ -270,7 +316,7 @@ public struct NuGetSheetsView: View {
             }
         }
         .padding(18)
-        .frame(width: 432, alignment: .topLeading)
+        .frame(width: 480, alignment: .topLeading)
         .modifier(NuGetSheetSurfaceModifier())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("nuget.sheet.installFailed")
@@ -440,7 +486,7 @@ public struct NuGetSheetsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 MinkCrispText(
                     failure.summary,
                     size: 13,
@@ -449,14 +495,7 @@ public struct NuGetSheetsView: View {
                     horizontalAlignment: .leading,
                     lineLimit: nil
                 )
-                MinkCrispText(
-                    "\(modifiedPrefix)\(failure.detail)",
-                    size: 12,
-                    weight: .regular,
-                    color: MinkPalette.sub.color,
-                    horizontalAlignment: .leading,
-                    lineLimit: nil
-                )
+                scrollableFailureDetail("\(modifiedPrefix)\(failure.detail)")
                 MinkCrispText(
                     "\(failure.currentVersion) stays visible; \(failure.targetVersion) is unverified until Refresh.",
                     size: 12,
@@ -468,6 +507,19 @@ public struct NuGetSheetsView: View {
             }
 
             HStack(spacing: 8) {
+                if isSourceAuthFailure(summary: failure.summary, detail: failure.detail),
+                   let configPath = workspaceConfigPath,
+                   let onOpenFile {
+                    NuGetActionButton(
+                        title: "Open NuGet.config",
+                        icon: .fileCode,
+                        role: .secondary,
+                        identifier: "nuget.sheet.updateFailed.openConfig"
+                    ) {
+                        controller.dismissUpdateFailure()
+                        onOpenFile(configPath)
+                    }
+                }
                 Spacer(minLength: 0)
                 NuGetActionButton(
                     title: "Close",
@@ -487,7 +539,7 @@ public struct NuGetSheetsView: View {
             }
         }
         .padding(18)
-        .frame(width: 452, alignment: .topLeading)
+        .frame(width: 500, alignment: .topLeading)
         .modifier(NuGetSheetSurfaceModifier())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("nuget.sheet.updateFailed")

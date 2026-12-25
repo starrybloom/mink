@@ -1226,3 +1226,37 @@ fn production_restore_runner_uses_dotnet_and_sanitizes_failure() {
     assert!(args.contains("App.csproj"), "dotnet args: {args}");
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn restore_failure_formatter_surfaces_nu1301_auth_errors_beyond_noisy_warnings() {
+    let mut stdout = String::from("Determining projects to restore...\n");
+    for i in 0..40 {
+        stdout.push_str(&format!(
+            "  Restored /work/src/Project{i}/Project{i}.csproj (in 150 ms).\n"
+        ));
+    }
+    stdout.push_str(
+        "/usr/local/share/dotnet/sdk/10.0.402/NuGet.targets(198,5): warning : Your request could not be authenticated by the GitHub Packages service. [/work/test/App.Tests.csproj]\n\
+         /work/test/App.Tests.csproj : error NU1301: Failed to retrieve information about 'Acme.Pkg' from remote source 'https://user:secretpass@nuget.pkg.github.com/org/index.json'.\n\
+         /work/test/App.Tests.csproj : error NU1301:   Response status code does not indicate success: 403 (Forbidden).\n\
+         /work/src/App.Api/App.Api.csproj : error NU1301: Failed to retrieve information about 'Acme.Pkg' from remote source 'https://user:secretpass@nuget.pkg.github.com/org/index.json'. [/work/test/App.Tests.csproj]\n",
+    );
+    let (summary, detail) =
+        mink_runtime::nuget::mutations::format_restore_failure_output("exit code 1", &stdout, "");
+    assert_eq!(
+        summary,
+        "Restore failed: package source authentication rejected (NU1301)."
+    );
+    let detail = detail.expect("detail should be present");
+    assert!(detail.contains("error NU1301: Failed to retrieve information about 'Acme.Pkg'"));
+    assert!(detail.contains("403 (Forbidden)"));
+    assert!(!detail.contains("secretpass"));
+    assert!(!detail.contains("Restored /work/src/Project0"));
+    // Deduplicated across project references.
+    assert_eq!(
+        detail
+            .matches("Failed to retrieve information about 'Acme.Pkg'")
+            .count(),
+        1
+    );
+}
