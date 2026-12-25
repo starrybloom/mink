@@ -270,10 +270,7 @@ public struct WorkbenchView: View {
         let nuGetManagerController = viewModel.selectedLeftRailTab == .nuGetManager
             ? viewModel.nuGet : nil
         let sidebarWidth: CGFloat = {
-            guard viewModel.isSidebarVisible else { return 0 }
-            if nuGetManagerController != nil {
-                return min(NuGetSidebarView.width, availableSidebarWidth)
-            }
+            guard viewModel.isSidebarVisible, nuGetManagerController == nil else { return 0 }
             return viewModel.effectiveSidebarWidth(forAvailableWidth: availableSidebarWidth)
         }()
         let centralX: CGFloat = railWidth + sidebarWidth
@@ -324,7 +321,7 @@ public struct WorkbenchView: View {
                 .fill(MinkPalette.canvas.color)
                 .frame(width: width, height: height)
 
-            if viewModel.isSidebarVisible {
+            if viewModel.isSidebarVisible && nuGetManagerController == nil {
                 let inset = compact ? toolbarHeight : 0
                 Group {
                     if viewModel.selectedLeftRailTab == .explorer {
@@ -336,10 +333,6 @@ public struct WorkbenchView: View {
                             toolbarHeight: toolbarHeight,
                             rowHeight: usesLiveResponsiveLayout ? WorkbenchTreeRowView.liveRowHeight : WorkbenchTreeRowView.referenceRowHeight
                         )
-                    } else if let nuGet = nuGetManagerController {
-                        NuGetSidebarView(controller: nuGet)
-                            .workbenchRegion(.sidebar)
-                            .padding(.top, toolbarHeight - inset)
                     } else {
                         toolPanel(viewModel.selectedLeftRailTab)
                             .workbenchRegion(.sidebar)

@@ -1,14 +1,18 @@
 import MinkDesignSystem
 import SwiftUI
 
-/// Top-level Visual Studio-style NuGet Package Manager host with a single
-/// cohesive top chrome (tabs, project scope, package source selector, gear,
-/// search/filter bar) and the modal sheet overlay from `NuGetSheetsView`.
+/// Top-level Visual Studio for Windows–fidelity NuGet Package Manager host:
+/// Row 1: Underline tabs (Browse, Installed, Updates, Consolidate) + right
+///        title-selector menu (`Manage Packages for Solution` /
+///        `NuGet Package Manager: <Project>`).
+/// Row 2: Search box, Refresh, `Include prerelease`, contextual action on the
+///        left; `Package source:` + dropdown + gear on the right.
 @MainActor
 public struct NuGetManagerView: View {
     @Bindable private var controller: NuGetController
     public let onRestorePackages: (() -> Void)?
     public let onOpenFile: ((String) -> Void)?
+    let initialDetailTab: NuGetDetailTab
 
     @State private var previousPackageSection: NuGetSection = .installed
     @State private var lastObservedBrowseQuery: String?
@@ -21,10 +25,23 @@ public struct NuGetManagerView: View {
         self.controller = controller
         self.onRestorePackages = onRestorePackages
         self.onOpenFile = onOpenFile
+        self.initialDetailTab = .details
     }
 
-    private var installedCount: Int {
-        controller.installedPackageGroups.count
+    init(
+        controller: NuGetController,
+        onRestorePackages: (() -> Void)? = nil,
+        onOpenFile: ((String) -> Void)? = nil,
+        initialDetailTab: NuGetDetailTab
+    ) {
+        self.controller = controller
+        self.onRestorePackages = onRestorePackages
+        self.onOpenFile = onOpenFile
+        self.initialDetailTab = initialDetailTab
+    }
+
+    private var hasUnresolvedInstalledVersion: Bool {
+        controller.directReferences.contains { $0.provenance == .unresolved }
     }
 
     private var availableUpdatesCount: Int {
@@ -69,10 +86,15 @@ public struct NuGetManagerView: View {
     public var body: some View {
         ZStack {
             VStack(alignment: .leading, spacing: 0) {
-                headerTabRow
-                if controller.selectedSection != .sources {
+                VStack(alignment: .leading, spacing: 0) {
+                    headerTabRow
                     headerSearchRow
                 }
+                .background(MinkPalette.bar.color)
+                .overlay(alignment: .bottom) {
+                    MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
+                }
+
                 activeSectionView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -113,56 +135,296 @@ public struct NuGetManagerView: View {
         .accessibilityIdentifier("nuget.manager")
     }
 
-    // MARK: - Header Row 1: Visual Studio Tabs + Project Scope + Package Source + Gear
+    // MARK: - Header Row 1: Visual Studio Tabs + Right Title Selector
 
     private var headerTabRow: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 2) {
+            HStack(spacing: 18) {
                 vsTabButton(
                     title: "Browse",
                     section: .browse,
-                    badge: nil,
-                    badgeTone: .neutral,
+                    showsWarningTriangle: false,
+                    countBadge: nil,
                     identifier: "nuget.tab.browse"
                 )
                 vsTabButton(
                     title: "Installed",
                     section: .installed,
-                    badge: "\(installedCount)",
-                    badgeTone: .neutral,
+                    showsWarningTriangle: hasUnresolvedInstalledVersion,
+                    countBadge: nil,
                     identifier: "nuget.tab.installed"
                 )
                 vsTabButton(
                     title: "Updates",
                     section: .updates,
-                    badge: availableUpdatesCount > 0 ? "\(availableUpdatesCount)" : nil,
-                    badgeTone: .info,
+                    showsWarningTriangle: false,
+                    countBadge: availableUpdatesCount > 0 ? availableUpdatesCount : nil,
                     identifier: "nuget.tab.updates"
                 )
                 vsTabButton(
                     title: "Consolidate",
                     section: .consolidate,
-                    badge: consolidateDriftCount > 0 ? "\(consolidateDriftCount)" : nil,
-                    badgeTone: .warning,
+                    showsWarningTriangle: false,
+                    countBadge: consolidateDriftCount > 0 ? consolidateDriftCount : nil,
                     identifier: "nuget.tab.consolidate"
                 )
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 12)
 
-            HStack(spacing: 8) {
-                projectScopeMenu
+            titleScopeMenu
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity)
+        .frame(height: 36)
+    }
 
+    private func vsTabButton(
+        title: String,
+        section: NuGetSection,
+        showsWarningTriangle: Bool,
+        countBadge: Int?,
+        identifier: String
+    ) -> some View {
+        let isActive = controller.selectedSection == section
+        let accessLabel: String = {
+            if let countBadge { return "\(title), \(countBadge)" }
+            if showsWarningTriangle { return "\(title), warnings" }
+            return title
+        }()
+
+        return Button {
+            controller.selectedSection = section
+            if section == .browse, case .idle = controller.browseState {
+                controller.browseSelectedSourceIfTrusted()
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Spacer(minLength: 0)
                 HStack(spacing: 5) {
                     MinkCrispText(
-                        "Package source:",
-                        size: 11.5,
+                        title,
+                        size: 13.5,
+                        weight: isActive ? .semibold : .regular,
+                        color: isActive ? MinkPalette.ink.color : MinkPalette.sub.color,
+                        lineLimit: 1,
+                        accessibilityHidden: true
+                    )
+
+                    if showsWarningTriangle {
+                        MinkIcon(
+                            .triangleAlert,
+                            size: 12,
+                            accessibilityLabel: nil,
+                            appliesBakedRotation: false,
+                            tint: MinkPalette.warn.color
+                        )
+                        .accessibilityHidden(true)
+                    }
+
+                    if let countBadge {
+                        MinkCrispText(
+                            "\(countBadge)",
+                            size: 10.5,
+                            weight: .semibold,
+                            color: MinkPalette.onPrimary.color,
+                            horizontalAlignment: .center,
+                            lineLimit: 1,
+                            accessibilityHidden: true
+                        )
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 16, minHeight: 16, maxHeight: 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(MinkPalette.dialogPrimaryButtonFill.color)
+                        )
+                    }
+                }
+                Rectangle()
+                    .fill(isActive ? MinkPalette.link.color : Color.clear)
+                    .frame(height: 2)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessLabel)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var titleScopeMenu: some View {
+        let titleText: String = {
+            if let project = controller.selectedProject {
+                return "NuGet Package Manager: \(project.name)"
+            }
+            return "Manage Packages for Solution"
+        }()
+
+        return Menu {
+            Button {
+                controller.selectedProjectPath = nil
+            } label: {
+                Text(controller.selectedProjectPath == nil
+                    ? "✓ Manage Packages for Solution (All Projects)"
+                    : "Manage Packages for Solution (All Projects)")
+            }
+
+            if !controller.projects.isEmpty {
+                Divider()
+                ForEach(controller.projects) { project in
+                    let isSelected = controller.selectedProjectPath == project.path
+                    Button {
+                        controller.selectedProjectPath = project.path
+                        if controller.referencesByProjectPath[project.path] == nil {
+                            controller.loadReferencesOffline(forProjectPath: project.path)
+                        }
+                    } label: {
+                        Text(isSelected ? "✓ \(project.name)" : project.name)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(titleText)
+                    .font(MinkTypography.font(size: 15, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                MinkIcon(
+                    .chevronDown,
+                    size: 11,
+                    accessibilityLabel: nil,
+                    appliesBakedRotation: false,
+                    tint: MinkPalette.sub.color
+                )
+                .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 4)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(titleText)
+        .accessibilityIdentifier("nuget.header.projectSelector")
+        .help("Switch between Manage Packages for Solution and a single project")
+    }
+
+    // MARK: - Header Row 2: Search + Refresh + Include Prerelease + Contextual Action | Package Source + Gear
+
+    private var headerSearchRow: some View {
+        let isBrowse = controller.selectedSection == .browse
+        let isSources = controller.selectedSection == .sources
+        let queryBinding = isBrowse ? $controller.browseQuery : $controller.filterQuery
+        let currentQuery = isBrowse ? controller.browseQuery : controller.filterQuery
+        let placeholder = isBrowse ? "Search (⌘L)" : "Search packages…"
+
+        return HStack(spacing: 8) {
+            if !isSources {
+                // Search Box
+                HStack(spacing: 6) {
+                    TextField(placeholder, text: queryBinding)
+                        .textFieldStyle(.plain)
+                        .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                        .foregroundStyle(MinkPalette.ink.color)
+                        .onSubmit {
+                            if isBrowse {
+                                lastObservedBrowseQuery = controller.browseQuery
+                                controller.search(query: controller.browseQuery)
+                            }
+                        }
+                        .accessibilityIdentifier("nuget.searchField")
+
+                    if isBrowse && isBrowseSearching {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.72)
+                            .accessibilityHidden(true)
+                    }
+
+                    if !currentQuery.isEmpty {
+                        Button {
+                            if isBrowse {
+                                controller.browseQuery = ""
+                                lastObservedBrowseQuery = ""
+                                controller.browseSelectedSourceIfTrusted(query: "")
+                            } else {
+                                controller.filterQuery = ""
+                            }
+                        } label: {
+                            MinkIcon(
+                                .x,
+                                size: 11.5,
+                                accessibilityLabel: nil,
+                                appliesBakedRotation: false,
+                                tint: MinkPalette.sub.color
+                            )
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                        .accessibilityIdentifier("nuget.searchClear")
+                    }
+
+                    MinkIcon(
+                        .search,
+                        size: 12.5,
+                        accessibilityLabel: nil,
+                        appliesBakedRotation: false,
+                        tint: MinkPalette.sub.color
+                    )
+                    .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 8)
+                .frame(minWidth: 220, idealWidth: 290, maxWidth: 330)
+                .frame(height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(MinkPalette.controlFace.color)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(MinkPalette.controlBorder.color, lineWidth: 1)
+                )
+
+                // Refresh icon button right beside search box
+                refreshButton
+
+                // Include prerelease checkbox right beside Refresh
+                Toggle(isOn: $controller.includePrerelease) {
+                    MinkCrispText(
+                        "Include prerelease",
+                        size: 12,
                         weight: .regular,
-                        color: MinkPalette.sub.color,
+                        color: MinkPalette.ink.color,
                         lineLimit: 1
                     )
-                    packageSourceMenu
                 }
+                .toggleStyle(.checkbox)
+                .accessibilityIdentifier("nuget.header.includePrerelease")
+
+                // Contextual action right beside checkbox
+                contextualActions
+            }
+
+            Spacer(minLength: 8)
+
+            // Right side: Package source label + dropdown + gear
+            HStack(spacing: 6) {
+                MinkCrispText(
+                    "Package source:",
+                    size: 12,
+                    weight: .regular,
+                    color: MinkPalette.sub.color,
+                    lineLimit: 1
+                )
+
+                packageSourceMenu
 
                 NuGetIconButton(
                     icon: .settings,
@@ -184,298 +446,13 @@ public struct NuGetManagerView: View {
             }
         }
         .padding(.horizontal, 14)
+        .padding(.bottom, 6)
         .frame(maxWidth: .infinity)
         .frame(height: 38)
-        .background(MinkPalette.bar.color)
-        .overlay(alignment: .bottom) {
-            MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-        }
-    }
-
-    private func vsTabButton(
-        title: String,
-        section: NuGetSection,
-        badge: String?,
-        badgeTone: NuGetTone,
-        identifier: String
-    ) -> some View {
-        let isActive = controller.selectedSection == section
-        return Button {
-            controller.selectedSection = section
-            if section == .browse, case .idle = controller.browseState {
-                controller.browseSelectedSourceIfTrusted()
-            }
-        } label: {
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                HStack(spacing: 5) {
-                    MinkCrispText(
-                        title,
-                        size: 12.5,
-                        weight: isActive ? .semibold : .medium,
-                        color: isActive ? MinkPalette.ink.color : MinkPalette.sub.color,
-                        lineLimit: 1,
-                        accessibilityHidden: true
-                    )
-                    if let badge {
-                        MinkCrispText(
-                            badge,
-                            size: 10.5,
-                            weight: .semibold,
-                            color: badgeTone == .neutral ? MinkPalette.sub.color : badgeTone.foreground,
-                            lineLimit: 1,
-                            accessibilityHidden: true
-                        )
-                        .padding(.horizontal, 5)
-                        .frame(height: 16)
-                        .background(
-                            Capsule()
-                                .fill(badgeTone == .neutral ? MinkPalette.controlFace.color : badgeTone.background)
-                        )
-                    }
-                }
-                .padding(.horizontal, 10)
-                Spacer(minLength: 0)
-                Rectangle()
-                    .fill(isActive ? MinkPalette.link.color : Color.clear)
-                    .frame(height: 2)
-            }
-            .frame(height: 38)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(badge.map { "\(title), \($0)" } ?? title)
-        .accessibilityAddTraits(isActive ? .isSelected : [])
-        .accessibilityIdentifier(identifier)
-    }
-
-    private var projectScopeMenu: some View {
-        let currentLabel = controller.selectedProject?.name ?? "All Projects"
-        return Menu {
-            Button {
-                controller.selectedProjectPath = nil
-            } label: {
-                Text(controller.selectedProjectPath == nil ? "✓ All Projects" : "All Projects")
-            }
-
-            if !controller.projects.isEmpty {
-                Divider()
-                ForEach(controller.projects) { project in
-                    let isSelected = controller.selectedProjectPath == project.path
-                    Button {
-                        controller.selectedProjectPath = project.path
-                        if controller.referencesByProjectPath[project.path] == nil {
-                            controller.loadReferencesOffline(forProjectPath: project.path)
-                        }
-                    } label: {
-                        Text(isSelected ? "✓ \(project.name)" : project.name)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                MinkIcon(
-                    controller.selectedProject == nil ? .boxes : .box,
-                    size: 12,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: controller.selectedProject == nil
-                        ? MinkPalette.iconSolution.color
-                        : MinkPalette.iconProject.color
-                )
-                .accessibilityHidden(true)
-
-                MinkCrispText(
-                    currentLabel,
-                    size: 12,
-                    weight: .medium,
-                    color: MinkPalette.ink.color,
-                    lineLimit: 1,
-                    truncationMode: .tail
-                )
-
-                MinkIcon(
-                    .chevronDown,
-                    size: 10.5,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: MinkPalette.sub.color
-                )
-                .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 25)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(MinkPalette.controlFace.color)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(MinkPalette.controlBorder.color, lineWidth: 1)
-            )
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .accessibilityLabel("Project scope: \(currentLabel)")
-        .accessibilityIdentifier("nuget.header.projectSelector")
-        .help("Switch between Solution-level (All Projects) and a single project")
-    }
-
-    private var packageSourceMenu: some View {
-        Menu {
-            ForEach(availableSources) { source in
-                let isSelected = controller.selectedSourceKey == source.key
-                let label = source.status == .disabled ? "\(source.key) (disabled)" : source.key
-                Button {
-                    controller.selectedSourceKey = source.key
-                    if controller.selectedSection == .browse {
-                        controller.browseSelectedSourceIfTrusted()
-                    }
-                } label: {
-                    Text(isSelected ? "✓ \(label)" : label)
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                MinkCrispText(
-                    activeSourceKey,
-                    size: 12,
-                    weight: .medium,
-                    color: MinkPalette.ink.color,
-                    lineLimit: 1,
-                    truncationMode: .tail
-                )
-                MinkIcon(
-                    .chevronDown,
-                    size: 10.5,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: MinkPalette.sub.color
-                )
-                .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 8)
-            .frame(minWidth: 110, maxWidth: 180, minHeight: 25, maxHeight: 25)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(MinkPalette.controlFace.color)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(MinkPalette.controlBorder.color, lineWidth: 1)
-            )
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .accessibilityLabel("Package source: \(activeSourceKey)")
-        .accessibilityIdentifier("nuget.header.sourceSelector")
-        .help("Select active package source")
-    }
-
-    // MARK: - Header Row 2: Visual Studio Search & Filter Bar
-
-    private var headerSearchRow: some View {
-        let isBrowse = controller.selectedSection == .browse
-        let queryBinding = isBrowse ? $controller.browseQuery : $controller.filterQuery
-        let currentQuery = isBrowse ? controller.browseQuery : controller.filterQuery
-        let placeholder = isBrowse
-            ? "Search \(activeSourceKey)…"
-            : "Filter packages…"
-
-        return HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                MinkIcon(
-                    .search,
-                    size: 13,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: MinkPalette.sub.color
-                )
-                .accessibilityHidden(true)
-
-                TextField(placeholder, text: queryBinding)
-                    .textFieldStyle(.plain)
-                    .font(MinkTypography.font(size: 12.5, weight: .regular, family: .ui))
-                    .foregroundStyle(MinkPalette.ink.color)
-                    .onSubmit {
-                        if isBrowse {
-                            lastObservedBrowseQuery = controller.browseQuery
-                            controller.search(query: controller.browseQuery)
-                        }
-                    }
-                    .accessibilityIdentifier("nuget.searchField")
-
-                if isBrowse && isBrowseSearching {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.75)
-                        .accessibilityHidden(true)
-                }
-
-                if !currentQuery.isEmpty {
-                    Button {
-                        if isBrowse {
-                            controller.browseQuery = ""
-                            lastObservedBrowseQuery = ""
-                            controller.browseSelectedSourceIfTrusted(query: "")
-                        } else {
-                            controller.filterQuery = ""
-                        }
-                    } label: {
-                        MinkIcon(
-                            .x,
-                            size: 12,
-                            accessibilityLabel: nil,
-                            appliesBakedRotation: false,
-                            tint: MinkPalette.sub.color
-                        )
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
-                    .accessibilityIdentifier("nuget.searchClear")
-                }
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 28)
-            .frame(maxWidth: 440)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(MinkPalette.filterFieldBackground.color)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(MinkPalette.controlBorder.color, lineWidth: 1)
-            )
-
-            Toggle(isOn: $controller.includePrerelease) {
-                MinkCrispText(
-                    "Include prerelease",
-                    size: 12,
-                    weight: .regular,
-                    color: MinkPalette.ink.color,
-                    lineLimit: 1
-                )
-            }
-            .toggleStyle(.checkbox)
-            .accessibilityIdentifier("nuget.header.includePrerelease")
-
-            Spacer(minLength: 8)
-
-            contextualActions
-        }
-        .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity)
-        .frame(height: 38)
-        .background(MinkPalette.canvas.color)
-        .overlay(alignment: .bottom) {
-            MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-        }
     }
 
     @ViewBuilder
-    private var contextualActions: some View {
+    private var refreshButton: some View {
         switch controller.selectedSection {
         case .browse:
             if isBrowseSearching {
@@ -484,6 +461,7 @@ public struct NuGetManagerView: View {
                     icon: .x,
                     role: .secondary,
                     identifier: "nuget.browse.cancelSearch",
+                    compact: true,
                     helpText: "Cancel in-progress package search"
                 ) {
                     controller.cancelSearch()
@@ -501,50 +479,30 @@ public struct NuGetManagerView: View {
             }
 
         case .installed:
-            HStack(spacing: 6) {
-                NuGetActionButton(
-                    title: "Restore",
-                    icon: .arrowDownToLine,
-                    role: .secondary,
-                    identifier: "nuget.installed.restore",
-                    isEnabled: !isSelectedProjectEmpty,
-                    helpText: "Restore packages"
-                ) {
-                    onRestorePackages?()
-                }
-                NuGetIconButton(
-                    icon: .refreshCw,
-                    label: "Refresh installed packages",
-                    identifier: "nuget.installed.refresh",
-                    helpText: "Re-inspect project references offline"
-                ) {
-                    if let projectPath = controller.selectedProjectPath {
-                        controller.loadReferencesOffline(forProjectPath: projectPath)
-                    } else {
-                        for project in controller.projects {
-                            controller.loadReferencesOffline(forProjectPath: project.path)
-                        }
+            NuGetIconButton(
+                icon: .refreshCw,
+                label: "Refresh installed packages",
+                identifier: "nuget.installed.refresh",
+                helpText: "Re-inspect project references offline"
+            ) {
+                if let projectPath = controller.selectedProjectPath {
+                    controller.loadReferencesOffline(forProjectPath: projectPath)
+                } else {
+                    for project in controller.projects {
+                        controller.loadReferencesOffline(forProjectPath: project.path)
                     }
                 }
             }
 
         case .updates:
-            HStack(spacing: 6) {
-                if controller.isCheckingUpdates {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityHidden(true)
-                }
-                NuGetActionButton(
-                    title: controller.isCheckingUpdates ? "Checking…" : "Check for Updates",
-                    icon: .refreshCw,
-                    role: .primary,
-                    identifier: "nuget.updates.check",
-                    isEnabled: !controller.isCheckingUpdates,
-                    helpText: "Check enabled feeds for newer versions without modifying project files"
-                ) {
-                    controller.checkForUpdates()
-                }
+            NuGetIconButton(
+                icon: .refreshCw,
+                label: "Check for Updates",
+                identifier: "nuget.updates.refresh",
+                isEnabled: !controller.isCheckingUpdates,
+                helpText: "Check enabled feeds for newer versions"
+            ) {
+                controller.checkForUpdates()
             }
 
         case .consolidate:
@@ -562,6 +520,100 @@ public struct NuGetManagerView: View {
         case .sources:
             EmptyView()
         }
+    }
+
+    @ViewBuilder
+    private var contextualActions: some View {
+        switch controller.selectedSection {
+        case .installed:
+            NuGetActionButton(
+                title: "Restore",
+                icon: .arrowDownToLine,
+                role: .secondary,
+                identifier: "nuget.installed.restore",
+                isEnabled: !isSelectedProjectEmpty,
+                compact: true,
+                helpText: "Restore packages"
+            ) {
+                onRestorePackages?()
+            }
+
+        case .updates:
+            HStack(spacing: 6) {
+                if controller.isCheckingUpdates {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.8)
+                        .accessibilityHidden(true)
+                }
+                NuGetActionButton(
+                    title: controller.isCheckingUpdates ? "Checking…" : "Check for Updates",
+                    icon: .refreshCw,
+                    role: .secondary,
+                    identifier: "nuget.updates.check",
+                    isEnabled: !controller.isCheckingUpdates,
+                    compact: true,
+                    helpText: "Check enabled feeds for newer versions without modifying project files"
+                ) {
+                    controller.checkForUpdates()
+                }
+            }
+
+        case .browse, .consolidate, .sources:
+            EmptyView()
+        }
+    }
+
+    private var packageSourceMenu: some View {
+        Menu {
+            ForEach(availableSources) { source in
+                let isSelected = controller.selectedSourceKey == source.key
+                let label = source.status == .disabled ? "\(source.key) (disabled)" : source.key
+                Button {
+                    controller.selectedSourceKey = source.key
+                    if controller.selectedSection == .browse {
+                        controller.browseSelectedSourceIfTrusted()
+                    }
+                } label: {
+                    Text(isSelected ? "✓ \(label)" : label)
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(activeSourceKey)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                MinkIcon(
+                    .chevronDown,
+                    size: 10.5,
+                    accessibilityLabel: nil,
+                    appliesBakedRotation: false,
+                    tint: MinkPalette.sub.color
+                )
+                .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 9)
+            .frame(minWidth: 144, maxWidth: 190, minHeight: 26, maxHeight: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(MinkPalette.controlFace.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(MinkPalette.controlBorder.color, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Package source: \(activeSourceKey)")
+        .accessibilityIdentifier("nuget.header.sourceSelector")
+        .help("Select active package source")
     }
 
     // MARK: - Active section router
@@ -582,11 +634,15 @@ public struct NuGetManagerView: View {
                 onOpenFile: onOpenFile
             )
         case .browse:
-            NuGetBrowseView(controller: controller, onOpenFile: onOpenFile)
+            NuGetBrowseView(
+                controller: controller,
+                onOpenFile: onOpenFile,
+                initialDetailTab: initialDetailTab
+            )
         case .updates:
             NuGetUpdatesView(controller: controller, onOpenFile: onOpenFile)
         case .consolidate:
-            NuGetConsolidateView(controller: controller)
+            NuGetConsolidateView(controller: controller, onOpenFile: onOpenFile)
         }
     }
 }
@@ -596,9 +652,10 @@ public struct NuGetManagerView: View {
 @MainActor
 private struct NuGetConsolidateView: View {
     @Bindable var controller: NuGetController
+    let onOpenFile: ((String) -> Void)?
+
     @State private var selectedPackageID: String?
     @State private var selectedVersionByPackage: [String: String] = [:]
-    @State private var selectedTargetProjectPath: String?
 
     private var entries: [NuGetConsolidateEntry] {
         let all = NuGetConsolidateCalculator.driftEntries(in: controller)
@@ -652,40 +709,31 @@ private struct NuGetConsolidateView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(entries) { entry in
                     let isSelected = activeEntry?.packageID == entry.packageID
-                    let versionRange = entry.distinctVersions.joined(separator: ", ")
-                    NuGetSelectablePackageRow(
+                    let versions = mergedVersions(for: entry)
+                    let highestVersion = versions.first ?? entry.distinctVersions.first ?? ""
+                    let meta = controller.resolvedMetadata(forPackageID: entry.packageID, version: highestVersion)
+                    let cached = controller.cachedMetadata(forPackageID: entry.packageID)
+                    let descriptionText = meta?.description
+                        ?? cached?.description
+                        ?? "\(entry.distinctVersions.count) versions (\(entry.distinctVersions.joined(separator: ", "))) across \(entry.projectVersions.count) projects"
+
+                    NuGetPackageListRow(
+                        packageID: entry.packageID,
+                        ownersOrAuthors: meta?.owners ?? cached?.owners ?? entry.authors,
+                        downloadsText: NuGetFormatters.formatDownloads(cached?.totalDownloads),
+                        verified: cached?.verified ?? false,
+                        descriptionText: descriptionText,
+                        localIconPath: meta?.iconPath,
+                        iconURL: cached?.iconURL,
+                        iconBadge: .installedUpToDate,
+                        isPrerelease: NuGetFormatters.isPrerelease(highestVersion),
+                        provenancePill: ("\(entry.distinctVersions.count) versions", .warning),
+                        trailingVersion: .single(highestVersion),
                         isSelected: isSelected,
-                        accessibilityLabel: "\(entry.packageID), \(entry.distinctVersions.count) versions across \(entry.projectVersions.count) projects",
+                        accessibilityLabel: "\(entry.packageID), \(entry.distinctVersions.joined(separator: ", ")) across \(entry.projectVersions.count) projects",
                         identifier: "nuget.consolidate.package.\(entry.packageID)"
                     ) {
                         selectedPackageID = entry.packageID
-                    } content: {
-                        HStack(spacing: 10) {
-                            NuGetPackageIcon(size: 28)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                MinkCrispText(
-                                    entry.packageID,
-                                    size: 13,
-                                    weight: .semibold,
-                                    color: isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color,
-                                    lineLimit: 1,
-                                    truncationMode: .tail,
-                                    accessibilityHidden: true
-                                )
-                                MinkCrispText(
-                                    "\(entry.distinctVersions.count) versions across \(entry.projectVersions.count) projects",
-                                    size: 11,
-                                    weight: .regular,
-                                    color: isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color,
-                                    lineLimit: 1,
-                                    accessibilityHidden: true
-                                )
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            NuGetBadge(text: versionRange, tone: .warning)
-                        }
                     }
                 }
             }
@@ -695,151 +743,23 @@ private struct NuGetConsolidateView: View {
     private func consolidateDetailPane(_ entry: NuGetConsolidateEntry) -> some View {
         let versions = mergedVersions(for: entry)
         let targetVersion = selectedVersionByPackage[entry.packageID] ?? versions.first ?? ""
-        let targetProjectPath = selectedTargetProjectPath
-            ?? entry.projectVersions.first?.projectPath
-            ?? controller.projects.first?.path
-        let targetProject = controller.projects.first { $0.path == targetProjectPath }
-        let sourceKey = controller.selectedSourceKey ?? "nuget.org"
+        let sourceKey = controller.cachedMetadata(forPackageID: entry.packageID)?.sourceKey
+            ?? controller.selectedSourceKey
+            ?? "nuget.org"
 
-        return ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 14) {
-                // Header
-                HStack(alignment: .center, spacing: 12) {
-                    NuGetPackageIcon(size: 36)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 8) {
-                            MinkCrispText(
-                                entry.packageID,
-                                size: 18,
-                                weight: .semibold,
-                                color: MinkPalette.ink.color,
-                                lineLimit: 1
-                            )
-                            NuGetBadge(text: "\(entry.distinctVersions.count) versions", tone: .warning)
-                        }
-                        if let authors = entry.authors, !authors.isEmpty {
-                            MinkCrispText(
-                                "by \(authors)",
-                                size: 12,
-                                weight: .regular,
-                                color: MinkPalette.sub.color,
-                                lineLimit: 1
-                            )
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-
-                // VS Consolidate Action Panel with Project Table
-                VStack(alignment: .leading, spacing: 10) {
-                    NuGetSolutionProjectTable(
-                        projects: controller.projects,
-                        packageID: entry.packageID,
-                        referencesByProjectPath: controller.referencesByProjectPath,
-                        selectedProjectPath: targetProject?.path,
-                        targetVersion: targetVersion,
-                        onSelectProject: { selectedTargetProjectPath = $0 },
-                        onQuickInstall: { project, version in
-                            controller.requestInstall(
-                                packageID: entry.packageID,
-                                version: version,
-                                destinationProjectPath: project.path
-                            )
-                        },
-                        onQuickUpdate: { project, version in
-                            controller.requestUpdate(
-                                packageID: entry.packageID,
-                                projectPath: project.path,
-                                targetVersion: version,
-                                sourceKey: sourceKey
-                            )
-                        },
-                        onQuickUninstall: { project in
-                            controller.requestRemove(packageID: entry.packageID, projectPath: project.path)
-                        }
-                    )
-
-                    HStack(spacing: 10) {
-                        MinkCrispText("Version:", size: 12, weight: .regular, color: MinkPalette.sub.color, lineLimit: 1)
-                            .frame(width: 72, alignment: .leading)
-
-                        NuGetVersionDropdown(
-                            selectedVersion: targetVersion,
-                            versions: versions,
-                            onSelect: { selectedVersionByPackage[entry.packageID] = $0 }
-                        )
-
-                        if let project = targetProject, !targetVersion.isEmpty {
-                            let existing = controller.referencesByProjectPath[project.path]?.directReferences.first {
-                                $0.packageID.caseInsensitiveCompare(entry.packageID) == .orderedSame
-                            }
-                            NuGetActionButton(
-                                title: existing != nil ? "Update" : "Install",
-                                role: .primary,
-                                identifier: "nuget.consolidate.update.\(entry.packageID)",
-                                isEnabled: existing.flatMap { $0.resolvedVersion ?? $0.declaredVersion } != targetVersion
-                            ) {
-                                if existing != nil {
-                                    controller.requestUpdate(
-                                        packageID: entry.packageID,
-                                        projectPath: project.path,
-                                        targetVersion: targetVersion,
-                                        sourceKey: sourceKey
-                                    )
-                                } else {
-                                    controller.requestInstall(
-                                        packageID: entry.packageID,
-                                        version: targetVersion,
-                                        destinationProjectPath: project.path
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(MinkPalette.bar.color)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(MinkPalette.line.color, lineWidth: 1)
-                )
-
-                // Quick per-project inspect links
-                VStack(alignment: .leading, spacing: 6) {
-                    MinkCrispText(
-                        "Projects with differing versions",
-                        size: 12,
-                        weight: .semibold,
-                        color: MinkPalette.ink.color,
-                        lineLimit: 1
-                    )
-                    ForEach(entry.projectVersions) { proj in
-                        HStack(spacing: 8) {
-                            MinkCrispText(proj.projectName, size: 12, weight: .medium, color: MinkPalette.ink.color, lineLimit: 1)
-                            MinkCrispText(proj.version, size: 12, weight: .semibold, color: MinkPalette.link.color, lineLimit: 1)
-                            Spacer(minLength: 4)
-                            NuGetActionButton(
-                                title: "Inspect",
-                                role: .secondary,
-                                identifier: "nuget.consolidate.inspect.\(entry.packageID).\(proj.projectName)",
-                                compact: true
-                            ) {
-                                controller.selectedProjectPath = proj.projectPath
-                                controller.selectedSection = .installed
-                            }
-                        }
-                        .padding(.vertical, 3)
-                    }
-                }
-            }
-            .padding(16)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("nuget.consolidate.detail")
+        return NuGetPackageDetailView(
+            controller: controller,
+            surface: .consolidate,
+            packageID: entry.packageID,
+            sourceKey: sourceKey,
+            versions: versions,
+            selectedVersion: targetVersion,
+            latestStableVersion: versions.first(where: { !NuGetFormatters.isPrerelease($0) }),
+            browsePackage: controller.cachedMetadata(forPackageID: entry.packageID),
+            forceSolutionTable: true,
+            onSelectVersion: { selectedVersionByPackage[entry.packageID] = $0 },
+            onOpenFile: onOpenFile
+        )
     }
 
     private func mergedVersions(for entry: NuGetConsolidateEntry) -> [String] {

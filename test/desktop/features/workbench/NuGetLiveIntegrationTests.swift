@@ -823,13 +823,13 @@ struct NuGetLiveIntegrationTests {
         #expect(nuGet.activeSearchRequestID == nil)
         #expect(!nuGet.isCheckingUpdates)
 
-        // WorkbenchView replaces the editor/tab strip with the NuGet sidebar and manager.
+        // WorkbenchView renders NuGet Manager across the full central canvas without a redundant left sidebar.
         let nugetElements = AccessibilityAuditHelper.audit(
             WorkbenchView(viewModel: viewModel),
             size: CGSize(width: 1440, height: 900)
         )
         let nugetId = Set(nugetElements.compactMap(\.identifier))
-        #expect(nugetId.contains("nuget.sidebar"))
+        #expect(!nugetId.contains("nuget.sidebar"))
         #expect(nugetId.contains("nuget.manager"))
         #expect(!nugetId.contains("workbench.tab.\(activeBefore ?? "")"))
 
@@ -855,4 +855,171 @@ struct NuGetLiveIntegrationTests {
         #expect(viewModel.buildRun == nil)
         #expect(nuGet.loadSourcesOffline() == nil)
     }
+
+    // MARK: - Offline local-cache metadata
+
+    @Test("Offline local-cache nuspec metadata, README, icon, dependencies, and transitive metadata bridge through UniFFI")
+    func offlineLocalCacheMetadataOverUniFFI() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let feed = root.appendingPathComponent("feed", isDirectory: true)
+        try FileManager.default.createDirectory(at: feed, withIntermediateDirectories: true)
+        try write("""
+        <configuration>
+          <packageSources>
+            <clear />
+            <add key="local" value="\(feed.path)" />
+          </packageSources>
+        </configuration>
+        """, to: root.appendingPathComponent("NuGet.Config"))
+
+        let global = root.appendingPathComponent("global-packages", isDirectory: true)
+        let directDir = global.appendingPathComponent("mink.live.cache.meta/1.2.3", isDirectory: true)
+        try write("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+          <metadata>
+            <id>Mink.Live.Cache.Meta</id>
+            <version>1.2.3</version>
+            <authors>Mink Team</authors>
+            <owners>Mink Inc</owners>
+            <description>Offline local-cache description</description>
+            <license type="expression">Apache-2.0</license>
+            <licenseUrl>https://example.test/license</licenseUrl>
+            <projectUrl>https://example.test/project</projectUrl>
+            <repository type="git" url="https://example.test/repo" />
+            <icon>icon.png</icon>
+            <readme>README.md</readme>
+            <tags>offline cache metadata</tags>
+            <dependencies>
+              <group targetFramework="net9.0">
+                <dependency id="Mink.Live.Cache.Transitive" version="[1.0.0, 2.0.0)" />
+              </group>
+            </dependencies>
+          </metadata>
+        </package>
+        """, to: directDir.appendingPathComponent("mink.live.cache.meta.nuspec"))
+        try write("icon-bytes", to: directDir.appendingPathComponent("icon.png"))
+        try write("# Offline Readme\nLocal cache content", to: directDir.appendingPathComponent("README.md"))
+        let transitiveDir = global.appendingPathComponent("mink.live.cache.transitive/1.0.0", isDirectory: true)
+        try write("""
+        <package><metadata>
+          <id>Mink.Live.Cache.Transitive</id><version>1.0.0</version>
+          <authors>Transitive Team</authors>
+          <description>Transitive offline metadata</description>
+        </metadata></package>
+        """, to: transitiveDir.appendingPathComponent("mink.live.cache.transitive.nuspec"))
+        let extraDir = global.appendingPathComponent("mink.live.cache.extra/2.0.0", isDirectory: true)
+        try write("""
+        <package><metadata>
+          <id>Mink.Live.Cache.Extra</id><version>2.0.0</version>
+          <authors>Extra Author</authors>
+          <description>Extra package details</description>
+          <readme>README.md</readme>
+        </metadata></package>
+        """, to: extraDir.appendingPathComponent("mink.live.cache.extra.nuspec"))
+        try write("Extra README content", to: extraDir.appendingPathComponent("README.md"))
+
+        let previous = getenv("NUGET_PACKAGES").map { String(cString: $0) }
+        setenv("NUGET_PACKAGES", global.path, 1)
+        defer {
+            if let previous {
+                setenv("NUGET_PACKAGES", previous, 1)
+            } else {
+                unsetenv("NUGET_PACKAGES")
+            }
+        }
+
+        let project = root.appendingPathComponent("App/App.csproj")
+        try makeMinimalProject(at: project, references: """
+            <PackageReference Include="Mink.Live.Cache.Meta" Version="1.2.3" />
+        """)
+        try write("""
+        {
+          "version": 3,
+          "targets": {
+            "net9.0": {
+              "Mink.Live.Cache.Meta/1.2.3": {
+                "type": "package",
+                "dependencies": { "Mink.Live.Cache.Transitive": "1.0.0" }
+              },
+              "Mink.Live.Cache.Transitive/1.0.0": { "type": "package" }
+            }
+          },
+          "libraries": {
+            "Mink.Live.Cache.Meta/1.2.3": { "type": "package" },
+            "Mink.Live.Cache.Transitive/1.0.0": { "type": "package" }
+          }
+        }
+        """, to: root.appendingPathComponent("App/obj/project.assets.json"))
+
+        let harness = try await makeHarness(
+            workspace: root,
+            projects: [NuGetProjectItem(name: "App", path: project.path, frameworks: ["net9.0"])],
+            trusted: true
+        )
+        defer { harness.controller.close(); harness.tools.close() }
+        let controller = harness.controller
+
+        let report = try #require(controller.loadReferencesOffline(forProjectPath: project.path))
+        let direct = try #require(report.directReferences.first { $0.packageID == "Mink.Live.Cache.Meta" })
+        #expect(direct.authors == "Mink Team")
+        let metadata = try #require(direct.metadata)
+        #expect(metadata.authors == "Mink Team")
+        #expect(metadata.owners == "Mink Inc")
+        #expect(metadata.description == "Offline local-cache description")
+        #expect(metadata.licenseExpression == "Apache-2.0")
+        #expect(metadata.licenseURL == "https://example.test/license")
+        #expect(metadata.projectURL == "https://example.test/project")
+        #expect(metadata.repositoryURL == "https://example.test/repo")
+        #expect(metadata.tags == ["offline", "cache", "metadata"])
+        #expect(metadata.published == nil)
+        #expect(metadata.iconPath == global.appendingPathComponent("mink.live.cache.meta/1.2.3/icon.png").path)
+        #expect(metadata.readmeContent == "# Offline Readme\nLocal cache content")
+        #expect(metadata.dependencyGroups.count == 1)
+        #expect(metadata.dependencyGroups.first?.targetFramework == "net9.0")
+        #expect(metadata.dependencyGroups.first?.dependencies == [
+            NuGetPackageDependency(
+                packageID: "Mink.Live.Cache.Transitive",
+                versionRange: "[1.0.0, 2.0.0)"
+            ),
+        ])
+
+        let transitive = try #require(
+            report.transitiveDependencies.first { $0.packageID == "Mink.Live.Cache.Transitive" }
+        )
+        #expect(transitive.authors == "Transitive Team")
+        let transitiveMetadata = try #require(transitive.metadata)
+        #expect(transitiveMetadata.description == "Transitive offline metadata")
+
+        #expect(controller.resolvedMetadata(forPackageID: "mink.live.cache.meta", version: "1.2.3") == metadata)
+        #expect(controller.resolvedMetadata(forPackageID: "Mink.Live.Cache.Transitive", version: nil) == transitiveMetadata)
+
+        controller.loadPackageDetailsIfNeeded(packageID: "Mink.Live.Cache.Meta", version: "1.2.3", sourceKey: nil)
+        #expect(controller.packageDetailsByKey["mink.live.cache.meta@1.2.3"] == metadata)
+        #expect(controller.activeDetailsRequestID == nil)
+        #expect(controller.loadingDetailsKey == nil)
+
+        // On-demand details for another cached package flow through UniFFI events even with a local feed.
+        controller.loadSourcesOffline()
+        #expect(controller.selectedSourceKey == "local")
+        controller.loadPackageDetailsIfNeeded(
+            packageID: "Mink.Live.Cache.Extra",
+            version: "2.0.0",
+            sourceKey: "local"
+        )
+        #expect(controller.activeDetailsRequestID != nil)
+        #expect(controller.loadingDetailsKey == "mink.live.cache.extra@2.0.0")
+        let extraArrived = await waitForWorkspaceToolsCondition(timeout: .seconds(10)) {
+            controller.activeDetailsRequestID == nil
+                && controller.packageDetailsByKey["mink.live.cache.extra@2.0.0"] != nil
+        }
+        #expect(extraArrived)
+        let extra = try #require(controller.packageDetailsByKey["mink.live.cache.extra@2.0.0"])
+        #expect(extra.authors == "Extra Author")
+        #expect(extra.description == "Extra package details")
+        #expect(extra.readmeContent == "Extra README content")
+        #expect(controller.resolvedMetadata(forPackageID: "Mink.Live.Cache.Extra", version: "2.0.0") == extra)
+    }
+
 }

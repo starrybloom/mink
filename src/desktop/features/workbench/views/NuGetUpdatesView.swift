@@ -1,10 +1,11 @@
 import MinkDesignSystem
 import SwiftUI
 
-/// #104 Visual Studio-style Updates view:
-/// clean left-list / right-details split separating `UPDATES AVAILABLE`,
-/// `UP TO DATE`, and strictly separate `UNKNOWN` items, with a compact amber
-/// incomplete-check strip whenever one or more feeds failed.
+/// #104 Visual Studio for Windows–fidelity Updates view:
+/// 54%/46% split separating `UPDATES AVAILABLE`, `UP TO DATE`, and strictly
+/// separate `UNKNOWN` items with Visual Studio's stacked installed/latest
+/// versions, blue ↑ icon overlay badges, compact amber incomplete-check strip,
+/// and the unified `NuGetPackageDetailView` right pane.
 @MainActor
 public struct NuGetUpdatesView: View {
     @Bindable private var controller: NuGetController
@@ -12,7 +13,6 @@ public struct NuGetUpdatesView: View {
 
     @State private var selectedItemID: String?
     @State private var selectedVersionByItemID: [String: String] = [:]
-    @State private var selectedSolutionProjectPath: String?
 
     public init(
         controller: NuGetController,
@@ -230,7 +230,7 @@ public struct NuGetUpdatesView: View {
             lineLimit: 1
         )
         .padding(.horizontal, 12)
-        .frame(height: 26)
+        .frame(height: 25)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(MinkPalette.bar.color)
         .overlay(alignment: .bottom) {
@@ -245,140 +245,72 @@ public struct NuGetUpdatesView: View {
         let rowID = isUnknown
             ? "nuget.updates.unknownRow.\(item.packageID)"
             : "nuget.updates.row.\(item.packageID)"
-        let subtitle: String = {
-            var parts: [String] = []
-            if controller.selectedProject == nil && !item.projectName.isEmpty {
-                parts.append(item.projectName)
+        let metadata = controller.resolvedMetadata(
+            forPackageID: item.packageID,
+            version: item.latestVersion ?? item.installedVersion
+        )
+        let cached = controller.cachedMetadata(forPackageID: item.packageID)
+
+        let descriptionText: String = {
+            if isUnknown {
+                return item.statusDetail.isEmpty ? "Unknown · feed failed" : item.statusDetail
             }
+            if let desc = metadata?.description, !desc.isEmpty { return desc }
+            if let desc = cached?.description, !desc.isEmpty { return desc }
+            if !item.statusDetail.isEmpty { return item.statusDetail }
+            return item.projectName
+        }()
+
+        let iconBadge: NuGetPackageIconBadge = {
+            switch item.status {
+            case .updateAvailable: return .updateAvailable
+            case .upToDate: return .installedUpToDate
+            case .unknown: return .none
+            }
+        }()
+
+        let trailingVersion: NuGetRowTrailingVersion = {
             switch item.status {
             case .updateAvailable:
                 if let installed = item.installedVersion, let latest = item.latestVersion {
-                    parts.append("\(installed) → \(latest)")
+                    return .stacked(installed: installed, latest: latest)
                 }
+                return .single(item.latestVersion ?? "—")
             case .upToDate:
-                parts.append("Up to date")
+                return .single(item.installedVersion ?? "—")
             case .unknown:
-                parts.append(item.statusDetail.isEmpty ? "Unknown · feed failed" : item.statusDetail)
+                return .unknown
             }
-            return parts.joined(separator: " · ")
         }()
 
-        return NuGetSelectablePackageRow(
+        let accessibilityDetail: String = {
+            switch item.status {
+            case .updateAvailable:
+                return "\(item.installedVersion ?? "") to \(item.latestVersion ?? "")"
+            case .upToDate:
+                return "Up to date \(item.installedVersion ?? "")"
+            case .unknown:
+                return item.statusDetail.isEmpty ? "Unknown" : item.statusDetail
+            }
+        }()
+
+        return NuGetPackageListRow(
+            packageID: item.packageID,
+            ownersOrAuthors: metadata?.owners ?? cached?.owners ?? item.authors,
+            downloadsText: NuGetFormatters.formatDownloads(cached?.totalDownloads),
+            verified: cached?.verified ?? false,
+            descriptionText: descriptionText,
+            localIconPath: metadata?.iconPath,
+            iconURL: cached?.iconURL,
+            iconBadge: iconBadge,
+            isPrerelease: item.isPrerelease || NuGetFormatters.isPrerelease(item.latestVersion),
+            provenancePill: nil,
+            trailingVersion: trailingVersion,
             isSelected: isSelected,
-            accessibilityLabel: "\(item.packageID), \(subtitle)",
+            accessibilityLabel: "\(item.packageID), \(accessibilityDetail)",
             identifier: rowID
         ) {
             selectedItemID = item.id
-        } content: {
-            HStack(spacing: 10) {
-                NuGetPackageIcon(size: 28)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        MinkCrispText(
-                            item.packageID,
-                            size: 13,
-                            weight: .semibold,
-                            color: isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color,
-                            lineLimit: 1,
-                            truncationMode: .tail,
-                            accessibilityHidden: true
-                        )
-                        if item.isPrerelease {
-                            NuGetBadge(text: "Prerelease", tone: .warning)
-                        }
-                    }
-
-                    MinkCrispText(
-                        subtitle,
-                        size: 11,
-                        weight: .regular,
-                        color: isUnknown
-                            ? MinkPalette.warn.color
-                            : (isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color),
-                        lineLimit: 1,
-                        truncationMode: .tail,
-                        accessibilityHidden: true
-                    )
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                trailingStatusGlyph(item)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func trailingStatusGlyph(_ item: NuGetPackageUpdateItem) -> some View {
-        switch item.status {
-        case .updateAvailable:
-            VStack(alignment: .trailing, spacing: 2) {
-                HStack(spacing: 2) {
-                    MinkIcon(
-                        .arrowUp,
-                        size: 10.5,
-                        accessibilityLabel: nil,
-                        appliesBakedRotation: false,
-                        tint: MinkPalette.link.color
-                    )
-                    MinkCrispText(
-                        item.latestVersion ?? "—",
-                        size: 12,
-                        weight: .semibold,
-                        color: MinkPalette.link.color,
-                        lineLimit: 1,
-                        accessibilityHidden: true
-                    )
-                }
-                if let installed = item.installedVersion {
-                    MinkCrispText(
-                        installed,
-                        size: 10.5,
-                        weight: .regular,
-                        color: MinkPalette.sub.color,
-                        lineLimit: 1,
-                        accessibilityHidden: true
-                    )
-                }
-            }
-
-        case .upToDate:
-            HStack(spacing: 3) {
-                MinkIcon(
-                    .check,
-                    size: 10.5,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: MinkPalette.pass.color
-                )
-                MinkCrispText(
-                    item.installedVersion ?? "—",
-                    size: 11.5,
-                    weight: .medium,
-                    color: MinkPalette.pass.color,
-                    lineLimit: 1,
-                    accessibilityHidden: true
-                )
-            }
-
-        case .unknown:
-            HStack(spacing: 3) {
-                MinkIcon(
-                    .triangleAlert,
-                    size: 11,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: MinkPalette.warn.color
-                )
-                MinkCrispText(
-                    "Unknown",
-                    size: 11.5,
-                    weight: .semibold,
-                    color: MinkPalette.warn.color,
-                    lineLimit: 1,
-                    accessibilityHidden: true
-                )
-            }
         }
     }
 
@@ -391,339 +323,28 @@ public struct NuGetUpdatesView: View {
             ?? item.installedVersion
             ?? ""
         let sourceKey = item.sourceKey ?? controller.selectedSourceKey ?? "nuget.org"
-        let cached = controller.cachedMetadata(forPackageID: item.packageID)
-
-        return ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 14) {
-                // Header
-                HStack(alignment: .center, spacing: 12) {
-                    NuGetPackageIcon(size: 36)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            MinkCrispText(
-                                item.packageID,
-                                size: 18,
-                                weight: .semibold,
-                                color: MinkPalette.ink.color,
-                                lineLimit: 1,
-                                truncationMode: .tail
-                            )
-                            statusBadge(for: item.status)
-                            if let src = item.sourceKey, !src.isEmpty {
-                                NuGetBadge(text: src, tone: .neutral)
-                            }
-                        }
-                        if let authors = item.authors, !authors.isEmpty {
-                            MinkCrispText(
-                                "by \(authors)",
-                                size: 12,
-                                weight: .regular,
-                                color: MinkPalette.sub.color,
-                                lineLimit: 1
-                            )
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-
-                // Action Panel
-                if item.status == .unknown {
-                    unknownActionPanel(item, report: report)
-                } else if controller.selectedProject == nil {
-                    solutionUpdateActionPanel(
-                        item: item,
-                        versions: versions,
-                        selectedVersion: selectedVersion,
-                        sourceKey: sourceKey
-                    )
-                } else {
-                    singleProjectUpdateActionPanel(
-                        item: item,
-                        versions: versions,
-                        selectedVersion: selectedVersion,
-                        sourceKey: sourceKey
-                    )
-                }
-
-                if let description = cached?.description, !description.isEmpty {
-                    MinkCrispText(
-                        description,
-                        size: 12.5,
-                        weight: .regular,
-                        color: MinkPalette.ink.color,
-                        horizontalAlignment: .leading,
-                        lineLimit: nil
-                    )
-                }
-
-                // Metadata grid
-                VStack(alignment: .leading, spacing: 0) {
-                    NuGetMetadataRow(label: "Project", value: item.projectName)
-                    MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                    NuGetMetadataRow(label: "Installed", value: item.installedVersion ?? "—")
-                    MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                    NuGetMetadataRow(
-                        label: "Latest",
-                        value: item.status == .unknown ? "Unknown (not compared)" : (item.latestVersion ?? "—")
-                    )
-                    if let src = item.sourceKey, !src.isEmpty {
-                        MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                        NuGetMetadataRow(label: "Source", value: src)
-                    }
-                    if !item.statusDetail.isEmpty {
-                        MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                        NuGetMetadataRow(label: "Status", value: item.statusDetail)
-                    }
-                    if let license = cached?.licenseExpression, !license.isEmpty {
-                        MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                        NuGetMetadataRow(label: "License", value: license)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(MinkPalette.bar.color)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(MinkPalette.line.color, lineWidth: 1)
-                )
-            }
-            .padding(16)
+        let directRef = controller.referencesByProjectPath[item.projectPath]?.directReferences.first {
+            $0.packageID.caseInsensitiveCompare(item.packageID) == .orderedSame
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("nuget.updates.detail")
-    }
 
-    private func singleProjectUpdateActionPanel(
-        item: NuGetPackageUpdateItem,
-        versions: [String],
-        selectedVersion: String,
-        sourceKey: String
-    ) -> some View {
-        let installed = item.installedVersion
-        let differs = !selectedVersion.isEmpty
-            && (installed == nil || installed?.caseInsensitiveCompare(selectedVersion) != .orderedSame)
-        let buttonTitle: String = {
-            if let installed,
-               NuGetFormatters.compareVersions(selectedVersion, installed) == .orderedAscending {
-                return "Downgrade"
-            }
-            return "Update"
-        }()
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                MinkCrispText("Installed:", size: 12, weight: .regular, color: MinkPalette.sub.color, lineLimit: 1)
-                    .frame(width: 72, alignment: .leading)
-                MinkCrispText(
-                    installed ?? "—",
-                    size: 13,
-                    weight: .semibold,
-                    color: MinkPalette.ink.color,
-                    lineLimit: 1
-                )
-                Spacer(minLength: 8)
-                NuGetActionButton(
-                    title: "Uninstall",
-                    icon: .trash2,
-                    role: .destructive,
-                    identifier: "nuget.updates.uninstall.\(item.packageID)"
-                ) {
-                    controller.requestRemove(packageID: item.packageID, projectPath: item.projectPath)
-                }
-            }
-
-            HStack(spacing: 10) {
-                MinkCrispText("Version:", size: 12, weight: .regular, color: MinkPalette.sub.color, lineLimit: 1)
-                    .frame(width: 72, alignment: .leading)
-
-                NuGetVersionDropdown(
-                    selectedVersion: selectedVersion,
-                    versions: versions.isEmpty ? [selectedVersion] : versions,
-                    latestStableVersion: item.isPrerelease ? nil : item.latestVersion,
-                    installedVersion: installed,
-                    onSelect: { selectedVersionByItemID[item.id] = $0 }
-                )
-
-                NuGetActionButton(
-                    title: differs ? buttonTitle : "Up to date",
-                    icon: differs ? .circleArrowUp : .check,
-                    role: .primary,
-                    identifier: "nuget.updates.action.\(item.packageID)",
-                    isEnabled: differs
-                ) {
-                    controller.requestUpdate(
-                        packageID: item.packageID,
-                        projectPath: item.projectPath,
-                        targetVersion: selectedVersion,
-                        sourceKey: sourceKey
-                    )
-                }
-
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(MinkPalette.bar.color)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
-        )
-    }
-
-    private func solutionUpdateActionPanel(
-        item: NuGetPackageUpdateItem,
-        versions: [String],
-        selectedVersion: String,
-        sourceKey: String
-    ) -> some View {
-        let targetProjectPath = selectedSolutionProjectPath ?? item.projectPath
-        let targetProject = controller.projects.first { $0.path == targetProjectPath }
-
-        return VStack(alignment: .leading, spacing: 10) {
-            NuGetSolutionProjectTable(
-                projects: controller.projects,
-                packageID: item.packageID,
-                referencesByProjectPath: controller.referencesByProjectPath,
-                selectedProjectPath: targetProject?.path ?? item.projectPath,
-                targetVersion: selectedVersion,
-                onSelectProject: { selectedSolutionProjectPath = $0 },
-                onQuickInstall: { project, version in
-                    controller.requestInstall(
-                        packageID: item.packageID,
-                        version: version,
-                        destinationProjectPath: project.path
-                    )
-                },
-                onQuickUpdate: { project, version in
-                    controller.requestUpdate(
-                        packageID: item.packageID,
-                        projectPath: project.path,
-                        targetVersion: version,
-                        sourceKey: sourceKey
-                    )
-                },
-                onQuickUninstall: { project in
-                    controller.requestRemove(packageID: item.packageID, projectPath: project.path)
-                }
-            )
-
-            HStack(spacing: 10) {
-                MinkCrispText("Version:", size: 12, weight: .regular, color: MinkPalette.sub.color, lineLimit: 1)
-                    .frame(width: 72, alignment: .leading)
-
-                NuGetVersionDropdown(
-                    selectedVersion: selectedVersion,
-                    versions: versions.isEmpty ? [selectedVersion] : versions,
-                    latestStableVersion: item.isPrerelease ? nil : item.latestVersion,
-                    installedVersion: item.installedVersion,
-                    onSelect: { selectedVersionByItemID[item.id] = $0 }
-                )
-
-                NuGetActionButton(
-                    title: "Update",
-                    icon: .circleArrowUp,
-                    role: .primary,
-                    identifier: "nuget.updates.action.\(item.packageID)",
-                    isEnabled: !selectedVersion.isEmpty
-                ) {
-                    controller.requestUpdate(
-                        packageID: item.packageID,
-                        projectPath: targetProject?.path ?? item.projectPath,
-                        targetVersion: selectedVersion,
-                        sourceKey: sourceKey
-                    )
-                }
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(MinkPalette.bar.color)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
-        )
-    }
-
-    private func unknownActionPanel(_ item: NuGetPackageUpdateItem, report: NuGetUpdateCheckReport) -> some View {
-        let matchingFailure = report.failedFeeds.first { failure in
-            guard let key = item.sourceKey else { return false }
-            return failure.sourceKey.caseInsensitiveCompare(key) == .orderedSame
-        } ?? report.failedFeeds.first
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                MinkIcon(
-                    .triangleAlert,
-                    size: 14,
-                    accessibilityLabel: nil,
-                    appliesBakedRotation: false,
-                    tint: MinkPalette.warn.color
-                )
-                .accessibilityHidden(true)
-                MinkCrispText(
-                    "Latest version unknown — kept separate from Up to date",
-                    size: 12.5,
-                    weight: .semibold,
-                    color: MinkPalette.ink.color,
-                    horizontalAlignment: .leading,
-                    lineLimit: nil
-                )
-            }
-            MinkCrispText(
-                item.statusDetail.isEmpty
-                    ? "Feed metadata could not be queried for this package."
-                    : item.statusDetail,
-                size: 11.5,
-                weight: .regular,
-                color: MinkPalette.sub.color,
-                horizontalAlignment: .leading,
-                lineLimit: nil
-            )
-            if let failure = matchingFailure {
-                NuGetActionButton(
-                    title: "Recheck \(failure.sourceKey)",
-                    icon: .refreshCw,
-                    role: .secondary,
-                    identifier: "nuget.updates.detail.recheck.\(failure.sourceKey)",
-                    compact: true
-                ) {
-                    controller.recheckFailedFeed(sourceKey: failure.sourceKey)
-                }
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(NuGetTone.warning.background)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(NuGetTone.warning.border, lineWidth: 1)
+        return NuGetPackageDetailView(
+            controller: controller,
+            surface: .updates,
+            packageID: item.packageID,
+            sourceKey: sourceKey,
+            versions: versions,
+            selectedVersion: selectedVersion,
+            latestStableVersion: item.isPrerelease ? nil : item.latestVersion,
+            browsePackage: controller.cachedMetadata(forPackageID: item.packageID),
+            directReference: directRef,
+            updateItem: item,
+            updateReport: report,
+            onSelectVersion: { selectedVersionByItemID[item.id] = $0 },
+            onOpenFile: onOpenFile
         )
     }
 
     // MARK: - Helpers
-
-    private func statusBadge(for status: NuGetUpdateStatus) -> some View {
-        switch status {
-        case .updateAvailable:
-            return NuGetBadge(text: "Update available", tone: .info)
-        case .upToDate:
-            return NuGetBadge(text: "Up to date", tone: .success)
-        case .unknown:
-            return NuGetBadge(text: "Unknown", tone: .warning)
-        }
-    }
 
     private func filterItems(_ items: [NuGetPackageUpdateItem]) -> [NuGetPackageUpdateItem] {
         let trimmed = controller.filterQuery.trimmingCharacters(in: .whitespacesAndNewlines)

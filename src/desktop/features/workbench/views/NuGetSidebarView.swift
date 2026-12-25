@@ -57,12 +57,39 @@ enum NuGetFormatters {
         return "\(count)"
     }
 
+    static func formatExactDownloads(_ count: UInt64?) -> String? {
+        guard let count, count > 0 else { return nil }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.groupingSeparator = ","
+        formatter.usesGroupingSeparator = true
+        return formatter.string(from: NSNumber(value: count)) ?? "\(count)"
+    }
+
+    static func isPrerelease(_ version: String?) -> Bool {
+        guard let version, !version.isEmpty else { return false }
+        return version.contains("-")
+    }
+
     private static func formatCompact(_ value: Double, suffix: String) -> String {
-        let rounded = (value * 10).rounded() / 10
-        if rounded.truncatingRemainder(dividingBy: 1) == 0 {
-            return "\(Int(rounded))\(suffix)"
+        if value < 10 {
+            let hundredths = (value * 100).rounded() / 100
+            if hundredths.truncatingRemainder(dividingBy: 1) == 0 {
+                return "\(Int(hundredths))\(suffix)"
+            }
+            if ((hundredths * 10).rounded() / 10) == hundredths {
+                return String(format: "%.1f%@", hundredths, suffix)
+            }
+            return String(format: "%.2f%@", hundredths, suffix)
         }
-        return String(format: "%.1f%@", rounded, suffix)
+        if value < 100 {
+            let tenths = (value * 10).rounded() / 10
+            if tenths.truncatingRemainder(dividingBy: 1) == 0 {
+                return "\(Int(tenths))\(suffix)"
+            }
+            return String(format: "%.1f%@", tenths, suffix)
+        }
+        return "\(Int(value.rounded()))\(suffix)"
     }
 
     static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult {
@@ -266,11 +293,16 @@ struct NuGetIconButton: View {
                 .accessibilityHidden(true)
 
                 if showsAlertDot {
-                    Circle()
-                        .fill(MinkPalette.fail.color)
-                        .frame(width: 6, height: 6)
-                        .offset(x: -3, y: 3)
-                        .accessibilityHidden(true)
+                    ZStack {
+                        Circle()
+                            .fill(MinkPalette.bar.color)
+                            .frame(width: 8, height: 8)
+                        Circle()
+                            .fill(MinkPalette.fail.color)
+                            .frame(width: 6, height: 6)
+                    }
+                    .offset(x: -2, y: 2)
+                    .accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())
@@ -419,8 +451,8 @@ private struct OptionalIdentifierModifier: ViewModifier {
     }
 }
 
-/// Proportional 2-column Visual Studio NuGet split pane (flat native IDE panes
-/// separated by a crisp 1pt hairline divider, zero heavy nested card borders).
+/// Proportional 2-column Visual Studio NuGet split pane (54% left package list /
+/// 46% right detail pane separated by a crisp 1pt hairline divider).
 @MainActor
 struct NuGetSplitPane<Left: View, Right: View>: View {
     @ViewBuilder let left: () -> Left
@@ -428,7 +460,14 @@ struct NuGetSplitPane<Left: View, Right: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let listWidth = min(440, max(270, proxy.size.width * 0.42))
+            let listWidth: CGFloat = {
+                let total = proxy.size.width
+                if total < 700 {
+                    return max(240, total * 0.5)
+                }
+                let maxLeft = min(660, total - 360)
+                return min(maxLeft, max(340, total * 0.54))
+            }()
             HStack(spacing: 0) {
                 left()
                     .frame(width: listWidth, height: proxy.size.height, alignment: .topLeading)
@@ -498,12 +537,14 @@ struct NuGetVersionDropdown: View {
     let versions: [String]
     var latestStableVersion: String? = nil
     var installedVersion: String? = nil
+    var expandsFullWidth: Bool = false
     var identifier: String = "nuget.detail.versionPicker"
     let onSelect: (String) -> Void
 
     private var displayTitle: String {
         if selectedVersion.isEmpty { return "Select version" }
         if let latest = latestStableVersion,
+           !latest.isEmpty,
            selectedVersion.caseInsensitiveCompare(latest) == .orderedSame {
             return "Latest stable \(selectedVersion)"
         }
@@ -521,14 +562,11 @@ struct NuGetVersionDropdown: View {
             }
         } label: {
             HStack(spacing: 6) {
-                MinkCrispText(
-                    displayTitle,
-                    size: 12,
-                    weight: .medium,
-                    color: MinkPalette.ink.color,
-                    lineLimit: 1,
-                    truncationMode: .tail
-                )
+                Text(displayTitle)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Spacer(minLength: 4)
                 MinkIcon(
                     .chevronDown,
@@ -540,18 +578,27 @@ struct NuGetVersionDropdown: View {
                 .accessibilityHidden(true)
             }
             .padding(.horizontal, 9)
-            .frame(minWidth: 165, maxWidth: 230, minHeight: 26, maxHeight: 26)
+            .frame(
+                minWidth: expandsFullWidth ? 120 : 165,
+                maxWidth: expandsFullWidth ? .infinity : 230,
+                minHeight: 26,
+                maxHeight: 26
+            )
             .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(MinkPalette.controlFace.color)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .strokeBorder(MinkPalette.controlBorder.color, lineWidth: 1)
             )
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize(horizontal: true, vertical: false)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .frame(maxWidth: expandsFullWidth ? .infinity : nil)
+        .fixedSize(horizontal: !expandsFullWidth, vertical: false)
         .accessibilityLabel("Version: \(displayTitle)")
         .accessibilityIdentifier(identifier)
         .help("Choose package version")

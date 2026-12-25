@@ -1,10 +1,12 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
 import MinkDesignSystem
 @testable import MinkFeatures
 import SwiftUI
 import Testing
+import UniformTypeIdentifiers
 
 // MARK: - Fixtures
 
@@ -1410,5 +1412,424 @@ struct NuGetViewsTests {
         #expect(controller.requestRemove(packageID: "Serilog", projectPath: nugetApiPath))
         let overlayElements = nugetAudit(NuGetManagerView(controller: controller), size: size)
         #expect(nugetIdentifiers(overlayElements).contains("nuget.sheet.removeConfirm"))
+    }
+
+    // MARK: Visual Studio Detail Tabs (README + Package Details + Dependencies + Options)
+
+    @Test("Detail pane renders Visual Studio README tab, Package Details metadata, Dependencies tree, and Options disclosure in Dark & Light")
+    func detailTabsReadmeDependenciesAndOptions() async throws {
+        let (controller, backend) = nugetMakeController()
+        defer { controller.close() }
+        controller.selectedSection = .browse
+        controller.search(query: "Newtonsoft.Json")
+        let searchReq = try #require(controller.activeSearchRequestID)
+        backend.emitSearch(
+            requestID: searchReq,
+            sourceKey: "nuget.org",
+            query: "Newtonsoft.Json",
+            outcome: .results(
+                packages: [
+                    NuGetSearchPackage(
+                        packageID: "Newtonsoft.Json",
+                        authors: "James Newton-King",
+                        description: "Json.NET is a popular high-performance JSON framework for .NET",
+                        latestVersion: "13.0.4",
+                        availableVersions: ["13.0.4", "13.0.3", "13.0.2"],
+                        sourceKey: "nuget.org",
+                        projectURL: "https://www.newtonsoft.com/json",
+                        licenseExpression: "MIT",
+                        repositoryURL: "https://github.com/JamesNK/Newtonsoft.Json",
+                        totalDownloads: 7_977_207_044,
+                        owners: "dotnetfoundation, jamesnk, newtonsoft",
+                        licenseURL: "https://licenses.nuget.org/MIT",
+                        tags: ["json"],
+                        verified: true
+                    ),
+                ],
+                totalHits: 1
+            )
+        )
+        #expect(await waitForWorkspaceToolsCondition { !controller.browsePackages.isEmpty })
+
+        // Pre-populate full metadata with README & dependency groups
+        controller.loadPackageDetailsIfNeeded(packageID: "Newtonsoft.Json", version: "13.0.4", sourceKey: "nuget.org")
+        let detailsReq = try #require(controller.activeDetailsRequestID)
+        backend.emitPackageDetails(
+            requestID: detailsReq,
+            sourceKey: "nuget.org",
+            packageID: "Newtonsoft.Json",
+            version: "13.0.4",
+            metadata: NuGetPackageMetadata(
+                authors: "James Newton-King",
+                owners: "dotnetfoundation, jamesnk, newtonsoft",
+                description: "Json.NET is a popular high-performance JSON framework for .NET",
+                licenseExpression: "MIT",
+                licenseURL: "https://licenses.nuget.org/MIT",
+                projectURL: "https://www.newtonsoft.com/json",
+                repositoryURL: "https://github.com/JamesNK/Newtonsoft.Json",
+                tags: ["json"],
+                published: "Tuesday, September 16, 2025 (9/16/2025)",
+                readmeContent: """
+                # Json.NET
+
+                Json.NET is a popular high-performance JSON framework for .NET.
+
+                ## Serialize JSON
+
+                ```csharp
+                Product product = new Product();
+                product.Name = "Apple";
+                string json = JsonConvert.SerializeObject(product);
+                ```
+                """,
+                dependencyGroups: [
+                    NuGetDependencyGroup(targetFramework: ".NET 9.0", dependencies: []),
+                    NuGetDependencyGroup(
+                        targetFramework: ".NETStandard 2.0",
+                        dependencies: [
+                            NuGetPackageDependency(packageID: "Microsoft.CSharp", versionRange: ">= 4.3.0"),
+                        ]
+                    ),
+                ]
+            )
+        )
+        #expect(await waitForWorkspaceToolsCondition {
+            controller.resolvedMetadata(forPackageID: "Newtonsoft.Json", version: "13.0.4") != nil
+        })
+
+        let size = CGSize(width: 1280, height: 800)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let elements = nugetAudit(NuGetManagerView(controller: controller), size: size, appearance: appearance)
+            let ids = nugetIdentifiers(elements)
+            let text = nugetJoinedText(elements)
+
+            #expect(ids.contains("nuget.detail.tab.readme"))
+            #expect(ids.contains("nuget.detail.tab.details"))
+            #expect(ids.contains("nuget.detail.optionsToggle"))
+            #expect(ids.contains("nuget.detail.dependencies"))
+            #expect(text.contains("NuGet Package Manager: Harbor.Api"))
+            #expect(text.contains("7,977,207,044"))
+            #expect(text.contains("dotnetfoundation, jamesnk, newtonsoft"))
+            #expect(text.contains(".NET 9.0"))
+            #expect(text.contains(".NETStandard 2.0"))
+            #expect(text.contains("Microsoft.CSharp (>= 4.3.0)"))
+            #expect(text.contains("View Readme"))
+        }
+
+        // Switching to README tab displays rendered markdown
+        let readmeElements = nugetAudit(
+            NuGetManagerView(controller: controller, initialDetailTab: .readme),
+            size: size,
+            appearance: .darkAqua
+        )
+        let readmeIDs = nugetIdentifiers(readmeElements)
+        let readmeText = nugetJoinedText(readmeElements)
+        #expect(readmeIDs.contains("nuget.detail.readmeContent"))
+        #expect(readmeText.contains("Serialize JSON"))
+        #expect(readmeText.contains("JsonConvert.SerializeObject(product)"))
+    }
+
+    // MARK: Visual Studio Fidelity Screenshot Dumper (opt-in via MINK_DUMP_NUGET_SHOTS=1)
+
+    @Test("Render Visual Studio NuGet fidelity screenshots when MINK_DUMP_NUGET_SHOTS=1")
+    func dumpVisualStudioFidelityScreenshotsIfRequested() async throws {
+        guard ProcessInfo.processInfo.environment["MINK_DUMP_NUGET_SHOTS"] == "1" else {
+            return
+        }
+
+        let outDir = URL(
+            fileURLWithPath: "/Users/islam/Library/Application Support/orca/agy-sessions/51a48115097c88dd7463dd4e5cfaeac7/brain/94bd2c57-58fb-479b-8e73-f5d568c381f1/scratch/rendered-nuget",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        func writePNG(_ image: CGImage, name: String) throws {
+            let url = outDir.appendingPathComponent(name)
+            guard let destination = CGImageDestinationCreateWithURL(
+                url as CFURL,
+                UTType.png.identifier as CFString,
+                1,
+                nil
+            ) else {
+                throw VisualSnapshotError.pngEncodingFailed(url)
+            }
+            CGImageDestinationAddImage(destination, image, nil)
+            guard CGImageDestinationFinalize(destination) else {
+                throw VisualSnapshotError.pngEncodingFailed(url)
+            }
+        }
+
+        let harness = VisualSnapshotHarness()
+        let size = CGSize(width: 1280, height: 800)
+
+        let richSearchPackages: [NuGetSearchPackage] = [
+            NuGetSearchPackage(
+                packageID: "Newtonsoft.Json",
+                authors: "James Newton-King",
+                description: "Json.NET is a popular high-performance JSON framework for .NET",
+                latestVersion: "13.0.4",
+                availableVersions: ["13.0.4", "13.0.3", "13.0.2", "12.0.3"],
+                sourceKey: "nuget.org",
+                projectURL: "https://www.newtonsoft.com/json",
+                licenseExpression: "MIT",
+                repositoryURL: "https://github.com/JamesNK/Newtonsoft.Json",
+                totalDownloads: 7_977_207_044,
+                owners: "dotnetfoundation, jamesnk, newtonsoft",
+                licenseURL: "https://licenses.nuget.org/MIT",
+                tags: ["json", "serialization"],
+                verified: true
+            ),
+            NuGetSearchPackage(
+                packageID: "Newtonsoft.Json.Bson",
+                authors: "James Newton-King",
+                description: "Json.NET BSON adds support for reading and writing BSON",
+                latestVersion: "1.0.3",
+                availableVersions: ["1.0.3", "1.0.2"],
+                sourceKey: "nuget.org",
+                licenseExpression: "MIT",
+                totalDownloads: 1_230_000_000,
+                owners: "dotnetfoundation, jamesnk, newtonsoft",
+                verified: true
+            ),
+            NuGetSearchPackage(
+                packageID: "Microsoft.AspNetCore.Mvc.NewtonsoftJson",
+                authors: "Microsoft",
+                description: "ASP.NET Core MVC features that use Newtonsoft.Json. Includes input and output formatters for JSON and JSON PATCH.",
+                latestVersion: "10.0.5",
+                availableVersions: ["10.0.5", "9.0.4"],
+                sourceKey: "nuget.org",
+                licenseExpression: "MIT",
+                totalDownloads: 726_000_000,
+                owners: "aspnet, dotnetframework, Microsoft",
+                verified: true
+            ),
+            NuGetSearchPackage(
+                packageID: "Serilog",
+                authors: "Serilog Contributors",
+                description: "Simple .NET logging with fully-structured events and named properties.",
+                latestVersion: "4.3.0",
+                availableVersions: ["4.3.0", "4.2.0", "4.1.0"],
+                sourceKey: "nuget.org",
+                projectURL: "https://serilog.net",
+                licenseExpression: "Apache-2.0",
+                totalDownloads: 2_410_000_000,
+                owners: "serilog",
+                verified: true
+            ),
+            NuGetSearchPackage(
+                packageID: "System.Text.Json",
+                authors: "Microsoft",
+                description: "Provides high-performance and low-allocating types that serialize objects to JavaScript Object Notation (JSON) text.",
+                latestVersion: "10.0.5",
+                availableVersions: ["10.0.5", "9.0.4"],
+                sourceKey: "nuget.org",
+                licenseExpression: "MIT",
+                totalDownloads: 5_480_000_000,
+                owners: "dotnetframework, Microsoft",
+                verified: true
+            ),
+            NuGetSearchPackage(
+                packageID: "Microsoft.Extensions.Logging",
+                authors: "Microsoft",
+                description: "Logging infrastructure default implementation for Microsoft.Extensions.Logging.",
+                latestVersion: "10.0.5",
+                availableVersions: ["10.0.5", "9.0.4"],
+                sourceKey: "nuget.org",
+                licenseExpression: "MIT",
+                totalDownloads: 3_120_000_000,
+                owners: "aspnet, dotnetframework, Microsoft",
+                verified: true
+            ),
+        ]
+
+        let newtonsoftMeta = NuGetPackageMetadata(
+            authors: "James Newton-King",
+            owners: "dotnetfoundation, jamesnk, newtonsoft",
+            description: "Json.NET is a popular high-performance JSON framework for .NET",
+            licenseExpression: "MIT",
+            licenseURL: "https://licenses.nuget.org/MIT",
+            projectURL: "https://www.newtonsoft.com/json",
+            repositoryURL: "https://github.com/JamesNK/Newtonsoft.Json",
+            tags: ["json", "serialization"],
+            published: "Tuesday, September 16, 2025 (9/16/2025)",
+            readmeContent: """
+            # Json.NET
+
+            Json.NET is a popular high-performance JSON framework for .NET.
+
+            ## Serialize JSON
+
+            ```csharp
+            Product product = new Product();
+            product.Name = "Apple";
+            product.Expiry = new DateTime(2008, 12, 28);
+            product.Sizes = new string[] { "Small" };
+
+            string json = JsonConvert.SerializeObject(product);
+            // {
+            //   "Name": "Apple",
+            //   "Expiry": "2008-12-28T00:00:00",
+            //   "Sizes": [
+            //     "Small"
+            //   ]
+            // }
+            ```
+
+            ## Key Features
+
+            - Flexible JSON serializer for converting between .NET objects and JSON
+            - LINQ to JSON for manually reading and writing JSON
+            - High performance: faster than .NET's built-in serializers
+            """,
+            dependencyGroups: [
+                NuGetDependencyGroup(targetFramework: ".NET 9.0", dependencies: []),
+                NuGetDependencyGroup(targetFramework: ".NETStandard 2.0", dependencies: [
+                    NuGetPackageDependency(packageID: "Microsoft.CSharp", versionRange: ">= 4.3.0"),
+                ]),
+                NuGetDependencyGroup(targetFramework: ".NETFramework,Version=v4.5", dependencies: []),
+            ]
+        )
+
+        // 1. browse-details-light.png & 2. browse-readme-dark.png
+        let (browseCtrl, browseBackend) = nugetMakeController()
+        defer { browseCtrl.close() }
+        browseCtrl.selectedSection = .browse
+        browseCtrl.selectedProjectPath = nugetApiPath
+        browseCtrl.browseQuery = "Newtonsoft.Json"
+        browseCtrl.search(query: "Newtonsoft.Json")
+        let sReq = try #require(browseCtrl.activeSearchRequestID)
+        browseBackend.emitSearch(
+            requestID: sReq,
+            sourceKey: "nuget.org",
+            query: "Newtonsoft.Json",
+            outcome: .results(packages: richSearchPackages, totalHits: 42)
+        )
+        #expect(await waitForWorkspaceToolsCondition { !browseCtrl.browsePackages.isEmpty })
+
+        // Seed update count badge (6)
+        browseCtrl.checkForUpdates()
+        let uReq = try #require(browseCtrl.activeUpdateCheckRequestID)
+        browseBackend.emitUpdateCheck(requestID: uReq, report: nugetSampleUpdateReport(incomplete: false))
+        #expect(await waitForWorkspaceToolsCondition { browseCtrl.updateCheckReport != nil })
+
+        browseCtrl.loadPackageDetailsIfNeeded(packageID: "Newtonsoft.Json", version: "13.0.4", sourceKey: "nuget.org")
+        let dReq = try #require(browseCtrl.activeDetailsRequestID)
+        browseBackend.emitPackageDetails(
+            requestID: dReq,
+            sourceKey: "nuget.org",
+            packageID: "Newtonsoft.Json",
+            version: "13.0.4",
+            metadata: newtonsoftMeta
+        )
+        #expect(await waitForWorkspaceToolsCondition {
+            browseCtrl.resolvedMetadata(forPackageID: "Newtonsoft.Json", version: "13.0.4") != nil
+        })
+
+        let shot1 = try harness.renderView(
+            NuGetManagerView(controller: browseCtrl, initialDetailTab: .details),
+            size: size,
+            appearance: .aqua
+        )
+        try writePNG(shot1, name: "browse-details-light.png")
+
+        let shot2 = try harness.renderView(
+            NuGetManagerView(controller: browseCtrl, initialDetailTab: .readme),
+            size: size,
+            appearance: .darkAqua
+        )
+        try writePNG(shot2, name: "browse-readme-dark.png")
+
+        // 3. solution-installed-dark.png
+        let (solCtrl, solBackend) = nugetMakeController()
+        defer { solCtrl.close() }
+        solCtrl.selectedSection = .installed
+        solCtrl.selectedProjectPath = nil
+        solCtrl.checkForUpdates()
+        let suReq = try #require(solCtrl.activeUpdateCheckRequestID)
+        let solutionUpdateReport = NuGetUpdateCheckReport(
+            projectPath: nugetTestWorkspace,
+            includePrerelease: false,
+            checkedFeedCount: 2,
+            confirmedFeedNames: ["nuget.org", "contoso-private"],
+            items: nugetSampleUpdateReport(incomplete: false).items,
+            failedFeeds: []
+        )
+        solBackend.emitUpdateCheck(requestID: suReq, report: solutionUpdateReport)
+        #expect(await waitForWorkspaceToolsCondition { solCtrl.updateCheckReport != nil })
+        solCtrl.loadPackageDetailsIfNeeded(packageID: "Serilog", version: "4.3.0", sourceKey: "nuget.org")
+        if let sdReq = solCtrl.activeDetailsRequestID {
+            solBackend.emitPackageDetails(
+                requestID: sdReq,
+                sourceKey: "nuget.org",
+                packageID: "Serilog",
+                version: "4.3.0",
+                metadata: NuGetPackageMetadata(
+                    authors: "Serilog Contributors",
+                    owners: "serilog",
+                    description: "Simple .NET logging with fully-structured events and named properties.",
+                    licenseExpression: "Apache-2.0",
+                    projectURL: "https://serilog.net",
+                    repositoryURL: "https://github.com/serilog/serilog",
+                    tags: ["serilog", "logging", "structured"],
+                    published: "Friday, October 3, 2025 (10/3/2025)",
+                    dependencyGroups: [
+                        NuGetDependencyGroup(targetFramework: ".NET 9.0", dependencies: []),
+                    ]
+                )
+            )
+            _ = await waitForWorkspaceToolsCondition {
+                solCtrl.resolvedMetadata(forPackageID: "Serilog", version: "4.3.0") != nil
+            }
+        }
+        let shot3 = try harness.renderView(
+            NuGetManagerView(controller: solCtrl),
+            size: size,
+            appearance: .darkAqua
+        )
+        try writePNG(shot3, name: "solution-installed-dark.png")
+
+        // 4. updates-light.png
+        let (updCtrl, updBackend) = nugetMakeController()
+        defer { updCtrl.close() }
+        updCtrl.selectedSection = .updates
+        updCtrl.selectedProjectPath = nugetApiPath
+        updCtrl.checkForUpdates()
+        let uuReq = try #require(updCtrl.activeUpdateCheckRequestID)
+        updBackend.emitUpdateCheck(requestID: uuReq, report: nugetSampleUpdateReport(incomplete: true))
+        #expect(await waitForWorkspaceToolsCondition { updCtrl.updateCheckReport?.isIncomplete == true })
+        updCtrl.loadPackageDetailsIfNeeded(packageID: "Serilog", version: "4.3.0", sourceKey: "nuget.org")
+        if let udReq = updCtrl.activeDetailsRequestID {
+            updBackend.emitPackageDetails(
+                requestID: udReq,
+                sourceKey: "nuget.org",
+                packageID: "Serilog",
+                version: "4.3.0",
+                metadata: NuGetPackageMetadata(
+                    authors: "Serilog Contributors",
+                    owners: "serilog",
+                    description: "Simple .NET logging with fully-structured events and named properties.",
+                    licenseExpression: "Apache-2.0",
+                    projectURL: "https://serilog.net",
+                    repositoryURL: "https://github.com/serilog/serilog",
+                    tags: ["serilog", "logging"],
+                    published: "Friday, October 3, 2025 (10/3/2025)",
+                    dependencyGroups: [
+                        NuGetDependencyGroup(targetFramework: ".NET 9.0", dependencies: []),
+                        NuGetDependencyGroup(targetFramework: ".NETStandard 2.0", dependencies: [
+                            NuGetPackageDependency(packageID: "System.Diagnostics.DiagnosticSource", versionRange: ">= 8.0.0"),
+                        ]),
+                    ]
+                )
+            )
+            _ = await waitForWorkspaceToolsCondition {
+                updCtrl.resolvedMetadata(forPackageID: "Serilog", version: "4.3.0") != nil
+            }
+        }
+        let shot4 = try harness.renderView(
+            NuGetManagerView(controller: updCtrl),
+            size: size,
+            appearance: .aqua
+        )
+        try writePNG(shot4, name: "updates-light.png")
     }
 }

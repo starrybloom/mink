@@ -1,17 +1,15 @@
 import MinkDesignSystem
 import SwiftUI
 
-/// #102 Visual Studio-style Browse view:
-/// auto-loads top packages on trusted workspaces, shows compact downloads and
-/// installed/update glyphs in the left list, and pins a crisp VS Action Panel
-/// with a compact Version dropdown (never a tall stack of version cards) above
-/// the fold in the right detail pane.
+/// #102 Visual Studio for Windows–fidelity Browse view:
+/// auto-loads packages on trusted workspaces, shows rich VS package rows with
+/// icons, verified checkmarks, owners, downloads, descriptions, and green ✓ /
+/// blue ↑ overlays, paired with the shared `NuGetPackageDetailView`.
 @MainActor
 public struct NuGetBrowseView: View {
     @Bindable private var controller: NuGetController
     public let onOpenFile: ((String) -> Void)?
-
-    @State private var selectedSolutionProjectPath: String?
+    let initialDetailTab: NuGetDetailTab
 
     public init(
         controller: NuGetController,
@@ -19,6 +17,17 @@ public struct NuGetBrowseView: View {
     ) {
         self.controller = controller
         self.onOpenFile = onOpenFile
+        self.initialDetailTab = .details
+    }
+
+    init(
+        controller: NuGetController,
+        onOpenFile: ((String) -> Void)? = nil,
+        initialDetailTab: NuGetDetailTab
+    ) {
+        self.controller = controller
+        self.onOpenFile = onOpenFile
+        self.initialDetailTab = initialDetailTab
     }
 
     private var activeSourceKey: String {
@@ -55,8 +64,8 @@ public struct NuGetBrowseView: View {
                 idleStateView
             case let .searching(_, sourceKey, query):
                 searchingStateView(sourceKey: sourceKey, query: query)
-            case let .results(sourceKey, query, packages, totalHits):
-                resultsSplitView(sourceKey: sourceKey, query: query, packages: packages, totalHits: totalHits)
+            case let .results(sourceKey, _, packages, _):
+                resultsSplitView(sourceKey: sourceKey, packages: packages)
             case let .empty(sourceKey, query):
                 emptyStateView(sourceKey: sourceKey, query: query)
             case let .authFailed(sourceKey, query, sanitizedURL, message):
@@ -132,22 +141,22 @@ public struct NuGetBrowseView: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(0..<6, id: \.self) { _ in
-                        HStack(spacing: 10) {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        HStack(spacing: 11) {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 .fill(MinkPalette.controlFace.color)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 32, height: 32)
                             VStack(alignment: .leading, spacing: 6) {
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .fill(MinkPalette.controlFace.color)
-                                    .frame(width: 165, height: 11)
+                                    .frame(width: 185, height: 11)
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .fill(MinkPalette.controlFace.color.opacity(0.6))
-                                    .frame(width: 115, height: 9)
+                                    .frame(width: 240, height: 9)
                             }
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
                         .overlay(alignment: .bottom) {
                             MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
                                 .opacity(0.5)
@@ -193,38 +202,15 @@ public struct NuGetBrowseView: View {
 
     private func resultsSplitView(
         sourceKey: String,
-        query: String,
-        packages: [NuGetSearchPackage],
-        totalHits: UInt64
+        packages: [NuGetSearchPackage]
     ) -> some View {
         let activePackage = controller.selectedBrowsePackage ?? packages.first
 
         return NuGetSplitPane {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    MinkCrispText(
-                        query.isEmpty
-                            ? "\(packages.count) packages on \(sourceKey)"
-                            : "\(packages.count) of \(totalHits) results on \(sourceKey)",
-                        size: 11,
-                        weight: .medium,
-                        color: MinkPalette.sub.color,
-                        lineLimit: 1
-                    )
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 26)
-                .background(MinkPalette.bar.color)
-                .overlay(alignment: .bottom) {
-                    MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                }
-
-                ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(packages) { pkg in
-                            browsePackageRow(pkg, isSelected: activePackage?.id == pkg.id)
-                        }
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(packages) { pkg in
+                        browsePackageRow(pkg, isSelected: activePackage?.id == pkg.id)
                     }
                 }
             }
@@ -233,7 +219,24 @@ public struct NuGetBrowseView: View {
             .accessibilityIdentifier("nuget.browse.results")
         } right: {
             if let pkg = activePackage {
-                browseDetailPane(pkg, sourceKey: sourceKey)
+                let versions = pkg.availableVersions.isEmpty ? [pkg.latestVersion] : pkg.availableVersions
+                let selectedVersion = controller.selectedBrowseVersion ?? pkg.latestVersion
+                NuGetPackageDetailView(
+                    controller: controller,
+                    surface: .browse,
+                    packageID: pkg.packageID,
+                    sourceKey: sourceKey,
+                    versions: versions,
+                    selectedVersion: selectedVersion,
+                    latestStableVersion: pkg.latestVersion.contains("-") ? nil : pkg.latestVersion,
+                    browsePackage: pkg,
+                    initialDetailTab: initialDetailTab,
+                    onSelectVersion: { version in
+                        controller.selectBrowsePackage(id: pkg.packageID)
+                        controller.selectBrowseVersion(version)
+                    },
+                    onOpenFile: onOpenFile
+                )
             } else {
                 Color.clear
             }
@@ -242,19 +245,24 @@ public struct NuGetBrowseView: View {
 
     private func browsePackageRow(_ pkg: NuGetSearchPackage, isSelected: Bool) -> some View {
         let installedVersion = installedVersionForScope(packageID: pkg.packageID)
-        let isPrerelease = pkg.latestVersion.contains("-")
+        let isPrerelease = NuGetFormatters.isPrerelease(pkg.latestVersion)
         let hasNewerVersion: Bool = {
             guard let installedVersion, !pkg.latestVersion.isEmpty else { return false }
             return NuGetFormatters.compareVersions(pkg.latestVersion, installedVersion) == .orderedDescending
         }()
-        let subtitle: String = {
-            var parts: [String] = []
-            if !pkg.authors.isEmpty { parts.append("by \(pkg.authors)") }
-            if let dl = NuGetFormatters.formatDownloads(pkg.totalDownloads) {
-                parts.append("\(dl) downloads")
+        let iconBadge: NuGetPackageIconBadge = {
+            if installedVersion == nil { return .none }
+            return hasNewerVersion ? .updateAvailable : .installedUpToDate
+        }()
+        let ownersOrAuthors = pkg.owners.isEmpty ? pkg.authors : pkg.owners
+        let downloadsText = NuGetFormatters.formatDownloads(pkg.totalDownloads)
+        let offlineMeta = controller.resolvedMetadata(forPackageID: pkg.packageID, version: pkg.latestVersion)
+
+        let trailingVersion: NuGetRowTrailingVersion = {
+            if let installedVersion, hasNewerVersion {
+                return .stacked(installed: installedVersion, latest: pkg.latestVersion)
             }
-            if !parts.isEmpty { return parts.joined(separator: " · ") }
-            return pkg.description
+            return .single(pkg.latestVersion)
         }()
 
         let rowAccessibilityLabel: String = {
@@ -262,429 +270,36 @@ public struct NuGetBrowseView: View {
             if let installedVersion {
                 parts.append("installed \(installedVersion)")
             }
-            if !subtitle.isEmpty {
-                parts.append(subtitle)
+            if !ownersOrAuthors.isEmpty {
+                parts.append("by \(ownersOrAuthors)")
+            }
+            if let downloadsText {
+                parts.append("\(downloadsText) downloads")
+            }
+            if !pkg.description.isEmpty {
+                parts.append(pkg.description)
             }
             return parts.joined(separator: ", ")
         }()
 
-        return NuGetSelectablePackageRow(
+        return NuGetPackageListRow(
+            packageID: pkg.packageID,
+            ownersOrAuthors: ownersOrAuthors.isEmpty ? nil : ownersOrAuthors,
+            downloadsText: downloadsText,
+            verified: pkg.verified,
+            descriptionText: pkg.description.isEmpty ? offlineMeta?.description : pkg.description,
+            localIconPath: offlineMeta?.iconPath,
+            iconURL: pkg.iconURL,
+            iconBadge: iconBadge,
+            isPrerelease: isPrerelease,
+            provenancePill: nil,
+            trailingVersion: trailingVersion,
             isSelected: isSelected,
             accessibilityLabel: rowAccessibilityLabel,
             identifier: "nuget.browse.result.\(pkg.packageID)"
         ) {
             controller.selectBrowsePackage(id: pkg.packageID)
-        } content: {
-            HStack(spacing: 10) {
-                NuGetPackageIcon(size: 28)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        MinkCrispText(
-                            pkg.packageID,
-                            size: 13,
-                            weight: .semibold,
-                            color: isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color,
-                            lineLimit: 1,
-                            truncationMode: .tail,
-                            accessibilityHidden: true
-                        )
-                        if isPrerelease {
-                            NuGetBadge(text: "Prerelease", tone: .warning)
-                        }
-                    }
-                    if !subtitle.isEmpty {
-                        MinkCrispText(
-                            subtitle,
-                            size: 11,
-                            weight: .regular,
-                            color: isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color,
-                            lineLimit: 1,
-                            truncationMode: .tail,
-                            accessibilityHidden: true
-                        )
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                VStack(alignment: .trailing, spacing: 2) {
-                    if let installedVersion {
-                        HStack(spacing: 3) {
-                            MinkIcon(
-                                .check,
-                                size: 10.5,
-                                accessibilityLabel: nil,
-                                appliesBakedRotation: false,
-                                tint: MinkPalette.pass.color
-                            )
-                            MinkCrispText(
-                                installedVersion,
-                                size: 11.5,
-                                weight: .semibold,
-                                color: MinkPalette.pass.color,
-                                lineLimit: 1,
-                                accessibilityHidden: true
-                            )
-                        }
-                        if hasNewerVersion {
-                            HStack(spacing: 2) {
-                                MinkIcon(
-                                    .arrowUp,
-                                    size: 10,
-                                    accessibilityLabel: nil,
-                                    appliesBakedRotation: false,
-                                    tint: MinkPalette.link.color
-                                )
-                                MinkCrispText(
-                                    pkg.latestVersion,
-                                    size: 10.5,
-                                    weight: .semibold,
-                                    color: MinkPalette.link.color,
-                                    lineLimit: 1,
-                                    accessibilityHidden: true
-                                )
-                            }
-                        }
-                    } else {
-                        MinkCrispText(
-                            pkg.latestVersion,
-                            size: 12,
-                            weight: .semibold,
-                            color: isSelected ? MinkPalette.onSelected.color : MinkPalette.ink.color,
-                            lineLimit: 1,
-                            accessibilityHidden: true
-                        )
-                    }
-                }
-            }
         }
-    }
-
-    // MARK: - Right Detail & Action Pane
-
-    private func browseDetailPane(_ pkg: NuGetSearchPackage, sourceKey: String) -> some View {
-        let versions = pkg.availableVersions.isEmpty ? [pkg.latestVersion] : pkg.availableVersions
-        let selectedVersion = controller.selectedBrowseVersion ?? pkg.latestVersion
-        let isSolutionMode = controller.selectedProject == nil
-
-        return ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 14) {
-                // Header
-                HStack(alignment: .center, spacing: 12) {
-                    NuGetPackageIcon(size: 36)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            MinkCrispText(
-                                pkg.packageID,
-                                size: 18,
-                                weight: .semibold,
-                                color: MinkPalette.ink.color,
-                                lineLimit: 1,
-                                truncationMode: .tail
-                            )
-                            NuGetBadge(text: sourceKey, tone: .info)
-                        }
-                        if !pkg.authors.isEmpty {
-                            MinkCrispText(
-                                "by \(pkg.authors)",
-                                size: 12,
-                                weight: .regular,
-                                color: MinkPalette.sub.color,
-                                lineLimit: 1
-                            )
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                // Pinned Visual Studio Action Panel
-                if isSolutionMode {
-                    solutionActionPanel(pkg: pkg, versions: versions, selectedVersion: selectedVersion, sourceKey: sourceKey)
-                } else if let project = controller.selectedProject {
-                    singleProjectActionPanel(
-                        pkg: pkg,
-                        project: project,
-                        versions: versions,
-                        selectedVersion: selectedVersion,
-                        sourceKey: sourceKey
-                    )
-                }
-
-                // Description
-                if !pkg.description.isEmpty {
-                    MinkCrispText(
-                        pkg.description,
-                        size: 12.5,
-                        weight: .regular,
-                        color: MinkPalette.ink.color,
-                        horizontalAlignment: .leading,
-                        lineLimit: nil
-                    )
-                }
-
-                // Structured Metadata Grid
-                VStack(alignment: .leading, spacing: 0) {
-                    NuGetMetadataRow(label: "Version", value: selectedVersion)
-                    if !pkg.authors.isEmpty {
-                        MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                        NuGetMetadataRow(label: "Author(s)", value: pkg.authors)
-                    }
-                    MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                    NuGetMetadataRow(label: "Source", value: sourceKey)
-                    if let license = pkg.licenseExpression, !license.isEmpty {
-                        MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                        NuGetMetadataRow(label: "License", value: license)
-                    }
-                    if let downloads = NuGetFormatters.formatDownloads(pkg.totalDownloads) {
-                        MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                        NuGetMetadataRow(label: "Downloads", value: downloads)
-                    }
-                    if let projectURL = pkg.projectURL, !projectURL.isEmpty {
-                        MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                        NuGetMetadataRow(label: "Project URL", value: projectURL)
-                    }
-                    if let repoURL = pkg.repositoryURL, !repoURL.isEmpty {
-                        MinkHairlineDivider(axis: .horizontal, color: MinkPalette.line)
-                        NuGetMetadataRow(label: "Repository", value: repoURL)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(MinkPalette.bar.color)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(MinkPalette.line.color, lineWidth: 1)
-                )
-            }
-            .padding(16)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("nuget.browse.detail")
-    }
-
-    private func singleProjectActionPanel(
-        pkg: NuGetSearchPackage,
-        project: NuGetProjectItem,
-        versions: [String],
-        selectedVersion: String,
-        sourceKey: String
-    ) -> some View {
-        let directRef = controller.referencesByProjectPath[project.path]?.directReferences.first {
-            $0.packageID.caseInsensitiveCompare(pkg.packageID) == .orderedSame
-        }
-        let installedVersion = directRef.flatMap { $0.resolvedVersion ?? $0.declaredVersion }
-
-        return VStack(alignment: .leading, spacing: 10) {
-            // Row 1: Installed + Uninstall
-            HStack(spacing: 10) {
-                MinkCrispText("Installed:", size: 12, weight: .regular, color: MinkPalette.sub.color, lineLimit: 1)
-                    .frame(width: 72, alignment: .leading)
-
-                MinkCrispText(
-                    installedVersion ?? (directRef != nil ? "Unresolved" : "Not installed"),
-                    size: 13,
-                    weight: installedVersion != nil ? .semibold : .regular,
-                    color: directRef?.provenance == .unresolved
-                        ? MinkPalette.fail.color
-                        : (installedVersion != nil ? MinkPalette.ink.color : MinkPalette.sub.color),
-                    lineLimit: 1
-                )
-
-                Spacer(minLength: 8)
-
-                if let directRef, directRef.isEditableDirect {
-                    NuGetActionButton(
-                        title: "Uninstall",
-                        icon: .trash2,
-                        role: .destructive,
-                        identifier: "nuget.browse.uninstall"
-                    ) {
-                        controller.requestRemove(packageID: pkg.packageID, projectPath: project.path)
-                    }
-                }
-            }
-
-            // Row 2: Compact Version dropdown + Install / Update / Downgrade
-            HStack(spacing: 10) {
-                MinkCrispText("Version:", size: 12, weight: .regular, color: MinkPalette.sub.color, lineLimit: 1)
-                    .frame(width: 72, alignment: .leading)
-
-                NuGetVersionDropdown(
-                    selectedVersion: selectedVersion,
-                    versions: versions,
-                    latestStableVersion: pkg.latestVersion.contains("-") ? nil : pkg.latestVersion,
-                    installedVersion: installedVersion,
-                    onSelect: { version in
-                        controller.selectBrowsePackage(id: pkg.packageID)
-                        controller.selectBrowseVersion(version)
-                    }
-                )
-
-                if let installedVersion {
-                    let isSame = installedVersion.caseInsensitiveCompare(selectedVersion) == .orderedSame
-                    let isDowngrade = NuGetFormatters.compareVersions(selectedVersion, installedVersion) == .orderedAscending
-                    NuGetActionButton(
-                        title: isSame ? "Installed" : (isDowngrade ? "Downgrade" : "Update"),
-                        icon: isSame ? .check : .circleArrowUp,
-                        role: .primary,
-                        identifier: isSame ? "nuget.browse.install" : "nuget.browse.update",
-                        isEnabled: !isSame && !selectedVersion.isEmpty
-                    ) {
-                        controller.requestUpdate(
-                            packageID: pkg.packageID,
-                            projectPath: project.path,
-                            targetVersion: selectedVersion,
-                            sourceKey: sourceKey
-                        )
-                    }
-                } else {
-                    NuGetActionButton(
-                        title: "Install",
-                        icon: .arrowDownToLine,
-                        role: .primary,
-                        identifier: "nuget.browse.install",
-                        isEnabled: !selectedVersion.isEmpty
-                    ) {
-                        controller.requestInstall(
-                            packageID: pkg.packageID,
-                            version: selectedVersion,
-                            destinationProjectPath: project.path
-                        )
-                    }
-                }
-
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(MinkPalette.bar.color)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
-        )
-    }
-
-    private func solutionActionPanel(
-        pkg: NuGetSearchPackage,
-        versions: [String],
-        selectedVersion: String,
-        sourceKey: String
-    ) -> some View {
-        let targetProjectPath = selectedSolutionProjectPath ?? controller.projects.first?.path
-        let targetProject = controller.projects.first { $0.path == targetProjectPath }
-        let directRef = targetProject.flatMap { proj in
-            controller.referencesByProjectPath[proj.path]?.directReferences.first {
-                $0.packageID.caseInsensitiveCompare(pkg.packageID) == .orderedSame
-            }
-        }
-        let targetInstalled = directRef.flatMap { $0.resolvedVersion ?? $0.declaredVersion }
-
-        return VStack(alignment: .leading, spacing: 10) {
-            NuGetSolutionProjectTable(
-                projects: controller.projects,
-                packageID: pkg.packageID,
-                referencesByProjectPath: controller.referencesByProjectPath,
-                selectedProjectPath: targetProject?.path,
-                targetVersion: selectedVersion,
-                onSelectProject: { selectedSolutionProjectPath = $0 },
-                onQuickInstall: { project, version in
-                    controller.requestInstall(
-                        packageID: pkg.packageID,
-                        version: version,
-                        destinationProjectPath: project.path
-                    )
-                },
-                onQuickUpdate: { project, version in
-                    controller.requestUpdate(
-                        packageID: pkg.packageID,
-                        projectPath: project.path,
-                        targetVersion: version,
-                        sourceKey: sourceKey
-                    )
-                },
-                onQuickUninstall: { project in
-                    controller.requestRemove(packageID: pkg.packageID, projectPath: project.path)
-                }
-            )
-
-            HStack(spacing: 10) {
-                MinkCrispText("Version:", size: 12, weight: .regular, color: MinkPalette.sub.color, lineLimit: 1)
-                    .frame(width: 72, alignment: .leading)
-
-                NuGetVersionDropdown(
-                    selectedVersion: selectedVersion,
-                    versions: versions,
-                    latestStableVersion: pkg.latestVersion.contains("-") ? nil : pkg.latestVersion,
-                    installedVersion: targetInstalled,
-                    onSelect: { version in
-                        controller.selectBrowsePackage(id: pkg.packageID)
-                        controller.selectBrowseVersion(version)
-                    }
-                )
-
-                if let targetProject {
-                    if let targetInstalled {
-                        let isSame = targetInstalled.caseInsensitiveCompare(selectedVersion) == .orderedSame
-                        let isDowngrade = NuGetFormatters.compareVersions(selectedVersion, targetInstalled) == .orderedAscending
-                        NuGetActionButton(
-                            title: isSame ? "Installed" : (isDowngrade ? "Downgrade" : "Update"),
-                            role: .primary,
-                            identifier: "nuget.browse.install",
-                            isEnabled: !isSame && !selectedVersion.isEmpty
-                        ) {
-                            controller.requestUpdate(
-                                packageID: pkg.packageID,
-                                projectPath: targetProject.path,
-                                targetVersion: selectedVersion,
-                                sourceKey: sourceKey
-                            )
-                        }
-                    } else {
-                        NuGetActionButton(
-                            title: "Install",
-                            icon: .arrowDownToLine,
-                            role: .primary,
-                            identifier: "nuget.browse.install",
-                            isEnabled: !selectedVersion.isEmpty
-                        ) {
-                            controller.requestInstall(
-                                packageID: pkg.packageID,
-                                version: selectedVersion,
-                                destinationProjectPath: targetProject.path
-                            )
-                        }
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                if let targetProject, let directRef, directRef.isEditableDirect {
-                    NuGetActionButton(
-                        title: "Uninstall",
-                        icon: .trash2,
-                        role: .destructive,
-                        identifier: "nuget.browse.uninstall"
-                    ) {
-                        controller.requestRemove(packageID: pkg.packageID, projectPath: targetProject.path)
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(MinkPalette.bar.color)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(MinkPalette.line.color, lineWidth: 1)
-        )
     }
 
     // MARK: - Compact Non-Result States
