@@ -2780,6 +2780,7 @@ public final class WorkbenchViewModel {
         controller.onTrustPromptDismissed = { [weak self] in
             self?.buildRun?.cancelPendingActionAfterTrust()
             self?.nuGet?.cancelPendingActionAfterTrust()
+            self?.testExplorerController.cancelPendingActionAfterTrust()
         }
         workspaceTools = controller
         if let backend = controller.makeBuildRunBackend() {

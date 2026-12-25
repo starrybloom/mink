@@ -1651,6 +1651,14 @@ public struct TestExplorerInspectorView: View {
                         onRunClass: { path, fw, cls in
                             controller.runClass(projectPath: path, framework: fw, className: cls)
                         },
+                        onRunMethod: { path, fw, cls, method in
+                            controller.runMethod(
+                                projectPath: path,
+                                framework: fw,
+                                className: cls,
+                                methodName: method
+                            )
+                        },
                         onRevealMoreTests: { controller.revealMoreTests(in: row.node) },
                         onRevealMoreClasses: { controller.revealMoreClasses(in: row.node) }
                     )
@@ -1666,6 +1674,11 @@ public struct TestExplorerInspectorView: View {
             .padding(.vertical, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onKeyPress(.return) {
+            guard let selectedID = controller.selectedTestID else { return .ignored }
+            Task { await controller.openDeclaration(for: selectedID, in: viewModel) }
+            return .handled
+        }
         .accessibilityIdentifier("workbench.tests.tree")
     }
 
@@ -1824,6 +1837,7 @@ private struct TestExplorerTreeRowView: View {
     let onRunProject: (String) -> Void
     let onRunFramework: (String, String) -> Void
     let onRunClass: (String, String?, String) -> Void
+    let onRunMethod: (String, String?, String?, String) -> Void
     let onRevealMoreTests: () -> Void
     let onRevealMoreClasses: () -> Void
 
@@ -1928,6 +1942,9 @@ private struct TestExplorerTreeRowView: View {
         .onHover { hovering in
             isHovered = hovering
         }
+        .contextMenu {
+            groupContextMenuItems
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(node.title)
         .accessibilityIdentifier("workbench.tests.node.\(node.id)")
@@ -1990,8 +2007,43 @@ private struct TestExplorerTreeRowView: View {
                     onRunClass(path, node.framework, cls)
                 }
             }
+        case .theoryMethod:
+            if let path = node.projectPath, let method = node.methodName {
+                rowActionIcon(.play, label: "Run \(node.title) cases", identifier: "workbench.tests.run.method.\(node.id)") {
+                    onRunMethod(path, node.framework, node.className, method)
+                }
+            }
         default:
             groupRightMeta
+        }
+    }
+
+    @ViewBuilder
+    private var groupContextMenuItems: some View {
+        switch node.kind {
+        case .project:
+            if let path = node.projectPath {
+                Button("Run Project Tests") { onRunProject(path) }
+            }
+        case .framework:
+            if let path = node.projectPath, let fw = node.framework {
+                Button("Run \(fw) Tests") { onRunFramework(path, fw) }
+            }
+        case .classGroup:
+            if let path = node.projectPath, let cls = node.className {
+                Button("Run Class Tests") { onRunClass(path, node.framework, cls) }
+            }
+        case .theoryMethod:
+            if let path = node.projectPath, let method = node.methodName {
+                Button("Run All \(node.title) Cases") {
+                    onRunMethod(path, node.framework, node.className, method)
+                }
+            }
+        default:
+            EmptyView()
+        }
+        Button(node.isExpanded ? "Collapse" : "Expand") {
+            onToggleExpand()
         }
     }
 
@@ -2141,6 +2193,16 @@ private struct TestExplorerTreeRowView: View {
         }
         .onHover { hovering in
             isHovered = hovering
+        }
+        .contextMenu {
+            Button("Run Test") {
+                onSelectTest(testID)
+                onRunSingleTest(testID)
+            }
+            Button("Open Declaration") {
+                onSelectTest(testID)
+                onOpenDeclaration(testID)
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(

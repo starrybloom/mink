@@ -240,7 +240,7 @@ public struct CodeLensAnnotationRowView: View {
             return (.triangleAlert, MinkPalette.warn.color)
         case .notRun:
             return (.circle, MinkPalette.sub.color)
-        case .mixed(_, let failed, let skipped, let running, _):
+        case .mixed(let passed, let failed, let skipped, let running, _):
             if running > 0 {
                 return (.loaderCircle, MinkPalette.link.color)
             }
@@ -250,7 +250,10 @@ public struct CodeLensAnnotationRowView: View {
             if skipped > 0 {
                 return (.triangleAlert, MinkPalette.warn.color)
             }
-            return (.circleCheck, MinkPalette.pass.color)
+            if passed > 0 {
+                return (.circleCheck, MinkPalette.pass.color)
+            }
+            return (.circle, MinkPalette.sub.color)
         }
     }
 

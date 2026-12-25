@@ -143,6 +143,7 @@ public final class TestExplorerController {
     @ObservationIgnored private var savedSearchState: (expanded: Set<String>, selected: String?)?
 
     @ObservationIgnored private var lastAutomaticDiscoverySignature: String?
+    @ObservationIgnored private var pendingActionAfterTrust: (() -> Void)?
     @ObservationIgnored private var inlineOutlineCache: [String: InlineOutlineCacheEntry] = [:]
     @ObservationIgnored private var inlineOutlineCacheOrder: [String] = []
 
@@ -274,6 +275,7 @@ public final class TestExplorerController {
         availableTargets = []
         isWorkspaceTrusted = false
         lastAutomaticDiscoverySignature = nil
+        pendingActionAfterTrust = nil
         suppressStateUpdates = false
         cachedTree = nil
         notifyStateChange()
@@ -284,11 +286,31 @@ public final class TestExplorerController {
     }
 
     public func updateWorkspaceTrust(isTrusted: Bool) {
-        if isWorkspaceTrusted == isTrusted {
-            if isTrusted { scheduleAutomaticDiscoveryIfNeeded() }
-            return
-        }
+        let wasTrusted = isWorkspaceTrusted
         isWorkspaceTrusted = isTrusted
+        if isTrusted {
+            if let pending = pendingActionAfterTrust {
+                pendingActionAfterTrust = nil
+                pending()
+            } else if wasTrusted {
+                scheduleAutomaticDiscoveryIfNeeded()
+            }
+        } else {
+            pendingActionAfterTrust = nil
+        }
+    }
+
+    public func cancelPendingActionAfterTrust() {
+        pendingActionAfterTrust = nil
+    }
+
+    private func ensureTrustOrDefer(_ action: @escaping () -> Void) -> Bool {
+        if !isWorkspaceTrusted, let workspaceTools {
+            pendingActionAfterTrust = action
+            workspaceTools.requestWorkspaceTrust()
+            return false
+        }
+        return true
     }
 
     public func setAutoDiscoveryEnabled(_ isEnabled: Bool) {
@@ -384,6 +406,11 @@ public final class TestExplorerController {
 
     public func discoverTests(isAutomatic: Bool = false) {
         guard !isClosed, let backend else { return }
+        if !isAutomatic {
+            guard ensureTrustOrDefer({ [weak self] in
+                self?.discoverTests(isAutomatic: false)
+            }) else { return }
+        }
         let targets = discoveryTargetsForRequest()
         let request = TestDiscoveryRequest(
             targets: targets,
@@ -689,6 +716,12 @@ public final class TestExplorerController {
         allowBroadenedParameterizedRun: Bool = false
     ) {
         guard !isClosed, let backend else { return }
+        guard ensureTrustOrDefer({ [weak self] in
+            self?.runSingleTest(
+                testID,
+                allowBroadenedParameterizedRun: allowBroadenedParameterizedRun
+            )
+        }) else { return }
         pendingAmbiguity = nil
         statusNotice = nil
         let result = backend.startSingleRun(
@@ -775,8 +808,31 @@ public final class TestExplorerController {
         )
     }
 
+    public func runMethod(
+        projectPath: String,
+        framework: String?,
+        className: String?,
+        methodName: String,
+        testIDs: [String] = []
+    ) {
+        runGroup(
+            TestRunGroupRequest(
+                kind: .methodGroup,
+                projectPath: projectPath,
+                framework: framework,
+                className: className,
+                methodName: methodName,
+                testIDs: testIDs,
+                configuration: buildConfiguration
+            )
+        )
+    }
+
     public func rerunNotRunTests() {
         guard !isClosed, let backend else { return }
+        guard ensureTrustOrDefer({ [weak self] in
+            self?.rerunNotRunTests()
+        }) else { return }
         let notRunIDs = tree.visibleTests.compactMap { test -> String? in
             guard let result = latestResultsByTestID[test.id] else { return test.id }
             return result.outcome == .notRun ? test.id : nil
@@ -817,6 +873,9 @@ public final class TestExplorerController {
 
     private func runGroup(_ request: TestRunGroupRequest) {
         guard !isClosed, let backend else { return }
+        guard ensureTrustOrDefer({ [weak self] in
+            self?.runGroup(request)
+        }) else { return }
         pendingAmbiguity = nil
         statusNotice = nil
         let result = backend.startGroupRun(request: request)
@@ -838,19 +897,14 @@ public final class TestExplorerController {
                 className: className
             )
         case .theoryMethod(let methodName, let testIDs):
-            guard !testIDs.isEmpty, let backend else { return }
-            pendingAmbiguity = nil
-            statusNotice = nil
-            let request = TestRunGroupRequest(
-                kind: .methodGroup,
+            guard !testIDs.isEmpty else { return }
+            runMethod(
                 projectPath: lens.projectPath,
                 framework: lens.framework.isEmpty ? nil : lens.framework,
                 className: nil,
                 methodName: methodName,
-                testIDs: testIDs,
-                configuration: buildConfiguration
+                testIDs: testIDs
             )
-            _ = applyRunStartResult(backend.startGroupRun(request: request))
         }
     }
 
@@ -858,6 +912,9 @@ public final class TestExplorerController {
 
     public func rerunFailedTests() {
         guard !isClosed, canRerunFailed, let backend else { return }
+        guard ensureTrustOrDefer({ [weak self] in
+            self?.rerunFailedTests()
+        }) else { return }
         let scope = selectedTargetScope()
         let scopeTests = tree.visibleTests
         var visibleIDs = Set(scopeTests.map(\.id))

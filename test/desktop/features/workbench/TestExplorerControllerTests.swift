@@ -1600,4 +1600,80 @@ struct TestExplorerRunTests {
         #expect(model.activeDocument?.cursorLine == 6)
         #expect(model.activeDocument?.cursorColumn == 1)
     }
+
+    // MARK: - Restricted workspace trust prompt & resume (#109)
+
+    @Test("#109 manual discovery in restricted workspace prompts for trust and resumes only when granted")
+    func manualDiscoveryPromptsForTrustAndResumesOnGrant() {
+        let workspacePath = "/tmp/harbor-trust-resume"
+        let backend = FakeTestExplorerBackend()
+        let toolsInstance = StubTrustWorkspaceToolsInstance(trusted: false)
+        let provider = StubTrustWorkspaceToolsProvider(instance: toolsInstance)
+        let toolsController = WorkspaceToolsController(
+            workspacePath: workspacePath,
+            selectedPath: nil,
+            workspaceName: "Harbor",
+            storageDirectory: "/tmp/mink-trust-storage",
+            provider: provider
+        )
+        let controller = TestExplorerController()
+        controller.bind(
+            workspacePath: workspacePath,
+            backend: backend,
+            workspaceTools: toolsController,
+            isWorkspaceTrusted: false
+        )
+        controller.notifyWorkspaceTargetsReady([
+            DotnetTargetDescriptor(
+                id: "Harbor.Api.Tests",
+                name: "Harbor.Api.Tests",
+                path: "\(workspacePath)/Harbor.Api.Tests/Harbor.Api.Tests.csproj",
+                kind: .project,
+                frameworks: ["net9.0"],
+                isTestProject: true
+            ),
+        ])
+
+        // Manual discovery requests trust instead of spawning anything.
+        controller.discoverTests(isAutomatic: false)
+        #expect(toolsController.pendingTrustRequest != nil)
+        #expect(backend.discoveryRequests.isEmpty)
+
+        // Dismissing the trust prompt cancels the pending action cleanly.
+        toolsController.dismissTrustPrompt()
+        controller.cancelPendingActionAfterTrust()
+        controller.updateWorkspaceTrust(isTrusted: true)
+        #expect(backend.discoveryRequests.isEmpty)
+
+        // Revoke trust, request manual discovery again, and grant trust -> resumes automatically once.
+        controller.updateWorkspaceTrust(isTrusted: false)
+        controller.discoverTests(isAutomatic: false)
+        #expect(toolsController.pendingTrustRequest != nil)
+        #expect(backend.discoveryRequests.isEmpty)
+
+        controller.updateWorkspaceTrust(isTrusted: true)
+        #expect(backend.discoveryRequests.count == 1)
+        #expect(backend.discoveryRequests[0].isAutomatic == false)
+    }
+}
+
+private final class StubTrustWorkspaceToolsInstance: WorkspaceToolsInstance, @unchecked Sendable {
+    var trusted: Bool
+    init(trusted: Bool) { self.trusted = trusted }
+    func isTrusted() -> Bool { trusted }
+    func grant() -> Bool { trusted = true; return true }
+    func revoke() -> (interrupted: [String], persisted: Bool) { trusted = false; return ([], true) }
+    func close() {}
+    func cancel(id: UInt64) {}
+    func start(action: String, listener: WorkspaceToolEventListener) -> UInt64 { 0 }
+    func checkTool() -> WorkspaceToolStatusPayload {
+        WorkspaceToolStatusPayload(state: "available", message: "ok")
+    }
+}
+
+private struct StubTrustWorkspaceToolsProvider: WorkspaceToolsProviding {
+    let instance: StubTrustWorkspaceToolsInstance
+    func makeWorkspaceTools(path: String, storageDir: String) -> any WorkspaceToolsInstance {
+        instance
+    }
 }
