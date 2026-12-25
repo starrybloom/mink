@@ -642,3 +642,347 @@ fn nuget_inspect_references_uniffi_entrypoint_accepts_strings() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+// MARK: - Offline local NuGet cache metadata (#100–#106)
+
+use std::ffi::OsString;
+use std::sync::Mutex;
+
+use mink_runtime::nuget::metadata::read_local_package_metadata_from;
+
+static NUGET_PACKAGES_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct NugetPackagesEnvGuard {
+    previous: Option<OsString>,
+}
+
+impl NugetPackagesEnvGuard {
+    fn set(path: &Path) -> Self {
+        let previous = std::env::var_os("NUGET_PACKAGES");
+        unsafe {
+            std::env::set_var("NUGET_PACKAGES", path);
+        }
+        Self { previous }
+    }
+}
+
+impl Drop for NugetPackagesEnvGuard {
+    fn drop(&mut self) {
+        unsafe {
+            match &self.previous {
+                Some(value) => std::env::set_var("NUGET_PACKAGES", value),
+                None => std::env::remove_var("NUGET_PACKAGES"),
+            }
+        }
+    }
+}
+
+#[test]
+fn local_cache_nuspec_metadata_extracts_fields_assets_and_dependency_groups() {
+    let root = temp_dir("local-metadata");
+    let global = root.join("global-packages");
+    let package_dir = global.join("newtonsoft.json").join("13.0.3");
+    write(
+        &package_dir.join("newtonsoft.json.nuspec"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>Newtonsoft.Json</id>
+    <version>13.0.3</version>
+    <authors>James Newton-King</authors>
+    <owners>JamesNK, Newtonsoft</owners>
+    <description>Json.NET is a popular high-performance JSON framework for .NET</description>
+    <projectUrl>https://www.newtonsoft.com/json</projectUrl>
+    <license type="expression">MIT</license>
+    <licenseUrl>https://licenses.nuget.org/MIT</licenseUrl>
+    <icon>icon.png</icon>
+    <readme>docs/README.md</readme>
+    <repository type="git" url="https://github.com/JamesNK/Newtonsoft.Json" />
+    <tags>json, json.net   high-performance</tags>
+    <dependencies>
+      <group targetFramework="net8.0">
+        <dependency id="System.Text.Json" version="8.0.0" />
+        <dependency id="Microsoft.Extensions.Logging" version="[8.0.0, 9.0.0)" />
+      </group>
+      <group targetFramework=".NETStandard2.0">
+        <dependency id="System.Buffers" version="4.5.1" />
+      </group>
+      <dependency id="Ungrouped.Lib" version="1.2.3" />
+    </dependencies>
+  </metadata>
+</package>
+"#,
+    );
+    write(&package_dir.join("icon.png"), b"png-bytes");
+    write(
+        &package_dir.join("docs/README.md"),
+        "# Newtonsoft.Json\nRead me for Newtonsoft.Json.",
+    );
+
+    let metadata = read_local_package_metadata_from(&global, "Newtonsoft.Json", "13.0.3")
+        .expect("metadata from local cache");
+    assert_eq!(metadata.authors.as_deref(), Some("James Newton-King"));
+    assert_eq!(metadata.owners.as_deref(), Some("JamesNK, Newtonsoft"));
+    assert_eq!(
+        metadata.description.as_deref(),
+        Some("Json.NET is a popular high-performance JSON framework for .NET")
+    );
+    assert_eq!(metadata.license_expression.as_deref(), Some("MIT"));
+    assert_eq!(
+        metadata.license_url.as_deref(),
+        Some("https://licenses.nuget.org/MIT")
+    );
+    assert_eq!(
+        metadata.project_url.as_deref(),
+        Some("https://www.newtonsoft.com/json")
+    );
+    assert_eq!(
+        metadata.repository_url.as_deref(),
+        Some("https://github.com/JamesNK/Newtonsoft.Json")
+    );
+    assert_eq!(
+        metadata.tags,
+        vec!["json", "json.net", "high-performance"]
+    );
+    assert_eq!(metadata.published, None);
+    assert_eq!(
+        metadata.icon_path.as_deref(),
+        Some(canonical(&package_dir.join("icon.png")).as_str())
+    );
+    assert_eq!(
+        metadata.readme_content.as_deref(),
+        Some("# Newtonsoft.Json\nRead me for Newtonsoft.Json.")
+    );
+    assert_eq!(metadata.dependency_groups.len(), 3);
+    assert_eq!(metadata.dependency_groups[0].target_framework, "");
+    assert_eq!(
+        metadata.dependency_groups[0].dependencies[0].package_id,
+        "Ungrouped.Lib"
+    );
+    assert_eq!(
+        metadata.dependency_groups[0].dependencies[0].version_range,
+        "1.2.3"
+    );
+    assert_eq!(metadata.dependency_groups[1].target_framework, "net8.0");
+    assert_eq!(
+        metadata.dependency_groups[1]
+            .dependencies
+            .iter()
+            .map(|dep| (dep.package_id.as_str(), dep.version_range.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("System.Text.Json", "8.0.0"),
+            ("Microsoft.Extensions.Logging", "[8.0.0, 9.0.0)")
+        ]
+    );
+    assert_eq!(
+        metadata.dependency_groups[2].target_framework,
+        ".NETStandard2.0"
+    );
+    assert_eq!(
+        metadata.dependency_groups[2].dependencies[0].package_id,
+        "System.Buffers"
+    );
+
+    // Lookup is case-insensitive for package ID and version.
+    let again = read_local_package_metadata_from(&global, "newtonsoft.JSON", "13.0.3")
+        .expect("case-insensitive lookup");
+    assert_eq!(again, metadata);
+
+    assert_eq!(
+        read_local_package_metadata_from(&global, "Newtonsoft.Json", "9.0.1"),
+        None
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn local_cache_metadata_rejects_traversal_and_bounds_readme_and_rejects_dtd() {
+    let root = temp_dir("local-metadata-safety");
+    let global = root.join("global-packages");
+    let outside_png = root.join("secret.png");
+    let outside_md = root.join("secret.md");
+    write(&outside_png, b"outside-icon");
+    write(&outside_md, b"outside-readme");
+
+    let traversal_dir = global.join("trav.pkg").join("1.0.0");
+    write(
+        &traversal_dir.join("trav.pkg.nuspec"),
+        r#"<package><metadata>
+  <id>Trav.Pkg</id><version>1.0.0</version>
+  <authors>Traversal</authors>
+  <icon>../secret.png</icon>
+  <readme>..\secret.md</readme>
+</metadata></package>"#,
+    );
+    let metadata = read_local_package_metadata_from(&global, "Trav.Pkg", "1.0.0")
+        .expect("metadata still parsed");
+    assert_eq!(metadata.authors.as_deref(), Some("Traversal"));
+    assert_eq!(metadata.icon_path, None);
+    assert_eq!(metadata.readme_content, None);
+
+    let absolute_dir = global.join("abs.pkg").join("1.0.0");
+    write(
+        &absolute_dir.join("abs.pkg.nuspec"),
+        format!(
+            r#"<package><metadata>
+  <id>Abs.Pkg</id><version>1.0.0</version>
+  <icon>{}</icon>
+  <readme>{}</readme>
+</metadata></package>"#,
+            outside_png.display(),
+            outside_md.display()
+        ),
+    );
+    let metadata = read_local_package_metadata_from(&global, "Abs.Pkg", "1.0.0")
+        .expect("metadata still parsed");
+    assert_eq!(metadata.icon_path, None);
+    assert_eq!(metadata.readme_content, None);
+
+    // README reads are bounded to 64 KiB.
+    let bounded_dir = global.join("bounded.pkg").join("1.0.0");
+    write(
+        &bounded_dir.join("bounded.pkg.nuspec"),
+        r#"<package><metadata>
+  <id>Bounded.Pkg</id><version>1.0.0</version>
+  <readme>README.md</readme>
+</metadata></package>"#,
+    );
+    let large_readme = "a".repeat(70 * 1024);
+    write(&bounded_dir.join("README.md"), &large_readme);
+    let metadata = read_local_package_metadata_from(&global, "Bounded.Pkg", "1.0.0")
+        .expect("bounded metadata");
+    let readme = metadata.readme_content.expect("bounded readme");
+    assert_eq!(readme.len(), 64 * 1024);
+    assert!(readme.bytes().all(|byte| byte == b'a'));
+
+    // DTD/entity declarations and malformed XML are rejected.
+    let dtd_dir = global.join("dtd.pkg").join("1.0.0");
+    write(
+        &dtd_dir.join("dtd.pkg.nuspec"),
+        r#"<?xml version="1.0"?>
+<!DOCTYPE package [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+<package><metadata><id>Dtd.Pkg</id><version>1.0.0</version><description>&xxe;</description></metadata></package>"#,
+    );
+    assert_eq!(
+        read_local_package_metadata_from(&global, "Dtd.Pkg", "1.0.0"),
+        None
+    );
+
+    let malformed_dir = global.join("bad.pkg").join("1.0.0");
+    write(
+        &malformed_dir.join("bad.pkg.nuspec"),
+        "<package><metadata><id>Bad.Pkg</id>",
+    );
+    assert_eq!(
+        read_local_package_metadata_from(&global, "Bad.Pkg", "1.0.0"),
+        None
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn references_attach_offline_local_cache_metadata_when_resolved_version_is_known() {
+    let _lock = NUGET_PACKAGES_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = temp_dir("references-local-metadata");
+    let global = root.join("global-packages");
+    let _env = NugetPackagesEnvGuard::set(&global);
+
+    let direct_dir = global.join("acme.widgets").join("2.5.0");
+    write(
+        &direct_dir.join("acme.widgets.nuspec"),
+        r#"<package><metadata>
+  <id>Acme.Widgets</id><version>2.5.0</version>
+  <authors>Acme Team</authors>
+  <description>Widgets for Acme</description>
+  <license type="expression">MIT</license>
+  <readme>README.md</readme>
+  <tags>widgets acme</tags>
+</metadata></package>"#,
+    );
+    write(&direct_dir.join("README.md"), "Acme Widgets readme");
+
+    let transitive_dir = global.join("acme.transitive").join("1.0.0");
+    write(
+        &transitive_dir.join("acme.transitive.nuspec"),
+        r#"<package><metadata>
+  <id>Acme.Transitive</id><version>1.0.0</version>
+  <authors>Acme Locks</authors>
+  <description>Transitive dependency</description>
+</metadata></package>"#,
+    );
+
+    let project = root.join("App/App.csproj");
+    write(
+        &project,
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Acme.Widgets" Version="2.5.0" />
+    <PackageReference Include="Acme.Missing" />
+  </ItemGroup>
+</Project>
+"#,
+    );
+    write(
+        &root.join("App/obj/project.assets.json"),
+        r#"{
+  "version": 3,
+  "targets": {
+    "net9.0": {
+      "Acme.Widgets/2.5.0": {
+        "type": "package",
+        "dependencies": { "Acme.Transitive": "1.0.0" }
+      },
+      "Acme.Transitive/1.0.0": { "type": "package" }
+    }
+  },
+  "libraries": {
+    "Acme.Widgets/2.5.0": { "type": "package" },
+    "Acme.Transitive/1.0.0": { "type": "package" }
+  }
+}
+"#,
+    );
+
+    let report = inspect_references(&project, Some(&root));
+    assert_eq!(report.error, None);
+
+    let widgets = report
+        .direct_references
+        .iter()
+        .find(|reference| reference.package_id == "Acme.Widgets")
+        .expect("Acme.Widgets reference");
+    let metadata = widgets.metadata.as_ref().expect("local metadata attached");
+    assert_eq!(metadata.authors.as_deref(), Some("Acme Team"));
+    assert_eq!(metadata.description.as_deref(), Some("Widgets for Acme"));
+    assert_eq!(metadata.license_expression.as_deref(), Some("MIT"));
+    assert_eq!(metadata.tags, vec!["widgets", "acme"]);
+    assert_eq!(metadata.readme_content.as_deref(), Some("Acme Widgets readme"));
+
+    let missing = report
+        .direct_references
+        .iter()
+        .find(|reference| reference.package_id == "Acme.Missing")
+        .expect("Acme.Missing reference");
+    assert_eq!(missing.metadata, None);
+
+    assert_eq!(report.transitive_dependencies.len(), 1);
+    let transitive = &report.transitive_dependencies[0];
+    assert_eq!(transitive.package_id, "Acme.Transitive");
+    let transitive_metadata = transitive
+        .metadata
+        .as_ref()
+        .expect("transitive local metadata attached");
+    assert_eq!(transitive_metadata.authors.as_deref(), Some("Acme Locks"));
+    assert_eq!(
+        transitive_metadata.description.as_deref(),
+        Some("Transitive dependency")
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

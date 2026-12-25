@@ -251,6 +251,71 @@ public struct NuGetSourcesReport: Sendable, Equatable {
     }
 }
 
+// MARK: - Package details metadata
+
+public struct NuGetPackageDependency: Sendable, Equatable, Hashable {
+    public let packageID: String
+    public let versionRange: String
+
+    public init(packageID: String, versionRange: String = "") {
+        self.packageID = packageID
+        self.versionRange = versionRange
+    }
+}
+
+public struct NuGetDependencyGroup: Sendable, Equatable {
+    public let targetFramework: String
+    public let dependencies: [NuGetPackageDependency]
+
+    public init(targetFramework: String = "", dependencies: [NuGetPackageDependency] = []) {
+        self.targetFramework = targetFramework
+        self.dependencies = dependencies
+    }
+}
+
+public struct NuGetPackageMetadata: Sendable, Equatable {
+    public let authors: String?
+    public let owners: String?
+    public let description: String?
+    public let licenseExpression: String?
+    public let licenseURL: String?
+    public let projectURL: String?
+    public let repositoryURL: String?
+    public let tags: [String]
+    public let published: String?
+    public let iconPath: String?
+    public let readmeContent: String?
+    public let dependencyGroups: [NuGetDependencyGroup]
+
+    public init(
+        authors: String? = nil,
+        owners: String? = nil,
+        description: String? = nil,
+        licenseExpression: String? = nil,
+        licenseURL: String? = nil,
+        projectURL: String? = nil,
+        repositoryURL: String? = nil,
+        tags: [String] = [],
+        published: String? = nil,
+        iconPath: String? = nil,
+        readmeContent: String? = nil,
+        dependencyGroups: [NuGetDependencyGroup] = []
+    ) {
+        self.authors = authors
+        self.owners = owners
+        self.description = description
+        self.licenseExpression = licenseExpression
+        self.licenseURL = licenseURL.map(NuGetSanitizer.sanitizeURL)
+        self.projectURL = projectURL.map(NuGetSanitizer.sanitizeURL)
+        self.repositoryURL = repositoryURL.map(NuGetSanitizer.sanitizeURL)
+        self.tags = tags
+        self.published = published
+        self.iconPath = iconPath
+        self.readmeContent = readmeContent
+        self.dependencyGroups = dependencyGroups
+    }
+}
+
 // MARK: - #101 & #106 Offline project references and transitive dependencies
 
 public enum NuGetVersionProvenance: String, Sendable, Equatable {
@@ -277,6 +342,7 @@ public struct NuGetDirectPackageReference: Identifiable, Sendable, Equatable {
     public let isCentrallyManaged: Bool
     public let sharedProjectNames: [String]
     public let isEditableDirect: Bool
+    public let metadata: NuGetPackageMetadata?
 
     public init(
         id: String,
@@ -293,11 +359,12 @@ public struct NuGetDirectPackageReference: Identifiable, Sendable, Equatable {
         isConditionActive: Bool? = nil,
         isCentrallyManaged: Bool = false,
         sharedProjectNames: [String] = [],
-        isEditableDirect: Bool = true
+        isEditableDirect: Bool = true,
+        metadata: NuGetPackageMetadata? = nil
     ) {
         self.id = id
         self.packageID = packageID
-        self.authors = authors
+        self.authors = authors ?? metadata?.authors
         self.declaredVersion = declaredVersion
         self.resolvedVersion = resolvedVersion
         self.provenance = provenance
@@ -310,6 +377,7 @@ public struct NuGetDirectPackageReference: Identifiable, Sendable, Equatable {
         self.isCentrallyManaged = isCentrallyManaged
         self.sharedProjectNames = sharedProjectNames
         self.isEditableDirect = isEditableDirect
+        self.metadata = metadata
     }
 }
 
@@ -321,6 +389,7 @@ public struct NuGetTransitiveDependency: Identifiable, Sendable, Equatable {
     public let requiredBy: String
     public let requiredByDetail: String
     public let resolutionChain: [String]
+    public let metadata: NuGetPackageMetadata?
 
     public init(
         id: String,
@@ -329,15 +398,17 @@ public struct NuGetTransitiveDependency: Identifiable, Sendable, Equatable {
         resolvedVersion: String,
         requiredBy: String,
         requiredByDetail: String = "",
-        resolutionChain: [String] = []
+        resolutionChain: [String] = [],
+        metadata: NuGetPackageMetadata? = nil
     ) {
         self.id = id
         self.packageID = packageID
-        self.authors = authors
+        self.authors = authors ?? metadata?.authors
         self.resolvedVersion = resolvedVersion
         self.requiredBy = requiredBy
         self.requiredByDetail = requiredByDetail
         self.resolutionChain = resolutionChain
+        self.metadata = metadata
     }
 }
 
@@ -437,6 +508,11 @@ public struct NuGetSearchPackage: Identifiable, Sendable, Equatable {
     public let licenseExpression: String?
     public let repositoryURL: String?
     public let totalDownloads: UInt64?
+    public let owners: String
+    public let iconURL: String?
+    public let licenseURL: String?
+    public let tags: [String]
+    public let verified: Bool
 
     public init(
         id: String? = nil,
@@ -449,7 +525,12 @@ public struct NuGetSearchPackage: Identifiable, Sendable, Equatable {
         projectURL: String? = nil,
         licenseExpression: String? = nil,
         repositoryURL: String? = nil,
-        totalDownloads: UInt64? = nil
+        totalDownloads: UInt64? = nil,
+        owners: String = "",
+        iconURL: String? = nil,
+        licenseURL: String? = nil,
+        tags: [String] = [],
+        verified: Bool = false
     ) {
         self.id = id ?? "\(sourceKey)::\(packageID)"
         self.packageID = packageID
@@ -462,6 +543,11 @@ public struct NuGetSearchPackage: Identifiable, Sendable, Equatable {
         self.licenseExpression = licenseExpression
         self.repositoryURL = repositoryURL.map(NuGetSanitizer.sanitizeURL)
         self.totalDownloads = totalDownloads
+        self.owners = owners
+        self.iconURL = iconURL.map(NuGetSanitizer.sanitizeURL)
+        self.licenseURL = licenseURL.map(NuGetSanitizer.sanitizeURL)
+        self.tags = tags
+        self.verified = verified
     }
 }
 
@@ -1146,6 +1232,14 @@ public enum NuGetBackendEvent: Sendable, Equatable {
     case updateCheckCompleted(requestID: UInt64, report: NuGetUpdateCheckReport)
     case updateCheckCancelled(requestID: UInt64)
     case mutationUpdated(NuGetMutationUpdate)
+    case packageDetailsLoaded(
+        requestID: UInt64,
+        sourceKey: String,
+        packageID: String,
+        version: String,
+        metadata: NuGetPackageMetadata?,
+        error: String?
+    )
 }
 
 // MARK: - Backend protocol
@@ -1170,6 +1264,13 @@ public protocol NuGetBackend: AnyObject, Sendable {
     func startInstall(request: NuGetInstallRequest) -> UInt64
     func startUpdate(request: NuGetUpdateRequest) -> UInt64
     func startRemove(request: NuGetRemoveRequest) -> UInt64
+    func fetchPackageDetails(sourceKey: String, packageID: String, version: String) -> UInt64
+    func cancelPackageDetails(requestID: UInt64)
     func subscribeEvents(_ handler: @escaping @Sendable (NuGetBackendEvent) -> Void) -> AnyObject
     func unsubscribeEvents(_ token: AnyObject)
+}
+
+public extension NuGetBackend {
+    func fetchPackageDetails(sourceKey: String, packageID: String, version: String) -> UInt64 { 0 }
+    func cancelPackageDetails(requestID: UInt64) {}
 }

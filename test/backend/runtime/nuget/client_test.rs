@@ -1127,3 +1127,597 @@ fn update_check_for_workspace_directory_checks_all_projects_and_deduplicates_que
         .count();
     assert_eq!(serilog_queries, 1);
 }
+
+// MARK: - Rich search metadata & on-demand package details (#100–#106)
+
+use std::ffi::OsString;
+
+use mink_runtime::nuget::client::perform_fetch_package_details;
+
+static NUGET_PACKAGES_DETAILS_LOCK: Mutex<()> = Mutex::new(());
+
+struct NugetPackagesEnvGuard {
+    previous: Option<OsString>,
+}
+
+impl NugetPackagesEnvGuard {
+    fn set(path: &Path) -> Self {
+        let previous = std::env::var_os("NUGET_PACKAGES");
+        unsafe {
+            std::env::set_var("NUGET_PACKAGES", path);
+        }
+        Self { previous }
+    }
+}
+
+impl Drop for NugetPackagesEnvGuard {
+    fn drop(&mut self) {
+        unsafe {
+            match &self.previous {
+                Some(value) => std::env::set_var("NUGET_PACKAGES", value),
+                None => std::env::remove_var("NUGET_PACKAGES"),
+            }
+        }
+    }
+}
+
+fn acme_nuspec() -> &'static str {
+    r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>Acme.Widgets</id>
+    <version>2.5.0</version>
+    <authors>Acme Team</authors>
+    <owners>Acme Inc</owners>
+    <description>Widgets for Acme</description>
+    <projectUrl>https://example.test/acme</projectUrl>
+    <license type="expression">MIT</license>
+    <licenseUrl>https://example.test/license</licenseUrl>
+    <readme>README.md</readme>
+    <repository type="git" url="https://example.test/repo" />
+    <tags>widgets, acme</tags>
+    <dependencies>
+      <group targetFramework="net9.0">
+        <dependency id="System.Text.Json" version="8.0.0" />
+      </group>
+      <group targetFramework="netstandard2.0">
+        <dependency id="System.Buffers" version="4.5.1" />
+      </group>
+    </dependencies>
+  </metadata>
+</package>"#
+}
+
+fn requested_paths(server: &MockServer) -> Vec<String> {
+    server
+        .requests()
+        .into_iter()
+        .map(|request| {
+            request
+                .path
+                .split('?')
+                .next()
+                .unwrap_or(&request.path)
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn search_enriches_owners_icon_license_tags_and_verified_without_extra_requests() {
+    let server = MockServer::start(|req| {
+        let path = req.path.split('?').next().unwrap_or(&req.path);
+        match path {
+            "/v3/index.json" => v3_index(req),
+            "/search" => MockResponse::json(
+                r#"{
+                  "totalHits": 2,
+                  "data": [
+                    {
+                      "id": "Alpha",
+                      "authors": "Ada Lovelace",
+                      "description": "Alpha package",
+                      "version": "2.0.0",
+                      "versions": [{"version": "2.0.0"}],
+                      "owners": ["Alice", "Bob"],
+                      "iconUrl": "https://user:pass@example.test/icon.png?token=secret&v=1",
+                      "licenseUrl": "https://example.test/license?token=secret&lang=en",
+                      "tags": ["json", "serializer"],
+                      "verified": true
+                    },
+                    {
+                      "id": "Beta",
+                      "authors": "Grace Hopper",
+                      "description": "Beta package",
+                      "version": "1.0.0",
+                      "owners": "Carol",
+                      "iconUrl": "   ",
+                      "licenseUrl": null,
+                      "tags": "web api, http",
+                      "verified": false
+                    }
+                  ]
+                }"#,
+            ),
+            _ => MockResponse::status(404, "{}"),
+        }
+    });
+    let workspace = temp_dir("search-rich-metadata");
+    write_config(
+        &workspace,
+        &[("source-a", format!("{}/v3/index.json", server.base_url()))],
+        &[],
+        &[],
+    );
+    let cancel = AtomicBool::new(false);
+    let event = perform_search(&workspace, "source-a", "alpha", false, 3, &cancel);
+    assert_eq!(event.outcome, NugetSearchOutcome::Results);
+    assert_eq!(event.packages.len(), 2);
+
+    let alpha = &event.packages[0];
+    assert_eq!(alpha.owners, "Alice, Bob");
+    assert_eq!(
+        alpha.icon_url.as_deref(),
+        Some("https://example.test/icon.png?v=1")
+    );
+    assert_eq!(
+        alpha.license_url.as_deref(),
+        Some("https://example.test/license?lang=en")
+    );
+    assert_eq!(alpha.tags, vec!["json", "serializer"]);
+    assert!(alpha.verified);
+
+    let beta = &event.packages[1];
+    assert_eq!(beta.owners, "Carol");
+    assert_eq!(beta.icon_url, None);
+    assert_eq!(beta.license_url, None);
+    assert_eq!(beta.tags, vec!["web", "api", "http"]);
+    assert!(!beta.verified);
+
+    // Search enrichment comes from the existing search response only.
+    let paths = requested_paths(&server);
+    assert_eq!(paths.len(), 2);
+    assert_eq!(paths[0], "/v3/index.json");
+    assert_eq!(paths[1], "/search");
+}
+
+#[test]
+fn fetch_package_details_parses_nuspec_and_readme_from_http_feed() {
+    let _lock = NUGET_PACKAGES_DETAILS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = temp_dir("details-http");
+    let global = root.join("empty-global");
+    fs::create_dir_all(&global).unwrap();
+    let _env = NugetPackagesEnvGuard::set(&global);
+
+    let server = MockServer::start(|req| {
+        let path = req.path.split('?').next().unwrap_or(&req.path);
+        match path {
+            "/v3/index.json" => v3_index(req),
+            "/flat/acme.widgets/2.5.0/acme.widgets.nuspec" => MockResponse::json(acme_nuspec()),
+            "/flat/acme.widgets/2.5.0/readme" => {
+                MockResponse::json("# Acme Widgets\nHello from HTTP")
+            }
+            _ => MockResponse::status(404, "{}"),
+        }
+    });
+    let workspace = root.join("workspace");
+    write_config(
+        &workspace,
+        &[("source-a", format!("{}/v3/index.json", server.base_url()))],
+        &[],
+        &[],
+    );
+    let cancel = AtomicBool::new(false);
+    let event = perform_fetch_package_details(
+        &workspace,
+        "source-a",
+        "Acme.Widgets",
+        "2.5.0",
+        42,
+        &cancel,
+    );
+    assert_eq!(event.workspace_path, canonical(&workspace));
+    assert_eq!(event.request_id, 42);
+    assert_eq!(event.source_key, "source-a");
+    assert_eq!(event.package_id, "Acme.Widgets");
+    assert_eq!(event.version, "2.5.0");
+    assert_eq!(event.error, None);
+    let metadata = event.metadata.expect("metadata");
+    assert_eq!(metadata.authors.as_deref(), Some("Acme Team"));
+    assert_eq!(metadata.owners.as_deref(), Some("Acme Inc"));
+    assert_eq!(metadata.description.as_deref(), Some("Widgets for Acme"));
+    assert_eq!(metadata.license_expression.as_deref(), Some("MIT"));
+    assert_eq!(
+        metadata.license_url.as_deref(),
+        Some("https://example.test/license")
+    );
+    assert_eq!(
+        metadata.project_url.as_deref(),
+        Some("https://example.test/acme")
+    );
+    assert_eq!(
+        metadata.repository_url.as_deref(),
+        Some("https://example.test/repo")
+    );
+    assert_eq!(metadata.tags, vec!["widgets", "acme"]);
+    assert_eq!(metadata.published, None);
+    assert_eq!(metadata.icon_path, None);
+    assert_eq!(
+        metadata.readme_content.as_deref(),
+        Some("# Acme Widgets\nHello from HTTP")
+    );
+    assert_eq!(metadata.dependency_groups.len(), 2);
+    assert_eq!(metadata.dependency_groups[0].target_framework, "net9.0");
+    assert_eq!(
+        metadata.dependency_groups[0].dependencies[0].package_id,
+        "System.Text.Json"
+    );
+    assert_eq!(
+        metadata.dependency_groups[0].dependencies[0].version_range,
+        "8.0.0"
+    );
+    assert_eq!(
+        metadata.dependency_groups[1].target_framework,
+        "netstandard2.0"
+    );
+
+    let paths = requested_paths(&server);
+    assert!(paths.contains(&"/v3/index.json".to_string()));
+    assert!(paths.contains(&"/flat/acme.widgets/2.5.0/acme.widgets.nuspec".to_string()));
+    assert!(paths.contains(&"/flat/acme.widgets/2.5.0/readme".to_string()));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn fetch_package_details_handles_missing_readme_and_missing_nuspec() {
+    let _lock = NUGET_PACKAGES_DETAILS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = temp_dir("details-missing");
+    let global = root.join("empty-global");
+    fs::create_dir_all(&global).unwrap();
+    let _env = NugetPackagesEnvGuard::set(&global);
+
+    let server = MockServer::start(|req| {
+        let path = req.path.split('?').next().unwrap_or(&req.path);
+        match path {
+            "/v3/index.json" => v3_index(req),
+            "/flat/acme.widgets/2.5.0/acme.widgets.nuspec" => MockResponse::json(acme_nuspec()),
+            _ => MockResponse::status(404, "{}"),
+        }
+    });
+    let workspace = root.join("workspace");
+    write_config(
+        &workspace,
+        &[("source-a", format!("{}/v3/index.json", server.base_url()))],
+        &[],
+        &[],
+    );
+    let cancel = AtomicBool::new(false);
+
+    let event = perform_fetch_package_details(
+        &workspace,
+        "source-a",
+        "Acme.Widgets",
+        "2.5.0",
+        7,
+        &cancel,
+    );
+    assert_eq!(event.error, None);
+    let metadata = event.metadata.expect("metadata despite missing readme");
+    assert_eq!(metadata.authors.as_deref(), Some("Acme Team"));
+    assert_eq!(metadata.readme_content, None);
+
+    let missing = perform_fetch_package_details(
+        &workspace,
+        "source-a",
+        "Missing.Pkg",
+        "1.0.0",
+        8,
+        &cancel,
+    );
+    assert_eq!(missing.request_id, 8);
+    assert_eq!(missing.metadata, None);
+    let error = missing.error.expect("missing nuspec error");
+    assert!(error.to_lowercase().contains("404") || error.to_lowercase().contains("not found"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn fetch_package_details_prefers_complete_local_cache_and_fetches_missing_readme_over_http() {
+    let _lock = NUGET_PACKAGES_DETAILS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = temp_dir("details-local-cache");
+    let global = root.join("global-packages");
+    let _env = NugetPackagesEnvGuard::set(&global);
+    let package_dir = global.join("acme.widgets").join("2.5.0");
+    write(
+        &package_dir.join("acme.widgets.nuspec"),
+        r#"<package><metadata>
+  <id>Acme.Widgets</id><version>2.5.0</version>
+  <authors>Local Author</authors>
+  <owners>Local Owner</owners>
+  <description>Local description</description>
+  <icon>icon.png</icon>
+  <readme>README.md</readme>
+  <tags>local cached</tags>
+</metadata></package>"#,
+    );
+    write(&package_dir.join("icon.png"), b"local-icon");
+
+    let server = MockServer::start(|req| {
+        let path = req.path.split('?').next().unwrap_or(&req.path);
+        match path {
+            "/v3/index.json" => v3_index(req),
+            "/flat/acme.widgets/2.5.0/acme.widgets.nuspec" => MockResponse::json(acme_nuspec()),
+            "/flat/acme.widgets/2.5.0/readme" => MockResponse::json("HTTP readme"),
+            _ => MockResponse::status(404, "{}"),
+        }
+    });
+    let workspace = root.join("workspace");
+    write_config(
+        &workspace,
+        &[("source-a", format!("{}/v3/index.json", server.base_url()))],
+        &[],
+        &[],
+    );
+    let cancel = AtomicBool::new(false);
+
+    // Local nuspec exists but the declared README is missing, so the HTTP feed fills it.
+    let partial = perform_fetch_package_details(
+        &workspace,
+        "source-a",
+        "Acme.Widgets",
+        "2.5.0",
+        11,
+        &cancel,
+    );
+    assert_eq!(partial.error, None);
+    let metadata = partial.metadata.expect("merged metadata");
+    assert_eq!(metadata.readme_content.as_deref(), Some("HTTP readme"));
+    assert_eq!(
+        metadata.icon_path.as_deref(),
+        Some(fs::canonicalize(package_dir.join("icon.png")).unwrap().to_string_lossy().as_ref())
+    );
+    let requests_after_fetch = server.request_count();
+    assert!(requests_after_fetch >= 3);
+
+    // Now the local cache is complete; no further HTTP requests are made.
+    write(&package_dir.join("README.md"), "Local readme");
+    let cached = perform_fetch_package_details(
+        &workspace,
+        "source-a",
+        "Acme.Widgets",
+        "2.5.0",
+        12,
+        &cancel,
+    );
+    assert_eq!(cached.error, None);
+    let metadata = cached.metadata.expect("local metadata");
+    assert_eq!(metadata.authors.as_deref(), Some("Local Author"));
+    assert_eq!(metadata.owners.as_deref(), Some("Local Owner"));
+    assert_eq!(metadata.description.as_deref(), Some("Local description"));
+    assert_eq!(metadata.tags, vec!["local", "cached"]);
+    assert_eq!(metadata.readme_content.as_deref(), Some("Local readme"));
+    assert_eq!(
+        metadata.icon_path.as_deref(),
+        Some(fs::canonicalize(package_dir.join("icon.png")).unwrap().to_string_lossy().as_ref())
+    );
+    assert_eq!(server.request_count(), requests_after_fetch);
+
+    // Local folder feeds return complete local metadata immediately and reject missing cache entries.
+    let feed = root.join("feed");
+    fs::create_dir_all(&feed).unwrap();
+    write_config(
+        &workspace,
+        &[("local-feed", format!("file://{}", feed.display()))],
+        &[],
+        &[],
+    );
+    let local = perform_fetch_package_details(
+        &workspace,
+        "local-feed",
+        "Acme.Widgets",
+        "2.5.0",
+        13,
+        &cancel,
+    );
+    assert_eq!(local.error, None);
+    assert_eq!(
+        local.metadata.expect("local feed metadata").authors.as_deref(),
+        Some("Local Author")
+    );
+    let local_missing = perform_fetch_package_details(
+        &workspace,
+        "local-feed",
+        "Other.Pkg",
+        "1.0.0",
+        14,
+        &cancel,
+    );
+    assert_eq!(local_missing.metadata, None);
+    assert!(local_missing.error.is_some());
+    assert_eq!(server.request_count(), requests_after_fetch);
+
+    let unknown = perform_fetch_package_details(
+        &workspace,
+        "missing-source",
+        "Acme.Widgets",
+        "2.5.0",
+        15,
+        &cancel,
+    );
+    assert_eq!(unknown.metadata, None);
+    assert!(unknown.error.unwrap_or_default().to_lowercase().contains("unknown"));
+    assert_eq!(server.request_count(), requests_after_fetch);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn fetch_package_details_cancellation_and_workspace_tools_trust_gate() {
+    let _lock = NUGET_PACKAGES_DETAILS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = temp_dir("details-tools");
+    let global = root.join("empty-global");
+    fs::create_dir_all(&global).unwrap();
+    let _env = NugetPackagesEnvGuard::set(&global);
+
+    let server = MockServer::start(|req| {
+        let path = req.path.split('?').next().unwrap_or(&req.path).to_string();
+        match path.as_str() {
+            "/v3/index.json" => v3_index(req),
+            "/flat/acme.widgets/2.5.0/acme.widgets.nuspec" => {
+                thread::sleep(Duration::from_millis(250));
+                MockResponse::json(acme_nuspec())
+            }
+            "/flat/acme.widgets/2.5.0/readme" => {
+                thread::sleep(Duration::from_millis(250));
+                MockResponse::json("HTTP readme")
+            }
+            _ => MockResponse::status(404, "{}"),
+        }
+    });
+    let workspace = root.join("workspace");
+    write_config(
+        &workspace,
+        &[("source-a", format!("{}/v3/index.json", server.base_url()))],
+        &[],
+        &[],
+    );
+
+    // Direct perform cancellation while the nuspec request is in flight.
+    {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let thread_workspace = workspace.clone();
+        let handle = thread::spawn(move || {
+            perform_fetch_package_details(
+                &thread_workspace,
+                "source-a",
+                "Acme.Widgets",
+                "2.5.0",
+                21,
+                &thread_cancel,
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !requested_paths(&server)
+            .iter()
+            .any(|path| path == "/flat/acme.widgets/2.5.0/acme.widgets.nuspec")
+        {
+            assert!(Instant::now() < deadline, "nuspec request never arrived");
+            thread::sleep(Duration::from_millis(5));
+        }
+        cancel.store(true, Ordering::SeqCst);
+        let event = handle.join().expect("details thread");
+        assert_eq!(event.request_id, 21);
+        assert_eq!(event.metadata, None);
+        assert_eq!(event.error, None);
+    }
+
+    let storage = temp_dir("details-storage");
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        storage.to_string_lossy().into_owned(),
+    );
+    let (receiver, subscription) = subscribe_channel();
+    let workspace_string = canonical(&workspace);
+    let requests_before = server.request_count();
+
+    // Untrusted workspaces are rejected without any network request.
+    let rejected_id =
+        tools.nuget_fetch_package_details("source-a".into(), "Acme.Widgets".into(), "2.5.0".into());
+    let rejected = wait_event(&receiver, Duration::from_secs(3), |event| {
+        matches!(
+            event,
+            Event::NugetPackageDetailsLoaded(payload)
+                if payload.workspace_path == workspace_string && payload.request_id == rejected_id
+        )
+    });
+    let Event::NugetPackageDetailsLoaded(rejected) = rejected else {
+        unreachable!()
+    };
+    assert_eq!(rejected.metadata, None);
+    assert!(rejected.error.unwrap_or_default().to_lowercase().contains("restricted"));
+    assert_eq!(server.request_count(), requests_before);
+
+    assert!(tools.grant());
+
+    // Explicit cancellation emits a cancelled details event (no metadata, no error).
+    let cancelled_id =
+        tools.nuget_fetch_package_details("source-a".into(), "Acme.Widgets".into(), "2.5.0".into());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.request_count() <= requests_before {
+        assert!(Instant::now() < deadline, "details request never arrived");
+        thread::sleep(Duration::from_millis(5));
+    }
+    tools.nuget_cancel_package_details(cancelled_id);
+    let cancelled = wait_event(&receiver, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            Event::NugetPackageDetailsLoaded(payload)
+                if payload.request_id == cancelled_id
+        )
+    });
+    let Event::NugetPackageDetailsLoaded(cancelled) = cancelled else {
+        unreachable!()
+    };
+    assert_eq!(cancelled.metadata, None);
+    assert_eq!(cancelled.error, None);
+
+    // Revoking trust cancels active package details work and names the operation.
+    let revoke_base = server.request_count();
+    let revoke_id =
+        tools.nuget_fetch_package_details("source-a".into(), "Acme.Widgets".into(), "2.5.0".into());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.request_count() <= revoke_base {
+        assert!(Instant::now() < deadline, "details request never arrived");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let revocation = tools.revoke();
+    assert!(revocation.interrupted.contains(&"nuget package details".to_string()));
+    let revoked = wait_event(&receiver, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            Event::NugetPackageDetailsLoaded(payload) if payload.request_id == revoke_id
+        )
+    });
+    let Event::NugetPackageDetailsLoaded(revoked) = revoked else {
+        unreachable!()
+    };
+    assert_eq!(revoked.metadata, None);
+    assert_eq!(revoked.error, None);
+
+    // Closing the workspace cancels active package details work too.
+    assert!(tools.grant());
+    let close_base = server.request_count();
+    let close_id =
+        tools.nuget_fetch_package_details("source-a".into(), "Acme.Widgets".into(), "2.5.0".into());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.request_count() <= close_base {
+        assert!(Instant::now() < deadline, "details request never arrived");
+        thread::sleep(Duration::from_millis(5));
+    }
+    tools.close();
+    let closed = wait_event(&receiver, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            Event::NugetPackageDetailsLoaded(payload) if payload.request_id == close_id
+        )
+    });
+    let Event::NugetPackageDetailsLoaded(closed) = closed else {
+        unreachable!()
+    };
+    assert_eq!(closed.metadata, None);
+    assert_eq!(closed.error, None);
+
+    assert!(mink_runtime::events::unsubscribe(subscription));
+    let _ = fs::remove_dir_all(&root);
+}

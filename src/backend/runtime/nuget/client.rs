@@ -10,15 +10,17 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::metadata;
 use super::references;
 use super::sources::{
     self, NugetSourceStatus, ResolvedSourceCredentials, ResolvedSourceEndpoint,
 };
 use super::version::{compare_nuget_versions, is_prerelease, parse_nuget_version};
-use super::{canonicalize_best, path_to_string};
+use super::{MAX_XML_BYTES, canonicalize_best, path_to_string};
 use crate::events::{
-    NugetFeedCheckFailure, NugetPackageUpdateItem, NugetSearchEvent, NugetSearchOutcome,
-    NugetSearchPackage, NugetUpdateCheckEvent, NugetUpdateCheckState, NugetUpdateStatus,
+    NugetFeedCheckFailure, NugetPackageDetailsEvent, NugetPackageUpdateItem, NugetSearchEvent,
+    NugetSearchOutcome, NugetSearchPackage, NugetUpdateCheckEvent, NugetUpdateCheckState,
+    NugetUpdateStatus,
 };
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -95,18 +97,20 @@ enum HttpOutcome {
     Cancelled,
 }
 
-fn http_get(
+fn http_get_bounded(
     agent: &ureq::Agent,
     url: &str,
     credentials: Option<&ResolvedSourceCredentials>,
     cancel: &AtomicBool,
+    accept: &str,
+    max_bytes: usize,
 ) -> HttpOutcome {
     if cancelled(cancel) {
         return HttpOutcome::Cancelled;
     }
     let mut request = agent
         .get(url)
-        .set("Accept", "application/json")
+        .set("Accept", accept)
         .set("User-Agent", "mink-runtime/0.1");
     if let Some(header) = authorization_header(credentials) {
         request = request.set("Authorization", &header);
@@ -134,7 +138,7 @@ fn http_get(
     let mut reader = response.into_reader();
     if reader
         .by_ref()
-        .take(MAX_RESPONSE_BYTES as u64 + 1)
+        .take(max_bytes as u64 + 1)
         .read_to_end(&mut bytes)
         .is_err()
     {
@@ -146,10 +150,26 @@ fn http_get(
     if cancelled(cancel) {
         return HttpOutcome::Cancelled;
     }
-    if bytes.len() > MAX_RESPONSE_BYTES {
+    if bytes.len() > max_bytes {
         return HttpOutcome::TooLarge;
     }
     HttpOutcome::Ok(bytes)
+}
+
+fn http_get(
+    agent: &ureq::Agent,
+    url: &str,
+    credentials: Option<&ResolvedSourceCredentials>,
+    cancel: &AtomicBool,
+) -> HttpOutcome {
+    http_get_bounded(
+        agent,
+        url,
+        credentials,
+        cancel,
+        "application/json",
+        MAX_RESPONSE_BYTES,
+    )
 }
 
 fn percent_encode(input: &str) -> String {
@@ -646,6 +666,11 @@ pub fn perform_search(
                         license_expression: None,
                         repository_url: None,
                         total_downloads: None,
+                        owners: String::new(),
+                        icon_url: None,
+                        license_url: None,
+                        tags: Vec::new(),
+                        verified: false,
                     });
                 }
                 packages.sort_by(|left, right| {
@@ -903,6 +928,55 @@ pub fn perform_search(
                 .as_u64()
                 .or_else(|| value.as_str().and_then(|text| text.parse::<u64>().ok()))
         });
+        let owners = match object.get("owners") {
+            Some(Value::String(value)) => value.clone(),
+            Some(Value::Array(values)) => values
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => String::new(),
+        };
+        let icon_url = object
+            .get("iconUrl")
+            .or_else(|| object.get("icon_url"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(sources::sanitize_source_url);
+        let license_url = object
+            .get("licenseUrl")
+            .or_else(|| object.get("license_url"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(sources::sanitize_source_url);
+        let tags: Vec<String> = match object.get("tags") {
+            Some(Value::String(value)) => value
+                .split(|ch: char| ch.is_whitespace() || ch == ',')
+                .map(str::trim)
+                .filter(|tag| !tag.is_empty())
+                .map(str::to_string)
+                .collect(),
+            Some(Value::Array(values)) => values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|tag| !tag.is_empty())
+                .map(str::to_string)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let verified = object
+            .get("verified")
+            .map(|value| {
+                value.as_bool().unwrap_or_else(|| {
+                    value
+                        .as_str()
+                        .is_some_and(|text| text.trim().eq_ignore_ascii_case("true"))
+                })
+            })
+            .unwrap_or(false);
         packages.push(NugetSearchPackage {
             package_id: sanitize_text(package_id),
             authors: sanitize_text(&authors),
@@ -917,6 +991,11 @@ pub fn perform_search(
             license_expression: license_expression.map(|value| sanitize_text(&value)),
             repository_url,
             total_downloads,
+            owners: sanitize_text(&owners),
+            icon_url,
+            license_url,
+            tags: tags.iter().map(|tag| sanitize_text(tag)).collect(),
+            verified,
         });
     }
     let total_hits = value
@@ -1756,5 +1835,452 @@ pub fn perform_update_check(
         items,
         failed_feeds,
         message,
+    )
+}
+
+
+// ---------------------------------------------------------------------------
+// On-demand package details & README (#100–#106)
+// ---------------------------------------------------------------------------
+
+fn sanitize_metadata(
+    mut metadata: metadata::NugetPackageMetadata,
+) -> metadata::NugetPackageMetadata {
+    metadata.authors = metadata.authors.map(|value| sanitize_text(&value));
+    metadata.owners = metadata.owners.map(|value| sanitize_text(&value));
+    metadata.description = metadata.description.map(|value| sanitize_text(&value));
+    metadata.license_expression = metadata
+        .license_expression
+        .map(|value| sanitize_text(&value));
+    metadata.license_url = metadata
+        .license_url
+        .map(|url| sources::sanitize_source_url(&url));
+    metadata.project_url = metadata
+        .project_url
+        .map(|url| sources::sanitize_source_url(&url));
+    metadata.repository_url = metadata
+        .repository_url
+        .map(|url| sources::sanitize_source_url(&url));
+    metadata.tags = metadata
+        .tags
+        .into_iter()
+        .map(|tag| sanitize_text(&tag))
+        .collect();
+    metadata
+}
+
+fn details_event(
+    workspace_path: &str,
+    request_id: u64,
+    source_key: &str,
+    package_id: &str,
+    version: &str,
+    metadata: Option<metadata::NugetPackageMetadata>,
+    error: Option<String>,
+) -> NugetPackageDetailsEvent {
+    NugetPackageDetailsEvent {
+        workspace_path: workspace_path.to_string(),
+        request_id,
+        source_key: sanitize_text(source_key),
+        package_id: sanitize_text(package_id),
+        version: sanitize_text(version),
+        metadata: metadata.map(sanitize_metadata),
+        error: sanitize_message(error),
+    }
+}
+
+fn details_http_error(
+    source_key: &str,
+    failure: HttpOutcome,
+    too_large_detail: &str,
+) -> Option<String> {
+    let message = match failure {
+        HttpOutcome::Cancelled => return None,
+        HttpOutcome::Auth(status) => format!(
+            "Authentication failed (HTTP {status}) for source '{source_key}'. Check the configured credentials."
+        ),
+        HttpOutcome::Status(status) => {
+            format!("Package source '{source_key}' returned HTTP {status}.")
+        }
+        HttpOutcome::Transport(message) => {
+            format!("Package source '{source_key}' could not be reached: {message}")
+        }
+        HttpOutcome::TooLarge => format!("Package source '{source_key}' {too_large_detail}"),
+        HttpOutcome::Ok(_) => format!("Package source '{source_key}' returned an invalid response."),
+    };
+    Some(sanitize_text(&message))
+}
+
+/// Fetches rich metadata and README for one package version, checking the
+/// local NuGet global packages folder first and only contacting the selected
+/// configured source when needed.
+pub fn perform_fetch_package_details(
+    workspace_path: &Path,
+    source_key: &str,
+    package_id: &str,
+    version: &str,
+    request_id: u64,
+    cancel: &AtomicBool,
+) -> NugetPackageDetailsEvent {
+    let workspace = canonicalize_best(workspace_path);
+    let workspace_string = path_to_string(&workspace);
+    let requested_key = sanitize_text(source_key.trim());
+    let package_id = package_id.trim().to_string();
+    let version = version.trim().to_string();
+
+    if cancelled(cancel) {
+        return details_event(
+            &workspace_string,
+            request_id,
+            &requested_key,
+            &package_id,
+            &version,
+            None,
+            None,
+        );
+    }
+    if package_id.is_empty() || version.is_empty() {
+        return details_event(
+            &workspace_string,
+            request_id,
+            &requested_key,
+            &package_id,
+            &version,
+            None,
+            Some("Package ID and version are required.".to_string()),
+        );
+    }
+    let endpoint = match resolve_enabled_source(&workspace, source_key) {
+        Ok(endpoint) => endpoint,
+        Err(reason) => {
+            return details_event(
+                &workspace_string,
+                request_id,
+                &requested_key,
+                &package_id,
+                &version,
+                None,
+                Some(reason),
+            );
+        }
+    };
+    let canonical_key = sanitize_text(&endpoint.key);
+
+    let local_lookup = metadata::global_packages_dir()
+        .and_then(|dir| metadata::read_local_package_for_details(&dir, &package_id, &version));
+
+    if endpoint.is_local {
+        return match local_lookup {
+            Some((local_metadata, _)) => details_event(
+                &workspace_string,
+                request_id,
+                &canonical_key,
+                &package_id,
+                &version,
+                Some(local_metadata),
+                None,
+            ),
+            None => details_event(
+                &workspace_string,
+                request_id,
+                &canonical_key,
+                &package_id,
+                &version,
+                None,
+                Some(format!(
+                    "Package '{package_id}' {version} metadata was not found in the local NuGet cache."
+                )),
+            ),
+        };
+    }
+    if let Some((local_metadata, true)) = &local_lookup {
+        return details_event(
+            &workspace_string,
+            request_id,
+            &canonical_key,
+            &package_id,
+            &version,
+            Some(local_metadata.clone()),
+            None,
+        );
+    }
+
+    let feed = FeedSpec {
+        key: canonical_key.clone(),
+        address: endpoint.address.clone(),
+        credentials: endpoint.credentials.clone(),
+        is_local: false,
+        sanitized_url: sources::sanitize_source_url(&endpoint.address),
+    };
+    let agent = http_agent();
+    let endpoints = match fetch_feed_endpoints(&agent, &feed, cancel) {
+        Ok(endpoints) => endpoints,
+        Err(Some(HttpOutcome::Cancelled)) => {
+            return details_event(
+                &workspace_string,
+                request_id,
+                &canonical_key,
+                &package_id,
+                &version,
+                None,
+                None,
+            );
+        }
+        Err(Some(failure)) => {
+            if cancelled(cancel) {
+                return details_event(
+                    &workspace_string,
+                    request_id,
+                    &canonical_key,
+                    &package_id,
+                    &version,
+                    None,
+                    None,
+                );
+            }
+            if let Some((local_metadata, _)) = &local_lookup {
+                return details_event(
+                    &workspace_string,
+                    request_id,
+                    &canonical_key,
+                    &package_id,
+                    &version,
+                    Some(local_metadata.clone()),
+                    None,
+                );
+            }
+            let message = details_http_error(
+                &canonical_key,
+                failure,
+                "response exceeded the 4 MiB limit.",
+            );
+            return details_event(
+                &workspace_string,
+                request_id,
+                &canonical_key,
+                &package_id,
+                &version,
+                None,
+                message,
+            );
+        }
+        Err(None) => {
+            if let Some((local_metadata, _)) = &local_lookup {
+                return details_event(
+                    &workspace_string,
+                    request_id,
+                    &canonical_key,
+                    &package_id,
+                    &version,
+                    Some(local_metadata.clone()),
+                    None,
+                );
+            }
+            return details_event(
+                &workspace_string,
+                request_id,
+                &canonical_key,
+                &package_id,
+                &version,
+                None,
+                Some("Source index could not be parsed.".to_string()),
+            );
+        }
+    };
+    if cancelled(cancel) {
+        return details_event(
+            &workspace_string,
+            request_id,
+            &canonical_key,
+            &package_id,
+            &version,
+            None,
+            None,
+        );
+    }
+    let Some(base) = endpoints.package_base_address.as_deref() else {
+        if let Some((local_metadata, _)) = &local_lookup {
+            return details_event(
+                &workspace_string,
+                request_id,
+                &canonical_key,
+                &package_id,
+                &version,
+                Some(local_metadata.clone()),
+                None,
+            );
+        }
+        return details_event(
+            &workspace_string,
+            request_id,
+            &canonical_key,
+            &package_id,
+            &version,
+            None,
+            Some(format!(
+                "Package source '{canonical_key}' does not advertise a PackageBaseAddress."
+            )),
+        );
+    };
+    let base = if base.ends_with('/') {
+        base.to_string()
+    } else {
+        format!("{base}/")
+    };
+    let id_lower = package_id.to_ascii_lowercase();
+    let version_lower = version.to_ascii_lowercase();
+    let encoded_id = percent_encode(&id_lower);
+    let encoded_version = percent_encode(&version_lower);
+    let nuspec_url = format!("{base}{encoded_id}/{encoded_version}/{encoded_id}.nuspec");
+
+    let outcome = http_get_bounded(
+        &agent,
+        &nuspec_url,
+        feed.credentials.as_ref(),
+        cancel,
+        "*/*",
+        MAX_XML_BYTES as usize,
+    );
+    let bytes = match outcome {
+        HttpOutcome::Ok(bytes) => bytes,
+        HttpOutcome::Cancelled => {
+            return details_event(
+                &workspace_string,
+                request_id,
+                &canonical_key,
+                &package_id,
+                &version,
+                None,
+                None,
+            );
+        }
+        failure => {
+            if cancelled(cancel) {
+                return details_event(
+                    &workspace_string,
+                    request_id,
+                    &canonical_key,
+                    &package_id,
+                    &version,
+                    None,
+                    None,
+                );
+            }
+            if let Some((local_metadata, _)) = &local_lookup {
+                return details_event(
+                    &workspace_string,
+                    request_id,
+                    &canonical_key,
+                    &package_id,
+                    &version,
+                    Some(local_metadata.clone()),
+                    None,
+                );
+            }
+            let message = details_http_error(
+                &canonical_key,
+                failure,
+                "package metadata exceeded the 2 MiB limit.",
+            );
+            return details_event(
+                &workspace_string,
+                request_id,
+                &canonical_key,
+                &package_id,
+                &version,
+                None,
+                message,
+            );
+        }
+    };
+    if cancelled(cancel) {
+        return details_event(
+            &workspace_string,
+            request_id,
+            &canonical_key,
+            &package_id,
+            &version,
+            None,
+            None,
+        );
+    }
+    let Some(parsed) = metadata::parse_nuspec_bytes(&bytes) else {
+        if let Some((local_metadata, _)) = &local_lookup {
+            return details_event(
+                &workspace_string,
+                request_id,
+                &canonical_key,
+                &package_id,
+                &version,
+                Some(local_metadata.clone()),
+                None,
+            );
+        }
+        return details_event(
+            &workspace_string,
+            request_id,
+            &canonical_key,
+            &package_id,
+            &version,
+            None,
+            Some("Package metadata could not be parsed.".to_string()),
+        );
+    };
+    let mut package_metadata = parsed.metadata;
+    if let Some((local_metadata, _)) = &local_lookup {
+        package_metadata.icon_path = local_metadata.icon_path.clone();
+    }
+
+    let readme_url = format!("{base}{encoded_id}/{encoded_version}/readme");
+    let readme_outcome = http_get_bounded(
+        &agent,
+        &readme_url,
+        feed.credentials.as_ref(),
+        cancel,
+        "*/*",
+        metadata::MAX_README_BYTES as usize,
+    );
+    match readme_outcome {
+        HttpOutcome::Ok(bytes) => {
+            if !bytes.is_empty() {
+                let slice = bytes
+                    .strip_prefix(&[0xEF, 0xBB, 0xBF][..])
+                    .unwrap_or(&bytes);
+                package_metadata.readme_content =
+                    Some(String::from_utf8_lossy(slice).into_owned());
+            }
+        }
+        HttpOutcome::Cancelled => {
+            return details_event(
+                &workspace_string,
+                request_id,
+                &canonical_key,
+                &package_id,
+                &version,
+                None,
+                None,
+            );
+        }
+        _ => {}
+    }
+    if cancelled(cancel) {
+        return details_event(
+            &workspace_string,
+            request_id,
+            &canonical_key,
+            &package_id,
+            &version,
+            None,
+            None,
+        );
+    }
+    details_event(
+        &workspace_string,
+        request_id,
+        &canonical_key,
+        &package_id,
+        &version,
+        Some(package_metadata),
+        None,
     )
 }

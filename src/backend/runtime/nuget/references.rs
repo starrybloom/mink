@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{
     MAX_XML_BYTES, canonicalize_best, contains_forbidden_xml_decl, decode_xml_text,
-    lexical_normalize, node_line, path_to_string, read_bounded,
+    lexical_normalize, metadata, node_line, path_to_string, read_bounded,
 };
 
 const MAX_ASSETS_BYTES: u64 = 32 * 1024 * 1024;
@@ -50,6 +50,7 @@ pub struct NugetDirectPackageReference {
     pub is_centrally_managed: bool,
     pub shared_project_names: Vec<String>,
     pub is_editable_direct: bool,
+    pub metadata: Option<super::metadata::NugetPackageMetadata>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -59,6 +60,7 @@ pub struct NugetTransitiveDependency {
     pub required_by: String,
     pub required_by_detail: String,
     pub resolution_chain: Vec<String>,
+    pub metadata: Option<super::metadata::NugetPackageMetadata>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -457,6 +459,10 @@ pub fn inspect_references(
             Vec::new()
         };
 
+        let metadata = resolved_version
+            .as_deref()
+            .and_then(|version| metadata::read_local_package_metadata(&raw.package_id, version));
+
         direct_references.push(NugetDirectPackageReference {
             package_id: raw.package_id,
             declared_version,
@@ -471,6 +477,7 @@ pub fn inspect_references(
             is_centrally_managed,
             shared_project_names,
             is_editable_direct,
+            metadata,
         });
     }
 
@@ -1636,12 +1643,14 @@ fn parse_transitive_assets(
         };
         let required_by_detail =
             compute_required_by_detail(&chain, &path_indices, &nodes, project_name);
+        let metadata = metadata::read_local_package_metadata(&node.id, &node.version);
         results.push(NugetTransitiveDependency {
             package_id: node.id.clone(),
             resolved_version: node.version.clone(),
             required_by,
             required_by_detail,
             resolution_chain: chain,
+            metadata,
         });
     }
 

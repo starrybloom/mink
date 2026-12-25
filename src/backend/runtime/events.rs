@@ -4,6 +4,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::dotnet::diagnostics::ParsedBuildDiagnostic;
 use crate::dotnet::transcript::OutputStreamKind;
+pub use crate::nuget::metadata::{
+    NugetDependencyGroup, NugetPackageDependency, NugetPackageMetadata,
+};
 
 /// Payload for [`Event::WorkspaceOpened`].
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -158,6 +161,11 @@ pub struct NugetSearchPackage {
     pub license_expression: Option<String>,
     pub repository_url: Option<String>,
     pub total_downloads: Option<u64>,
+    pub owners: String,
+    pub icon_url: Option<String>,
+    pub license_url: Option<String>,
+    pub tags: Vec<String>,
+    pub verified: bool,
 }
 
 /// Payload for [`Event::NugetSearchUpdated`].
@@ -202,6 +210,18 @@ pub struct NugetFeedCheckFailure {
     pub source_key: String,
     pub sanitized_url: String,
     pub message: String,
+}
+
+/// Payload for [`Event::NugetPackageDetailsLoaded`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NugetPackageDetailsEvent {
+    pub workspace_path: String,
+    pub request_id: u64,
+    pub source_key: String,
+    pub package_id: String,
+    pub version: String,
+    pub metadata: Option<NugetPackageMetadata>,
+    pub error: Option<String>,
 }
 
 /// Lifecycle state of a manual update check.
@@ -304,6 +324,7 @@ pub enum Event {
     NugetSearchUpdated(NugetSearchEvent),
     NugetUpdateCheckUpdated(NugetUpdateCheckEvent),
     NugetMutationUpdated(NugetMutationEvent),
+    NugetPackageDetailsLoaded(NugetPackageDetailsEvent),
 }
 
 /// Converts a typed payload into an [`Event`] for dispatching.
@@ -392,6 +413,12 @@ impl IntoEvent for NugetUpdateCheckEvent {
 impl IntoEvent for NugetMutationEvent {
     fn into_event(self) -> Event {
         Event::NugetMutationUpdated(self)
+    }
+}
+
+impl IntoEvent for NugetPackageDetailsEvent {
+    fn into_event(self) -> Event {
+        Event::NugetPackageDetailsLoaded(self)
     }
 }
 

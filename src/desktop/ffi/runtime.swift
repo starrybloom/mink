@@ -1117,9 +1117,20 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func nugetCancelCheckUpdates(requestId: UInt64) 
     
     /**
+     * Requests cancellation of an in-flight NuGet package details fetch.
+     */
+    func nugetCancelPackageDetails(requestId: UInt64) 
+    
+    /**
      * Requests cancellation of an in-flight NuGet search.
      */
     func nugetCancelSearch(requestId: UInt64) 
+    
+    /**
+     * Fetches rich metadata and README for one package version from the local
+     * cache or the selected source.
+     */
+    func nugetFetchPackageDetails(sourceKey: String, packageId: String, version: String)  -> UInt64
     
     /**
      * Inspects direct and transitive package references for one project.
@@ -1411,6 +1422,18 @@ open func nugetCancelCheckUpdates(requestId: UInt64)  {try! rustCall() {
 }
     
     /**
+     * Requests cancellation of an in-flight NuGet package details fetch.
+     */
+open func nugetCancelPackageDetails(requestId: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_nuget_cancel_package_details(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(requestId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Requests cancellation of an in-flight NuGet search.
      */
 open func nugetCancelSearch(requestId: UInt64)  {try! rustCall() {
@@ -1420,6 +1443,22 @@ open func nugetCancelSearch(requestId: UInt64)  {try! rustCall() {
         FfiConverterUInt64.lower(requestId),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Fetches rich metadata and README for one package version from the local
+     * cache or the selected source.
+     */
+open func nugetFetchPackageDetails(sourceKey: String, packageId: String, version: String) -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_nuget_fetch_package_details(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(sourceKey),
+        FfiConverterString.lower(packageId),
+        FfiConverterString.lower(version),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -3311,6 +3350,60 @@ public func FfiConverterTypeNugetConfigFileRecord_lift(_ buf: RustBuffer) throws
 }
 
 
+public struct NugetDependencyGroup: Equatable, Hashable {
+    public var targetFramework: String
+    public var dependencies: [NugetPackageDependency]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(targetFramework: String, dependencies: [NugetPackageDependency]) {
+        self.targetFramework = targetFramework
+        self.dependencies = dependencies
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NugetDependencyGroup: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNugetDependencyGroup: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NugetDependencyGroup {
+        return
+            try NugetDependencyGroup(
+                targetFramework: FfiConverterString.read(from: &buf), 
+                dependencies: FfiConverterSequenceTypeNugetPackageDependency.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NugetDependencyGroup, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.targetFramework, into: &buf)
+        FfiConverterSequenceTypeNugetPackageDependency.write(value.dependencies, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNugetDependencyGroup_lift(_ buf: RustBuffer) throws -> NugetDependencyGroup {
+    return try FfiConverterTypeNugetDependencyGroup.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNugetDependencyGroup_lower(_ value: NugetDependencyGroup) -> RustBuffer {
+    return FfiConverterTypeNugetDependencyGroup.lower(value)
+}
+
+
 public struct NugetDirectPackageReference: Equatable, Hashable {
     public var packageId: String
     public var declaredVersion: String?
@@ -3325,10 +3418,11 @@ public struct NugetDirectPackageReference: Equatable, Hashable {
     public var isCentrallyManaged: Bool
     public var sharedProjectNames: [String]
     public var isEditableDirect: Bool
+    public var metadata: NugetPackageMetadata?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(packageId: String, declaredVersion: String?, resolvedVersion: String?, provenance: NugetVersionProvenance, provenanceDetail: String, declaredFilePath: String, declaredFileName: String, declaredLine: UInt32?, condition: String?, isConditionActive: Bool?, isCentrallyManaged: Bool, sharedProjectNames: [String], isEditableDirect: Bool) {
+    public init(packageId: String, declaredVersion: String?, resolvedVersion: String?, provenance: NugetVersionProvenance, provenanceDetail: String, declaredFilePath: String, declaredFileName: String, declaredLine: UInt32?, condition: String?, isConditionActive: Bool?, isCentrallyManaged: Bool, sharedProjectNames: [String], isEditableDirect: Bool, metadata: NugetPackageMetadata?) {
         self.packageId = packageId
         self.declaredVersion = declaredVersion
         self.resolvedVersion = resolvedVersion
@@ -3342,6 +3436,7 @@ public struct NugetDirectPackageReference: Equatable, Hashable {
         self.isCentrallyManaged = isCentrallyManaged
         self.sharedProjectNames = sharedProjectNames
         self.isEditableDirect = isEditableDirect
+        self.metadata = metadata
     }
 
     
@@ -3372,7 +3467,8 @@ public struct FfiConverterTypeNugetDirectPackageReference: FfiConverterRustBuffe
                 isConditionActive: FfiConverterOptionBool.read(from: &buf), 
                 isCentrallyManaged: FfiConverterBool.read(from: &buf), 
                 sharedProjectNames: FfiConverterSequenceString.read(from: &buf), 
-                isEditableDirect: FfiConverterBool.read(from: &buf)
+                isEditableDirect: FfiConverterBool.read(from: &buf), 
+                metadata: FfiConverterOptionTypeNugetPackageMetadata.read(from: &buf)
         )
     }
 
@@ -3390,6 +3486,7 @@ public struct FfiConverterTypeNugetDirectPackageReference: FfiConverterRustBuffe
         FfiConverterBool.write(value.isCentrallyManaged, into: &buf)
         FfiConverterSequenceString.write(value.sharedProjectNames, into: &buf)
         FfiConverterBool.write(value.isEditableDirect, into: &buf)
+        FfiConverterOptionTypeNugetPackageMetadata.write(value.metadata, into: &buf)
     }
 }
 
@@ -3724,6 +3821,231 @@ public func FfiConverterTypeNugetMutationEvent_lift(_ buf: RustBuffer) throws ->
 #endif
 @Sendable public func FfiConverterTypeNugetMutationEvent_lower(_ value: NugetMutationEvent) -> RustBuffer {
     return FfiConverterTypeNugetMutationEvent.lower(value)
+}
+
+
+public struct NugetPackageDependency: Equatable, Hashable {
+    public var packageId: String
+    public var versionRange: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(packageId: String, versionRange: String) {
+        self.packageId = packageId
+        self.versionRange = versionRange
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NugetPackageDependency: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNugetPackageDependency: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NugetPackageDependency {
+        return
+            try NugetPackageDependency(
+                packageId: FfiConverterString.read(from: &buf), 
+                versionRange: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NugetPackageDependency, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.packageId, into: &buf)
+        FfiConverterString.write(value.versionRange, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNugetPackageDependency_lift(_ buf: RustBuffer) throws -> NugetPackageDependency {
+    return try FfiConverterTypeNugetPackageDependency.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNugetPackageDependency_lower(_ value: NugetPackageDependency) -> RustBuffer {
+    return FfiConverterTypeNugetPackageDependency.lower(value)
+}
+
+
+/**
+ * Payload for [`Event::NugetPackageDetailsLoaded`].
+ */
+public struct NugetPackageDetailsEvent: Equatable, Hashable {
+    public var workspacePath: String
+    public var requestId: UInt64
+    public var sourceKey: String
+    public var packageId: String
+    public var version: String
+    public var metadata: NugetPackageMetadata?
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(workspacePath: String, requestId: UInt64, sourceKey: String, packageId: String, version: String, metadata: NugetPackageMetadata?, error: String?) {
+        self.workspacePath = workspacePath
+        self.requestId = requestId
+        self.sourceKey = sourceKey
+        self.packageId = packageId
+        self.version = version
+        self.metadata = metadata
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NugetPackageDetailsEvent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNugetPackageDetailsEvent: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NugetPackageDetailsEvent {
+        return
+            try NugetPackageDetailsEvent(
+                workspacePath: FfiConverterString.read(from: &buf), 
+                requestId: FfiConverterUInt64.read(from: &buf), 
+                sourceKey: FfiConverterString.read(from: &buf), 
+                packageId: FfiConverterString.read(from: &buf), 
+                version: FfiConverterString.read(from: &buf), 
+                metadata: FfiConverterOptionTypeNugetPackageMetadata.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NugetPackageDetailsEvent, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.workspacePath, into: &buf)
+        FfiConverterUInt64.write(value.requestId, into: &buf)
+        FfiConverterString.write(value.sourceKey, into: &buf)
+        FfiConverterString.write(value.packageId, into: &buf)
+        FfiConverterString.write(value.version, into: &buf)
+        FfiConverterOptionTypeNugetPackageMetadata.write(value.metadata, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNugetPackageDetailsEvent_lift(_ buf: RustBuffer) throws -> NugetPackageDetailsEvent {
+    return try FfiConverterTypeNugetPackageDetailsEvent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNugetPackageDetailsEvent_lower(_ value: NugetPackageDetailsEvent) -> RustBuffer {
+    return FfiConverterTypeNugetPackageDetailsEvent.lower(value)
+}
+
+
+public struct NugetPackageMetadata: Equatable, Hashable {
+    public var authors: String?
+    public var owners: String?
+    public var description: String?
+    public var licenseExpression: String?
+    public var licenseUrl: String?
+    public var projectUrl: String?
+    public var repositoryUrl: String?
+    public var tags: [String]
+    public var published: String?
+    public var iconPath: String?
+    public var readmeContent: String?
+    public var dependencyGroups: [NugetDependencyGroup]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(authors: String?, owners: String?, description: String?, licenseExpression: String?, licenseUrl: String?, projectUrl: String?, repositoryUrl: String?, tags: [String], published: String?, iconPath: String?, readmeContent: String?, dependencyGroups: [NugetDependencyGroup]) {
+        self.authors = authors
+        self.owners = owners
+        self.description = description
+        self.licenseExpression = licenseExpression
+        self.licenseUrl = licenseUrl
+        self.projectUrl = projectUrl
+        self.repositoryUrl = repositoryUrl
+        self.tags = tags
+        self.published = published
+        self.iconPath = iconPath
+        self.readmeContent = readmeContent
+        self.dependencyGroups = dependencyGroups
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NugetPackageMetadata: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNugetPackageMetadata: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NugetPackageMetadata {
+        return
+            try NugetPackageMetadata(
+                authors: FfiConverterOptionString.read(from: &buf), 
+                owners: FfiConverterOptionString.read(from: &buf), 
+                description: FfiConverterOptionString.read(from: &buf), 
+                licenseExpression: FfiConverterOptionString.read(from: &buf), 
+                licenseUrl: FfiConverterOptionString.read(from: &buf), 
+                projectUrl: FfiConverterOptionString.read(from: &buf), 
+                repositoryUrl: FfiConverterOptionString.read(from: &buf), 
+                tags: FfiConverterSequenceString.read(from: &buf), 
+                published: FfiConverterOptionString.read(from: &buf), 
+                iconPath: FfiConverterOptionString.read(from: &buf), 
+                readmeContent: FfiConverterOptionString.read(from: &buf), 
+                dependencyGroups: FfiConverterSequenceTypeNugetDependencyGroup.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NugetPackageMetadata, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.authors, into: &buf)
+        FfiConverterOptionString.write(value.owners, into: &buf)
+        FfiConverterOptionString.write(value.description, into: &buf)
+        FfiConverterOptionString.write(value.licenseExpression, into: &buf)
+        FfiConverterOptionString.write(value.licenseUrl, into: &buf)
+        FfiConverterOptionString.write(value.projectUrl, into: &buf)
+        FfiConverterOptionString.write(value.repositoryUrl, into: &buf)
+        FfiConverterSequenceString.write(value.tags, into: &buf)
+        FfiConverterOptionString.write(value.published, into: &buf)
+        FfiConverterOptionString.write(value.iconPath, into: &buf)
+        FfiConverterOptionString.write(value.readmeContent, into: &buf)
+        FfiConverterSequenceTypeNugetDependencyGroup.write(value.dependencyGroups, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNugetPackageMetadata_lift(_ buf: RustBuffer) throws -> NugetPackageMetadata {
+    return try FfiConverterTypeNugetPackageMetadata.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNugetPackageMetadata_lower(_ value: NugetPackageMetadata) -> RustBuffer {
+    return FfiConverterTypeNugetPackageMetadata.lower(value)
 }
 
 
@@ -4133,10 +4455,15 @@ public struct NugetSearchPackage: Equatable, Hashable {
     public var licenseExpression: String?
     public var repositoryUrl: String?
     public var totalDownloads: UInt64?
+    public var owners: String
+    public var iconUrl: String?
+    public var licenseUrl: String?
+    public var tags: [String]
+    public var verified: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(packageId: String, authors: String, description: String, latestVersion: String, availableVersions: [String], sourceKey: String, projectUrl: String?, licenseExpression: String?, repositoryUrl: String?, totalDownloads: UInt64?) {
+    public init(packageId: String, authors: String, description: String, latestVersion: String, availableVersions: [String], sourceKey: String, projectUrl: String?, licenseExpression: String?, repositoryUrl: String?, totalDownloads: UInt64?, owners: String, iconUrl: String?, licenseUrl: String?, tags: [String], verified: Bool) {
         self.packageId = packageId
         self.authors = authors
         self.description = description
@@ -4147,6 +4474,11 @@ public struct NugetSearchPackage: Equatable, Hashable {
         self.licenseExpression = licenseExpression
         self.repositoryUrl = repositoryUrl
         self.totalDownloads = totalDownloads
+        self.owners = owners
+        self.iconUrl = iconUrl
+        self.licenseUrl = licenseUrl
+        self.tags = tags
+        self.verified = verified
     }
 
     
@@ -4174,7 +4506,12 @@ public struct FfiConverterTypeNugetSearchPackage: FfiConverterRustBuffer {
                 projectUrl: FfiConverterOptionString.read(from: &buf), 
                 licenseExpression: FfiConverterOptionString.read(from: &buf), 
                 repositoryUrl: FfiConverterOptionString.read(from: &buf), 
-                totalDownloads: FfiConverterOptionUInt64.read(from: &buf)
+                totalDownloads: FfiConverterOptionUInt64.read(from: &buf), 
+                owners: FfiConverterString.read(from: &buf), 
+                iconUrl: FfiConverterOptionString.read(from: &buf), 
+                licenseUrl: FfiConverterOptionString.read(from: &buf), 
+                tags: FfiConverterSequenceString.read(from: &buf), 
+                verified: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4189,6 +4526,11 @@ public struct FfiConverterTypeNugetSearchPackage: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.licenseExpression, into: &buf)
         FfiConverterOptionString.write(value.repositoryUrl, into: &buf)
         FfiConverterOptionUInt64.write(value.totalDownloads, into: &buf)
+        FfiConverterString.write(value.owners, into: &buf)
+        FfiConverterOptionString.write(value.iconUrl, into: &buf)
+        FfiConverterOptionString.write(value.licenseUrl, into: &buf)
+        FfiConverterSequenceString.write(value.tags, into: &buf)
+        FfiConverterBool.write(value.verified, into: &buf)
     }
 }
 
@@ -4276,15 +4618,17 @@ public struct NugetTransitiveDependency: Equatable, Hashable {
     public var requiredBy: String
     public var requiredByDetail: String
     public var resolutionChain: [String]
+    public var metadata: NugetPackageMetadata?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(packageId: String, resolvedVersion: String, requiredBy: String, requiredByDetail: String, resolutionChain: [String]) {
+    public init(packageId: String, resolvedVersion: String, requiredBy: String, requiredByDetail: String, resolutionChain: [String], metadata: NugetPackageMetadata?) {
         self.packageId = packageId
         self.resolvedVersion = resolvedVersion
         self.requiredBy = requiredBy
         self.requiredByDetail = requiredByDetail
         self.resolutionChain = resolutionChain
+        self.metadata = metadata
     }
 
     
@@ -4307,7 +4651,8 @@ public struct FfiConverterTypeNugetTransitiveDependency: FfiConverterRustBuffer 
                 resolvedVersion: FfiConverterString.read(from: &buf), 
                 requiredBy: FfiConverterString.read(from: &buf), 
                 requiredByDetail: FfiConverterString.read(from: &buf), 
-                resolutionChain: FfiConverterSequenceString.read(from: &buf)
+                resolutionChain: FfiConverterSequenceString.read(from: &buf), 
+                metadata: FfiConverterOptionTypeNugetPackageMetadata.read(from: &buf)
         )
     }
 
@@ -4317,6 +4662,7 @@ public struct FfiConverterTypeNugetTransitiveDependency: FfiConverterRustBuffer 
         FfiConverterString.write(value.requiredBy, into: &buf)
         FfiConverterString.write(value.requiredByDetail, into: &buf)
         FfiConverterSequenceString.write(value.resolutionChain, into: &buf)
+        FfiConverterOptionTypeNugetPackageMetadata.write(value.metadata, into: &buf)
     }
 }
 
@@ -5591,6 +5937,8 @@ public enum Event: Equatable, Hashable {
     )
     case nugetMutationUpdated(NugetMutationEvent
     )
+    case nugetPackageDetailsLoaded(NugetPackageDetailsEvent
+    )
 
 
 
@@ -5649,6 +5997,9 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         )
         
         case 13: return .nugetMutationUpdated(try FfiConverterTypeNugetMutationEvent.read(from: &buf)
+        )
+        
+        case 14: return .nugetPackageDetailsLoaded(try FfiConverterTypeNugetPackageDetailsEvent.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -5722,6 +6073,11 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         case let .nugetMutationUpdated(v1):
             writeInt(&buf, Int32(13))
             FfiConverterTypeNugetMutationEvent.write(v1, into: &buf)
+            
+        
+        case let .nugetPackageDetailsLoaded(v1):
+            writeInt(&buf, Int32(14))
+            FfiConverterTypeNugetPackageDetailsEvent.write(v1, into: &buf)
             
         }
     }
@@ -6862,6 +7218,30 @@ fileprivate struct FfiConverterOptionTypeLaunchProfileValidationError: FfiConver
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeNugetPackageMetadata: FfiConverterRustBuffer {
+    typealias SwiftType = NugetPackageMetadata?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeNugetPackageMetadata.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeNugetPackageMetadata.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeNugetUpdatePreview: FfiConverterRustBuffer {
     typealias SwiftType = NugetUpdatePreview?
 
@@ -7134,6 +7514,31 @@ fileprivate struct FfiConverterSequenceTypeNugetConfigFileRecord: FfiConverterRu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeNugetDependencyGroup: FfiConverterRustBuffer {
+    typealias SwiftType = [NugetDependencyGroup]
+
+    public static func write(_ value: [NugetDependencyGroup], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeNugetDependencyGroup.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [NugetDependencyGroup] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [NugetDependencyGroup]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeNugetDependencyGroup.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeNugetDirectPackageReference: FfiConverterRustBuffer {
     typealias SwiftType = [NugetDirectPackageReference]
 
@@ -7201,6 +7606,31 @@ fileprivate struct FfiConverterSequenceTypeNugetMalformedSource: FfiConverterRus
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeNugetMalformedSource.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeNugetPackageDependency: FfiConverterRustBuffer {
+    typealias SwiftType = [NugetPackageDependency]
+
+    public static func write(_ value: [NugetPackageDependency], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeNugetPackageDependency.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [NugetPackageDependency] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [NugetPackageDependency]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeNugetPackageDependency.read(from: &buf))
         }
         return seq
     }

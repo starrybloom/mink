@@ -33,10 +33,10 @@ use crate::dotnet::transcript::OperationTranscriptSnapshot;
 use crate::dotnet::unsaved::{self, DirtyDocumentInput, UnsavedResolution};
 use crate::events::{
     DotnetOperationSnapshot, NugetMutationEvent, NugetMutationKind, NugetMutationState,
-    NugetMutationStep, NugetSearchEvent, NugetSearchOutcome, NugetUpdateCheckEvent,
-    NugetUpdateCheckState,
+    NugetMutationStep, NugetPackageDetailsEvent, NugetSearchEvent, NugetSearchOutcome,
+    NugetUpdateCheckEvent, NugetUpdateCheckState,
 };
-use crate::nuget::client::{perform_search, perform_update_check};
+use crate::nuget::client::{perform_fetch_package_details, perform_search, perform_update_check};
 use crate::nuget::mutations::{
     NugetInstallRequest, NugetRemoveRequest, NugetUpdateRequest, perform_install, perform_remove,
     perform_update, preview_update, production_restore_runner,
@@ -523,6 +523,97 @@ impl WorkspaceTools {
         lock(&self.inner)
             .nuget
             .cancel(request_id, NugetOperationTag::Search);
+    }
+
+    /// Fetches rich metadata and README for one package version from the local
+    /// cache or the selected source.
+    pub fn nuget_fetch_package_details(
+        &self,
+        source_key: String,
+        package_id: String,
+        version: String,
+    ) -> u64 {
+        let workspace_path = nuget_path_string(&self.workspace);
+        let requested_key = crate::nuget::sources::sanitize_credentials_text(source_key.trim());
+        let sanitized_package = crate::nuget::sources::sanitize_credentials_text(package_id.trim());
+        let sanitized_version = crate::nuget::sources::sanitize_credentials_text(version.trim());
+        let (id, active) = {
+            let mut inner = lock(&self.inner);
+            let id = inner.allocate_id();
+            if inner.closed || !inner.trusted || !self.valid_workspace() {
+                let message = if inner.closed {
+                    self.closed_message(Some("nuget package details"))
+                } else {
+                    self.restricted_message(Some("nuget package details"))
+                };
+                (id, Err(message))
+            } else {
+                let cancel = inner.nuget.register(
+                    id,
+                    NugetOperationTag::PackageDetails,
+                    "nuget package details",
+                );
+                (id, Ok(cancel))
+            }
+        };
+        let cancel = match active {
+            Ok(cancel) => cancel,
+            Err(message) => {
+                crate::events::dispatch(NugetPackageDetailsEvent {
+                    workspace_path,
+                    request_id: id,
+                    source_key: requested_key,
+                    package_id: sanitized_package,
+                    version: sanitized_version,
+                    metadata: None,
+                    error: Some(crate::nuget::sources::sanitize_credentials_text(
+                        &message,
+                    )),
+                });
+                return id;
+            }
+        };
+        let inner = Arc::clone(&self.inner);
+        let workspace = self.workspace.clone();
+        let thread_key = source_key.clone();
+        let thread_package = package_id.clone();
+        let thread_version = version.clone();
+        let spawn = thread::Builder::new()
+            .name(format!("mink-nuget-details-{id}"))
+            .spawn(move || {
+                let event = perform_fetch_package_details(
+                    &workspace,
+                    &thread_key,
+                    &thread_package,
+                    &thread_version,
+                    id,
+                    &cancel,
+                );
+                crate::events::dispatch(event);
+                lock(&inner).nuget.finish(id);
+            });
+        if let Err(error) = spawn {
+            lock(&self.inner).nuget.finish(id);
+            crate::events::dispatch(NugetPackageDetailsEvent {
+                workspace_path,
+                request_id: id,
+                source_key: requested_key,
+                package_id: sanitized_package,
+                version: sanitized_version,
+                metadata: None,
+                error: Some(crate::nuget::sources::sanitize_credentials_text(
+                    &format!("NuGet package details could not be started ({error})."),
+                )),
+            });
+        }
+        id
+    }
+
+    /// Requests cancellation of an in-flight NuGet package details fetch.
+    pub fn nuget_cancel_package_details(&self, request_id: u64) {
+        lock(&self.inner)
+            .nuget
+            .cancel(request_id, NugetOperationTag::PackageDetails);
     }
 
     /// Starts a manual update check for one project.

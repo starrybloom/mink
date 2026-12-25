@@ -121,6 +121,20 @@ public final class LiveNuGetBackend: NuGetBackend, @unchecked Sendable {
         ))
     }
 
+    // MARK: - Package details
+
+    public func fetchPackageDetails(sourceKey: String, packageID: String, version: String) -> UInt64 {
+        tools.nugetFetchPackageDetails(
+            sourceKey: sourceKey,
+            packageId: packageID,
+            version: version
+        )
+    }
+
+    public func cancelPackageDetails(requestID: UInt64) {
+        tools.nugetCancelPackageDetails(requestId: requestID)
+    }
+
     // MARK: - Events
 
     public func subscribeEvents(
@@ -156,6 +170,16 @@ public final class LiveNuGetBackend: NuGetBackend, @unchecked Sendable {
         case let .nugetMutationUpdated(payload):
             guard workspaceMatches(payload.workspacePath) else { return }
             deliver(.mutationUpdated(Self.convert(mutation: payload)))
+        case let .nugetPackageDetailsLoaded(payload):
+            guard workspaceMatches(payload.workspacePath) else { return }
+            deliver(.packageDetailsLoaded(
+                requestID: payload.requestId,
+                sourceKey: payload.sourceKey,
+                packageID: payload.packageId,
+                version: payload.version,
+                metadata: Self.convert(metadata: payload.metadata),
+                error: payload.error
+            ))
         default:
             break
         }
@@ -239,6 +263,36 @@ public final class LiveNuGetBackend: NuGetBackend, @unchecked Sendable {
     }
 
     private static func convert(
+        metadata: MinkRuntime.NugetPackageMetadata?
+    ) -> NuGetPackageMetadata? {
+        guard let metadata else { return nil }
+        return NuGetPackageMetadata(
+            authors: metadata.authors,
+            owners: metadata.owners,
+            description: metadata.description,
+            licenseExpression: metadata.licenseExpression,
+            licenseURL: metadata.licenseUrl,
+            projectURL: metadata.projectUrl,
+            repositoryURL: metadata.repositoryUrl,
+            tags: metadata.tags,
+            published: metadata.published,
+            iconPath: metadata.iconPath,
+            readmeContent: metadata.readmeContent,
+            dependencyGroups: metadata.dependencyGroups.map { group in
+                NuGetDependencyGroup(
+                    targetFramework: group.targetFramework,
+                    dependencies: group.dependencies.map { dependency in
+                        NuGetPackageDependency(
+                            packageID: dependency.packageId,
+                            versionRange: dependency.versionRange
+                        )
+                    }
+                )
+            }
+        )
+    }
+
+    private static func convert(
         report: MinkRuntime.NugetProjectReferencesReport
     ) -> NuGetProjectReferencesReport {
         NuGetProjectReferencesReport(
@@ -263,7 +317,8 @@ public final class LiveNuGetBackend: NuGetBackend, @unchecked Sendable {
                     isConditionActive: reference.isConditionActive,
                     isCentrallyManaged: reference.isCentrallyManaged,
                     sharedProjectNames: reference.sharedProjectNames,
-                    isEditableDirect: reference.isEditableDirect
+                    isEditableDirect: reference.isEditableDirect,
+                    metadata: convert(metadata: reference.metadata)
                 )
             },
             transitiveDependencies: report.transitiveDependencies.map { dependency in
@@ -274,7 +329,8 @@ public final class LiveNuGetBackend: NuGetBackend, @unchecked Sendable {
                     resolvedVersion: dependency.resolvedVersion,
                     requiredBy: dependency.requiredBy,
                     requiredByDetail: dependency.requiredByDetail,
-                    resolutionChain: dependency.resolutionChain
+                    resolutionChain: dependency.resolutionChain,
+                    metadata: convert(metadata: dependency.metadata)
                 )
             },
             error: report.error
@@ -308,7 +364,12 @@ public final class LiveNuGetBackend: NuGetBackend, @unchecked Sendable {
             projectURL: searchPackage.projectUrl,
             licenseExpression: searchPackage.licenseExpression,
             repositoryURL: searchPackage.repositoryUrl,
-            totalDownloads: searchPackage.totalDownloads
+            totalDownloads: searchPackage.totalDownloads,
+            owners: searchPackage.owners,
+            iconURL: searchPackage.iconUrl,
+            licenseURL: searchPackage.licenseUrl,
+            tags: searchPackage.tags,
+            verified: searchPackage.verified
         )
     }
 

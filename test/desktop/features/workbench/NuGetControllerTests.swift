@@ -32,6 +32,12 @@ final class FakeNuGetBackend: NuGetBackend, @unchecked Sendable {
         let sourceKey: String
     }
 
+    struct FetchDetailsCall: Equatable {
+        let sourceKey: String
+        let packageID: String
+        let version: String
+    }
+
     private let lock = NSLock()
     private var handlers: [UInt64: @Sendable (NuGetBackendEvent) -> Void] = [:]
     private var nextTokenID: UInt64 = 1
@@ -51,6 +57,8 @@ final class FakeNuGetBackend: NuGetBackend, @unchecked Sendable {
     private(set) var installRequests: [NuGetInstallRequest] = []
     private(set) var updateRequests: [NuGetUpdateRequest] = []
     private(set) var removeRequests: [NuGetRemoveRequest] = []
+    private(set) var fetchDetailsCalls: [FetchDetailsCall] = []
+    private(set) var cancelledDetailsIDs: [UInt64] = []
     private(set) var unsubscribedTokens: [AnyObject] = []
 
     init(
@@ -185,6 +193,23 @@ final class FakeNuGetBackend: NuGetBackend, @unchecked Sendable {
         }
     }
 
+    func fetchPackageDetails(sourceKey: String, packageID: String, version: String) -> UInt64 {
+        lock.withLock {
+            fetchDetailsCalls.append(FetchDetailsCall(
+                sourceKey: sourceKey,
+                packageID: packageID,
+                version: version
+            ))
+            return allocateRequestID()
+        }
+    }
+
+    func cancelPackageDetails(requestID: UInt64) {
+        lock.withLock {
+            cancelledDetailsIDs.append(requestID)
+        }
+    }
+
     func subscribeEvents(_ handler: @escaping @Sendable (NuGetBackendEvent) -> Void) -> AnyObject {
         lock.withLock {
             let id = nextTokenID
@@ -232,6 +257,24 @@ final class FakeNuGetBackend: NuGetBackend, @unchecked Sendable {
 
     func emitMutation(_ update: NuGetMutationUpdate) {
         emit(.mutationUpdated(update))
+    }
+
+    func emitPackageDetails(
+        requestID: UInt64,
+        sourceKey: String = "nuget.org",
+        packageID: String,
+        version: String,
+        metadata: NuGetPackageMetadata?,
+        error: String? = nil
+    ) {
+        emit(.packageDetailsLoaded(
+            requestID: requestID,
+            sourceKey: sourceKey,
+            packageID: packageID,
+            version: version,
+            metadata: metadata,
+            error: error
+        ))
     }
 
     private func allocateRequestID() -> UInt64 {
@@ -391,7 +434,8 @@ private func makeDirectReference(
     isConditionActive: Bool? = nil,
     isCentrallyManaged: Bool = false,
     sharedProjectNames: [String] = [],
-    isEditableDirect: Bool = true
+    isEditableDirect: Bool = true,
+    metadata: NuGetPackageMetadata? = nil
 ) -> NuGetDirectPackageReference {
     NuGetDirectPackageReference(
         id: "\(projectPath)::\(packageID)",
@@ -408,26 +452,30 @@ private func makeDirectReference(
         isConditionActive: isConditionActive,
         isCentrallyManaged: isCentrallyManaged,
         sharedProjectNames: sharedProjectNames,
-        isEditableDirect: isEditableDirect
+        isEditableDirect: isEditableDirect,
+        metadata: metadata
     )
 }
 
 private func makeTransitiveDependency(
     projectPath: String,
     packageID: String,
+    authors: String? = "James Newton-King",
     resolvedVersion: String = "13.0.3",
     requiredBy: String = "Other.Lib",
     requiredByDetail: String? = nil,
-    resolutionChain: [String] = ["Harbor.Api", "Other.Lib", "Newtonsoft.Json"]
+    resolutionChain: [String] = ["Harbor.Api", "Other.Lib", "Newtonsoft.Json"],
+    metadata: NuGetPackageMetadata? = nil
 ) -> NuGetTransitiveDependency {
     NuGetTransitiveDependency(
         id: "\(projectPath)::\(packageID)",
         packageID: packageID,
-        authors: "James Newton-King",
+        authors: authors,
         resolvedVersion: resolvedVersion,
         requiredBy: requiredBy,
         requiredByDetail: requiredByDetail ?? "\(requiredBy) requires \(packageID) >= \(resolvedVersion).",
-        resolutionChain: resolutionChain
+        resolutionChain: resolutionChain,
+        metadata: metadata
     )
 }
 
@@ -2324,4 +2372,280 @@ struct NuGetControllerTests {
         #expect(await waitForWorkspaceToolsCondition { controller.activeUpdateCheckRequestID == nil })
         #expect(controller.updateCheckReport?.confirmedFeedNames == ["nuget.org", "contoso-private"])
     }
+
+    // MARK: - Rich metadata & on-demand package details
+
+    @Test("resolvedMetadata returns cached online details or offline local-cache metadata and auto-populates authors")
+    func resolvedMetadataCachedOnlineAndOffline() async {
+        let backend = FakeNuGetBackend(sourcesReport: sampleSources())
+        let offlineDirect = makePackageMetadata(
+            authors: "Offline Author",
+            owners: "Offline Owner",
+            description: "Offline local-cache description",
+            tags: ["offline", "cache"]
+        )
+        let offlineTransitive = makePackageMetadata(
+            authors: "Transitive Author",
+            description: "Transitive local-cache description"
+        )
+        let report = NuGetProjectReferencesReport(
+            projectPath: apiProjectPath,
+            projectName: "Harbor.Api",
+            directReferences: [
+                makeDirectReference(
+                    projectPath: apiProjectPath,
+                    packageID: "Newtonsoft.Json",
+                    authors: nil,
+                    declaredVersion: "12.0.3",
+                    resolvedVersion: "12.0.3",
+                    metadata: offlineDirect
+                ),
+            ],
+            transitiveDependencies: [
+                makeTransitiveDependency(
+                    projectPath: apiProjectPath,
+                    packageID: "Transitive.Lib",
+                    authors: nil,
+                    resolvedVersion: "13.0.3",
+                    metadata: offlineTransitive
+                ),
+            ]
+        )
+        backend.setReferencesReport(report)
+        let controller = makeController(backend: backend)
+        defer { controller.close() }
+        controller.loadSourcesOffline()
+        let loaded = controller.loadReferencesOffline(forProjectPath: apiProjectPath)
+        let direct = try! #require(loaded?.directReferences.first)
+        #expect(direct.authors == "Offline Author")
+        #expect(direct.metadata == offlineDirect)
+        let transitive = try! #require(loaded?.transitiveDependencies.first)
+        #expect(transitive.authors == "Transitive Author")
+        #expect(transitive.metadata == offlineTransitive)
+
+        #expect(controller.resolvedMetadata(forPackageID: "Newtonsoft.Json", version: "12.0.3") == offlineDirect)
+        #expect(controller.resolvedMetadata(forPackageID: "newtonsoft.json", version: "12.0.3") == offlineDirect)
+        #expect(controller.resolvedMetadata(forPackageID: "NEWTONSOFT.JSON", version: nil) == offlineDirect)
+        #expect(controller.resolvedMetadata(forPackageID: "Transitive.Lib", version: "13.0.3") == offlineTransitive)
+        #expect(controller.resolvedMetadata(forPackageID: "Transitive.Lib", version: nil) == offlineTransitive)
+        #expect(controller.resolvedMetadata(forPackageID: "Newtonsoft.Json", version: "99.0.0") == nil)
+
+        // Offline metadata satisfies loadPackageDetailsIfNeeded without touching the backend.
+        controller.loadPackageDetailsIfNeeded(
+            packageID: "Newtonsoft.Json",
+            version: "12.0.3",
+            sourceKey: "nuget.org"
+        )
+        #expect(backend.fetchDetailsCalls.isEmpty)
+        #expect(controller.packageDetailsByKey["newtonsoft.json@12.0.3"] == offlineDirect)
+        #expect(controller.activeDetailsRequestID == nil)
+
+        // Online details are fetched on demand and take precedence for that version.
+        let online = makePackageMetadata(
+            authors: "Online Author",
+            description: "Online details",
+            readmeContent: "# Polly\nOnline README",
+            dependencyGroups: [
+                NuGetDependencyGroup(
+                    targetFramework: "net9.0",
+                    dependencies: [NuGetPackageDependency(packageID: "System.Text.Json", versionRange: "8.0.0")]
+                ),
+            ]
+        )
+        controller.loadPackageDetailsIfNeeded(
+            packageID: "Polly",
+            version: "8.4.0",
+            sourceKey: "nuget.org"
+        )
+        #expect(backend.fetchDetailsCalls == [FakeNuGetBackend.FetchDetailsCall(
+            sourceKey: "nuget.org",
+            packageID: "Polly",
+            version: "8.4.0"
+        )])
+        let requestID = try! #require(controller.activeDetailsRequestID)
+        #expect(controller.loadingDetailsKey == "polly@8.4.0")
+        backend.emitPackageDetails(
+            requestID: requestID,
+            sourceKey: "nuget.org",
+            packageID: "Polly",
+            version: "8.4.0",
+            metadata: online
+        )
+        #expect(await waitForWorkspaceToolsCondition { controller.activeDetailsRequestID == nil })
+        #expect(controller.loadingDetailsKey == nil)
+        #expect(controller.packageDetailsByKey["polly@8.4.0"] == online)
+        #expect(controller.resolvedMetadata(forPackageID: "Polly", version: "8.4.0") == online)
+        #expect(controller.resolvedMetadata(forPackageID: "polly", version: nil) == online)
+        #expect(controller.resolvedMetadata(forPackageID: "Newtonsoft.Json", version: "12.0.3") == offlineDirect)
+    }
+
+    @Test("loadPackageDetailsIfNeeded honors cache, enabled source, trust, cancellation, stale events, and close")
+    func loadPackageDetailsIfNeededLifecycle() async {
+        let backend = FakeNuGetBackend(sourcesReport: sampleSources())
+        let controller = makeController(backend: backend)
+        controller.loadSourcesOffline()
+
+        controller.loadPackageDetailsIfNeeded(packageID: "Alpha", version: "1.0.0", sourceKey: "nuget.org")
+        #expect(backend.fetchDetailsCalls.count == 1)
+        let firstID = try! #require(controller.activeDetailsRequestID)
+        #expect(controller.loadingDetailsKey == "alpha@1.0.0")
+
+        // Same in-flight key is not requested twice or cancelled.
+        controller.loadPackageDetailsIfNeeded(packageID: "alpha", version: "1.0.0", sourceKey: "nuget.org")
+        #expect(backend.fetchDetailsCalls.count == 1)
+        #expect(backend.cancelledDetailsIDs.isEmpty)
+        #expect(controller.activeDetailsRequestID == firstID)
+
+        // Selecting another package cancels the previous in-flight request.
+        controller.loadPackageDetailsIfNeeded(packageID: "Beta", version: "2.0.0", sourceKey: "nuget.org")
+        #expect(backend.fetchDetailsCalls.count == 2)
+        #expect(backend.cancelledDetailsIDs == [firstID])
+        let secondID = try! #require(controller.activeDetailsRequestID)
+        #expect(controller.loadingDetailsKey == "beta@2.0.0")
+
+        // Stale details for the cancelled request are ignored.
+        let stale = makePackageMetadata(authors: "Stale Author")
+        backend.emitPackageDetails(requestID: firstID, packageID: "Alpha", version: "1.0.0", metadata: stale)
+        await Task.yield()
+        #expect(controller.packageDetailsByKey["alpha@1.0.0"] == nil)
+        #expect(controller.activeDetailsRequestID == secondID)
+
+        let betaMetadata = makePackageMetadata(authors: "Beta Author")
+        backend.emitPackageDetails(requestID: secondID, packageID: "Beta", version: "2.0.0", metadata: betaMetadata)
+        #expect(await waitForWorkspaceToolsCondition { controller.activeDetailsRequestID == nil })
+        #expect(controller.packageDetailsByKey["beta@2.0.0"] == betaMetadata)
+        #expect(controller.loadingDetailsKey == nil)
+
+        // Cached key does not fetch again.
+        controller.loadPackageDetailsIfNeeded(packageID: "Beta", version: "2.0.0", sourceKey: "nuget.org")
+        #expect(backend.fetchDetailsCalls.count == 2)
+
+        // Disabled source never requests details.
+        controller.loadPackageDetailsIfNeeded(packageID: "Gamma", version: "3.0.0", sourceKey: "legacy")
+        #expect(backend.fetchDetailsCalls.count == 2)
+        #expect(controller.activeDetailsRequestID == nil)
+
+        // Closing cancels an active details request and clears loading state.
+        controller.loadPackageDetailsIfNeeded(packageID: "Delta", version: "4.0.0", sourceKey: "nuget.org")
+        let closeID = try! #require(controller.activeDetailsRequestID)
+        controller.close()
+        #expect(backend.cancelledDetailsIDs.contains(closeID))
+        #expect(controller.activeDetailsRequestID == nil)
+        #expect(controller.loadingDetailsKey == nil)
+    }
+
+    @Test("loadPackageDetailsIfNeeded waits for workspace trust before calling the backend")
+    func loadPackageDetailsIfNeededRespectsTrust() async {
+        let backend = FakeNuGetBackend(sourcesReport: sampleSources())
+        let provider = FakeNuGetToolsProvider(trusted: false)
+        let tools = WorkspaceToolsController(
+            workspacePath: workspacePath,
+            workspaceName: "Harbor",
+            storageDirectory: "/tmp/mink-nuget-trust-details",
+            provider: provider,
+            probesAutomatically: false
+        )
+        defer { tools.close() }
+        await tools.ensureTrustLoaded()
+        #expect(!tools.isTrusted)
+
+        let controller = makeController(backend: backend, workspaceTools: tools)
+        defer { controller.close() }
+        controller.loadSourcesOffline()
+
+        controller.loadPackageDetailsIfNeeded(packageID: "Polly", version: "8.4.0", sourceKey: "nuget.org")
+        #expect(backend.fetchDetailsCalls.isEmpty)
+        #expect(controller.activeDetailsRequestID == nil)
+
+        tools.requestWorkspaceTrust()
+        await tools.grantPendingTrust()
+        #expect(tools.isTrusted)
+        controller.loadPackageDetailsIfNeeded(packageID: "Polly", version: "8.4.0", sourceKey: "nuget.org")
+        #expect(backend.fetchDetailsCalls.count == 1)
+        #expect(controller.activeDetailsRequestID != nil)
+        #expect(controller.loadingDetailsKey == "polly@8.4.0")
+    }
+
+    @Test("search package and models carry rich metadata with clean defaults")
+    func richMetadataModelDefaults() {
+        let minimal = NuGetSearchPackage(packageID: "Minimal", sourceKey: "nuget.org")
+        #expect(minimal.owners == "")
+        #expect(minimal.iconURL == nil)
+        #expect(minimal.licenseURL == nil)
+        #expect(minimal.tags.isEmpty)
+        #expect(!minimal.verified)
+
+        let rich = NuGetSearchPackage(
+            packageID: "Rich",
+            authors: "Ada",
+            sourceKey: "nuget.org",
+            owners: "Ada, Grace",
+            iconURL: "https://user:pass@example.test/icon.png?token=secret&v=1",
+            licenseURL: "https://example.test/license?api_key=secret",
+            tags: ["json", "serializer"],
+            verified: true
+        )
+        #expect(rich.owners == "Ada, Grace")
+        #expect(rich.iconURL == "https://example.test/icon.png?token=[redacted]&v=1")
+        #expect(rich.iconURL?.contains("secret") == false)
+        #expect(rich.licenseURL == "https://example.test/license?api_key=[redacted]")
+        #expect(rich.licenseURL?.contains("secret") == false)
+        #expect(rich.tags == ["json", "serializer"])
+        #expect(rich.verified)
+
+        let metadata = makePackageMetadata(
+            authors: "Meta Author",
+            licenseURL: "https://user:pass@example.test/license?token=secret",
+            projectURL: "https://example.test/project?token=secret&tab=readme",
+            repositoryURL: "https://github.com/example/repo"
+        )
+        #expect(metadata.licenseURL == "https://example.test/license?token=[redacted]")
+        #expect(metadata.projectURL == "https://example.test/project?token=[redacted]&tab=readme")
+        #expect(metadata.repositoryURL == "https://github.com/example/repo")
+
+        let reference = makeDirectReference(
+            projectPath: apiProjectPath,
+            packageID: "Newtonsoft.Json",
+            authors: nil,
+            metadata: metadata
+        )
+        #expect(reference.authors == "Meta Author")
+        let transitive = makeTransitiveDependency(
+            projectPath: apiProjectPath,
+            packageID: "Newtonsoft.Json",
+            authors: nil,
+            metadata: metadata
+        )
+        #expect(transitive.authors == "Meta Author")
+    }
+}
+
+private func makePackageMetadata(
+    authors: String? = nil,
+    owners: String? = nil,
+    description: String? = nil,
+    licenseExpression: String? = nil,
+    licenseURL: String? = nil,
+    projectURL: String? = nil,
+    repositoryURL: String? = nil,
+    tags: [String] = [],
+    published: String? = nil,
+    iconPath: String? = nil,
+    readmeContent: String? = nil,
+    dependencyGroups: [NuGetDependencyGroup] = []
+) -> NuGetPackageMetadata {
+    NuGetPackageMetadata(
+        authors: authors,
+        owners: owners,
+        description: description,
+        licenseExpression: licenseExpression,
+        licenseURL: licenseURL,
+        projectURL: projectURL,
+        repositoryURL: repositoryURL,
+        tags: tags,
+        published: published,
+        iconPath: iconPath,
+        readmeContent: readmeContent,
+        dependencyGroups: dependencyGroups
+    )
 }

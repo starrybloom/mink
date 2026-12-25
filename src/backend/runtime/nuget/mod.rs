@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 pub mod client;
+pub mod metadata;
 pub mod mutations;
 pub mod references;
 pub mod sources;
@@ -28,6 +29,7 @@ pub(crate) enum NugetOperationTag {
     Search,
     CheckUpdates,
     Mutation,
+    PackageDetails,
 }
 
 struct NugetActiveOperation {

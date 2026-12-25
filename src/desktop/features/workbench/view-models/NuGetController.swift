@@ -67,6 +67,12 @@ public final class NuGetController {
     public private(set) var selectedBrowseVersion: String?
     public private(set) var cachedBrowsePackagesByID: [String: NuGetSearchPackage] = [:]
 
+    // MARK: - Package details metadata
+
+    public private(set) var packageDetailsByKey: [String: NuGetPackageMetadata] = [:]
+    public private(set) var loadingDetailsKey: String?
+    public private(set) var activeDetailsRequestID: UInt64?
+
     // MARK: - Trust gate (#27)
 
     public private(set) var pendingActionAfterTrust: NuGetPendingTrustAction?
@@ -278,6 +284,117 @@ public final class NuGetController {
         let report = backend.inspectReferences(projectPath: projectPath)
         referencesByProjectPath[projectPath] = report
         return report
+    }
+
+    // MARK: - Package details metadata
+
+    private static func detailsKey(packageID: String, version: String) -> String {
+        "\(packageID.lowercased())@\(version.lowercased())"
+    }
+
+    private func offlineMetadata(forPackageID packageID: String, version: String?) -> NuGetPackageMetadata? {
+        let idLower = packageID.lowercased()
+        let versionLower = version?.lowercased()
+        for report in referencesByProjectPath.values {
+            for reference in report.directReferences where reference.packageID.lowercased() == idLower {
+                let referenceVersion = reference.resolvedVersion ?? reference.declaredVersion
+                if let versionLower, referenceVersion?.lowercased() != versionLower {
+                    continue
+                }
+                if let metadata = reference.metadata {
+                    return metadata
+                }
+            }
+            for dependency in report.transitiveDependencies where dependency.packageID.lowercased() == idLower {
+                if let versionLower, dependency.resolvedVersion.lowercased() != versionLower {
+                    continue
+                }
+                if let metadata = dependency.metadata {
+                    return metadata
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Returns cached online details or offline local-cache metadata for a package.
+    public func resolvedMetadata(forPackageID packageID: String, version: String?) -> NuGetPackageMetadata? {
+        let trimmedID = packageID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { return nil }
+        let trimmedVersion = version?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedVersion, !trimmedVersion.isEmpty {
+            let key = Self.detailsKey(packageID: trimmedID, version: trimmedVersion)
+            if let cached = packageDetailsByKey[key] {
+                return cached
+            }
+            return offlineMetadata(forPackageID: trimmedID, version: trimmedVersion)
+        }
+        if let cachedKey = packageDetailsByKey.keys.first(where: {
+            $0.hasPrefix("\(trimmedID.lowercased())@")
+        }), let cached = packageDetailsByKey[cachedKey] {
+            return cached
+        }
+        return offlineMetadata(forPackageID: trimmedID, version: nil)
+    }
+
+    /// Loads metadata on demand unless it is already cached or available offline.
+    public func loadPackageDetailsIfNeeded(packageID: String, version: String, sourceKey: String? = nil) {
+        guard !isClosed else { return }
+        let trimmedID = packageID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedVersion = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty, !trimmedVersion.isEmpty else { return }
+        let key = Self.detailsKey(packageID: trimmedID, version: trimmedVersion)
+        if packageDetailsByKey[key] != nil {
+            return
+        }
+        if let offline = offlineMetadata(forPackageID: trimmedID, version: trimmedVersion) {
+            packageDetailsByKey[key] = offline
+            return
+        }
+        if activeDetailsRequestID != nil, loadingDetailsKey == key {
+            return
+        }
+        let effectiveSourceKey = sourceKey
+            ?? selectedSourceKey
+            ?? cachedBrowsePackagesByID[trimmedID.lowercased()]?.sourceKey
+        guard let effectiveSourceKey, !effectiveSourceKey.isEmpty,
+              enabledSource(forKey: effectiveSourceKey) != nil else { return }
+        if let tools = workspaceTools {
+            guard !tools.isClosed, tools.hasLoadedTrust, tools.isTrusted else { return }
+        }
+        if let active = activeDetailsRequestID {
+            backend.cancelPackageDetails(requestID: active)
+            activeDetailsRequestID = nil
+            loadingDetailsKey = nil
+        }
+        let requestID = backend.fetchPackageDetails(
+            sourceKey: effectiveSourceKey,
+            packageID: trimmedID,
+            version: trimmedVersion
+        )
+        if requestID == 0 {
+            activeDetailsRequestID = nil
+            loadingDetailsKey = nil
+        } else {
+            activeDetailsRequestID = requestID
+            loadingDetailsKey = key
+        }
+    }
+
+    private func handlePackageDetailsLoaded(
+        requestID: UInt64,
+        sourceKey: String,
+        packageID: String,
+        version: String,
+        metadata: NuGetPackageMetadata?,
+        error: String?
+    ) {
+        guard let active = activeDetailsRequestID, requestID == active else { return }
+        activeDetailsRequestID = nil
+        loadingDetailsKey = nil
+        if let metadata {
+            packageDetailsByKey[Self.detailsKey(packageID: packageID, version: version)] = metadata
+        }
     }
 
     // MARK: - Browse (#102)
@@ -1452,6 +1569,15 @@ public final class NuGetController {
             case .remove:
                 handleRemoveUpdate(update)
             }
+        case let .packageDetailsLoaded(requestID, sourceKey, packageID, version, metadata, error):
+            handlePackageDetailsLoaded(
+                requestID: requestID,
+                sourceKey: sourceKey,
+                packageID: packageID,
+                version: version,
+                metadata: metadata,
+                error: error
+            )
         }
     }
 
@@ -1474,6 +1600,11 @@ public final class NuGetController {
         activeUpdateCheckRequestID = nil
         activeUpdateCheckProjectPath = nil
         activeUpdateCheckOnlySourceKey = nil
+        if let activeDetailsRequestID {
+            backend.cancelPackageDetails(requestID: activeDetailsRequestID)
+        }
+        activeDetailsRequestID = nil
+        loadingDetailsKey = nil
         if let eventToken {
             backend.unsubscribeEvents(eventToken)
             self.eventToken = nil
