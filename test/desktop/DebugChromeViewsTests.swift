@@ -847,5 +847,54 @@ extension DesktopAppKitTestSuite {
             #expect(allText(in: elements).contains("3 / 5"))
             #expect(!elements.contains { $0.identifier == "debug.historical.evictedNotice" })
         }
+
+        @Test("Toolbar renders custom session switcher button and Hot Reload menu button, and Unavailable pill opens diagnostic")
+        func toolbarCustomButtonsAndUnavailableDiagnosticAction() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            let toolbar = DebugToolbarClusterView(controller: controller)
+            let elements = audit(toolbar, size: toolbarSize, appearance: .aqua)
+
+            let switcher = try #require(elements.first { $0.identifier == "debug.toolbar.sessionSwitcher" })
+            #expect(switcher.role == NSAccessibility.Role.button.rawValue)
+            let hotReloadMenu = try #require(elements.first { $0.identifier == "debug.toolbar.hotReloadMenu" })
+            #expect(hotReloadMenu.role == NSAccessibility.Role.button.rawValue)
+
+            #expect(!controller.isUnavailableDiagnosticOpen)
+            toolbar.performStatusPillAction()
+            #expect(controller.isUnavailableDiagnosticOpen)
+
+            activateSession(
+                makeChromeSession(id: 5, projectName: "Fondness.Cipher.Sample", pid: 48214, ownership: .launched, stage: .running),
+                in: controller,
+                backend: backend
+            )
+            let runningElements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize, appearance: .aqua)
+            let text = allText(in: runningElements)
+            #expect(text.contains("Fondness.Cipher.Sample"))
+            #expect(text.contains("48214"))
+            #expect(text.contains("Launched"))
+        }
+
+        @Test("Debug sidebar hides exited sessions and displays dismissible error banner")
+        func sidebarHidesExitedSessionsAndShowsErrorBanner() async throws {
+            let (controller, backend) = makeControllerWithBackend()
+            let exited = makeChromeSession(id: 1, projectName: "FinishedApp", stage: .exited)
+            activateSession(exited, in: controller, backend: backend)
+
+            let idleElements = audit(DebugSidebarView(controller: controller), size: sidebarSize, appearance: .aqua)
+            let idleIDs = Set(idleElements.compactMap(\.identifier))
+            #expect(idleIDs.contains("debug.sidebar.emptyState"))
+            #expect(!idleIDs.contains("debug.sidebar.session.1"))
+
+            controller.defaultLaunchRequest = nil
+            #expect(!controller.startDebugging())
+            let errorElements = audit(DebugSidebarView(controller: controller), size: sidebarSize, appearance: .aqua)
+            #expect(errorElements.contains { $0.identifier == "debug.sidebar.errorBanner" })
+            #expect(allText(in: errorElements).contains("Select a .NET project to debug."))
+
+            controller.dismissLastError()
+            let clearedElements = audit(DebugSidebarView(controller: controller), size: sidebarSize, appearance: .aqua)
+            #expect(!clearedElements.contains { $0.identifier == "debug.sidebar.errorBanner" })
+        }
     }
 }

@@ -465,6 +465,17 @@ public final class DesktopShellState {
                 completion(true, nil)
             }
         }
+        debug.onRequestStartDebugging = { [weak self] stopAtEntry in
+            self?.launchDebugSession(stopAtEntry: stopAtEntry)
+        }
+        debug.onResolveLaunchProgramPath = { request in
+            Self.resolveDebugProgramPath(
+                targetPath: request.targetPath,
+                configuration: request.configuration,
+                framework: request.framework,
+                assemblyName: URL(fileURLWithPath: request.programPath).deletingPathExtension().lastPathComponent
+            )
+        }
         syncDebugDefaultLaunchRequest()
     }
 
@@ -475,10 +486,19 @@ public final class DesktopShellState {
         workbenchViewModel.debugController.defaultLaunchRequest = request
     }
 
-    private func makeDebugLaunchRequest() -> DebugLaunchRequest? {
-        guard let buildRun = workbenchViewModel.buildRun,
-              let target = buildRun.selectedTarget,
-              target.kind == .project else { return nil }
+    func makeDebugLaunchRequest() -> DebugLaunchRequest? {
+        guard let buildRun = workbenchViewModel.buildRun else { return nil }
+        let target: BuildRunTarget?
+        if let selected = buildRun.selectedTarget, selected.kind == .project, selected.isRunnable {
+            target = selected
+        } else if let fallback = buildRun.targets.first(where: { $0.kind == .project && $0.isRunnable }) {
+            target = fallback
+        } else if let selected = buildRun.selectedTarget, selected.kind == .project {
+            target = selected
+        } else {
+            target = nil
+        }
+        guard let target else { return nil }
         let configuration = (buildRun.selection?.configuration
             ?? workbenchViewModel.buildConfiguration).title
         let framework = buildRun.selection?.framework ?? target.frameworks.first
@@ -489,10 +509,12 @@ public final class DesktopShellState {
         let workingDir = trimmedWorkingDir.isEmpty ? targetDir : trimmedWorkingDir
         let assembly = target.assemblyName.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedAssembly = assembly.isEmpty ? target.name : assembly
-        let frameworkSegment = framework.map { "/\($0)" } ?? ""
-        let programPath = URL(fileURLWithPath: targetDir)
-            .appendingPathComponent("bin/\(configuration)\(frameworkSegment)/\(resolvedAssembly).dll")
-            .path
+        let programPath = Self.resolveDebugProgramPath(
+            targetPath: target.path,
+            configuration: configuration,
+            framework: framework,
+            assemblyName: resolvedAssembly
+        )
         let env = (profile?.environment ?? []).map {
             DebugEnvVar(key: $0.key, value: $0.displayValue)
         }
@@ -509,11 +531,37 @@ public final class DesktopShellState {
             stopAtEntry: false,
             justMyCode: workbenchViewModel.debugController.justMyCode,
             stepOverPropertiesAndOperators: workbenchViewModel.debugController.stepOverPropertiesAndOperators,
-            hotReloadEnabled: workbenchViewModel.debugController.hotReloadOnFileSave,
+            hotReloadEnabled: true,
             diagnosticToolsEnabled: workbenchViewModel.debugController.diagnosticToolsEnabled,
             bundledDebuggerDir: nil,
             bundledHotReloadDir: nil
         )
+    }
+
+    private static func resolveDebugProgramPath(
+        targetPath: String,
+        configuration: String,
+        framework: String?,
+        assemblyName: String
+    ) -> String {
+        let targetDir = URL(fileURLWithPath: targetPath).deletingLastPathComponent()
+        let fileManager = FileManager.default
+        var candidates: [String] = []
+        if let framework, !framework.isEmpty {
+            candidates.append(
+                targetDir.appendingPathComponent("bin/\(configuration)/\(framework)/\(assemblyName).dll").path
+            )
+            candidates.append(
+                targetDir.appendingPathComponent("bin/\(configuration)/\(framework)/osx-arm64/\(assemblyName).dll").path
+            )
+        }
+        candidates.append(
+            targetDir.appendingPathComponent("bin/\(configuration)/\(assemblyName).dll").path
+        )
+        if let existing = candidates.first(where: { fileManager.fileExists(atPath: $0) }) {
+            return existing
+        }
+        return candidates[0]
     }
 
     // MARK: - Launch

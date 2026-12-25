@@ -270,7 +270,7 @@ public struct WorkbenchToolbarView: View {
     private var showsDebugToolbarCluster: Bool {
         guard usesLiveLayout else { return false }
         let controller = viewModel.debugController
-        return controller.activeSession != nil
+        return controller.hasLiveSession
             || controller.isHistoricalMode
             || controller.isUnavailableDiagnosticOpen
     }
@@ -303,7 +303,7 @@ public struct WorkbenchToolbarView: View {
                             viewModel.debugController.openAttachProcessDialog()
                         },
                         onStartDebugging: {
-                            viewModel.debugController.startDebugging()
+                            viewModel.debugController.requestStartDebugging()
                         }
                     )
                     Spacer(minLength: 0)

@@ -1260,7 +1260,7 @@ public struct WorkbenchView: View {
         if tab == .debug {
             DebugSidebarView(
                 controller: viewModel.debugController,
-                onStartDebugging: { viewModel.debugController.startDebugging() },
+                onStartDebugging: { viewModel.debugController.requestStartDebugging() },
                 onAttachToProcess: { viewModel.debugController.openAttachProcessDialog() },
                 onOpenToolWindow: { debugTab in
                     viewModel.debugController.selectToolWindowTab(debugTab)

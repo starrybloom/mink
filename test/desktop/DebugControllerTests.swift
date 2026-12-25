@@ -247,6 +247,12 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     var continueCalls: [UInt64] { locked { continueCallsStorage } }
     var pauseCalls: [UInt64] { locked { pauseCallsStorage } }
     var stepIntoCalls: [UInt64] { locked { stepIntoCallsStorage } }
+    private var prefersAsyncBlockingCallsStorage = false
+    var prefersAsyncBlockingCalls: Bool { locked { prefersAsyncBlockingCallsStorage } }
+    func setPrefersAsyncBlockingCalls(_ value: Bool) {
+        locked { prefersAsyncBlockingCallsStorage = value }
+    }
+
     var stepOverCalls: [UInt64] { locked { stepOverCallsStorage } }
     var stepOutCalls: [UInt64] { locked { stepOutCallsStorage } }
     var runToLocationCalls: [RunToLocationCall] { locked { runToLocationCallsStorage } }
@@ -2558,7 +2564,7 @@ struct DebugControllerLifecycleTests {
     @Test("execution commands gate duplicates, verify stage, clear transients and navigate")
     func executionControlGating() async {
         let backend = MockDebugBackend()
-        let paused = makeSnapshot(sessionID: 1, stage: .paused, stopGeneration: 1, elapsedSinceResumeMs: 430)
+        let paused = makeSnapshot(sessionID: 1, stage: .paused, stopGeneration: 1, stopReason: .exception, elapsedSinceResumeMs: 430)
         backend.setSession(paused)
         backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
         backend.setCallStack([makeFrame(stopGeneration: 1, threadID: 10, frameID: 100, sourceFile: "/work/OrderService.cs", sourceLine: 25, sourceColumn: 9)], forThread: 10)
@@ -2651,6 +2657,12 @@ struct DebugControllerLifecycleTests {
         backend.setVariables(DebugVariablesSnapshot(sessionID: 1, stopGeneration: 10, frameID: 800))
         backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .paused, stopGeneration: 10, activeFrameID: 800)))
         await settleMainActor()
+        // Auto-navigation opens the newly paused location immediately.
+        #expect(opened.count == 1)
+        #expect(opened[0].0 == "/work/OrderService.cs")
+        #expect(opened[0].1 == 28)
+        #expect(opened[0].2 == 5)
+        opened.removeAll()
         controller.showNextStatement()
         #expect(opened.count == 1)
         #expect(opened[0].0 == "/work/OrderService.cs")
@@ -3090,6 +3102,12 @@ struct DebugControllerInspectionTests {
         #expect(backend.listWatchesCalls.last?.stopGeneration == 2)
         #expect(backend.listWatchesCalls.last?.frameID == 100)
         #expect(backend.listPinnedCalls.last?.stopGeneration == 2)
+        // Auto-navigation opens the active paused frame on stop.
+        #expect(opened.count == 1)
+        #expect(opened[0].0 == "/work/OrderService.cs")
+        #expect(opened[0].1 == 25)
+        #expect(opened[0].2 == 9)
+        opened.removeAll()
 
         controller.selectFrame(101, navigateToSource: false)
         #expect(controller.selectedFrameID == 101)
@@ -4375,5 +4393,163 @@ struct DebugControllerRestorationTests {
         #expect(controller.aiContextItems.filter { $0.source == .locals && !$0.isEnabled }.count <= 40)
         #expect(controller.aiContextItems.allSatisfy { !$0.detail.isEmpty })
         #expect((preview?.summary.count ?? 0) <= 12_100)
+    }
+
+    @Test("breakpoint, step, and entry stops never query or show Exception Helper")
+    func nonExceptionStopsDoNotQueryExceptionHelper() async {
+        for reason in [DebugStopReason.breakpoint, .step, .entry] {
+            let backend = MockDebugBackend()
+            let paused = makeSnapshot(sessionID: 1, stage: .paused, stopGeneration: 1, stopReason: reason)
+            backend.setSession(paused)
+            backend.setExceptionHelper(makeExceptionHelper(sessionID: 1, stopGeneration: 1))
+            let controller = DebugController()
+            controller.attachBackend(backend, workspaceRoot: "/work")
+            backend.emit(.sessionUpdated(paused))
+            await settleMainActor()
+            #expect(backend.getExceptionHelperCalls.isEmpty)
+            #expect(controller.activeExceptionHelper == nil)
+        }
+    }
+
+    @Test("terminal session exits cleanly, promotes remaining live session, and ready launched maps to starting")
+    func terminalExitPromotionAndReadyDisplayState() async {
+        let backend = MockDebugBackend()
+        let ready = makeSnapshot(sessionID: 1, ownership: .launched, stage: .ready, stopGeneration: 0, activeThreadID: nil, activeFrameID: nil)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(ready))
+        await settleMainActor()
+        #expect(controller.hasLiveSession)
+        #expect(controller.toolbarDisplayState == .starting)
+
+        let runningA = makeSnapshot(sessionID: 1, ownership: .launched, stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        let runningB = makeSnapshot(sessionID: 2, projectName: "Worker", processName: "Worker", ownership: .launched, stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSessions([runningA, runningB])
+        backend.emit(.sessionUpdated(runningA))
+        backend.emit(.sessionUpdated(runningB))
+        await settleMainActor()
+        #expect(controller.liveSessions.map(\.sessionId) == [1, 2])
+
+        // Active session 1 exits -> promotes live session 2
+        let exitedA = makeSnapshot(sessionID: 1, ownership: .launched, stage: .exited, stopGeneration: 2, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(exitedA)
+        backend.emit(.sessionUpdated(exitedA))
+        await settleMainActor()
+        #expect(controller.activeSessionID == 2)
+        #expect(controller.hasLiveSession)
+        #expect(controller.liveSessions.map(\.sessionId) == [2])
+
+        // Last live session exits -> hasLiveSession becomes false
+        let exitedB = makeSnapshot(sessionID: 2, projectName: "Worker", processName: "Worker", ownership: .launched, stage: .exited, stopGeneration: 2, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(exitedB)
+        backend.emit(.sessionUpdated(exitedB))
+        await settleMainActor()
+        #expect(!controller.hasLiveSession)
+        #expect(controller.liveSessions.isEmpty)
+    }
+
+    @Test("pausing and navigating historical snapshots automatically open the active source location")
+    func autoNavigatesOnPauseAndHistoricalSnapshots() async {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(
+            sessionID: 1,
+            stage: .paused,
+            stopGeneration: 1,
+            activeThreadID: 10,
+            activeFrameID: 100,
+            currentFile: "/work/Program.cs",
+            currentLine: 18
+        )
+        backend.setSession(paused)
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([
+            makeFrame(stopGeneration: 1, threadID: 10, frameID: 100, sourceFile: "/work/Program.cs", sourceLine: 18, sourceColumn: 5)
+        ], forThread: 10)
+        let controller = DebugController()
+        var opened: [(String, UInt32, UInt32?)] = []
+        controller.onOpenLocation = { file, line, column in
+            opened.append((file, line, column))
+        }
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+        #expect(opened.last?.0 == "/work/Program.cs")
+        #expect(opened.last?.1 == 18)
+
+        let older = makeHistoricalSnapshot(
+            snapshotID: 1,
+            sessionID: 1,
+            stopGeneration: 0,
+            frames: [makeFrame(stopGeneration: 0, threadID: 10, frameID: 99, sourceFile: "/work/Older.cs", sourceLine: 9, sourceColumn: 3)]
+        )
+        backend.setHistoricalSnapshots([older], for: 1)
+        backend.setStepBackwardHandler { _ in older }
+        controller.stepBackward()
+        #expect(opened.last?.0 == "/work/Older.cs")
+        #expect(opened.last?.1 == 9)
+
+        backend.setStepForwardHandler { _ in nil }
+        backend.setReturnToLiveState(HistoricalNavigationState(activeSnapshotIndex: nil, totalSnapshots: 1))
+        controller.stepForward()
+        #expect(opened.last?.0 == "/work/Program.cs")
+        #expect(opened.last?.1 == 18)
+    }
+
+    @Test("manual Hot Reload remains enabled on launch when hotReloadOnFileSave is false, and requestStartDebugging delegates")
+    func hotReloadLaunchDefaultAndStartDelegation() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.hotReloadOnFileSave = false
+
+        var delegatedStopAtEntry: Bool?
+        controller.onRequestStartDebugging = { stopAtEntry in
+            delegatedStopAtEntry = stopAtEntry
+        }
+        controller.requestStartDebugging(stopAtEntry: true)
+        #expect(delegatedStopAtEntry == true)
+        #expect(backend.launchCalls.isEmpty)
+
+        controller.onRequestStartDebugging = nil
+        let request = DebugLaunchRequest(
+            projectPath: "/work/App.csproj",
+            targetPath: "/work/App.csproj",
+            programPath: "/work/bin/Debug/net9.0/App.dll",
+            workingDir: "/work",
+            hotReloadEnabled: true
+        )
+        #expect(controller.startDebugging(request: request))
+        #expect(backend.launchCalls.last?.hotReloadEnabled == true)
+    }
+
+    @Test("prefersAsyncBlockingCalls launches off MainActor while exposing starting state")
+    func asyncBlockingLaunchUpdatesStartingState() async {
+        let backend = MockDebugBackend()
+        backend.setPrefersAsyncBlockingCalls(true)
+        let launched = makeSnapshot(sessionID: 77, stage: .running, stopGeneration: 0, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(launched)
+        backend.setLaunchResult(DebugStartResult(started: true, sessionID: 77, message: "Started"))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+
+        let request = DebugLaunchRequest(
+            projectPath: "/work/App.csproj",
+            targetPath: "/work/App.csproj",
+            programPath: "/work/bin/Debug/net9.0/App.dll",
+            workingDir: "/work"
+        )
+        #expect(controller.startDebugging(request: request))
+        #expect(controller.isLaunchingSession)
+        #expect(controller.hasLiveSession)
+        #expect(controller.toolbarDisplayState == .starting)
+
+        for _ in 0..<25 {
+            if !controller.isLaunchingSession { break }
+            try? await Task.sleep(for: .milliseconds(10))
+            await settleMainActor()
+        }
+        #expect(!controller.isLaunchingSession)
+        #expect(controller.activeSessionID == 77)
+        #expect(controller.activeSession?.stage == .running)
     }
 }

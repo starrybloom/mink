@@ -961,7 +961,7 @@ public struct WorkbenchBottomPanelView: View {
                     label: "Clear console",
                     identifier: "workbench.bottomPanel.clear"
                 ) {
-                    viewModel.clearConsoleLogs()
+                    clearActivePanelLogs()
                 }
 
                 panelButton(
@@ -2112,7 +2112,7 @@ public struct WorkbenchBottomPanelView: View {
                     label: "Clear console",
                     identifier: "workbench.bottomPanel.clear"
                 ) {
-                    viewModel.clearConsoleLogs()
+                    clearActivePanelLogs()
                 }
 
                 panelButton(
@@ -2258,6 +2258,13 @@ public struct WorkbenchBottomPanelView: View {
         .accessibilityLabel(label)
         .help(label)
         .accessibilityIdentifier(identifier)
+    }
+
+    func clearActivePanelLogs() {
+        if viewModel.activeBottomPanelTab == .debugConsole {
+            viewModel.debugController.clearConsole()
+        }
+        viewModel.clearConsoleLogs()
     }
 
     private var rendersDebugConsoleController: Bool {

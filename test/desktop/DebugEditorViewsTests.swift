@@ -125,7 +125,7 @@ struct DebugEditorViewsTests {
     }
 
     private func makePausedController(
-        session: DebugSessionSnapshot = makeSession(),
+        session: DebugSessionSnapshot? = nil,
         frames: [DebugStackFrame]? = nil,
         exceptionHelper: ExceptionHelperInfo? = nil,
         breakpoints: [BreakpointRecord] = [],
@@ -133,19 +133,50 @@ struct DebugEditorViewsTests {
         watches: [DebugWatchEntry] = [],
         pinned: [PinnedDataTipRecord] = []
     ) -> (DebugController, MockDebugBackend) {
+        let baseSession = session ?? Self.makeSession()
+        let resolvedSession: DebugSessionSnapshot
+        if session == nil && exceptionHelper != nil {
+            resolvedSession = DebugSessionSnapshot(
+                workspacePath: baseSession.workspacePath,
+                sessionId: baseSession.sessionId,
+                projectName: baseSession.projectName,
+                processName: baseSession.processName,
+                pid: baseSession.pid,
+                ownership: baseSession.ownership,
+                stage: baseSession.stage,
+                stopGeneration: baseSession.stopGeneration,
+                stopReason: .exception,
+                activeThreadId: baseSession.activeThreadId,
+                activeFrameId: baseSession.activeFrameId,
+                currentFile: baseSession.currentFile,
+                currentLine: baseSession.currentLine,
+                currentColumn: baseSession.currentColumn,
+                elapsedSinceResumeMs: baseSession.elapsedSinceResumeMs,
+                inFlightCommand: baseSession.inFlightCommand,
+                hotReloadSupported: baseSession.hotReloadSupported,
+                functionBreakpointsSupported: baseSession.functionBreakpointsSupported,
+                exceptionFiltersSupported: baseSession.exceptionFiltersSupported,
+                setVariableSupported: baseSession.setVariableSupported,
+                summaryMessage: baseSession.summaryMessage,
+                errorMessage: baseSession.errorMessage,
+                hasUnseenBackgroundStop: baseSession.hasUnseenBackgroundStop
+            )
+        } else {
+            resolvedSession = baseSession
+        }
         let backend = MockDebugBackend()
         let activeFrames = frames ?? [
             Self.makeFrame(frameID: 100, method: "OrderService.Process(Order)", file: "/workspace/OrderService.cs", line: 42),
             Self.makeFrame(frameID: 101, method: "CheckoutController.Submit()", file: "/workspace/OrderService.cs", line: 18),
         ]
-        backend.setSession(session)
+        backend.setSession(resolvedSession)
         backend.setBreakpoints(breakpoints)
         backend.setThreads([DebugThreadInfo(id: 10, name: "Main Thread", topFrameLocation: "OrderService.Process", isActive: true)])
         backend.setCallStack(activeFrames, forThread: 10)
         backend.setVariables(
             DebugVariablesSnapshot(
-                sessionID: session.sessionId,
-                stopGeneration: session.stopGeneration,
+                sessionID: resolvedSession.sessionId,
+                stopGeneration: resolvedSession.stopGeneration,
                 frameID: activeFrames.first?.frameID ?? 100,
                 locals: locals,
                 autos: []
@@ -159,7 +190,7 @@ struct DebugEditorViewsTests {
         }
         let controller = DebugController()
         controller.attachBackend(backend, workspaceRoot: "/workspace")
-        controller.selectSession(sessionID: session.sessionId)
+        controller.selectSession(sessionID: resolvedSession.sessionId)
         return (controller, backend)
     }
 
@@ -1262,5 +1293,44 @@ struct DebugEditorViewsTests {
             hoveredGutterLine: nil
         )
         #expect(callerSig != pausedSig)
+    }
+
+    @Test("Caret line and paused debug highlight do not bleed into CodeLens paragraphSpacingBefore band")
+    func caretAndDebugHighlightExcludeCodeLensSpacing() throws {
+        _ = NSApplication.shared
+        let file = "/ws/CodeLensTest.cs"
+        let text = "class Foo\n{\n    static void Main()\n    {\n    }\n}"
+        let sessionSnapshot = Self.makeSession(stage: .paused, currentFile: file, currentLine: 3)
+        let frame = Self.makeFrame(frameID: 100, file: file, line: 3)
+        let (controller, _) = makePausedController(session: sessionSnapshot, frames: [frame])
+        let hosted = hostEditorForTest(filePath: file, text: text, controller: controller, cursorLine: 3)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+
+        // Simulate a 20pt CodeLens band above line 3 using the real layout manager delegate hook.
+        let ns = text as NSString
+        let starts = DocumentEditorText.lineStarts(in: ns)
+        let line3Start = starts[2]
+        let lm = try #require(hosted.session.textView.layoutManager)
+        let editorLM = try #require(lm as? DocumentEditorLayoutManager)
+        let tc = try #require(hosted.session.textView.textContainer)
+        editorLM.setLensSpacing(at: [line3Start], height: 20)
+        lm.ensureLayout(for: tc)
+        let glyphIndex = lm.glyphIndexForCharacter(at: line3Start)
+        let fragmentRect = lm.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+        let glyphRect = lm.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: tc)
+        #expect(glyphRect.minY > fragmentRect.minY + 10)
+
+        let origin = hosted.session.textView.textContainerOrigin
+        let bandStart = max(0, Int(floor(origin.y + fragmentRect.minY)))
+        let bandEnd = max(bandStart, Int(floor(origin.y + glyphRect.minY)) - 3)
+        let codeStart = max(0, Int(ceil(origin.y + glyphRect.minY)) + 1)
+        let codeEnd = max(codeStart, Int(floor(origin.y + glyphRect.maxY)) - 1)
+        let rep = try Self.makeLineBitmap(of: hosted.session.textView, appearanceName: .aqua)
+        let xEnd = min(200, max(0, rep.pixelsWide - 1))
+        #expect(Self.countAmberPixels(in: rep, rows: bandStart...bandEnd, xRange: 0...xEnd) == 0)
+        #expect(Self.countAmberPixels(in: rep, rows: codeStart...codeEnd, xRange: 0...xEnd) >= 20)
     }
 }

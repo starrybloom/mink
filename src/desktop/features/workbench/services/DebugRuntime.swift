@@ -165,9 +165,15 @@ public protocol DebugBackend: AnyObject, Sendable {
 
     func subscribe(_ handler: @escaping @Sendable (DebugBackendEvent) -> Void) -> AnyObject
     func unsubscribe(_ token: AnyObject)
+
+    /// When true, lifecycle operations that can block on process spawning,
+    /// adapter handshakes, or shutdown should be dispatched off the MainActor.
+    var prefersAsyncBlockingCalls: Bool { get }
 }
 
 public extension DebugBackend {
+    var prefersAsyncBlockingCalls: Bool { false }
+
     /// Queries timeline events together with the retained-window eviction
     /// metadata used by Diagnostic Tools.
     func queryTimeline(
@@ -212,6 +218,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
     private var nextHandlerID: UInt64 = 1
     private var subscription: EventService.Subscription?
     private var knownSessionIDs: Set<UInt64>
+
+    public var prefersAsyncBlockingCalls: Bool { true }
 
     public init(
         tools: MinkRuntime.WorkspaceTools,

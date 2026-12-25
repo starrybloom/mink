@@ -34,6 +34,8 @@ public final class DebugController {
     @ObservationIgnored public var onRequestAgentHandoff: ((DebugAIContextPreview) -> Void)?
     @ObservationIgnored public var onRequestDiagnosticTools: ((UInt64) -> Void)?
     @ObservationIgnored public var onRequestBuildForLaunch: ((String, String, String?, @escaping @MainActor (Bool, String?) -> Void) -> Void)?
+    @ObservationIgnored public var onRequestStartDebugging: ((Bool) -> Void)?
+    @ObservationIgnored public var onResolveLaunchProgramPath: ((DebugLaunchRequest) -> String?)?
     @ObservationIgnored public var onRunStateChanged: ((DebugSessionStage?) -> Void)?
 
     // MARK: - Preferences mirrored from DesktopPreferences
@@ -68,11 +70,22 @@ public final class DebugController {
     public private(set) var sessions: [DebugSessionSnapshot] = []
     public private(set) var activeSessionID: UInt64?
     public private(set) var lastErrorMessage: String?
+    public private(set) var isLaunchingSession: Bool = false
     /// Explicitly presented debugger-unavailable diagnostic sheet (#116).
     public var isUnavailableDiagnosticOpen: Bool = false
 
     /// True while a debugger backend is bound to the current workspace visit.
     public var isBackendAttached: Bool { backend != nil }
+
+    /// Non-terminal sessions eligible for Active Sessions UI and session switching.
+    public var liveSessions: [DebugSessionSnapshot] {
+        sessions.filter { !$0.stage.isTerminal }
+    }
+
+    /// True while a launch is in flight or the active session has not terminated.
+    public var hasLiveSession: Bool {
+        isLaunchingSession || (activeSession.map { !$0.stage.isTerminal } ?? false)
+    }
 
     public var activeSession: DebugSessionSnapshot? {
         guard let activeSessionID else { return nil }
@@ -81,6 +94,9 @@ public final class DebugController {
 
     public var toolbarDisplayState: DebugToolbarDisplayState {
         if isHistoricalMode { return .historical }
+        if isLaunchingSession && (activeSession == nil || activeSession?.stage.isTerminal == true) {
+            return .starting
+        }
         guard let session = activeSession else { return .unavailable }
         let command = effectiveInFlightCommand(for: session)
         switch session.stage {
@@ -98,9 +114,21 @@ public final class DebugController {
             return .running
         case .ready:
             if let command, Self.isStepCommand(command) { return .stepping }
-            return session.ownership == .attached ? .attached : .unavailable
+            return session.ownership == .attached ? .attached : .starting
         case .exited, .failed:
             return .unavailable
+        }
+    }
+
+    public func dismissLastError() {
+        lastErrorMessage = nil
+    }
+
+    public func requestStartDebugging(stopAtEntry: Bool = false) {
+        if let onRequestStartDebugging {
+            onRequestStartDebugging(stopAtEntry)
+        } else {
+            _ = startDebugging(stopAtEntry: stopAtEntry)
         }
     }
 
@@ -563,6 +591,7 @@ public final class DebugController {
         pendingTransientStop = nil
         localInFlightCommand = nil
         localInFlightSessionID = nil
+        isLaunchingSession = false
         isLaunchHookPending = false
         lastLaunchRequest = nil
         defaultLaunchRequest = nil
@@ -639,6 +668,18 @@ public final class DebugController {
             )
         } else if wasActive {
             applyActiveSessionUpdate(snapshot, previous: previousActive)
+            if snapshot.stage.isTerminal, let nextLive = liveSessions.first {
+                activeSessionID = nextLive.sessionId
+                var cleared = nextLive
+                cleared.hasUnseenBackgroundStop = false
+                upsertSession(cleared)
+                activateSessionState(
+                    cleared,
+                    restoreHistoricalFromBackend: cleared.stage == .paused,
+                    queryConsoleFromBackend: true,
+                    refreshDiagnostics: true
+                )
+            }
         }
         // Background session updates only touch `sessions`; all active views stay untouched.
 
@@ -691,6 +732,9 @@ public final class DebugController {
             if loadedInspectionStop?.sessionID != snapshot.sessionId
                 || loadedInspectionStop?.stopGeneration != snapshot.stopGeneration {
                 loadInspectionForActiveSession(preserveSelection: false)
+            }
+            if enteringNewStop && pendingTransientStop == nil {
+                navigateToActivePausedLocation(for: snapshot)
             }
             applyPendingTransientStopIfNeeded(for: snapshot)
         default:
@@ -839,7 +883,27 @@ public final class DebugController {
             refreshCPUProfile()
         }
         invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
+        if snapshot.stage == .paused && !isHistoricalMode && pendingTransientStop == nil {
+            navigateToActivePausedLocation(for: snapshot)
+        }
         applyPendingTransientStopIfNeeded(for: snapshot)
+    }
+
+    private func navigateToActivePausedLocation(for snapshot: DebugSessionSnapshot) {
+        if let frame = activeExecutionFrame,
+           let file = frame.sourceFile,
+           let line = frame.sourceLine,
+           !file.isEmpty,
+           line > 0 {
+            onOpenLocation?(file, line, frame.sourceColumn)
+            return
+        }
+        if let file = snapshot.currentFile,
+           let line = snapshot.currentLine,
+           !file.isEmpty,
+           line > 0 {
+            onOpenLocation?(file, line, snapshot.currentColumn)
+        }
     }
 
     public func selectSession(sessionID: UInt64) {
@@ -946,28 +1010,58 @@ public final class DebugController {
         var copy = request
         copy.justMyCode = justMyCode
         copy.stepOverPropertiesAndOperators = stepOverPropertiesAndOperators
-        copy.hotReloadEnabled = hotReloadOnFileSave
+        copy.hotReloadEnabled = request.hotReloadEnabled || hotReloadOnFileSave
         copy.diagnosticToolsEnabled = diagnosticToolsEnabled
         return copy
     }
 
     @discardableResult
-    private func performLaunch(_ request: DebugLaunchRequest) -> Bool {
+    private func performLaunch(_ rawRequest: DebugLaunchRequest) -> Bool {
         guard let backend else {
             lastErrorMessage = "The debugger is unavailable."
             return false
         }
+        var request = rawRequest
+        if !FileManager.default.fileExists(atPath: request.programPath),
+           let resolved = onResolveLaunchProgramPath?(request),
+           !resolved.isEmpty {
+            request.programPath = resolved
+        }
+        if backend.prefersAsyncBlockingCalls {
+            guard !isLaunchingSession else { return false }
+            isLaunchingSession = true
+            lastErrorMessage = nil
+            let generation = attachGeneration
+            notifyRunStateIfChanged()
+            Task { @MainActor [weak self] in
+                let result = await Task.detached(priority: .userInitiated) {
+                    backend.launch(request)
+                }.value
+                guard let self, self.attachGeneration == generation else { return }
+                self.isLaunchingSession = false
+                self.applyLaunchResult(result)
+            }
+            return true
+        }
         let result = backend.launch(request)
+        return applyLaunchResult(result)
+    }
+
+    @discardableResult
+    private func applyLaunchResult(_ result: DebugStartResult) -> Bool {
         guard result.started else {
             lastErrorMessage = trimmedOrNil(result.message)
                 ?? result.errorState.map { "Debug start failed (\($0))." }
                 ?? "Could not start debugging."
             pendingTransientStop = nil
+            notifyRunStateIfChanged()
             return false
         }
         lastErrorMessage = nil
         if let sessionID = result.sessionID {
             activateStartedSession(sessionID: sessionID)
+        } else {
+            notifyRunStateIfChanged()
         }
         return true
     }
@@ -1002,9 +1096,29 @@ public final class DebugController {
             lastErrorMessage = "The debugger is unavailable."
             return
         }
+        if backend.prefersAsyncBlockingCalls {
+            let generation = attachGeneration
+            let previousID = session.sessionId
+            isLaunchingSession = true
+            lastErrorMessage = nil
+            Task { @MainActor [weak self] in
+                let result = await Task.detached(priority: .userInitiated) {
+                    backend.restart(sessionID: previousID)
+                }.value
+                guard let self, self.attachGeneration == generation else { return }
+                self.isLaunchingSession = false
+                self.applyRestartResult(result, previousSessionID: previousID)
+            }
+            return
+        }
         let result = backend.restart(sessionID: session.sessionId)
+        applyRestartResult(result, previousSessionID: session.sessionId)
+    }
+
+    private func applyRestartResult(_ result: DebugStartResult, previousSessionID: UInt64) {
         guard result.started else {
             lastErrorMessage = trimmedOrNil(result.message) ?? "Could not restart debugging."
+            notifyRunStateIfChanged()
             return
         }
         lastErrorMessage = nil
@@ -1013,8 +1127,8 @@ public final class DebugController {
         activeHoverDataTip = nil
         hoverDataTipAnchor = nil
         activePerfTipElapsedMs = nil
-        if let newID = result.sessionID {
-            if newID == session.sessionId {
+        if let newID = result.sessionID, let backend {
+            if newID == previousSessionID {
                 if let snapshot = backend.selectSession(sessionID: newID) {
                     upsertSession(snapshot)
                     loadedInspectionStop = nil
@@ -1026,7 +1140,7 @@ public final class DebugController {
                     )
                 }
             } else {
-                sessions.removeAll { $0.sessionId == session.sessionId && $0.stage.isTerminal }
+                sessions.removeAll { $0.sessionId == previousSessionID && $0.stage.isTerminal }
                 activateStartedSession(sessionID: newID)
             }
         } else {
@@ -1036,11 +1150,25 @@ public final class DebugController {
 
     public func stopActiveSession() {
         guard let session = activeSession, let backend else { return }
+        if backend.prefersAsyncBlockingCalls {
+            let sessionID = session.sessionId
+            Task.detached(priority: .userInitiated) {
+                backend.stop(sessionID: sessionID)
+            }
+            return
+        }
         backend.stop(sessionID: session.sessionId)
     }
 
     public func detachActiveSession() {
         guard let session = activeSession, let backend else { return }
+        if backend.prefersAsyncBlockingCalls {
+            let sessionID = session.sessionId
+            Task.detached(priority: .userInitiated) {
+                backend.detach(sessionID: sessionID)
+            }
+            return
+        }
         backend.detach(sessionID: session.sessionId)
     }
 
@@ -1096,17 +1224,38 @@ public final class DebugController {
             diagnosticToolsEnabled: diagnosticToolsEnabled,
             bundledDebuggerDir: nil
         )
+        if backend.prefersAsyncBlockingCalls {
+            let generation = attachGeneration
+            isLaunchingSession = true
+            attachErrorMessage = nil
+            Task { @MainActor [weak self] in
+                let result = await Task.detached(priority: .userInitiated) {
+                    backend.attach(request)
+                }.value
+                guard let self, self.attachGeneration == generation else { return }
+                self.isLaunchingSession = false
+                self.applyAttachResult(result)
+            }
+            return
+        }
         let result = backend.attach(request)
+        applyAttachResult(result)
+    }
+
+    private func applyAttachResult(_ result: DebugStartResult) {
         guard result.started else {
             attachErrorMessage = trimmedOrNil(result.message)
                 ?? result.errorState.map { "Attach failed (\($0))." }
                 ?? "Could not attach to the process."
+            notifyRunStateIfChanged()
             return
         }
         attachErrorMessage = nil
         isAttachDialogOpen = false
         if let sessionID = result.sessionID {
             activateStartedSession(sessionID: sessionID)
+        } else {
+            notifyRunStateIfChanged()
         }
     }
 
@@ -1209,7 +1358,7 @@ public final class DebugController {
             lastErrorMessage = "The debugger is unavailable."
             return
         }
-        if let session = activeSession {
+        if activeSession != nil {
             if isHistoricalMode { exitHistoricalModeForExecution() }
             guard let current = activeSession else { return }
             guard current.stage == .paused else {
@@ -1617,7 +1766,7 @@ public final class DebugController {
                   cached.stopGeneration == stopGeneration {
             activeExceptionHelper = cached
             selectedInnerExceptionIndex = nil
-        } else {
+        } else if session.stopReason == .exception {
             let helper = backend.getExceptionHelper(sessionID: sessionID, stopGeneration: stopGeneration)
             guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
             if let helper,
@@ -1630,6 +1779,9 @@ public final class DebugController {
                 activeExceptionHelper = nil
                 selectedInnerExceptionIndex = nil
             }
+        } else {
+            activeExceptionHelper = nil
+            selectedInnerExceptionIndex = nil
         }
 
         guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
@@ -2374,8 +2526,23 @@ public final class DebugController {
 
     public func takeMemorySnapshot() {
         guard let sessionID = activeSessionID, let backend else { return }
+        if backend.prefersAsyncBlockingCalls {
+            let generation = attachGeneration
+            Task { @MainActor [weak self] in
+                let summary = await Task.detached(priority: .userInitiated) {
+                    backend.takeMemorySnapshot(sessionID: sessionID)
+                }.value
+                guard let self, self.attachGeneration == generation, self.activeSessionID == sessionID else { return }
+                self.applyMemorySnapshotSummary(summary)
+            }
+            return
+        }
         let summary = backend.takeMemorySnapshot(sessionID: sessionID)
         guard activeSessionID == sessionID else { return }
+        applyMemorySnapshotSummary(summary)
+    }
+
+    private func applyMemorySnapshotSummary(_ summary: MemorySnapshotSummary) {
         guard summary.snapshotID != 0 else { return }
         if let index = memorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
             memorySnapshots[index] = summary
@@ -2433,9 +2600,24 @@ public final class DebugController {
 
     public func applyCodeChanges(updatedFiles: [DebugEnvVar]) {
         guard let session = activeSession, let backend else { return }
-        let result = backend.applyHotReload(sessionID: session.sessionId, updatedFiles: updatedFiles)
-        guard activeSessionID == session.sessionId else { return }
-        hotReloadResultsBySession[session.sessionId] = result
+        let sessionID = session.sessionId
+        if backend.prefersAsyncBlockingCalls {
+            let generation = attachGeneration
+            Task { @MainActor [weak self] in
+                let result = await Task.detached(priority: .userInitiated) {
+                    backend.applyHotReload(sessionID: sessionID, updatedFiles: updatedFiles)
+                }.value
+                guard let self, self.attachGeneration == generation else { return }
+                self.hotReloadResultsBySession[sessionID] = result
+                guard self.activeSessionID == sessionID else { return }
+                self.lastHotReloadResult = result
+                self.applyHotReloadPromptState(result)
+            }
+            return
+        }
+        let result = backend.applyHotReload(sessionID: sessionID, updatedFiles: updatedFiles)
+        guard activeSessionID == sessionID else { return }
+        hotReloadResultsBySession[sessionID] = result
         lastHotReloadResult = result
         applyHotReloadPromptState(result)
     }
@@ -2510,6 +2692,18 @@ public final class DebugController {
         hoverDataTipAnchor = nil
         if isQuickWatchOpen { quickWatchResult = nil }
         activePerfTipElapsedMs = snapshot.elapsedMs
+        if let frame = snapshot.frames.first,
+           let file = frame.sourceFile,
+           let line = frame.sourceLine,
+           !file.isEmpty,
+           line > 0 {
+            onOpenLocation?(file, line, frame.sourceColumn)
+        } else if let file = snapshot.sourceFile,
+                  let line = snapshot.sourceLine,
+                  !file.isEmpty,
+                  line > 0 {
+            onOpenLocation?(file, line, nil)
+        }
         invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
     }
 
@@ -2546,6 +2740,7 @@ public final class DebugController {
         loadedInspectionStop = nil
         if session.stage == .paused {
             loadInspectionForActiveSession(preserveSelection: false)
+            navigateToActivePausedLocation(for: session)
         } else {
             clearLiveInspectionState()
         }
@@ -2573,6 +2768,7 @@ public final class DebugController {
         loadedInspectionStop = nil
         if session.stage == .paused {
             loadInspectionForActiveSession(preserveSelection: false)
+            navigateToActivePausedLocation(for: session)
         } else {
             clearLiveInspectionState()
         }

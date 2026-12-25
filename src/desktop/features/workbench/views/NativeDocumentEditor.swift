@@ -938,7 +938,7 @@ final class NativeDocumentTextView: NSTextView {
     }
 
     private func activeCaretLineRect(for utf16Location: Int) -> NSRect? {
-        guard let layoutManager else { return nil }
+        guard let layoutManager, let textContainer else { return nil }
         let length = textStorage?.length ?? 0
         guard length > 0 else { return nil }
         let origin = textContainerOrigin
@@ -950,12 +950,22 @@ final class NativeDocumentTextView: NSTextView {
             } else {
                 let lastGlyph = layoutManager.numberOfGlyphs - 1
                 guard lastGlyph >= 0 else { return nil }
-                lineRect = layoutManager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
+                let fragmentRect = layoutManager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
+                let glyphRect = layoutManager.boundingRect(
+                    forGlyphRange: NSRange(location: lastGlyph, length: 1),
+                    in: textContainer
+                )
+                lineRect = glyphRect.isEmpty ? fragmentRect : glyphRect
             }
         } else {
             let glyphIndex = layoutManager.glyphIndexForCharacter(at: max(0, utf16Location))
             guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
-            lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            let fragmentRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            let glyphRect = layoutManager.boundingRect(
+                forGlyphRange: NSRange(location: glyphIndex, length: 1),
+                in: textContainer
+            )
+            lineRect = glyphRect.isEmpty ? fragmentRect : glyphRect
         }
         guard lineRect.height > 0 else { return nil }
         return NSRect(
@@ -1095,11 +1105,16 @@ final class NativeDocumentTextView: NSTextView {
                 lineStarts: starts
             )
             if let state = provider(UInt32(lineNumber)), state.highlight != .none {
+                let glyphRect = layoutManager.boundingRect(
+                    forGlyphRange: NSRange(location: effectiveRange.location, length: 1),
+                    in: textContainer
+                )
+                let highlightRect = glyphRect.isEmpty ? lineRect : glyphRect
                 let washRect = NSRect(
                     x: 0,
-                    y: origin.y + lineRect.minY,
+                    y: origin.y + highlightRect.minY,
                     width: max(bounds.width, visibleRect.maxX),
-                    height: lineRect.height
+                    height: highlightRect.height
                 ).intersection(rect)
                 if !washRect.isEmpty {
                     DebugGutterAppKitDrawing.drawLineHighlight(state.highlight, in: washRect)

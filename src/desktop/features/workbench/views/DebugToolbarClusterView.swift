@@ -14,6 +14,9 @@ public struct DebugToolbarClusterView: View {
     public let onOpenAttachDialog: (() -> Void)?
     public let onStartDebugging: (() -> Void)?
 
+    @State private var isSessionSwitcherOpen = false
+    @State private var isHotReloadMenuOpen = false
+
     public init(
         controller: DebugController,
         onApplyCodeChanges: (() -> Void)? = nil,
@@ -148,6 +151,12 @@ public struct DebugToolbarClusterView: View {
         onOpenDebuggerSettings?()
     }
 
+    public func performStatusPillAction() {
+        if displayState == .unavailable {
+            controller.presentUnavailableDiagnostic()
+        }
+    }
+
     // MARK: - Body
 
     public var body: some View {
@@ -190,17 +199,18 @@ public struct DebugToolbarClusterView: View {
 
     private var sessionSwitcherMenu: some View {
         HStack(spacing: 4) {
-            Menu {
-                sessionSwitcherMenuItems
+            Button {
+                isSessionSwitcherOpen.toggle()
             } label: {
                 sessionSwitcherLabel
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
+            .buttonStyle(.plain)
             .help(sessionSwitcherHelpText)
             .accessibilityLabel(sessionSwitcherAccessibilityLabel)
             .accessibilityIdentifier("debug.toolbar.sessionSwitcher")
+            .popover(isPresented: $isSessionSwitcherOpen, arrowEdge: .bottom) {
+                sessionSwitcherPopoverContent
+            }
 
             if hasUnseenBackgroundStop {
                 unseenBackgroundStopBadge
@@ -208,41 +218,136 @@ public struct DebugToolbarClusterView: View {
         }
     }
 
-    @ViewBuilder
-    private var sessionSwitcherMenuItems: some View {
-        if controller.sessions.isEmpty {
-            Text("No active debug sessions")
-        } else {
-            Section("Active Sessions") {
-                ForEach(controller.sessions, id: \.sessionId) { session in
-                    Button {
-                        controller.selectSession(sessionID: session.sessionId)
-                    } label: {
-                        HStack {
-                            Text(sessionMenuRowLabel(session))
-                            if session.sessionId == controller.activeSessionID {
-                                Image(systemName: "checkmark")
+    private var sessionSwitcherPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("ACTIVE SESSIONS")
+                .font(MinkTypography.font(size: 10.5, weight: .semibold, family: .ui))
+                .foregroundStyle(MinkPalette.popoverTextSecondary.color)
+                .padding(.horizontal, 8)
+                .padding(.top, 4)
+
+            if controller.liveSessions.isEmpty {
+                Text("No active debug sessions")
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.popoverTextSecondary.color)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+            } else {
+                VStack(spacing: 2) {
+                    ForEach(controller.liveSessions, id: \.sessionId) { session in
+                        let isSelected = session.sessionId == controller.activeSessionID
+                        Button {
+                            isSessionSwitcherOpen = false
+                            controller.selectSession(sessionID: session.sessionId)
+                        } label: {
+                            HStack(spacing: 8) {
+                                MinkIcon(
+                                    stageIcon(for: session.stage),
+                                    size: 12,
+                                    appliesBakedRotation: false,
+                                    tint: stageColor(for: session.stage)
+                                )
+                                .accessibilityHidden(true)
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(sessionDisplayName(session))
+                                        .font(MinkTypography.font(size: 12, weight: isSelected ? .semibold : .medium, family: .ui))
+                                        .foregroundStyle(MinkPalette.popoverTextPrimary.color)
+                                        .lineLimit(1)
+                                    Text(sessionPopoverDetail(session))
+                                        .font(MinkTypography.font(size: 10.5, weight: .regular, family: .monospaced))
+                                        .foregroundStyle(MinkPalette.popoverTextSecondary.color)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 8)
+
+                                if session.hasUnseenBackgroundStop && !isSelected {
+                                    Circle()
+                                        .fill(MinkPalette.paused.color)
+                                        .frame(width: 7, height: 7)
+                                }
+                                if isSelected {
+                                    MinkIcon(.check, size: 12, appliesBakedRotation: false, tint: MinkPalette.link.color)
+                                        .accessibilityHidden(true)
+                                }
                             }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(isSelected ? MinkPalette.selection.color : Color.clear)
+                            )
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
+
+            Divider().overlay(MinkPalette.popoverSeparator.color)
+
+            Button {
+                isSessionSwitcherOpen = false
+                if let onStartDebugging {
+                    onStartDebugging()
+                } else {
+                    controller.requestStartDebugging()
+                }
+            } label: {
+                popoverActionRow(icon: .play, title: "Start Debugging", shortcut: "F5")
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                isSessionSwitcherOpen = false
+                if let onOpenAttachDialog {
+                    onOpenAttachDialog()
+                } else {
+                    controller.openAttachProcessDialog()
+                }
+            } label: {
+                popoverActionRow(icon: .link, title: "Attach to Process…", shortcut: "⌥⌘P")
+            }
+            .buttonStyle(.plain)
         }
-        Divider()
-        Button("Start Debugging (F5)") {
-            if let onStartDebugging {
-                onStartDebugging()
-            } else {
-                controller.startDebugging()
+        .padding(8)
+        .frame(width: 290, alignment: .leading)
+        .background(MinkPalette.popoverSurface.color)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("debug.toolbar.sessionSwitcher.popover")
+    }
+
+    private func sessionPopoverDetail(_ session: DebugSessionSnapshot) -> String {
+        var parts: [String] = []
+        if let pid = session.pid {
+            parts.append("PID \(pid)")
+        }
+        parts.append(session.ownership == .attached ? "Attached" : "Launched")
+        parts.append(session.stage.displayName)
+        return parts.joined(separator: " · ")
+    }
+
+    private func popoverActionRow(icon: MinkIconName, title: String, shortcut: String? = nil) -> some View {
+        HStack(spacing: 8) {
+            MinkIcon(icon, size: 12, appliesBakedRotation: false, tint: MinkPalette.popoverTextPrimary.color)
+                .frame(width: 14)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                .foregroundStyle(MinkPalette.popoverTextPrimary.color)
+            Spacer(minLength: 8)
+            if let shortcut {
+                Text(shortcut)
+                    .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.popoverTextSecondary.color)
             }
         }
-        Button("Attach to Process… (⌥⌘P)") {
-            if let onOpenAttachDialog {
-                onOpenAttachDialog()
-            } else {
-                controller.openAttachProcessDialog()
-            }
-        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private var unseenBackgroundStopBadge: some View {
@@ -353,16 +458,6 @@ public struct DebugToolbarClusterView: View {
         return session.processName.isEmpty ? "Session \(session.sessionId)" : session.processName
     }
 
-    private func sessionMenuRowLabel(_ session: DebugSessionSnapshot) -> String {
-        let name = sessionDisplayName(session)
-        let pidText = session.pid.map { " · PID \(String($0))" } ?? ""
-        let ownershipText = session.ownership == .attached ? "Attached" : "Launched"
-        let unseenText = (session.hasUnseenBackgroundStop && session.sessionId != controller.activeSessionID)
-            ? " • Unseen stop"
-            : ""
-        return "\(name)\(pidText) [\(ownershipText) · \(session.stage.displayName)]\(unseenText)"
-    }
-
     private var sessionSwitcherAccessibilityLabel: String {
         guard let session = activeSession else {
             return "Debug session switcher, no active session"
@@ -384,7 +479,7 @@ public struct DebugToolbarClusterView: View {
 
     private var statusPill: some View {
         let style = statusStyle(for: displayState)
-        return HStack(spacing: 5) {
+        let content = HStack(spacing: 5) {
             if style.showsSpinner {
                 ProgressView()
                     .controlSize(.mini)
@@ -410,6 +505,18 @@ public struct DebugToolbarClusterView: View {
             Capsule(style: .continuous)
                 .strokeBorder(style.border, lineWidth: 1)
         )
+
+        return Group {
+            if displayState == .unavailable {
+                Button(action: performStatusPillAction) {
+                    content.contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Debugger unavailable — click for diagnostic details")
+            } else {
+                content
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Debugger status: \(displayState.title)")
         .accessibilityIdentifier("debug.toolbar.statusPill")
@@ -664,39 +771,69 @@ public struct DebugToolbarClusterView: View {
             .accessibilityLabel("Apply Code Changes")
             .accessibilityIdentifier("debug.toolbar.hotReload")
 
-            Menu {
-                Button("Apply Code Changes (⌥F10)") {
-                    performHotReloadAction()
-                }
-                .disabled(!canApplyHotReload)
-
-                Button {
-                    controller.hotReloadOnFileSave.toggle()
-                } label: {
-                    HStack {
-                        Text("Hot Reload on File Save")
-                        if controller.hotReloadOnFileSave {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-
-                Divider()
-
-                Button("Debugger Settings…") {
-                    performOpenDebuggerSettings()
-                }
+            Button {
+                isHotReloadMenuOpen.toggle()
             } label: {
                 MinkIcon(.chevronDown, size: 10, appliesBakedRotation: false, tint: MinkPalette.sub.color)
                     .frame(width: 14, height: 24)
                     .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
+            .buttonStyle(.plain)
             .help("Hot Reload options")
             .accessibilityLabel("Hot Reload options")
             .accessibilityIdentifier("debug.toolbar.hotReloadMenu")
+            .popover(isPresented: $isHotReloadMenuOpen, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Button {
+                        isHotReloadMenuOpen = false
+                        performHotReloadAction()
+                    } label: {
+                        popoverActionRow(icon: .localFireDepartment, title: "Apply Code Changes", shortcut: "⌥F10")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canApplyHotReload)
+                    .opacity(canApplyHotReload ? 1 : 0.45)
+
+                    Button {
+                        controller.hotReloadOnFileSave.toggle()
+                    } label: {
+                        HStack(spacing: 8) {
+                            MinkIcon(
+                                controller.hotReloadOnFileSave ? .check : .circle,
+                                size: 12,
+                                appliesBakedRotation: false,
+                                tint: controller.hotReloadOnFileSave ? MinkPalette.link.color : MinkPalette.popoverTextSecondary.color
+                            )
+                            .frame(width: 14)
+                            .accessibilityHidden(true)
+                            Text("Hot Reload on File Save")
+                                .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                                .foregroundStyle(MinkPalette.popoverTextPrimary.color)
+                            Spacer(minLength: 8)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Divider().overlay(MinkPalette.popoverSeparator.color)
+
+                    Button {
+                        isHotReloadMenuOpen = false
+                        performOpenDebuggerSettings()
+                    } label: {
+                        popoverActionRow(icon: .settings, title: "Debugger Settings…")
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(8)
+                .frame(width: 240, alignment: .leading)
+                .background(MinkPalette.popoverSurface.color)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("debug.toolbar.hotReloadMenu.popover")
+            }
         }
     }
 

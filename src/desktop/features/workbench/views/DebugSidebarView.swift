@@ -41,6 +41,10 @@ public struct DebugSidebarView: View {
             headerBar
             hairline
             quickLaunchBar
+            if let errorMessage = controller.lastErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !errorMessage.isEmpty {
+                errorBanner(message: errorMessage)
+            }
             hairline
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -110,7 +114,7 @@ public struct DebugSidebarView: View {
                 if let onStartDebugging {
                     onStartDebugging()
                 } else {
-                    controller.startDebugging()
+                    controller.requestStartDebugging()
                 }
             } label: {
                 HStack(spacing: 5) {
@@ -169,17 +173,52 @@ public struct DebugSidebarView: View {
         .padding(.vertical, 8)
     }
 
+    private func errorBanner(message: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            MinkIcon(.triangleAlert, size: 12, appliesBakedRotation: false, tint: MinkPalette.fail.color)
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))
+                .foregroundStyle(MinkPalette.fail.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                controller.dismissLastError()
+            } label: {
+                MinkIcon(.x, size: 11, appliesBakedRotation: false, tint: MinkPalette.sub.color)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss error")
+            .accessibilityLabel("Dismiss debug error")
+            .accessibilityIdentifier("debug.sidebar.errorBanner.dismiss")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(MinkPalette.fail.color.opacity(0.10))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(MinkPalette.fail.color.opacity(0.28))
+                .frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("debug.sidebar.errorBanner")
+    }
+
     // MARK: - Active Sessions (#126)
 
     private var activeSessionsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let liveSessions = controller.liveSessions
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("ACTIVE SESSIONS")
                     .font(MinkTypography.font(size: 10.5, weight: .semibold, family: .ui))
                     .foregroundStyle(MinkPalette.sub.color)
                 Spacer()
-                if !controller.sessions.isEmpty {
-                    Text("\(controller.sessions.count)")
+                if !liveSessions.isEmpty {
+                    Text("\(liveSessions.count)")
                         .font(MinkTypography.font(size: 10.5, weight: .semibold, family: .ui))
                         .foregroundStyle(MinkPalette.sub.color)
                         .monospacedDigit()
@@ -188,11 +227,11 @@ public struct DebugSidebarView: View {
             .padding(.horizontal, 12)
             .padding(.top, 10)
 
-            if controller.sessions.isEmpty {
+            if liveSessions.isEmpty {
                 emptySessionsCard
             } else {
                 VStack(spacing: 4) {
-                    ForEach(controller.sessions, id: \.sessionId) { session in
+                    ForEach(liveSessions, id: \.sessionId) { session in
                         sessionRow(session)
                     }
                 }

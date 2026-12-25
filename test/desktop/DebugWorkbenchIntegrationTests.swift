@@ -981,4 +981,75 @@ struct DebugWorkbenchIntegrationTests {
         let modalIDs = Set(modalElements.compactMap(\.identifier))
         #expect(modalIDs.contains("debug.attach.overlay"))
     }
+
+    @Test("WorkbenchToolbarView exits debug toolbar after session exits and Clear button clears debug console entries")
+    func toolbarExitsAfterSessionExitAndClearClearsDebugConsole() async throws {
+        let folder = try makeIntegrationFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let mockDebug = MockDebugBackend()
+        let buildBackend = makeIntegrationBuildBackend(workspacePath: folder.path)
+        let provider = DebugIntegrationProvider(debugBackend: mockDebug, buildBackend: buildBackend)
+        let state = makeIntegrationShellState(provider: provider, storage: folder.path)
+        defer { state.closeWorkspace() }
+
+        #expect(await state.openWorkspaceAsync(at: folder.path, kind: .folder))
+        let viewModel = state.workbenchViewModel
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(4)) {
+            viewModel.debugController.defaultLaunchRequest != nil
+        })
+
+        // Default launch request enables Hot Reload even with hotReloadOnFileSave = false.
+        viewModel.debugController.hotReloadOnFileSave = false
+        let launchRequest = try #require(state.makeDebugLaunchRequest())
+        #expect(launchRequest.hotReloadEnabled)
+
+        // Running session shows debug toolbar cluster.
+        let running = makeIntegrationSession(sessionID: 1, stage: .running, currentFile: nil, currentLine: nil)
+        mockDebug.setSession(running)
+        mockDebug.emit(.sessionUpdated(running))
+        await settleIntegrationMainActor()
+        let runningToolbar = auditIntegrationView(
+            WorkbenchToolbarView(viewModel: viewModel, usesLiveLayout: true),
+            size: CGSize(width: 1280, height: 52),
+            appearance: .aqua
+        )
+        #expect(runningToolbar.contains { $0.identifier == "debug.toolbar.cluster" })
+
+        // Exited session restores Build & Run toolbar instead of stuck Unavailable pill.
+        let exited = makeIntegrationSession(sessionID: 1, stage: .exited, currentFile: nil, currentLine: nil)
+        mockDebug.setSession(exited)
+        mockDebug.emit(.sessionUpdated(exited))
+        await settleIntegrationMainActor()
+        let exitedToolbar = auditIntegrationView(
+            WorkbenchToolbarView(viewModel: viewModel, usesLiveLayout: true),
+            size: CGSize(width: 1280, height: 52),
+            appearance: .aqua
+        )
+        #expect(!exitedToolbar.contains { $0.identifier == "debug.toolbar.cluster" })
+        let exitedIDs = exitedToolbar.compactMap(\.identifier)
+        let expectedPrimaryID = viewModel.buildRun?.hasActiveOperations == true
+            ? "workbench.toolbar.stop"
+            : "workbench.toolbar.run"
+        #expect(exitedIDs.contains("workbench.toolbar.target"))
+        #expect(exitedIDs.contains("workbench.toolbar.build"))
+        #expect(exitedIDs.contains(expectedPrimaryID), "exitedIDs=\(exitedIDs)")
+
+        // Clear button in bottom panel clears DebugController console entries.
+        mockDebug.emit(.consoleAppended(DebugConsoleEntry(
+            sessionId: 1,
+            seq: 1,
+            timestampMs: 1000,
+            category: .stdout,
+            message: "Hello stdout",
+            variablesReference: 0,
+            hasChildren: false,
+            typeName: nil
+        )))
+        await settleIntegrationMainActor()
+        #expect(!viewModel.debugController.consoleEntries.isEmpty)
+        viewModel.selectBottomPanelTab(.debugConsole)
+        let panelView = WorkbenchBottomPanelView(viewModel: viewModel, usesLiveLayout: true)
+        panelView.clearActivePanelLogs()
+        #expect(viewModel.debugController.consoleEntries.isEmpty)
+    }
 }
