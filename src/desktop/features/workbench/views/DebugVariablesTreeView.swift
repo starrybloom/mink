@@ -153,6 +153,58 @@ struct DebugVariableColumns {
 struct DebugVariableGrid<Rows: View>: View {
     var showsHeader = true
     let identifier: String
+    let navigation: DebugVariableNavigation
+    let items: [DebugVariableTreeRow]
+    let expand: (UInt64, [UInt64]) -> Void
+    let collapse: (UInt64) -> Void
+    let edit: (DebugVariableTreeRow) -> Void
+    var remove: ((DebugVariableTreeRow) -> Void)? = nil
+    @FocusState private var focused: Bool
+
+    private func key(_ press: KeyPress) -> KeyPress.Result {
+        guard focused else { return .ignored }
+        if press.key == "e", press.modifiers == .control {
+            navigation.focusSearch += 1
+            return .handled
+        }
+        if press.key == KeyEquivalent("\u{f706}"), press.modifiers.intersection([.command, .option, .control]).isEmpty {
+            navigation.step += press.modifiers.contains(.shift) ? -1 : 1
+            return .handled
+        }
+        guard !items.isEmpty else { return .ignored }
+        let index = items.firstIndex { $0.id == navigation.selected }
+        let i = index ?? 0
+        let row = items[i]
+        if press.key == "c", press.modifiers == .command, index != nil {
+            DebugVariableTreeSupport.copyToPasteboard(row.node.value)
+            return .handled
+        }
+        guard press.modifiers.intersection([.command, .shift, .control, .option]).isEmpty else { return .ignored }
+        switch press.key {
+        case .upArrow: navigation.selected = items[max(0, i - 1)].id
+        case .downArrow: navigation.selected = items[min(items.count - 1, (index ?? -1) + 1)].id
+        case .home: navigation.selected = items.first?.id
+        case .end: navigation.selected = items.last?.id
+        case .rightArrow:
+            navigation.selected = row.id
+            if row.isExpanded {
+                if i + 1 < items.count, items[i + 1].depth > row.depth { navigation.selected = items[i + 1].id }
+            } else if row.canExpand { expand(row.node.variablesReference, row.ancestors) }
+        case .leftArrow:
+            if row.isExpanded { collapse(row.node.variablesReference) }
+            else if let parent = items[..<i].last(where: { $0.depth < row.depth }) { navigation.selected = parent.id }
+        case .return, KeyEquivalent("\u{f705}"):
+            if index != nil { edit(row) }
+        // AppKit sends DEL for the Mac Delete key. SwiftUI's .delete is backspace.
+        case .delete, .deleteForward, KeyEquivalent("\u{7f}"):
+            guard index != nil, let remove, row.depth == 0 else { return .ignored }
+            remove(row)
+        default: return .ignored
+        }
+        navigation.scrollTarget = navigation.selected
+        return .handled
+    }
+
     @ViewBuilder let rows: (DebugVariableColumns) -> Rows
     @State private var nameEnd: CGFloat = 0.32
     @State private var valueEnd: CGFloat = 0.71
@@ -180,9 +232,19 @@ struct DebugVariableGrid<Rows: View>: View {
                     .coordinateSpace(name: space)
                     MinkHairlineDivider()
                 }
-                ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: 0) { rows(columns) }
+                ScrollViewReader { reader in
+                    ScrollView(.vertical) {
+                        LazyVStack(alignment: .leading, spacing: 0) { rows(columns) }
+                    }
+                    .onChange(of: navigation.scrollTarget, initial: true) { _, id in
+                        if let id { reader.scrollTo(id, anchor: .center) }
+                    }
                 }
+                .focusable()
+                .focusEffectDisabled()
+                .focused($focused)
+                .onChange(of: navigation.focusGrid) { focused = true }
+                .onKeyPress(action: key)
                 .accessibilityIdentifier(identifier)
             }
             .overlay(alignment: .leading) {
@@ -255,6 +317,7 @@ struct DebugVariableSearch {
                     .localizedCaseInsensitiveContains(query))
         }
         if contains(name, value, type, error) { return true }
+        guard reference != 0 else { return false }
         var pending = [reference]
         var visited = Set<UInt64>()
         while let ref = pending.popLast() {
@@ -307,7 +370,9 @@ public struct DebugVariablesTreeView: View {
     public let onClearSetError: (() -> Void)?
 
     @FocusState private var editingValue: Bool
-    @State private var selectedRowID: String?
+    @Environment(DebugVariableNavigation.self) private var sharedNavigation: DebugVariableNavigation?
+    @State private var localNavigation = DebugVariableNavigation()
+    private var navigation: DebugVariableNavigation { sharedNavigation ?? localNavigation }
     @State private var editingRowID: String?
     @State private var editingDraftValue: String = ""
     @State private var editingOriginalValue: String = ""
@@ -366,7 +431,12 @@ public struct DebugVariablesTreeView: View {
     }
 
     public var body: some View {
-        DebugVariableGrid(showsHeader: showsHeader, identifier: "\(accessibilityPrefix).list") { columns in
+        let rows = self.rows
+        DebugVariableGrid(showsHeader: showsHeader, identifier: "\(accessibilityPrefix).list",
+                          navigation: navigation, items: rows, expand: onExpand, collapse: onCollapse,
+                          edit: { row in
+                              if !isReadOnly && row.node.canSetValue && onSetValue != nil { beginInlineEdit(for: row) }
+                          }) { columns in
             ForEach(rows) { row in
                 rowView(for: row, columns: columns)
             }
@@ -378,7 +448,7 @@ public struct DebugVariablesTreeView: View {
 
     @ViewBuilder
     private func rowView(for row: DebugVariableTreeRow, columns: DebugVariableColumns) -> some View {
-        let isSelected = selectedRowID == row.id
+        let isSelected = navigation.selected == row.id
         let isHovered = hoveredRowID == row.id
         let isEditing = editingRowID == row.id
         let canEdit = !isReadOnly && row.node.canSetValue && onSetValue != nil
@@ -389,7 +459,7 @@ public struct DebugVariablesTreeView: View {
                 HStack(spacing: 4) {
                     disclosureControl(for: row)
                     DebugVariableIcon(name: row.node.name, child: row.depth > 0)
-                    DebugVariableSearch.text(row.node.name, query: filterQuery)
+                    DebugVariableSearch.text(row.node.name, query: navigation.completed && row.depth >= navigation.depth ? "" : filterQuery)
                         .font(MinkTypography.font(size: 12, weight: .medium, family: .monospaced))
                         .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.symbol.color)
                         .lineLimit(1)
@@ -405,7 +475,7 @@ public struct DebugVariablesTreeView: View {
                     .frame(width: columns.value, alignment: .leading)
 
                 // Type column
-                DebugVariableSearch.text(DebugValueFormatting.conciseTypeName(row.node.typeName), query: filterQuery)
+                DebugVariableSearch.text(DebugValueFormatting.conciseTypeName(row.node.typeName), query: navigation.completed && row.depth >= navigation.depth ? "" : filterQuery)
                     .help(row.node.typeName)
                     .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
                     .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.type.color)
@@ -422,7 +492,7 @@ public struct DebugVariablesTreeView: View {
                 hoveredRowID = hovering ? row.id : (hoveredRowID == row.id ? nil : hoveredRowID)
             }
             .onTapGesture {
-                selectedRowID = row.id
+                navigation.selectByClick(row.id)
             }
             .contextMenu {
                 contextMenuItems(for: row, canEdit: canEdit)
@@ -537,7 +607,7 @@ public struct DebugVariablesTreeView: View {
         } else if let error = row.node.errorMessage, !error.isEmpty {
             HStack(spacing: 4) {
                 MinkIcon(.triangleAlert, size: 11, tint: MinkPalette.fail.color)
-                DebugVariableSearch.text(error, query: filterQuery)
+                DebugVariableSearch.text(error, query: navigation.completed && row.depth >= navigation.depth ? "" : filterQuery)
                     .font(MinkTypography.font(for: .meta))
                     .foregroundStyle(MinkPalette.fail.color)
                     .lineLimit(1)
@@ -556,7 +626,7 @@ public struct DebugVariablesTreeView: View {
                 hasChildren: row.node.hasChildren
             )
             HStack(spacing: 4) {
-                DebugVariableSearch.text(row.node.value.isEmpty && row.node.hasChildren ? "" : formattedValue, query: filterQuery)
+                DebugVariableSearch.text(row.node.value.isEmpty && row.node.hasChildren ? "" : formattedValue, query: navigation.completed && row.depth >= navigation.depth ? "" : filterQuery)
                     .help(row.node.value)
                     .font(MinkTypography.font(
                         size: 12,

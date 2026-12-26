@@ -58,16 +58,25 @@ public enum DebugWatchSupport {
 public struct DebugWatchView: View {
     @Bindable private var controller: DebugController
 
-    @State private var selectedWatchID: String?
+    private func node(_ entry: DebugWatchEntry) -> DebugVariableNode {
+        DebugVariableNode(id: entry.id, name: entry.expression, value: entry.value, typeName: entry.typeName,
+                          evaluateName: entry.expression, variablesReference: entry.isStale ? 0 : entry.variablesReference,
+                          hasChildren: entry.hasChildren && !entry.isStale, changed: entry.changed, errorMessage: entry.errorMessage)
+    }
+
+    private var watchRoots: [DebugVariableNode] { controller.watches.map(node) }
+
     @State private var hoveredWatchID: String?
     @FocusState private var editingWatch: Bool
     @State private var editingWatchID: String?
     @State private var editingExpression: String = ""
     @State private var newWatchExpression: String = ""
-    @State private var filterQuery: String = ""
+    @State private var navigation = DebugVariableNavigation()
+    private var filterQuery: String { navigation.query }
 
     private var filteredWatches: [DebugWatchEntry] {
-        DebugWatchSupport.filterEntries(controller.watches, query: filterQuery, expanded: controller.expandedVariableChildren, hexadecimal: controller.hexadecimalDisplay)
+        if navigation.searching || navigation.completed { return controller.watches }
+        return DebugWatchSupport.filterEntries(controller.watches, query: filterQuery, expanded: controller.expandedVariableChildren, hexadecimal: controller.hexadecimalDisplay)
     }
 
     public init(controller: DebugController) {
@@ -78,9 +87,24 @@ public struct DebugWatchView: View {
         VStack(alignment: .leading, spacing: 0) {
             headerBar
             MinkHairlineDivider()
-            DebugVariableGrid(identifier: "debug.watch.list") { columns in
-                ForEach(filteredWatches) { entry in
-                    watchEntryBlock(entry, columns: columns)
+            let entries = filteredWatches
+            let byID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+            let rows = DebugVariableTreeSupport.flattenTree(roots: entries.map(node),
+                expandedChildren: controller.expandedVariableChildren, expandingRefs: controller.expandingVariableRefs,
+                expansionErrors: controller.variableExpansionErrors)
+            DebugVariableGrid(identifier: "debug.watch.list", navigation: navigation, items: rows,
+                expand: controller.expandVariable, collapse: controller.collapseVariable,
+                edit: { row in
+                    if row.depth == 0, let entry = byID[row.node.id] { beginEditExpression(for: entry) }
+                }, remove: { row in
+                    if !controller.isHistoricalMode { controller.removeWatch(id: row.node.id) }
+                }) { columns in
+                ForEach(rows) { row in
+                    if row.depth == 0, let entry = byID[row.node.id] {
+                        watchEntryBlock(entry, row: row, columns: columns)
+                    } else {
+                        watchChildRow(row, columns: columns)
+                    }
                 }
                 addWatchBottomRow
             }
@@ -122,37 +146,7 @@ public struct DebugWatchView: View {
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 4) {
-                MinkIcon(.search, size: 11, tint: MinkPalette.muted.color)
-                    .accessibilityHidden(true)
-                TextField("Filter Watch…", text: $filterQuery)
-                    .textFieldStyle(.plain)
-                    .onExitCommand { filterQuery = "" }
-                    .font(MinkTypography.font(for: .meta))
-                    .foregroundStyle(MinkPalette.ink.color)
-                    .frame(width: 110)
-                    .accessibilityLabel("Filter Watch")
-                    .accessibilityIdentifier("debug.watch.filter")
-                if !filterQuery.isEmpty {
-                    Button {
-                        filterQuery = ""
-                    } label: {
-                        MinkIcon(.x, size: 10, tint: MinkPalette.muted.color)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear Watch filter")
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
-                    .fill(MinkPalette.controlFace.color)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
-                    .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
-            )
+            DebugVariableSearchBar(navigation: navigation, controller: controller, roots: watchRoots, prefix: "debug.watch", title: "Watch")
 
             Button {
                 controller.hexadecimalDisplay.toggle()
@@ -188,16 +182,11 @@ public struct DebugWatchView: View {
                             ? MinkPalette.checkpointDisabledText.color
                             : MinkPalette.sub.color
                     )
-                    Text("Clear All")
-                        .font(MinkTypography.font(for: .badge))
-                        .foregroundStyle(
-                            controller.watches.isEmpty
-                                ? MinkPalette.checkpointDisabledText.color
-                                : MinkPalette.sub.color
-                        )
                 }
             }
             .buttonStyle(.plain)
+            .help("Clear All Watches")
+            .accessibilityLabel("Clear All Watches")
             .disabled(controller.watches.isEmpty)
             .accessibilityIdentifier("debug.watch.clearAll")
         }
@@ -209,8 +198,8 @@ public struct DebugWatchView: View {
     // MARK: - Watch rows
 
     @ViewBuilder
-    private func watchEntryBlock(_ entry: DebugWatchEntry, columns: DebugVariableColumns) -> some View {
-        let isSelected = selectedWatchID == entry.id
+    private func watchEntryBlock(_ entry: DebugWatchEntry, row: DebugVariableTreeRow, columns: DebugVariableColumns) -> some View {
+        let isSelected = navigation.selected == row.id
         let isHovered = hoveredWatchID == entry.id
         let isEditing = editingWatchID == entry.id
         let canExpand = entry.hasChildren && entry.variablesReference != 0 && !entry.isStale
@@ -422,7 +411,7 @@ public struct DebugWatchView: View {
                 hoveredWatchID = hovering ? entry.id : (hoveredWatchID == entry.id ? nil : hoveredWatchID)
             }
             .onTapGesture {
-                selectedWatchID = entry.id
+                navigation.selectByClick(row.id)
             }
             .contextMenu {
                 watchContextMenu(for: entry)
@@ -441,23 +430,12 @@ public struct DebugWatchView: View {
                 .padding(.vertical, 3)
             }
 
-            if isExpanded, let children = controller.expandedVariableChildren[entry.variablesReference] {
-                let flattened = DebugVariableTreeSupport.flattenTree(
-                    roots: children,
-                    expandedChildren: controller.expandedVariableChildren,
-                    expandingRefs: controller.expandingVariableRefs,
-                    expansionErrors: controller.variableExpansionErrors,
-                    rootParentReference: entry.variablesReference
-                )
-                ForEach(flattened) { childRow in
-                    watchChildRow(childRow, baseDepth: 1, columns: columns)
-                }
-            }
         }
     }
 
-    private func watchChildRow(_ row: DebugVariableTreeRow, baseDepth: Int, columns: DebugVariableColumns) -> some View {
-        HStack(spacing: 0) {
+    private func watchChildRow(_ row: DebugVariableTreeRow, columns: DebugVariableColumns) -> some View {
+        let filterQuery = navigation.completed && row.depth >= navigation.depth ? "" : self.filterQuery
+        return HStack(spacing: 0) {
             HStack(spacing: 4) {
                 if row.isExpanding {
                     ProgressView()
@@ -491,7 +469,7 @@ public struct DebugWatchView: View {
                     .foregroundStyle(MinkPalette.symbol.color)
                     .lineLimit(1)
             }
-            .padding(.leading, min(8 + CGFloat(row.depth + baseDepth) * 14, max(0, columns.name - 68)))
+            .padding(.leading, min(8 + CGFloat(row.depth) * 14, max(0, columns.name - 68)))
             .padding(.trailing, 8)
             .frame(width: columns.name, alignment: .leading)
 
@@ -542,6 +520,11 @@ public struct DebugWatchView: View {
         }
         .frame(minHeight: 20)
         .overlay(alignment: .bottom) { MinkHairlineDivider().opacity(0.5) }
+        .background(navigation.selected == row.id ? MinkPalette.selection.color : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            navigation.selectByClick(row.id)
+        }
     }
 
     private var addWatchBottomRow: some View {

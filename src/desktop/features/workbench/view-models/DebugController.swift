@@ -2080,6 +2080,59 @@ public final class DebugController {
 
     // MARK: - Variables
 
+    // Keep speculative expansions private until the search has a matching path.
+    func searchVariables(_ roots: [DebugVariableNode], query: String, depth: Int) async -> [String]? {
+        let context = currentLiveStopContext()
+        let revision = frameRevision
+        let generation = attachGeneration
+        func valid() -> Bool {
+            !Task.isCancelled && generation == attachGeneration && revision == frameRevision
+                && currentLiveStopContext() == context
+        }
+        let search = DebugVariableSearch(query: query, hexadecimal: hexadecimalDisplay, expanded: [:])
+        var children = expandedVariableChildren
+        if let context, let backend, depth > 1 {
+            var level = [(roots, [UInt64]())]
+            var visited = Set<UInt64>()
+            for _ in 1..<depth {
+                var next = [([DebugVariableNode], [UInt64])]()
+                for (nodes, ancestors) in level {
+                    for node in nodes where node.hasChildren {
+                        let ref = node.variablesReference
+                        guard ref != 0, visited.insert(ref).inserted else { continue }
+                        if children[ref] == nil {
+                            guard valid() else { return nil }
+                            guard !node.id.hasPrefix("raw:"), !node.id.hasPrefix("more:") else { continue }
+                            let result = await Task.detached(priority: .userInitiated) {
+                                backend.expandVariable(sessionID: context.sessionID, stopGeneration: context.stopGeneration,
+                                                       variablesReference: ref, ancestorRefs: ancestors)
+                            }.value
+                            guard valid() else { return nil }
+                            if result.count == 1, let only = result.first, only.errorMessage != nil,
+                               !only.hasChildren, only.variablesReference == 0 { continue }
+                            children[ref] = result
+                        }
+                        if let nodes = children[ref] { next.append((nodes, ancestors + [ref])) }
+                    }
+                }
+                level = next
+                if level.isEmpty { break }
+            }
+        }
+        guard valid() else { return nil }
+        let rows = DebugVariableTreeSupport.flattenTree(roots: roots, expandedChildren: children,
+            expandingRefs: [], expansionErrors: [:], maxDepth: depth - 1)
+        let hits = rows.filter { row in
+            let node = row.node
+            return search.matches(node.name, node.value, node.typeName, node.errorMessage, 0)
+        }
+        for ref in Set(hits.flatMap(\.ancestors)) where expandedVariableChildren[ref] == nil {
+            expandedVariableChildren[ref] = children[ref]
+            variableExpansionErrors.removeValue(forKey: ref)
+        }
+        return hits.map(\.id)
+    }
+
     public func expandVariable(reference: UInt64, ancestors: [UInt64]) {
         guard !isHistoricalMode, let session = activeSession, session.stage == .paused, let backend else { return }
         guard !expandingVariableRefs.contains(reference) else { return }
@@ -2161,6 +2214,19 @@ public final class DebugController {
             if let children = expandedVariableChildren[current] {
                 for child in children where child.variablesReference != 0 {
                     pending.append(child.variablesReference)
+                }
+            }
+        }
+        // A back edge or shared child may still be visible through another root.
+        if removed.count > 1 {
+            var visible = inspectionRoots.map(\.reference)
+            visible += [quickWatchResult?.variablesReference, activeHoverDataTip?.variablesReference].compactMap { $0 }
+            var visited = Set<UInt64>()
+            while let ref = visible.popLast() {
+                guard ref != 0, ref != reference, visited.insert(ref).inserted else { continue }
+                removed.remove(ref)
+                if let children = expandedVariableChildren[ref] {
+                    visible.append(contentsOf: children.lazy.map(\.variablesReference))
                 }
             }
         }

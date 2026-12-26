@@ -80,6 +80,59 @@ struct DebugToolWindowsTests {
 
     // MARK: - 1. DebugVariablesTreeView & Support (#124, #125)
 
+    @Test("Search respects depth, follows only matching paths, and wraps in both directions")
+    func debuggerDepthAndNavigation() async {
+        let root = DebugVariableNode(id: "r", name: "order", value: "{Order}", variablesReference: 7, hasChildren: true)
+        let child = DebugVariableNode(id: "c", name: "items", value: "Count = 2", variablesReference: 8, hasChildren: true)
+        let unrelated = DebugVariableNode(id: "u", name: "other", value: "{Other}", variablesReference: 9, hasChildren: true)
+        let (controller, backend) = attachPausedController(locals: [root])
+        backend.setExpandResult([child, unrelated], forReference: 7)
+        backend.setExpandResult([root, DebugVariableNode(id: "a", name: "[0]", value: "abc"),
+                                 DebugVariableNode(id: "b", name: "[1]", value: "ABC")], forReference: 8)
+        let nav = DebugVariableNavigation()
+        nav.query = "abc"
+        nav.depth = 1
+        await nav.find(roots: [root], controller: controller, backwards: false)
+        #expect(backend.expandCalls.isEmpty)
+        nav.depth = 2
+        await nav.find(roots: [root], controller: controller, backwards: false)
+        #expect(backend.expandCalls.map(\.reference) == [7])
+        #expect(controller.expandedVariableChildren.isEmpty)
+        nav.depth = 3
+        await nav.find(roots: [root], controller: controller, backwards: false)
+        #expect(nav.matches.count == 2)
+        #expect(nav.selected == nav.matches.first)
+        #expect(controller.expandedVariableChildren[9] == nil)
+        #expect(backend.expandCalls.first { $0.reference == 8 }?.ancestors == [7])
+        nav.advance(backwards: true)
+        #expect(nav.selected == nav.matches.last)
+        nav.advance(backwards: false)
+        #expect(nav.selected == nav.matches.first)
+        let expanded = controller.expandedVariableChildren
+        controller.collapseVariable(reference: 8)
+        nav.expansionsChanged(from: expanded, to: controller.expandedVariableChildren)
+        #expect(!nav.completed && nav.matches.isEmpty)
+        await nav.find(roots: [root], controller: controller, backwards: true)
+        #expect(nav.matches.count == 2 && nav.selected == nav.matches.last)
+        #expect(backend.expandCalls.filter { $0.reference == 7 }.count == 2)
+        nav.query = ""
+        #expect(nav.matches.isEmpty)
+    }
+
+    @Test("Cancelling inspection search never opens an unfinished branch")
+    func cancelledVariableSearch() async {
+        let root = DebugVariableNode(id: "r", name: "order", value: "", variablesReference: 7, hasChildren: true)
+        let (controller, backend) = attachPausedController(locals: [root])
+        backend.setExpandResult([DebugVariableNode(id: "c", name: "item", value: "abc")], forReference: 7)
+        let nav = DebugVariableNavigation()
+        nav.query = "abc"
+        nav.submit(roots: [root], controller: controller)
+        nav.query = ""
+        await Task.yield()
+        #expect(controller.expandedVariableChildren.isEmpty)
+        #expect(!nav.searching && nav.matches.isEmpty)
+    }
+
     @Test("Search finds expanded children, formatted numbers and errors without following cycles")
     func searchVisibleVariables() {
         let list = DebugVariableNode(id: "list", name: "dinosaurs", value: "Count = 1", variablesReference: 7, hasChildren: true)

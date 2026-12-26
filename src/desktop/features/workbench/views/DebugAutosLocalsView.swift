@@ -109,10 +109,12 @@ private struct DebugVariablesWindowContainer: View {
     let title: String
     let nodes: [DebugVariableNode]
     let accessibilityPrefix: String
-    @State private var filterQuery: String = ""
+    @State private var navigation = DebugVariableNavigation()
+    private var filterQuery: String { navigation.query }
 
     private var filteredNodes: [DebugVariableNode] {
-        DebugAutosLocalsSupport.filterNodes(nodes, query: filterQuery, expanded: controller.expandedVariableChildren, hexadecimal: controller.hexadecimalDisplay)
+        if navigation.searching || navigation.completed { return nodes }
+        return DebugAutosLocalsSupport.filterNodes(nodes, query: filterQuery, expanded: controller.expandedVariableChildren, hexadecimal: controller.hexadecimalDisplay)
     }
 
     var body: some View {
@@ -129,8 +131,9 @@ private struct DebugVariablesWindowContainer: View {
                     Text("No \(title.lowercased()) match \"\(filterQuery.trimmingCharacters(in: .whitespacesAndNewlines))\"")
                         .font(MinkTypography.font(for: .meta))
                         .foregroundStyle(MinkPalette.sub.color)
+                    Text("Press Return to search nested values").font(.caption)
                     Button("Clear Filter") {
-                        filterQuery = ""
+                        navigation.query = ""
                     }
                     .buttonStyle(.plain)
                     .font(MinkTypography.font(for: .badge))
@@ -176,6 +179,7 @@ private struct DebugVariablesWindowContainer: View {
                         controller.setVariableError = nil
                     }
                 )
+                .environment(navigation)
             }
         }
         .background(MinkPalette.canvas.color)
@@ -222,37 +226,7 @@ private struct DebugVariablesWindowContainer: View {
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 4) {
-                MinkIcon(.search, size: 11, tint: MinkPalette.muted.color)
-                    .accessibilityHidden(true)
-                TextField("Filter \(title)…", text: $filterQuery)
-                    .textFieldStyle(.plain)
-                    .onExitCommand { filterQuery = "" }
-                    .font(MinkTypography.font(for: .meta))
-                    .foregroundStyle(MinkPalette.ink.color)
-                    .frame(width: 120)
-                    .accessibilityLabel("Filter \(title)")
-                    .accessibilityIdentifier("\(accessibilityPrefix).filter")
-                if !filterQuery.isEmpty {
-                    Button {
-                        filterQuery = ""
-                    } label: {
-                        MinkIcon(.x, size: 10, tint: MinkPalette.muted.color)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear \(title) filter")
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
-                    .fill(MinkPalette.controlFace.color)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
-                    .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
-            )
+            DebugVariableSearchBar(navigation: navigation, controller: controller, roots: nodes, prefix: accessibilityPrefix, title: title)
 
             Button {
                 controller.hexadecimalDisplay.toggle()
