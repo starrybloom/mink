@@ -1761,6 +1761,46 @@ struct BuildRunControllerTests {
         #expect(untrustedBackend.restoreCalls[0].targetPath == solutionTargetID)
     }
 
+    @Test("Cancel debugger startup cancels its build once and ignores late success")
+    func cancelDebugBuild() async throws {
+        let backend = makeSampleBackend()
+        let controller = BuildRunController(workspacePath: "/work", backend: backend)
+        defer { controller.close() }
+        await controller.loadTargets()
+        var outcomes: [Bool] = []
+        controller.requestBuildForDebugLaunch(projectPath: apiTargetID, targetPath: apiTargetID, framework: nil) { success, _ in outcomes.append(success) }
+        let id = try #require(controller.activeBuildOperation?.id)
+        controller.cancelDebugLaunchBuild()
+        controller.cancelDebugLaunchBuild()
+        #expect(outcomes == [false])
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) { backend.cancelledIds == [id] })
+        backend.emitOperationChanged(sampleOperation(id: id, kind: .build, state: .succeeded))
+        await Task.yield()
+        #expect(outcomes == [false])
+    }
+
+    @Test("Cancel debugger startup during saving never launches a fallback build")
+    func cancelDebugSaveGuard() async {
+        let backend = makeSampleBackend()
+        let controller = BuildRunController(workspacePath: "/work", backend: backend)
+        defer { controller.close() }
+        await controller.loadTargets()
+        controller.dirtyDocumentsProvider = {
+            [BuildRunDirtyDocument(id: "order", path: "/work/Order.cs", displayName: "Order.cs", relativeDetail: "unsaved changes", isUntitled: false)]
+        }
+        var outcomes: [Bool] = []
+        controller.requestBuildForDebugLaunch(projectPath: apiTargetID, targetPath: apiTargetID, framework: nil) { success, _ in outcomes.append(success) }
+        #expect(controller.saveGuardState != nil)
+        controller.saveDocumentHandler = { _ in
+            controller.cancelDebugLaunchBuild()
+            return .saved
+        }
+        await controller.confirmSaveAffectedAndContinue()
+        #expect(outcomes == [false])
+        #expect(controller.saveGuardState == nil)
+        #expect(backend.buildCalls.isEmpty)
+    }
+
     @Test("requestRun ensures restore and build sequentially, skips restore once restored, and aborts on failure")
     func requestRunPipelineEnsuresRestoreAndBuild() async throws {
         let backend = makeSampleBackend()

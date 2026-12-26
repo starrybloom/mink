@@ -298,8 +298,15 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         locked { runToLocationResultStorage = result }
     }
 
+    private var launchHandler: (@Sendable () -> Void)?
+
+    func setLaunchHandler(_ handler: @escaping @Sendable () -> Void) {
+        locked { launchHandler = handler }
+    }
+
     func launch(_ request: DebugLaunchRequest) -> DebugStartResult {
-        locked {
+        locked { launchHandler }?()
+        return locked {
             launchCallsStorage.append(request)
             if !launchResultsQueue.isEmpty { return launchResultsQueue.removeFirst() }
             return launchResultStorage
@@ -2300,6 +2307,75 @@ struct DebugControllerLifecycleTests {
         controller.onRequestBuildForLaunch = nil
         #expect(controller.startDebugging(request: request))
         #expect(backend.launchCalls.count == 2)
+    }
+
+    @Test("Stop cancels a pre-session build and invalidates its late completion")
+    func stopPendingLaunchBuild() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        let request = DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")
+        var completions: [@MainActor (Bool, String?) -> Void] = []
+        var cancellations = 0
+        controller.onRequestBuildForLaunch = { _, _, _, done in completions.append(done) }
+        controller.onCancelBuildForLaunch = { cancellations += 1 }
+        #expect(controller.startDebugging(request: request))
+        #expect(controller.canStopDebugging)
+        #expect(controller.toolbarDisplayState == .starting)
+        controller.stopActiveSession()
+        controller.stopActiveSession()
+        #expect(cancellations == 1)
+        #expect(controller.hasLiveSession == false)
+        #expect(controller.startDebugging(request: request))
+        completions[0](true, nil)
+        #expect(backend.launchCalls.isEmpty)
+        completions[1](true, nil)
+        #expect(backend.launchCalls.count == 1)
+    }
+
+    @Test("Stop during adapter connection stops a late created session exactly once")
+    func stopLateLaunch() async {
+        let backend = MockDebugBackend()
+        backend.setPrefersAsyncBlockingCalls(true)
+        backend.setSession(makeSnapshot(sessionID: 77, stage: .starting))
+        backend.setLaunchResult(DebugStartResult(started: true, sessionID: 77, message: "Started"))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        let gate = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { started in
+            backend.setLaunchHandler { started.resume(); gate.wait() }
+            #expect(controller.startDebugging(request: DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")))
+        }
+        controller.stopActiveSession()
+        #expect(controller.canStopDebugging == false)
+        #expect(controller.toolbarDisplayState == .stopping)
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 77, stage: .starting)))
+        await settleMainActor()
+        controller.stopActiveSession()
+        gate.signal()
+        for _ in 0..<100 {
+            if !controller.isLaunchingSession && backend.stopCalls == [77] { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.isLaunchingSession == false)
+        #expect(backend.stopCalls == [77])
+        #expect(controller.activeSessionID != 77)
+    }
+
+    @Test("Stop policy preserves attached, stopping and terminal guards", arguments: [DebugSessionStage.starting, .running, .paused, .stopping, .exited, .failed])
+    func stopPolicy(stage: DebugSessionStage) {
+        for ownership in [DebugSessionOwnership.launched, .attached] {
+            let backend = MockDebugBackend()
+            backend.setSession(makeSnapshot(ownership: ownership, stage: stage))
+            let controller = DebugController()
+            controller.attachBackend(backend, workspaceRoot: "/work")
+            controller.selectSession(sessionID: 1)
+            let enabled = ownership == .launched && stage != .stopping && !stage.isTerminal
+            #expect(controller.canStopDebugging == enabled)
+            controller.stopActiveSession()
+            controller.stopActiveSession()
+            #expect(backend.stopCalls.count == (enabled ? 1 : 0))
+        }
     }
 
     @Test("restart rejects attached sessions and restarts launched sessions")

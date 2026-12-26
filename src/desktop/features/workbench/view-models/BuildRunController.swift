@@ -35,6 +35,7 @@ public final class BuildRunController {
         let framework: String?
         let completion: @MainActor (Bool, String?) -> Void
     }
+    @ObservationIgnored private var saveGeneration: UInt64 = 0
     @ObservationIgnored private var pendingDebugBuild: PendingDebugBuild?
     @ObservationIgnored private var debugBuildOperationID: UInt64?
 
@@ -596,6 +597,7 @@ public final class BuildRunController {
     }
 
     public func cancelSaveGuard() {
+        saveGeneration &+= 1
         saveGuardState = nil
         if let pending = pendingDebugBuild {
             pendingDebugBuild = nil
@@ -609,6 +611,7 @@ public final class BuildRunController {
         action: BuildRunGuardedAction,
         savedFileNames: [String]
     ) async {
+        let generation = saveGeneration
         var saved = savedFileNames
         for (index, file) in files.enumerated() {
             guard !isClosed else { return }
@@ -618,7 +621,7 @@ public final class BuildRunController {
             } else {
                 result = .saved
             }
-            guard !isClosed else { return }
+            guard !isClosed, saveGeneration == generation, saveGuardState != nil else { return }
             switch result {
             case .saved:
                 saved.append(file.displayName)
@@ -695,6 +698,13 @@ public final class BuildRunController {
             return
         }
         resumeDebugBuildTrustGate()
+    }
+
+    public func cancelDebugLaunchBuild() {
+        guard pendingDebugBuild != nil else { return }
+        let operationID = debugBuildOperationID
+        cancelSaveGuard()
+        if let operationID { cancelOperation(id: operationID) }
     }
 
     private func resumeDebugBuildTrustGate() {

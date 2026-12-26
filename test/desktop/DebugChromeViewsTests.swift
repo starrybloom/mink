@@ -111,6 +111,22 @@ extension DesktopAppKitTestSuite {
 
         // MARK: - 1. DebugToolbarClusterView (8 Pencil variants, multi-session, attached, Hot Reload)
 
+        @Test("Starting toolbar retains Stop in both appearances")
+        func startingStopVisualEvidence() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            activateSession(makeChromeSession(id: 1, stage: .starting), in: controller, backend: backend)
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize, appearance: appearance)
+                #expect(elements.first { $0.identifier == "debug.toolbar.stop" }?.isEnabled == true)
+                #expect(elements.first { $0.identifier == "debug.toolbar.restart" }?.isEnabled == false)
+                let image = try VisualSnapshotHarness().renderView(DebugToolbarClusterView(controller: controller), size: toolbarSize, appearance: appearance)
+                let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                let directory = VisualSnapshotHarness.artifactsDirectory.appendingPathComponent("m19-wave1")
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try png.write(to: directory.appendingPathComponent("829-\(appearance == .aqua ? "light" : "dark").png"))
+            }
+        }
+
         @Test("Toolbar renders all 8 Pencil variants with explicit status pills and control enablement in Dark & Light")
         func toolbarRendersAllEightVariants() throws {
             let (controller, backend) = makeControllerWithBackend()
@@ -135,6 +151,7 @@ extension DesktopAppKitTestSuite {
                 let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize)
                 let pill = try #require(elements.first { $0.identifier == "debug.toolbar.statusPill" })
                 #expect((pill.label ?? pill.title ?? "").contains("Starting"))
+                #expect(elements.first { $0.identifier == "debug.toolbar.stop" }?.isEnabled == true)
                 #expect(elements.first { $0.identifier == "debug.toolbar.stepInto" }?.isEnabled == false)
                 #expect(elements.first { $0.identifier == "debug.toolbar.restart" }?.isEnabled == false)
             }

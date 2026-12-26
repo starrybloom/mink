@@ -342,12 +342,12 @@ public struct MinkCommands: Commands {
             let activeSession = debug?.activeSession
             let isPaused = activeSession?.stage == .paused && debug?.isHistoricalMode != true
             let isRunning = activeSession?.stage == .running
-            let hasActiveSession = activeSession.map { !$0.stage.isTerminal } ?? false
+            let hasActiveSession = debug?.hasLiveSession == true
             let hasAttachedSession = debug?.sessions.contains {
                 $0.ownership == .attached && !$0.stage.isTerminal
             } == true
-            let isTransitioning = activeSession?.stage == .starting
-                || activeSession?.stage == .stopping
+            let isTransitioning = debug?.toolbarDisplayState == .starting
+                || debug?.toolbarDisplayState == .stopping
                 || debug?.toolbarDisplayState == .stepping
             let isAttached = activeSession?.ownership == .attached
             let activeDoc = shellState?.workbenchViewModel.activeDocument
@@ -364,7 +364,7 @@ public struct MinkCommands: Commands {
                 }
             }()
             let canStartOrContinue = !hasActiveSession || isPaused
-            let canStop = hasActiveSession && !isAttached && !isTransitioning
+            let canStop = debug?.canStopDebugging == true
             let canRestart = hasActiveSession && !isAttached && !isTransitioning
             let canStep = isPaused && !isTransitioning
             let canRunToCursor = activeDocPath != nil
