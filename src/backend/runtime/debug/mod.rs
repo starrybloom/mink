@@ -854,21 +854,27 @@ impl DebugEventSink {
             Vec::new()
         };
         frames.truncate(32);
-        let frame_id = snapshot
+        let variables = snapshot
             .active_frame_id
-            .or_else(|| frames.first().map(|frame| frame.frame_id))
-            .unwrap_or(0);
-        let variables = inspection::fetch_variables(
-            session_id,
-            stop_generation,
-            frame_id,
-            snapshot.current_file.as_deref(),
-            snapshot.current_line.unwrap_or(0),
-            None,
-            &self.change_tracker,
-            &inspector,
-        )
-        .ok();
+            .or_else(|| {
+                frames
+                    .iter()
+                    .map(|frame| frame.frame_id)
+                    .find(|frame_id| *frame_id >= 0)
+            })
+            .and_then(|frame_id| {
+                inspection::fetch_variables(
+                    session_id,
+                    stop_generation,
+                    frame_id,
+                    snapshot.current_file.as_deref(),
+                    snapshot.current_line.unwrap_or(0),
+                    None,
+                    &self.change_tracker,
+                    &inspector,
+                )
+                .ok()
+            });
         let current = session.snapshot();
         if current.stop_generation != stop_generation
             || current.stage != DebugSessionStage::Paused
@@ -920,7 +926,9 @@ impl DebugEventSink {
         }
         let session_id = snapshot.session_id;
         let thread_id = snapshot.active_thread_id.unwrap_or(0);
-        let frame_id = snapshot.active_frame_id.unwrap_or(0);
+        let frame_id = snapshot
+            .active_frame_id
+            .unwrap_or(inspection::NO_FRAME_ID);
         let inspector = SessionDapInspector::new(Arc::clone(&session));
         if let Ok(mut info) = inspection::build_exception_helper(
             session_id,
