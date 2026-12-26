@@ -876,6 +876,8 @@ final class NativeDocumentTextView: NSTextView {
     var onDebugControlModifierChange: ((Bool) -> Void)?
     var onSuppressQuickInfo: (() -> Void)?
     var onAssistanceImmediateDismiss: (() -> Void)?
+    var shouldProtectDebugHoverAtCurrentPointer: (() -> Bool)?
+    var onDebugHoverMonitorNeedsUpdate: (() -> Void)?
     var activeDataTipTokenRect: CGRect?
     var activeDataTipPopoverFrame: CGRect = .zero
     private var debugRenderSignature: DebugEditorRenderSignature?
@@ -883,8 +885,11 @@ final class NativeDocumentTextView: NSTextView {
     private var debugDismissTask: Task<Void, Never>?
     private var debugContextMenuLine: UInt32 = 1
     private var debugContextMenuExpression: String = ""
+    private var debugContextMenuVisualizerNode: DebugVariableNode?
     private var debugHoveredEditorLine: UInt32?
     var isPointerInDebugPopover: Bool = false
+    var isDebugHoverDismissScheduled: Bool { debugDismissTask != nil }
+    var currentDebugHoveredEditorLine: UInt32? { debugHoveredEditorLine }
 
     var isLivePausedDebugging: Bool {
         debugController?.activeSession?.stage == .paused
@@ -1149,6 +1154,16 @@ final class NativeDocumentTextView: NSTextView {
         debugDismissTask = nil
     }
 
+    func cancelDebugHoverDismiss() {
+        debugDismissTask?.cancel()
+        debugDismissTask = nil
+    }
+
+    func scheduleDebugHoverDismissFromMonitor(delayMs: UInt64 = 320) {
+        guard debugDismissTask == nil else { return }
+        scheduleDebugHoverDismissIfNeeded(delayMs: delayMs)
+    }
+
     func debugPopoverHoverChanged(_ inside: Bool) {
         isPointerInDebugPopover = inside
         if inside {
@@ -1297,6 +1312,7 @@ final class NativeDocumentTextView: NSTextView {
                 suppressErrors: true,
                 onPresented: { [weak self] in
                     self?.onDebugHoverTargetPresented?(tokenRect)
+                    self?.onDebugHoverMonitorNeedsUpdate?()
                 }
             )
         }
@@ -1318,10 +1334,14 @@ final class NativeDocumentTextView: NSTextView {
         debugDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, let self else { return }
-            if !self.isPointerInDebugPopover {
-                self.debugController?.dismissHoverDataTip()
-                self.onDebugHoverTargetPresented?(nil)
+            self.debugDismissTask = nil
+            guard !self.isPointerInDebugPopover else { return }
+            if self.shouldProtectDebugHoverAtCurrentPointer?() == true {
+                return
             }
+            self.debugController?.dismissHoverDataTip()
+            self.onDebugHoverTargetPresented?(nil)
+            self.onDebugHoverMonitorNeedsUpdate?()
         }
     }
 
@@ -1525,6 +1545,27 @@ final class NativeDocumentTextView: NSTextView {
         if !menu.items.isEmpty {
             menu.addItem(.separator())
         }
+        let hasBreakpoint = controller.breakpointsForFile(debugFilePath).contains {
+            $0.requestedLine == debugContextMenuLine || $0.boundLine == debugContextMenuLine
+        }
+        let toggleBreakpoint = NSMenuItem(
+            title: hasBreakpoint ? "Remove Breakpoint" : "Toggle Breakpoint",
+            action: #selector(debugToggleBreakpointMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        toggleBreakpoint.target = self
+        menu.addItem(toggleBreakpoint)
+
+        let breakpointConditions = NSMenuItem(
+            title: "Breakpoint Conditions…",
+            action: #selector(debugBreakpointConditionsMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        breakpointConditions.target = self
+        menu.addItem(breakpointConditions)
+
+        menu.addItem(.separator())
+
         let runToCursor = NSMenuItem(
             title: "Run to Cursor",
             action: #selector(debugRunToCursorMenuAction(_:)),
@@ -1533,13 +1574,16 @@ final class NativeDocumentTextView: NSTextView {
         runToCursor.target = self
         menu.addItem(runToCursor)
 
+        let isPausedLive = controller.activeSession?.stage == .paused && !controller.isHistoricalMode
+        let hasExpression = !debugContextMenuExpression.isEmpty
+
         let addWatch = NSMenuItem(
             title: "Add Watch",
             action: #selector(debugAddWatchMenuAction(_:)),
             keyEquivalent: ""
         )
         addWatch.target = self
-        addWatch.isEnabled = !debugContextMenuExpression.isEmpty
+        addWatch.isEnabled = hasExpression
         menu.addItem(addWatch)
 
         let quickWatch = NSMenuItem(
@@ -1548,8 +1592,42 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         quickWatch.target = self
-        quickWatch.isEnabled = controller.activeSession?.stage == .paused && !controller.isHistoricalMode
+        quickWatch.isEnabled = isPausedLive
         menu.addItem(quickWatch)
+
+        let pinDataTip = NSMenuItem(
+            title: "Pin DataTip",
+            action: #selector(debugPinDataTipMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        pinDataTip.target = self
+        pinDataTip.isEnabled = isPausedLive && hasExpression
+        menu.addItem(pinDataTip)
+
+        debugContextMenuVisualizerNode = nil
+        if hasExpression {
+            let matchingNode = (controller.locals + controller.autos).first { node in
+                node.name == debugContextMenuExpression || node.evaluateName == debugContextMenuExpression
+            }
+            if let matchingNode,
+               let kind = DebugVisualizerSupport.kind(
+                   forValue: matchingNode.value,
+                   typeName: matchingNode.typeName,
+                   variablesReference: matchingNode.variablesReference,
+                   hasChildren: matchingNode.hasChildren
+               ) {
+                debugContextMenuVisualizerNode = matchingNode
+                let inspectItem = NSMenuItem(
+                    title: kind.actionLabel,
+                    action: #selector(debugInspectVisualizerMenuAction(_:)),
+                    keyEquivalent: ""
+                )
+                inspectItem.target = self
+                menu.addItem(inspectItem)
+            }
+        }
+
+        menu.addItem(.separator())
 
         let askAI = NSMenuItem(
             title: "Ask AI about Frame",
@@ -1559,6 +1637,16 @@ final class NativeDocumentTextView: NSTextView {
         askAI.target = self
         menu.addItem(askAI)
         return menu
+    }
+
+    @objc private func debugToggleBreakpointMenuAction(_ sender: Any?) {
+        guard !debugFilePath.isEmpty else { return }
+        debugController?.toggleSourceBreakpoint(filePath: debugFilePath, line: debugContextMenuLine)
+    }
+
+    @objc private func debugBreakpointConditionsMenuAction(_ sender: Any?) {
+        guard !debugFilePath.isEmpty else { return }
+        debugController?.openBreakpointSettingsPeek(filePath: debugFilePath, line: debugContextMenuLine)
     }
 
     @objc private func debugRunToCursorMenuAction(_ sender: Any?) {
@@ -1573,6 +1661,20 @@ final class NativeDocumentTextView: NSTextView {
 
     @objc private func debugQuickWatchMenuAction(_ sender: Any?) {
         debugController?.openQuickWatch(expression: debugContextMenuExpression)
+    }
+
+    @objc private func debugPinDataTipMenuAction(_ sender: Any?) {
+        guard !debugFilePath.isEmpty, !debugContextMenuExpression.isEmpty else { return }
+        debugController?.pinDataTip(
+            filePath: debugFilePath,
+            line: debugContextMenuLine,
+            expression: debugContextMenuExpression
+        )
+    }
+
+    @objc private func debugInspectVisualizerMenuAction(_ sender: Any?) {
+        guard let node = debugContextMenuVisualizerNode else { return }
+        debugController?.openVisualizer(for: node)
     }
 
     @objc private func debugAskAIMenuAction(_ sender: Any?) {
@@ -2517,6 +2619,8 @@ final class DebugEditorGeometryModel {
     var hoveredEditorLine: UInt32?
     var hoverDataTipTokenRect: CGRect?
     var hoverDataTipPopoverFrame: CGRect = .zero
+    var gutterHoverBarFrame: CGRect = .zero
+    var runToClickFrame: CGRect = .zero
     var isControlKeyHeld: Bool = false
 
     func lineYPosition(_ line: UInt32) -> CGFloat? {
@@ -2550,6 +2654,20 @@ final class DebugEditorGeometryModel {
     func setHoverDataTipPopoverFrame(_ frame: CGRect) {
         hoverDataTipPopoverFrame = frame
         coordinator?.setHoverDataTipPopoverFrame(frame)
+    }
+
+    func setGutterHoverBarFrame(_ frame: CGRect) {
+        gutterHoverBarFrame = frame
+        coordinator?.setGutterHoverBarFrame(frame)
+    }
+
+    func setRunToClickFrame(_ frame: CGRect) {
+        runToClickFrame = frame
+        coordinator?.setRunToClickFrame(frame)
+    }
+
+    func setDataTipInteractionLocked(_ locked: Bool) {
+        coordinator?.setDataTipInteractionLocked(locked)
     }
 }
 
@@ -2599,17 +2717,22 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
     // Milestone 19 debugger overlay geometry & hover coordination.
     private weak var debugGeometry: DebugEditorGeometryModel?
+    private weak var activeDebugController: DebugController?
     private var debugHoveredGutterLine: UInt32?
     private var lastDebugStopSignature: String?
     private var lastDebugRenderSignature: DebugEditorRenderSignature?
     private var debugGeometryNotifyScheduled = false
     private var debugGutterHoverDismissTask: Task<Void, Never>?
     private var isPointerInDebugGutterHoverBar = false
+    private var gutterHoverBarFrame: CGRect = .zero
     private var debugRunToClickDismissTask: Task<Void, Never>?
     private var isPointerInRunToClick = false
+    private var runToClickFrame: CGRect = .zero
+    private var isDataTipInteractionLocked = false
     private var isPointerInQuickInfoPopover = false
     private var quickInfoPopoverFrame: CGRect = .zero
     private var quickInfoDismissTask: Task<Void, Never>?
+    private var hoverPopupEventMonitor: Any?
 
     private static func visibleViewportSize(of clipView: NSClipView) -> NSSize {
         let boundsSize = clipView.bounds.size
@@ -2990,6 +3113,16 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         textView.onDebugHoverTargetPresented = { [weak self] rect in
             self?.debugGeometry?.hoverDataTipTokenRect = rect
             self?.session?.textView.activeDataTipTokenRect = rect
+            self?.updateHoverPopupEventMonitor()
+        }
+        textView.shouldProtectDebugHoverAtCurrentPointer = { [weak self] in
+            guard let self else { return false }
+            if self.isDataTipInteractionLocked { return true }
+            guard let pointer = self.currentPointerInViewport() else { return false }
+            return self.isPointerProtectingDataTip(pointer)
+        }
+        textView.onDebugHoverMonitorNeedsUpdate = { [weak self] in
+            self?.updateHoverPopupEventMonitor()
         }
         textView.onDebugHoveredEditorLineChange = { [weak self] line in
             self?.handleDebugEditorLineHover(line)
@@ -3058,7 +3191,10 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         oldTextView.onDebugControlModifierChange = nil
         oldTextView.onSuppressQuickInfo = nil
         oldTextView.onAssistanceImmediateDismiss = nil
+        oldTextView.shouldProtectDebugHoverAtCurrentPointer = nil
+        oldTextView.onDebugHoverMonitorNeedsUpdate = nil
         oldTextView.cancelDebugHover()
+        removeHoverPopupEventMonitor()
         if scrollView.documentView === oldTextView {
             scrollView.documentView = nil
         }
@@ -3079,6 +3215,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         debugRunToClickDismissTask = nil
         quickInfoDismissTask?.cancel()
         quickInfoDismissTask = nil
+        removeHoverPopupEventMonitor()
         NotificationCenter.default.removeObserver(self)
         scrollView.contentView.postsBoundsChangedNotifications = false
         if let session {
@@ -3099,6 +3236,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             textView.onDebugControlModifierChange = nil
             textView.onSuppressQuickInfo = nil
             textView.onAssistanceImmediateDismiss = nil
+            textView.shouldProtectDebugHoverAtCurrentPointer = nil
+            textView.onDebugHoverMonitorNeedsUpdate = nil
             textView.cancelDebugHover()
             if scrollView.documentView === textView {
                 scrollView.documentView = nil
@@ -3532,10 +3671,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         } else if quickInfoController?.isPresented == true {
             scheduleQuickInfoDismiss(delayMs: 360)
         }
+        updateHoverPopupEventMonitor()
     }
 
     func setQuickInfoPopoverFrame(_ frame: CGRect?) {
         quickInfoPopoverFrame = frame ?? .zero
+        updateHoverPopupEventMonitor()
     }
 
     private func scheduleQuickInfoDismiss(delayMs: UInt64 = 360) {
@@ -3543,8 +3684,14 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         quickInfoDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, let self else { return }
+            self.quickInfoDismissTask = nil
             guard !self.isPointerInQuickInfoPopover else { return }
+            if let pointer = self.currentPointerInViewport(),
+               self.isPointerProtectingQuickInfo(pointer) {
+                return
+            }
             self.quickInfoController?.dismiss()
+            self.updateHoverPopupEventMonitor()
         }
     }
 
@@ -3634,6 +3781,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             commandPressed: commandPressed
         )
         updateAssistanceGeometry()
+        updateHoverPopupEventMonitor()
     }
 
     // MARK: Debugger editor integration (#118–#123, #819, #822, #823)
@@ -3646,6 +3794,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         renderSignature: DebugEditorRenderSignature? = nil
     ) {
         debugGeometry = geometry
+        activeDebugController = controller
         geometry.coordinator = self
         if let hoveredGutterLine {
             debugGutterHoverDismissTask?.cancel()
@@ -3732,6 +3881,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 }
             }
         }
+        updateHoverPopupEventMonitor()
     }
 
     private func handleDebugGutterHover(_ line: UInt32?) {
@@ -3743,10 +3893,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             rulerView?.debugHoveredLine = line
             rulerView?.needsDisplay = true
             session?.textView.needsDisplay = true
+            updateHoverPopupEventMonitor()
             return
         }
         guard !isPointerInDebugGutterHoverBar else { return }
         scheduleDebugGutterHoverDismiss()
+        updateHoverPopupEventMonitor()
     }
 
     private func scheduleDebugGutterHoverDismiss() {
@@ -3754,14 +3906,21 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         debugGutterHoverDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(360))
             guard !Task.isCancelled, let self else { return }
+            self.debugGutterHoverDismissTask = nil
             guard !self.isPointerInDebugGutterHoverBar,
                   self.rulerView?.debugHoveredLine == nil else {
+                return
+            }
+            if let pointer = self.currentPointerInViewport(),
+               !self.gutterHoverBarFrame.isEmpty,
+               self.gutterHoverBarFrame.insetBy(dx: -8, dy: -8).contains(pointer) {
                 return
             }
             self.debugHoveredGutterLine = nil
             self.debugGeometry?.hoveredGutterLine = nil
             self.rulerView?.needsDisplay = true
             self.session?.textView.needsDisplay = true
+            self.updateHoverPopupEventMonitor()
         }
     }
 
@@ -3770,13 +3929,28 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         debugRunToClickDismissTask = nil
         if let line {
             debugGeometry?.hoveredEditorLine = line
+            updateHoverPopupEventMonitor()
             return
         }
         guard !isPointerInRunToClick else { return }
+        scheduleDebugRunToClickDismiss()
+        updateHoverPopupEventMonitor()
+    }
+
+    private func scheduleDebugRunToClickDismiss() {
+        debugRunToClickDismissTask?.cancel()
         debugRunToClickDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(320))
-            guard !Task.isCancelled, let self, !self.isPointerInRunToClick else { return }
+            guard !Task.isCancelled, let self else { return }
+            self.debugRunToClickDismissTask = nil
+            guard !self.isPointerInRunToClick else { return }
+            if let pointer = self.currentPointerInViewport(),
+               !self.runToClickFrame.isEmpty,
+               self.runToClickFrame.insetBy(dx: -8, dy: -8).contains(pointer) {
+                return
+            }
             self.debugGeometry?.hoveredEditorLine = nil
+            self.updateHoverPopupEventMonitor()
         }
     }
 
@@ -3788,14 +3962,32 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         } else {
             handleDebugEditorLineHover(nil)
         }
+        updateHoverPopupEventMonitor()
     }
 
     func setHoverDataTipPopoverFrame(_ frame: CGRect) {
         session?.textView.activeDataTipPopoverFrame = frame
+        updateHoverPopupEventMonitor()
+    }
+
+    func setGutterHoverBarFrame(_ frame: CGRect) {
+        gutterHoverBarFrame = frame
+        updateHoverPopupEventMonitor()
+    }
+
+    func setRunToClickFrame(_ frame: CGRect) {
+        runToClickFrame = frame
+        updateHoverPopupEventMonitor()
+    }
+
+    func setDataTipInteractionLocked(_ locked: Bool) {
+        isDataTipInteractionLocked = locked
+        updateHoverPopupEventMonitor()
     }
 
     func setPointerInDebugPopover(_ inside: Bool) {
         session?.textView.debugPopoverHoverChanged(inside)
+        updateHoverPopupEventMonitor()
     }
 
     func setPointerInDebugGutterHoverBar(_ inside: Bool) {
@@ -3805,6 +3997,135 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             debugGutterHoverDismissTask = nil
         } else if rulerView?.debugHoveredLine == nil {
             scheduleDebugGutterHoverDismiss()
+        }
+        updateHoverPopupEventMonitor()
+    }
+
+    func currentPointerInViewport() -> CGPoint? {
+        guard let scrollView, let window = scrollView.window else { return nil }
+        return scrollView.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+    }
+
+    private func isPointerProtectingDataTip(_ pointer: CGPoint) -> Bool {
+        if isDataTipInteractionLocked { return true }
+        let popoverRect = debugGeometry?.hoverDataTipPopoverFrame ?? session?.textView.activeDataTipPopoverFrame ?? .zero
+        let anchorRect = debugGeometry?.hoverDataTipTokenRect ?? session?.textView.activeDataTipTokenRect ?? .zero
+        return EditorHoverCorridor.isPointerProtected(
+            pointer: pointer,
+            anchorRect: anchorRect,
+            popoverRect: popoverRect,
+            anchorPadding: 6,
+            popoverPadding: 14
+        )
+    }
+
+    private func isPointerProtectingQuickInfo(_ pointer: CGPoint) -> Bool {
+        guard let quickInfoController, quickInfoController.isPresented else { return false }
+        return EditorHoverCorridor.isPointerProtected(
+            pointer: pointer,
+            anchorRect: quickInfoController.anchorRect,
+            popoverRect: quickInfoPopoverFrame,
+            anchorPadding: 6,
+            popoverPadding: 14
+        )
+    }
+
+    private func shouldMonitorHoverPopups() -> Bool {
+        if activeDebugController?.activeHoverDataTip != nil { return true }
+        if quickInfoController?.isPresented == true { return true }
+        if debugHoveredGutterLine != nil { return true }
+        if debugGeometry?.hoveredEditorLine != nil { return true }
+        return false
+    }
+
+    private func removeHoverPopupEventMonitor() {
+        if let monitor = hoverPopupEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            hoverPopupEventMonitor = nil
+        }
+    }
+
+    private func updateHoverPopupEventMonitor() {
+        guard shouldMonitorHoverPopups() else {
+            removeHoverPopupEventMonitor()
+            return
+        }
+        guard hoverPopupEventMonitor == nil else { return }
+        hoverPopupEventMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDown, .rightMouseDown]
+        ) { [weak self] event in
+            self?.handleHoverPopupMonitorEvent(event)
+            return event
+        }
+    }
+
+    private func handleHoverPopupMonitorEvent(_ event: NSEvent) {
+        guard let scrollView, let window = scrollView.window, event.window === window else {
+            return
+        }
+        let pointer = scrollView.convert(event.locationInWindow, from: nil)
+        switch event.type {
+        case .mouseMoved:
+            if activeDebugController?.activeHoverDataTip != nil {
+                if isPointerProtectingDataTip(pointer) {
+                    session?.textView.cancelDebugHoverDismiss()
+                } else if session?.textView.isDebugHoverDismissScheduled == false {
+                    session?.textView.scheduleDebugHoverDismissFromMonitor(delayMs: 320)
+                }
+            }
+            if let quickInfoController,
+               quickInfoController.isPresented,
+               !quickInfoController.isCommandHover {
+                if isPointerProtectingQuickInfo(pointer) {
+                    quickInfoDismissTask?.cancel()
+                    quickInfoDismissTask = nil
+                } else if quickInfoDismissTask == nil {
+                    scheduleQuickInfoDismiss(delayMs: 320)
+                }
+            }
+            if debugHoveredGutterLine != nil {
+                if isPointerInDebugGutterHoverBar
+                    || (!gutterHoverBarFrame.isEmpty && gutterHoverBarFrame.insetBy(dx: -8, dy: -8).contains(pointer))
+                    || rulerView?.debugHoveredLine != nil {
+                    debugGutterHoverDismissTask?.cancel()
+                    debugGutterHoverDismissTask = nil
+                } else if debugGutterHoverDismissTask == nil {
+                    scheduleDebugGutterHoverDismiss()
+                }
+            }
+            if debugGeometry?.hoveredEditorLine != nil {
+                if isPointerInRunToClick
+                    || (!runToClickFrame.isEmpty && runToClickFrame.insetBy(dx: -8, dy: -8).contains(pointer))
+                    || session?.textView.currentDebugHoveredEditorLine != nil {
+                    debugRunToClickDismissTask?.cancel()
+                    debugRunToClickDismissTask = nil
+                } else if debugRunToClickDismissTask == nil {
+                    scheduleDebugRunToClickDismiss()
+                }
+            }
+        case .leftMouseDown, .rightMouseDown:
+            if let controller = activeDebugController,
+               controller.activeHoverDataTip != nil,
+               !isDataTipInteractionLocked {
+                let frame = debugGeometry?.hoverDataTipPopoverFrame ?? .zero
+                if !frame.isEmpty && !frame.insetBy(dx: -4, dy: -4).contains(pointer) {
+                    session?.textView.cancelDebugHover()
+                    controller.dismissHoverDataTip()
+                    debugGeometry?.hoverDataTipTokenRect = nil
+                    session?.textView.activeDataTipTokenRect = nil
+                    updateHoverPopupEventMonitor()
+                }
+            }
+            if let quickInfoController, quickInfoController.isPresented {
+                if !quickInfoPopoverFrame.isEmpty && !quickInfoPopoverFrame.insetBy(dx: -4, dy: -4).contains(pointer) {
+                    quickInfoDismissTask?.cancel()
+                    quickInfoDismissTask = nil
+                    quickInfoController.dismiss()
+                    updateHoverPopupEventMonitor()
+                }
+            }
+        default:
+            break
         }
     }
 
@@ -4360,11 +4681,20 @@ public struct NativeDocumentEditor: View {
                     onDataTipFrameChange: { frame in
                         debugGeometry.setHoverDataTipPopoverFrame(frame)
                     },
+                    onDataTipInteractionLockChange: { locked in
+                        debugGeometry.setDataTipInteractionLocked(locked)
+                    },
                     onGutterHoverBarHoverChange: { inside in
                         debugGeometry.setPointerInDebugGutterHoverBar(inside)
                     },
+                    onGutterHoverBarFrameChange: { frame in
+                        debugGeometry.setGutterHoverBarFrame(frame)
+                    },
                     onRunToClickHoverChange: { inside in
                         debugGeometry.setPointerInRunToClick(inside)
+                    },
+                    onRunToClickFrameChange: { frame in
+                        debugGeometry.setRunToClickFrame(frame)
                     },
                     onInspectInlineValue: { expr, line, pillRect in
                         debugController.requestHoverDataTip(

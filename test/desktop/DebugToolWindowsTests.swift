@@ -871,4 +871,40 @@ struct DebugToolWindowsTests {
             #expect(hosting.bounds.width == 900)
         }
     }
+
+    @Test("Autos, Locals, and Watch support inline search filtering and hexadecimal display")
+    func autosLocalsAndWatchFilterAndHexDisplay() {
+        let nodes = [
+            DebugVariableNode(id: "v1", name: "count", value: "255", typeName: "int"),
+            DebugVariableNode(id: "v2", name: "greeting", value: "\"hello\"", typeName: "string"),
+            DebugVariableNode(id: "v3", name: "developers", value: "Count = 4", typeName: "List<Developer>", variablesReference: 10, hasChildren: true),
+        ]
+        #expect(DebugAutosLocalsSupport.filterNodes(nodes, query: "").count == 3)
+        #expect(DebugAutosLocalsSupport.filterNodes(nodes, query: "  COUN ").map(\.name) == ["count", "developers"])
+        #expect(DebugAutosLocalsSupport.filterNodes(nodes, query: "  COUNT ").map(\.name) == ["count", "developers"])
+        #expect(DebugAutosLocalsSupport.filterNodes(nodes, query: "list<").map(\.name) == ["developers"])
+        #expect(DebugAutosLocalsSupport.filterNodes(nodes, query: "hello").map(\.name) == ["greeting"])
+
+        let watches = [
+            DebugWatchEntry(id: "w1", expression: "count", value: "255", typeName: "int", changed: false, isStale: false),
+            DebugWatchEntry(id: "w2", expression: "bad()", value: "", typeName: "", isStale: false, errorMessage: "CS0103"),
+        ]
+        #expect(DebugWatchSupport.filterEntries(watches, query: "bad").map(\.id) == ["w2"])
+        #expect(DebugWatchSupport.displayValue(for: watches[0], hexadecimal: false) == "255")
+        #expect(DebugWatchSupport.displayValue(for: watches[0], hexadecimal: true) == "0x000000ff")
+        #expect(DebugWatchSupport.displayValue(for: watches[1], hexadecimal: true) == "CS0103")
+
+        let (controller, _) = attachPausedController()
+        controller.hexadecimalDisplay = true
+        let hosting = NSHostingView(
+            rootView: VStack {
+                DebugAutosView(controller: controller)
+                DebugLocalsView(controller: controller)
+                DebugWatchView(controller: controller)
+            }
+        )
+        hosting.frame = NSRect(x: 0, y: 0, width: 720, height: 600)
+        hosting.layoutSubtreeIfNeeded()
+        #expect(hosting.bounds.width == 720)
+    }
 }

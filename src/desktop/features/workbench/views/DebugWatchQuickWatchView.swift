@@ -19,15 +19,29 @@ public enum DebugWatchSupport {
         )
     }
 
-    public static func displayValue(for entry: DebugWatchEntry) -> String {
+    public static func displayValue(for entry: DebugWatchEntry, hexadecimal: Bool = false) -> String {
         if let error = entry.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
            !error.isEmpty {
             return error
         }
         if !entry.value.isEmpty {
-            return entry.value
+            return DebugValueFormatting.formatDisplayValue(
+                raw: entry.value,
+                typeName: entry.typeName,
+                hexadecimal: hexadecimal
+            )
         }
         return entry.isStale ? "<unavailable>" : ""
+    }
+
+    public static func filterEntries(_ entries: [DebugWatchEntry], query: String) -> [DebugWatchEntry] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return entries }
+        return entries.filter { entry in
+            entry.expression.localizedCaseInsensitiveContains(trimmed)
+                || entry.value.localizedCaseInsensitiveContains(trimmed)
+                || entry.typeName.localizedCaseInsensitiveContains(trimmed)
+        }
     }
 
     public static func normalizedWatchExpression(_ raw: String) -> String? {
@@ -50,6 +64,11 @@ public struct DebugWatchView: View {
     @State private var editingWatchID: String?
     @State private var editingExpression: String = ""
     @State private var newWatchExpression: String = ""
+    @State private var filterQuery: String = ""
+
+    private var filteredWatches: [DebugWatchEntry] {
+        DebugWatchSupport.filterEntries(controller.watches, query: filterQuery)
+    }
 
     public init(controller: DebugController) {
         self.controller = controller
@@ -64,7 +83,7 @@ public struct DebugWatchView: View {
 
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(controller.watches) { entry in
+                    ForEach(filteredWatches) { entry in
                         watchEntryBlock(entry)
                     }
 
@@ -109,6 +128,60 @@ public struct DebugWatchView: View {
             }
 
             Spacer(minLength: 8)
+
+            HStack(spacing: 4) {
+                MinkIcon(.search, size: 11, tint: MinkPalette.muted.color)
+                    .accessibilityHidden(true)
+                TextField("Filter Watch…", text: $filterQuery)
+                    .textFieldStyle(.plain)
+                    .font(MinkTypography.font(for: .meta))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .frame(width: 110)
+                    .accessibilityLabel("Filter Watch")
+                    .accessibilityIdentifier("debug.watch.filter")
+                if !filterQuery.isEmpty {
+                    Button {
+                        filterQuery = ""
+                    } label: {
+                        MinkIcon(.x, size: 10, tint: MinkPalette.muted.color)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear Watch filter")
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
+                    .fill(MinkPalette.controlFace.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
+                    .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
+            )
+
+            Button {
+                controller.hexadecimalDisplay.toggle()
+            } label: {
+                Text("0x")
+                    .font(MinkTypography.font(size: 11, weight: controller.hexadecimalDisplay ? .semibold : .medium, family: .monospaced))
+                    .foregroundStyle(controller.hexadecimalDisplay ? MinkPalette.accent.color : MinkPalette.sub.color)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(controller.hexadecimalDisplay ? MinkPalette.selection.color.opacity(0.35) : MinkPalette.controlInactiveFill.color)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(controller.hexadecimalDisplay ? MinkPalette.accent.color : MinkPalette.controlBorder.color, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Hexadecimal Display")
+            .accessibilityLabel("Hexadecimal Display")
+            .accessibilityValue(controller.hexadecimalDisplay ? "On" : "Off")
+            .accessibilityIdentifier("debug.watch.hexToggle")
 
             Button {
                 controller.clearWatches()
@@ -256,15 +329,21 @@ public struct DebugWatchView: View {
 
                 // Value / Error column
                 HStack(spacing: 4) {
+                    let visualizerKind = DebugVisualizerSupport.kind(
+                        forValue: entry.value,
+                        typeName: entry.typeName,
+                        variablesReference: entry.variablesReference,
+                        hasChildren: entry.hasChildren
+                    )
                     if hasError {
                         MinkIcon(.triangleAlert, size: 11, tint: MinkPalette.fail.color)
-                        Text(DebugWatchSupport.displayValue(for: entry))
+                        Text(DebugWatchSupport.displayValue(for: entry, hexadecimal: controller.hexadecimalDisplay))
                             .font(MinkTypography.font(for: .meta))
                             .foregroundStyle(MinkPalette.fail.color)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     } else {
-                        Text(DebugWatchSupport.displayValue(for: entry))
+                        Text(DebugWatchSupport.displayValue(for: entry, hexadecimal: controller.hexadecimalDisplay))
                             .font(MinkTypography.font(
                                 size: 12,
                                 weight: entry.changed ? .semibold : .regular,
@@ -300,6 +379,28 @@ public struct DebugWatchView: View {
                                     RoundedRectangle(cornerRadius: 3)
                                         .fill(MinkPalette.controlInactiveFill.color)
                                 )
+                        }
+
+                        Spacer(minLength: 2)
+
+                        if let visualizerKind, !entry.isStale {
+                            Button {
+                                controller.openVisualizer(
+                                    expression: entry.expression,
+                                    value: entry.value,
+                                    typeName: entry.typeName,
+                                    variablesReference: entry.variablesReference,
+                                    hasChildren: entry.hasChildren
+                                )
+                            } label: {
+                                MinkIcon(.search, size: 11, tint: isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color)
+                                    .frame(width: 18, height: 18)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(visualizerKind.actionLabel)
+                            .accessibilityLabel(visualizerKind.actionLabel)
+                            .accessibilityIdentifier("debug.watch.visualize.\(entry.id)")
                         }
                     }
                 }
@@ -427,13 +528,40 @@ public struct DebugWatchView: View {
             .padding(.trailing, 8)
             .frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
 
-            Text(row.node.value)
+            HStack(spacing: 4) {
+                Text(
+                    DebugValueFormatting.formatDisplayValue(
+                        raw: row.node.value,
+                        typeName: row.node.typeName,
+                        hexadecimal: controller.hexadecimalDisplay
+                    )
+                )
                 .font(MinkTypography.font(size: 12, weight: row.node.changed ? .semibold : .regular, family: .monospaced))
                 .foregroundStyle(row.node.changed ? MinkPalette.fail.color : MinkPalette.code.color)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .padding(.horizontal, 8)
-                .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+
+                Spacer(minLength: 2)
+
+                if let kind = DebugVisualizerSupport.kind(
+                    forValue: row.node.value,
+                    typeName: row.node.typeName,
+                    variablesReference: row.node.variablesReference,
+                    hasChildren: row.node.hasChildren
+                ) {
+                    Button {
+                        controller.openVisualizer(for: row.node)
+                    } label: {
+                        MinkIcon(.search, size: 10.5, tint: MinkPalette.sub.color)
+                            .frame(width: 16, height: 16)
+                    }
+                    .buttonStyle(.plain)
+                    .help(kind.actionLabel)
+                    .accessibilityLabel(kind.actionLabel)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
 
             Text(row.node.typeName)
                 .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
@@ -473,6 +601,25 @@ public struct DebugWatchView: View {
 
     @ViewBuilder
     private func watchContextMenu(for entry: DebugWatchEntry) -> some View {
+        if !entry.isStale,
+           let kind = DebugVisualizerSupport.kind(
+               forValue: entry.value,
+               typeName: entry.typeName,
+               variablesReference: entry.variablesReference,
+               hasChildren: entry.hasChildren
+           ) {
+            Button(kind.actionLabel) {
+                controller.openVisualizer(
+                    expression: entry.expression,
+                    value: entry.value,
+                    typeName: entry.typeName,
+                    variablesReference: entry.variablesReference,
+                    hasChildren: entry.hasChildren
+                )
+            }
+            Divider()
+        }
+
         Button("Edit Expression") {
             beginEditExpression(for: entry)
         }
@@ -487,10 +634,16 @@ public struct DebugWatchView: View {
             controller.openQuickWatch(expression: entry.expression)
         }
 
+        Button(controller.hexadecimalDisplay ? "✓ Hexadecimal Display" : "Hexadecimal Display") {
+            controller.hexadecimalDisplay.toggle()
+        }
+
         Divider()
 
         Button("Copy Value") {
-            DebugVariableTreeSupport.copyToPasteboard(DebugWatchSupport.displayValue(for: entry))
+            DebugVariableTreeSupport.copyToPasteboard(
+                DebugWatchSupport.displayValue(for: entry, hexadecimal: controller.hexadecimalDisplay)
+            )
         }
 
         Button("Copy Expression") {
@@ -622,6 +775,7 @@ public struct DebugQuickWatchDialogView: View {
                             expansionErrors: controller.variableExpansionErrors,
                             isReadOnly: true,
                             accessibilityPrefix: "debug.quickWatch",
+                            hexadecimalDisplay: controller.hexadecimalDisplay,
                             onExpand: { ref, ancestors in
                                 controller.expandVariable(reference: ref, ancestors: ancestors)
                             },
@@ -630,6 +784,12 @@ public struct DebugQuickWatchDialogView: View {
                             },
                             onAddWatch: { expr in
                                 controller.addWatch(expr)
+                            },
+                            onInspectVisualizer: { node in
+                                controller.openVisualizer(for: node)
+                            },
+                            onToggleHexadecimalDisplay: {
+                                controller.hexadecimalDisplay.toggle()
                             }
                         )
                         .frame(minHeight: 160)

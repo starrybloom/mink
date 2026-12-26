@@ -82,7 +82,8 @@ public struct EditorAssistanceOverlay: View {
                                 onQuickInfoHoverChange?(hovering)
                             }
                             .onGeometryChange(for: CGSize.self) { $0.size } action: { definitionCardSize = $0 }
-                            .offset(x: frame.minX, y: frame.minY)
+                            .padding(.leading, max(0, frame.minX))
+                            .padding(.top, max(0, frame.minY))
                     } else {
                         let layout = QuickInfoPopoverLayout.layout(
                             for: info,
@@ -93,7 +94,8 @@ public struct EditorAssistanceOverlay: View {
                             .onHover { hovering in
                                 onQuickInfoHoverChange?(hovering)
                             }
-                            .offset(x: frame.minX, y: frame.minY)
+                            .padding(.leading, max(0, frame.minX))
+                            .padding(.top, max(0, frame.minY))
                     }
                 }
 

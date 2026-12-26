@@ -54,6 +54,16 @@ public enum DebugAutosLocalsSupport {
     public static func headerCountLabel(_ count: Int) -> String {
         "\(max(0, count))"
     }
+
+    public static func filterNodes(_ nodes: [DebugVariableNode], query: String) -> [DebugVariableNode] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nodes }
+        return nodes.filter { node in
+            node.name.localizedCaseInsensitiveContains(trimmed)
+                || node.value.localizedCaseInsensitiveContains(trimmed)
+                || node.typeName.localizedCaseInsensitiveContains(trimmed)
+        }
+    }
 }
 
 /// Autos tool window (`btKz0` / `HAmTQ`, #124).
@@ -100,6 +110,11 @@ private struct DebugVariablesWindowContainer: View {
     let title: String
     let nodes: [DebugVariableNode]
     let accessibilityPrefix: String
+    @State private var filterQuery: String = ""
+
+    private var filteredNodes: [DebugVariableNode] {
+        DebugAutosLocalsSupport.filterNodes(nodes, query: filterQuery)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -108,15 +123,32 @@ private struct DebugVariablesWindowContainer: View {
 
             if nodes.isEmpty {
                 emptyStateView
+            } else if filteredNodes.isEmpty {
+                VStack(spacing: 6) {
+                    MinkIcon(.search, size: 18, tint: MinkPalette.muted.color)
+                    Text("No \(title.lowercased()) match \"\(filterQuery.trimmingCharacters(in: .whitespacesAndNewlines))\"")
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.sub.color)
+                    Button("Clear Filter") {
+                        filterQuery = ""
+                    }
+                    .buttonStyle(.plain)
+                    .font(MinkTypography.font(for: .badge))
+                    .foregroundStyle(MinkPalette.link.color)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(20)
+                .accessibilityIdentifier("\(accessibilityPrefix).filterEmpty")
             } else {
                 DebugVariablesTreeView(
-                    nodes: nodes,
+                    nodes: filteredNodes,
                     expandedChildren: controller.expandedVariableChildren,
                     expandingRefs: controller.expandingVariableRefs,
                     expansionErrors: controller.variableExpansionErrors,
                     setVariableError: controller.setVariableError,
                     isReadOnly: controller.isHistoricalMode,
                     accessibilityPrefix: accessibilityPrefix,
+                    hexadecimalDisplay: controller.hexadecimalDisplay,
                     onExpand: { reference, ancestors in
                         controller.expandVariable(reference: reference, ancestors: ancestors)
                     },
@@ -132,6 +164,12 @@ private struct DebugVariablesWindowContainer: View {
                     },
                     onAddWatch: { expression in
                         controller.addWatch(expression)
+                    },
+                    onInspectVisualizer: { node in
+                        controller.openVisualizer(for: node)
+                    },
+                    onToggleHexadecimalDisplay: {
+                        controller.hexadecimalDisplay.toggle()
                     },
                     onClearSetError: {
                         controller.setVariableError = nil
@@ -182,6 +220,60 @@ private struct DebugVariablesWindowContainer: View {
             }
 
             Spacer(minLength: 8)
+
+            HStack(spacing: 4) {
+                MinkIcon(.search, size: 11, tint: MinkPalette.muted.color)
+                    .accessibilityHidden(true)
+                TextField("Filter \(title)…", text: $filterQuery)
+                    .textFieldStyle(.plain)
+                    .font(MinkTypography.font(for: .meta))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .frame(width: 120)
+                    .accessibilityLabel("Filter \(title)")
+                    .accessibilityIdentifier("\(accessibilityPrefix).filter")
+                if !filterQuery.isEmpty {
+                    Button {
+                        filterQuery = ""
+                    } label: {
+                        MinkIcon(.x, size: 10, tint: MinkPalette.muted.color)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear \(title) filter")
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
+                    .fill(MinkPalette.controlFace.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
+                    .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
+            )
+
+            Button {
+                controller.hexadecimalDisplay.toggle()
+            } label: {
+                Text("0x")
+                    .font(MinkTypography.font(size: 11, weight: controller.hexadecimalDisplay ? .semibold : .medium, family: .monospaced))
+                    .foregroundStyle(controller.hexadecimalDisplay ? MinkPalette.accent.color : MinkPalette.sub.color)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(controller.hexadecimalDisplay ? MinkPalette.selection.color.opacity(0.35) : MinkPalette.controlInactiveFill.color)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(controller.hexadecimalDisplay ? MinkPalette.accent.color : MinkPalette.controlBorder.color, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Hexadecimal Display")
+            .accessibilityLabel("Hexadecimal Display")
+            .accessibilityValue(controller.hexadecimalDisplay ? "On" : "Off")
+            .accessibilityIdentifier("\(accessibilityPrefix).hexToggle")
         }
         .padding(.horizontal, 10)
         .frame(height: MinkTypography.toolHeaderHeight)

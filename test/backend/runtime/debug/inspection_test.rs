@@ -1611,3 +1611,271 @@ fn evaluate_immediate_discards_stale_response_without_output_entry() {
     assert!(store.query(1, Some(DebugConsoleCategory::ReplOutput), None).is_empty());
     assert!(store.query(1, Some(DebugConsoleCategory::ReplError), None).is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Visual Studio .NET Collection/Object Proxies & Summaries
+// ---------------------------------------------------------------------------
+
+#[test]
+fn enriches_and_expands_list_with_count_object_previews_and_raw_view() {
+    let mock = MockDapInspector::new(3);
+    mock.set_variables(
+        2,
+        vec![
+            raw_var("_items", "{Developer[4]}", Some("Developer[]"), 4),
+            raw_var("_size", "2", Some("int"), 0),
+            raw_var("_version", "2", Some("int"), 0),
+            raw_var("Count", "2", Some("int"), 0),
+            raw_var(
+                "System.Collections.IList.IsFixedSize",
+                "false",
+                Some("bool"),
+                0,
+            ),
+            raw_var(
+                "Item",
+                "{System.Reflection.TargetParameterCountException}",
+                Some("System.Reflection.TargetParameterCountException"),
+                6,
+            ),
+            raw_var("Static members", "", None, 8),
+        ],
+    );
+    mock.set_variables(
+        4,
+        vec![
+            raw_var("[0]", "{Developer}", Some("Developer"), 10),
+            raw_var("[1]", "{Developer}", Some("Developer"), 11),
+            raw_var("[2]", "null", Some("Developer"), 0),
+            raw_var("[3]", "null", Some("Developer"), 0),
+        ],
+    );
+    mock.set_variables(
+        10,
+        vec![
+            raw_var("Name", "\"Alice\"", Some("string"), 0),
+            raw_var("Language", "\"C#\"", Some("string"), 0),
+        ],
+    );
+    mock.set_variables(
+        11,
+        vec![
+            raw_var("Name", "\"Bob\"", Some("string"), 0),
+            raw_var("Language", "\"Rust\"", Some("string"), 0),
+        ],
+    );
+
+    let mut store = VirtualVariableStore::new();
+    let mut tracker = VariableChangeTracker::new();
+    let mut node = DebugVariableNode {
+        id: "dev".to_string(),
+        name: "developers".to_string(),
+        value: "{System.Collections.Generic.List<Developer>}".to_string(),
+        type_name: "System.Collections.Generic.List<Developer>".to_string(),
+        evaluate_name: Some("developers".to_string()),
+        variables_reference: 2,
+        has_children: true,
+        changed: false,
+        error_message: None,
+        can_set_value: false,
+    };
+
+    enrich_node_summary(1, 3, &mut node, &mut store, &mock);
+    assert_eq!(node.value, "Count = 2");
+
+    // Repeated summary/expand hits cache without redundant DAP calls for ref 2.
+    let calls_after_summary = mock.variables_calls().len();
+    assert_eq!(calls_after_summary, 1);
+
+    let children =
+        expand_variable_children_enriched(1, 3, 2, &[], &mut tracker, &mut store, &mock).unwrap();
+    assert_eq!(children.len(), 3);
+    assert_eq!(children[0].name, "[0]");
+    assert_eq!(children[0].value, "{ Name = \"Alice\", Language = \"C#\" }");
+    assert_eq!(children[1].name, "[1]");
+    assert_eq!(children[1].value, "{ Name = \"Bob\", Language = \"Rust\" }");
+    assert_eq!(children[2].name, "Raw View");
+    assert_ne!(children[2].variables_reference & VIRTUAL_VAR_REF_BIT, 0);
+    assert!(children[2].has_children);
+
+    // Expanding Raw View returns raw DAP fields without re-wrapping.
+    let raw = expand_variable_children_enriched(
+        1,
+        3,
+        children[2].variables_reference,
+        &[2],
+        &mut tracker,
+        &mut store,
+        &mock,
+    )
+    .unwrap();
+    assert!(raw.iter().any(|item| item.name == "_items"));
+    assert!(raw.iter().any(|item| item.name == "_size"));
+}
+
+#[test]
+fn enriches_and_expands_dictionary_entries_with_key_value_and_raw_view() {
+    let mock = MockDapInspector::new(4);
+    mock.set_variables(
+        3,
+        vec![
+            raw_var("_entries", "{Entry[3]}", Some("Entry[]"), 10),
+            raw_var("_count", "2", Some("int"), 0),
+            raw_var("_freeCount", "1", Some("int"), 0),
+        ],
+    );
+    mock.set_variables(
+        10,
+        vec![
+            raw_var("[0]", "{Entry}", Some("Entry"), 20),
+            raw_var("[1]", "{Entry}", Some("Entry"), 21),
+            raw_var("[2]", "{Entry}", Some("Entry"), 22),
+        ],
+    );
+    mock.set_variables(
+        20,
+        vec![
+            raw_var("next", "-1", Some("int"), 0),
+            raw_var("key", "\"a\"", Some("string"), 0),
+            raw_var("value", "1", Some("int"), 0),
+        ],
+    );
+    mock.set_variables(
+        21,
+        vec![
+            raw_var("next", "-3", Some("int"), 0),
+            raw_var("key", "\"deleted\"", Some("string"), 0),
+            raw_var("value", "99", Some("int"), 0),
+        ],
+    );
+    mock.set_variables(
+        22,
+        vec![
+            raw_var("next", "-1", Some("int"), 0),
+            raw_var("key", "\"b\"", Some("string"), 0),
+            raw_var("value", "2", Some("int"), 0),
+        ],
+    );
+
+    let mut store = VirtualVariableStore::new();
+    let mut tracker = VariableChangeTracker::new();
+    let mut eval = DebugEvaluateResult {
+        session_id: 1,
+        stop_generation: 4,
+        frame_id: 1,
+        expression: "dict".to_string(),
+        value: "{System.Collections.Generic.Dictionary<string, int>}".to_string(),
+        type_name: "System.Collections.Generic.Dictionary<string, int>".to_string(),
+        variables_reference: 3,
+        has_children: true,
+        error_message: None,
+    };
+
+    enrich_evaluate_result(1, 4, &mut eval, &mut store, &mock);
+    assert_eq!(eval.value, "Count = 2");
+
+    let children =
+        expand_variable_children_enriched(1, 4, 3, &[], &mut tracker, &mut store, &mock).unwrap();
+    assert_eq!(children.len(), 3);
+    assert_eq!(children[0].name, "[0]");
+    assert_eq!(children[0].value, "[\"a\", 1]");
+    assert_eq!(children[1].name, "[1]");
+    assert_eq!(children[1].value, "[\"b\", 2]");
+    assert_eq!(children[2].name, "Raw View");
+
+    let pair = expand_variable_children_enriched(
+        1,
+        4,
+        children[0].variables_reference,
+        &[3],
+        &mut tracker,
+        &mut store,
+        &mock,
+    )
+    .unwrap();
+    assert_eq!(pair.len(), 2);
+    assert_eq!(pair[0].name, "Key");
+    assert_eq!(pair[0].value, "\"a\"");
+    assert_eq!(pair[1].name, "Value");
+    assert_eq!(pair[1].value, "1");
+}
+
+#[test]
+fn filters_target_parameter_count_errors_and_groups_non_public_members() {
+    let mock = MockDapInspector::new(5);
+    mock.set_variables(
+        50,
+        vec![
+            raw_var("Name", "\"Alice\"", Some("string"), 0),
+            raw_var("Age", "30", Some("int"), 0),
+            raw_var("_secret", "42", Some("int"), 0),
+            raw_var("<Id>k__BackingField", "7", Some("int"), 0),
+            raw_var(
+                "System.IEquatable<User>.Equals",
+                "false",
+                Some("bool"),
+                0,
+            ),
+            raw_var(
+                "Item",
+                "{System.Reflection.TargetParameterCountException}",
+                Some("System.Reflection.TargetParameterCountException"),
+                60,
+            ),
+            raw_var("Static members", "", None, 70),
+        ],
+    );
+
+    let mut store = VirtualVariableStore::new();
+    let mut tracker = VariableChangeTracker::new();
+    let children =
+        expand_variable_children_enriched(1, 5, 50, &[], &mut tracker, &mut store, &mock).unwrap();
+    let names: Vec<&str> = children.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["Age", "Name", "Non-Public members", "Static members"]
+    );
+    let non_public = children
+        .iter()
+        .find(|n| n.name == "Non-Public members")
+        .unwrap();
+    let inner = expand_variable_children_enriched(
+        1,
+        5,
+        non_public.variables_reference,
+        &[50],
+        &mut tracker,
+        &mut store,
+        &mock,
+    )
+    .unwrap();
+    assert_eq!(inner.len(), 3);
+    assert!(inner.iter().any(|n| n.name == "_secret"));
+    assert!(inner.iter().any(|n| n.name == "<Id>k__BackingField"));
+}
+
+#[test]
+fn strips_array_braces_and_preserves_cycle_protection() {
+    let mock = MockDapInspector::new(2);
+    let mut store = VirtualVariableStore::new();
+    let mut tracker = VariableChangeTracker::new();
+    let mut arr = DebugVariableNode {
+        id: "arr".to_string(),
+        name: "args".to_string(),
+        value: "{string[0]}".to_string(),
+        type_name: "string[]".to_string(),
+        evaluate_name: Some("args".to_string()),
+        variables_reference: 0,
+        has_children: false,
+        changed: false,
+        error_message: None,
+        can_set_value: false,
+    };
+    enrich_node_summary(1, 2, &mut arr, &mut store, &mock);
+    assert_eq!(arr.value, "string[0]");
+
+    let cycle =
+        expand_variable_children_enriched(1, 2, 10, &[10], &mut tracker, &mut store, &mock).unwrap();
+    assert_eq!(cycle.len(), 1);
+    assert!(cycle[0].error_message.as_deref().unwrap().to_lowercase().contains("cycle"));
+}

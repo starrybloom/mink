@@ -1684,4 +1684,165 @@ struct DebugEditorViewsTests {
             #expect(hosting.fittingSize.width >= 0)
         }
     }
+
+    // MARK: - Round 4: Hex Display, Value Visualizers & Hover Monitor Safety
+
+    @Test("DebugValueFormatting.formatDisplayValue matches Visual Studio hex display rules")
+    func hexDisplayFormattingMatchesVisualStudio() {
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "255", typeName: "int", hexadecimal: false) == "255")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "255", typeName: "System.Int32", hexadecimal: true) == "0x000000ff")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "-1", typeName: "int", hexadecimal: true) == "0xffffffff")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "42", typeName: "System.UInt32", hexadecimal: true) == "0x0000002a")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "15", typeName: "byte", hexadecimal: true) == "0x0f")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "-1", typeName: "sbyte", hexadecimal: true) == "0xff")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "256", typeName: "short", hexadecimal: true) == "0x0100")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "65535", typeName: "ushort", hexadecimal: true) == "0xffff")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "255L", typeName: "long", hexadecimal: true) == "0x00000000000000ff")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "255UL", typeName: "ulong", hexadecimal: true) == "0x00000000000000ff")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "16", typeName: "", hexadecimal: true) == "0x00000010")
+        // Non-integers remain untouched
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "true", typeName: "bool", hexadecimal: true) == "true")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "3.14", typeName: "double", hexadecimal: true) == "3.14")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "\"255\"", typeName: "string", hexadecimal: true) == "\"255\"")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "{ Count = 3 }", typeName: "List<int>", hexadecimal: true) == "{ Count = 3 }")
+    }
+
+    @Test("DebugVisualizerSupport classifies values, formats Text/JSON/XML, and builds sortable/exportable tables")
+    func visualizerSupportHandlesTextJsonXmlAndCollections() {
+        #expect(DebugVisualizerSupport.kind(forValue: "\"hello\"", typeName: "System.String", variablesReference: 0, hasChildren: false) == .textJsonXml)
+        #expect(DebugVisualizerSupport.kind(forValue: "null", typeName: "string", variablesReference: 0, hasChildren: false) == nil)
+        #expect(DebugVisualizerSupport.kind(forValue: "Count = 2", typeName: "System.Collections.Generic.List<Developer>", variablesReference: 10, hasChildren: true) == .collectionTable)
+        #expect(DebugVisualizerSupport.kind(forValue: "Count = 2", typeName: "Dictionary<string, int>", variablesReference: 11, hasChildren: true) == .collectionTable)
+        #expect(DebugVisualizerSupport.kind(forValue: "Length = 3", typeName: "string[]", variablesReference: 12, hasChildren: true) == .collectionTable)
+        #expect(DebugVisualizerSupport.kind(forValue: "42", typeName: "int", variablesReference: 0, hasChildren: false) == nil)
+
+        #expect(DebugVisualizerSupport.unescapeCSharpString("\"line1\\n\\\"quoted\\\"\"") == "line1\n\"quoted\"")
+        #expect(DebugVisualizerSupport.unescapeCSharpString("@\"a\"\"b\"") == "a\"b")
+
+        let rawJson = "{\"b\":2,\"a\":1}"
+        #expect(DebugVisualizerSupport.defaultTextMode(for: rawJson) == .json)
+        let prettyJson = DebugVisualizerSupport.prettyPrintJSON(rawJson)
+        #expect(prettyJson?.contains("\n") == true)
+        #expect(prettyJson?.contains("\"a\" : 1") == true)
+
+        let rawXml = "<root><item>hi</item></root>"
+        #expect(DebugVisualizerSupport.defaultTextMode(for: rawXml) == .xml)
+        let prettyXml = DebugVisualizerSupport.prettyPrintXML(rawXml)
+        #expect(prettyXml?.contains("<item>hi</item>") == true)
+        #expect(DebugVisualizerSupport.countOccurrences(of: "hi", in: "Hi there, hi!") == 2)
+
+        let elements = [
+            DebugVariableNode(id: "e0", name: "[0]", value: "{ Name = \"Zoe\" }", typeName: "Developer", variablesReference: 100, hasChildren: true),
+            DebugVariableNode(id: "e1", name: "[1]", value: "{ Name = \"Ada\" }", typeName: "Developer", variablesReference: 101, hasChildren: true),
+            DebugVariableNode(id: "raw", name: "Raw View", value: "", typeName: "", variablesReference: 102, hasChildren: true),
+        ]
+        let table = DebugVisualizerSupport.buildCollectionTable(
+            elements: elements,
+            childPropertiesByRef: [
+                100: [
+                    DebugVariableNode(id: "p1", name: "Name", value: "\"Zoe\"", typeName: "string"),
+                    DebugVariableNode(id: "p2", name: "Language", value: "\"Rust\"", typeName: "string"),
+                    DebugVariableNode(id: "np", name: "Non-Public members", value: "", typeName: "", variablesReference: 900, hasChildren: true),
+                ],
+                101: [
+                    DebugVariableNode(id: "p3", name: "Name", value: "\"Ada\"", typeName: "string"),
+                    DebugVariableNode(id: "p4", name: "Language", value: "\"C#\"", typeName: "string"),
+                ],
+            ]
+        )
+        #expect(table.columns == ["#", "Name", "Language"])
+        #expect(table.rows.count == 2)
+
+        let sortedAsc = table.filteredAndSorted(query: "", sortColumn: "Name", ascending: true)
+        #expect(sortedAsc.map(\.index) == [1, 0])
+        let filtered = table.filteredAndSorted(query: "rust", sortColumn: nil, ascending: true)
+        #expect(filtered.map(\.index) == [0])
+        #expect(table.exportCSV(rows: sortedAsc).contains("Name,Language"))
+        #expect(table.exportJSON(rows: sortedAsc).contains("Ada"))
+    }
+
+    @Test("DebugValueVisualizerSheetView renders Text/JSON/XML and Collection Table in Dark and Light")
+    func valueVisualizerSheetRendersBothAppearances() {
+        let (controller, backend) = makePausedController()
+        let elems = [
+            DebugVariableNode(id: "e0", name: "[0]", value: "{ Name = \"Alice\" }", typeName: "Developer", variablesReference: 201, hasChildren: true),
+        ]
+        let props = [
+            DebugVariableNode(id: "p0", name: "Name", value: "\"Alice\"", typeName: "string"),
+            DebugVariableNode(id: "p1", name: "Language", value: "\"C#\"", typeName: "string"),
+        ]
+        backend.setExpandResult(elems, forReference: 200)
+        backend.setExpandResult(props, forReference: 201)
+
+        let textReq = DebugVisualizerRequest(
+            kind: .textJsonXml,
+            expression: "payload",
+            value: "\"{\\\"hello\\\":\\\"world\\\"}\"",
+            typeName: "System.String"
+        )
+        let collectionReq = DebugVisualizerRequest(
+            kind: .collectionTable,
+            expression: "developers",
+            value: "Count = 1",
+            typeName: "System.Collections.Generic.List<Developer>",
+            variablesReference: 200,
+            hasChildren: true
+        )
+
+        for appearanceName in [NSAppearance.Name.aqua, .darkAqua] {
+            let hosting = NSHostingView(
+                rootView: VStack {
+                    DebugValueVisualizerSheetView(controller: controller, request: textReq)
+                    DebugValueVisualizerSheetView(controller: controller, request: collectionReq)
+                }
+            )
+            hosting.appearance = NSAppearance(named: appearanceName)
+            hosting.frame = NSRect(x: 0, y: 0, width: 760, height: 920)
+            hosting.layoutSubtreeIfNeeded()
+            #expect(hosting.bounds.width == 760)
+        }
+    }
+
+    @Test("DocumentEditorCoordinator tracks overlay frames and clears hover protection on dismantle")
+    func coordinatorTracksOverlayFramesAndCleansUpOnDismantle() {
+        let (controller, _) = makePausedController()
+        let geometry = DebugEditorGeometryModel()
+        let coordinator = DocumentEditorCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        let session = DocumentEditorSession()
+        let textView = session.textView
+        coordinator.update(
+            session: session,
+            documentId: "Program.cs",
+            text: "var x = 1;\n",
+            isEditable: true,
+            lineEnding: "LF",
+            cursorLine: 1,
+            cursorColumn: 1,
+            scrollOffset: 0,
+            zoomPercent: 100,
+            isFocused: true,
+            selection: nil,
+            language: .csharp
+        )
+        coordinator.updateDebugState(
+            controller: controller,
+            documentPath: "/workspace/Program.cs",
+            hoveredGutterLine: 1,
+            geometry: geometry
+        )
+        geometry.setGutterHoverBarFrame(CGRect(x: 40, y: 20, width: 52, height: 22))
+        geometry.setRunToClickFrame(CGRect(x: 60, y: 20, width: 22, height: 20))
+        geometry.setDataTipInteractionLocked(true)
+        #expect(geometry.gutterHoverBarFrame.width == 52)
+        #expect(geometry.runToClickFrame.width == 22)
+        #expect(textView.shouldProtectDebugHoverAtCurrentPointer?() == true)
+
+        geometry.setDataTipInteractionLocked(false)
+        #expect(textView.shouldProtectDebugHoverAtCurrentPointer?() == false)
+
+        coordinator.dismantle(scrollView: scrollView)
+        #expect(textView.shouldProtectDebugHoverAtCurrentPointer == nil)
+        #expect(textView.onDebugHoverMonitorNeedsUpdate == nil)
+    }
 }

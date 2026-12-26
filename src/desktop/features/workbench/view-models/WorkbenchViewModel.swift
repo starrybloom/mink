@@ -3089,6 +3089,10 @@ public final class WorkbenchViewModel {
     @discardableResult
     public func dismissDebugOverlaysIfNeeded() -> Bool {
         let debug = debugController
+        if debug.activeVisualizerRequest != nil {
+            debug.dismissVisualizer()
+            return true
+        }
         if debug.isQuickWatchOpen {
             debug.dismissQuickWatch()
             return true

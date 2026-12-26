@@ -4552,4 +4552,57 @@ struct DebugControllerRestorationTests {
         #expect(controller.activeSessionID == 77)
         #expect(controller.activeSession?.stage == .running)
     }
+
+    @Test("prefersAsyncBlockingCalls loads inspection asynchronously, deduplicates same stop, and clears visualizer on resume")
+    func asyncInspectionLoadsDeduplicatesAndClearsVisualizerOnResume() async {
+        let backend = MockDebugBackend()
+        backend.setPrefersAsyncBlockingCalls(true)
+        let paused = makeSnapshot(sessionID: 88, stage: .paused, stopGeneration: 3, activeThreadID: 10, activeFrameID: 100)
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([makeFrame(stopGeneration: 3, threadID: 10, frameID: 100)], forThread: 10)
+        backend.setVariables(
+            DebugVariablesSnapshot(
+                sessionID: 88,
+                stopGeneration: 3,
+                frameID: 100,
+                locals: [DebugVariableNode(id: "loc-1", name: "payload", value: "\"{\\\"ok\\\":true}\"", typeName: "string")],
+                autos: [DebugVariableNode(id: "auto-1", name: "count", value: "5", typeName: "int")]
+            ),
+            forFrame: 100
+        )
+        backend.setWatches([makeWatch(id: "w-1", expression: "count", value: "5")])
+        backend.setPinnedDataTips([makePinned()])
+
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+
+        // Emit duplicate paused events for the exact same (sessionId, stopGeneration).
+        backend.emit(.sessionUpdated(paused))
+        backend.emit(.sessionUpdated(paused))
+
+        for _ in 0..<40 {
+            if !controller.locals.isEmpty && !controller.watches.isEmpty && !controller.pinnedDataTips.isEmpty {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+            await settleMainActor()
+        }
+
+        #expect(controller.threads.count == 1)
+        #expect(controller.callStack.count == 1)
+        #expect(controller.locals.map(\.name) == ["payload"])
+        #expect(controller.autos.map(\.name) == ["count"])
+        #expect(controller.watches.map(\.expression) == ["count"])
+        #expect(controller.pinnedDataTips.count == 1)
+        #expect(backend.getThreadsCalls.count == 1)
+
+        // Open visualizer and confirm resuming clears it.
+        controller.openVisualizer(for: controller.locals[0])
+        #expect(controller.activeVisualizerRequest != nil)
+
+        let running = makeSnapshot(sessionID: 88, stage: .running, stopGeneration: 3, activeThreadID: nil, activeFrameID: nil)
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        #expect(controller.activeVisualizerRequest == nil)
+    }
 }

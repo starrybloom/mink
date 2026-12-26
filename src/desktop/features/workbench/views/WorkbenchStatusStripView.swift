@@ -295,23 +295,48 @@ public struct WorkbenchStatusStripView: View {
                 metricsX: metricsX,
                 document: viewModel.activeDocument
             )
-            let buildRunCue = buildRun.flatMap(Self.buildRunCuePresentation(for:))
-            let shift = Self.leadingStatusShift(for: buildRun, availableWidth: width)
-            let metricsAnchorX = buildRunCue != nil
+            let debugCue = Self.debugStatusCuePresentation(for: viewModel.debugController)
+            let buildRunCue = debugCue == nil ? buildRun.flatMap(Self.buildRunCuePresentation(for:)) : nil
+            let shift: CGFloat = {
+                if let debugCue {
+                    let maxShift = max(0, width - 385 - 260)
+                    return min(maxShift, max(0, debugCue.width - 86))
+                }
+                return Self.leadingStatusShift(for: buildRun, availableWidth: width)
+            }()
+            let metricsAnchorX = (buildRunCue != nil || debugCue != nil)
                 ? max(289 + shift + 84 + 16, resolvedAnchorX)
                 : resolvedAnchorX
+            let barFillColor: Color = {
+                if let debugCue {
+                    return debugCue.isPausedOrHistorical
+                        ? MinkPalette.warn.color.opacity(0.18)
+                        : MinkPalette.link.color.opacity(0.10)
+                }
+                return MinkPalette.bar.color
+            }()
+            let topLineColor: Color = {
+                if let debugCue {
+                    return debugCue.isPausedOrHistorical
+                        ? MinkPalette.warn.color.opacity(0.65)
+                        : MinkPalette.link.color.opacity(0.45)
+                }
+                return MinkPalette.line.color
+            }()
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
-                    .fill(MinkPalette.bar.color)
+                    .fill(barFillColor)
                     .frame(width: width, height: height)
 
                 Rectangle()
-                    .fill(MinkPalette.line.color)
-                    .frame(width: width, height: 1)
+                    .fill(topLineColor)
+                    .frame(width: width, height: debugCue?.isPausedOrHistorical == true ? 1.5 : 1)
                     .offset(x: 0, y: 0)
 
-                if let buildRunCue {
+                if let debugCue {
+                    debugStatusCue(cue: debugCue, width: 86 + shift, height: height)
+                } else if let buildRunCue {
                     buildRunStatusCue(cue: buildRunCue, width: 86 + shift, height: height)
                 } else {
                     runStatus
@@ -480,7 +505,7 @@ public struct WorkbenchStatusStripView: View {
                     )
                 }
 
-                if buildRunCue == nil, languagePresentation.isVisible, let languageServicePopoverPresented {
+                if debugCue == nil, buildRunCue == nil, languagePresentation.isVisible, let languageServicePopoverPresented {
                     checkpointButton(
                         x: 0, y: 0, width: 92, height: height,
                         label: "Language service details", identifier: "workbench.status.languageDetails"
@@ -607,6 +632,92 @@ public struct WorkbenchStatusStripView: View {
     }
 
     // MARK: - Build / Outcome cue (#92–#99)
+
+    private struct DebugStatusCuePresentation {
+        let label: String
+        let icon: MinkIconName
+        let tint: Color
+        let isPausedOrHistorical: Bool
+        let width: CGFloat
+    }
+
+    @MainActor
+    private static func debugStatusCuePresentation(for controller: DebugController) -> DebugStatusCuePresentation? {
+        guard controller.hasLiveSession else { return nil }
+        let label: String
+        let icon: MinkIconName
+        let tint: Color
+        let isPausedOrHistorical: Bool
+
+        if controller.isHistoricalMode {
+            let nav = controller.historicalNavigationState
+            let current = nav?.activeSnapshotIndex.map { Int($0) + 1 } ?? 0
+            let total = Int(nav?.totalSnapshots ?? 0)
+            label = total > 0 ? "Historical · Snapshot \(current)/\(total)" : "Historical"
+            icon = .history
+            tint = MinkPalette.warn.color
+            isPausedOrHistorical = true
+        } else if let session = controller.activeSession, session.stage == .paused {
+            let file = (controller.activeExecutionFrame?.sourceFile ?? session.currentFile)
+                .map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
+            let line = controller.activeExecutionFrame?.sourceLine ?? session.currentLine
+            if !file.isEmpty, let line {
+                label = "Paused · \(file):\(line)"
+            } else if !file.isEmpty {
+                label = "Paused · \(file)"
+            } else {
+                label = "Paused · \(session.projectName)"
+            }
+            icon = .pause
+            tint = MinkPalette.warn.color
+            isPausedOrHistorical = true
+        } else {
+            let projectName: String
+            if let name = controller.activeSession?.projectName, !name.isEmpty {
+                projectName = name
+            } else if let path = controller.defaultLaunchRequest?.programPath, !path.isEmpty {
+                projectName = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            } else {
+                projectName = "Debugger"
+            }
+            label = "Debugging · \(projectName)"
+            icon = .bug
+            tint = MinkPalette.link.color
+            isPausedOrHistorical = false
+        }
+
+        let font = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
+        let measured = ceil((label as NSString).size(withAttributes: [.font: font]).width)
+        return DebugStatusCuePresentation(
+            label: label,
+            icon: icon,
+            tint: tint,
+            isPausedOrHistorical: isPausedOrHistorical,
+            width: min(320, max(86, measured + 32))
+        )
+    }
+
+    private func debugStatusCue(cue: DebugStatusCuePresentation, width: CGFloat, height: CGFloat) -> some View {
+        Button {
+            viewModel.debugController.showNextStatement()
+        } label: {
+            HStack(spacing: 5) {
+                MinkIcon(cue.icon, size: 12.5, tint: cue.tint)
+                Text(cue.label)
+                    .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                    .foregroundStyle(cue.isPausedOrHistorical ? MinkPalette.ink.color : cue.tint)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 8)
+            .frame(width: width, height: height, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Show Next Statement")
+        .accessibilityLabel(cue.label)
+        .accessibilityIdentifier("workbench.status.debug")
+    }
 
     private struct BuildRunCuePresentation {
         let label: String

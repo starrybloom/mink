@@ -122,6 +122,71 @@ public enum DebugValueFormatting {
         return raw
     }
 
+    /// Formats a debugger value with Visual Studio–style client-side Hexadecimal
+    /// Display (`0x...`) for .NET integer types, falling back to `conciseDisplayValue`.
+    public static func formatDisplayValue(
+        raw: String,
+        typeName: String = "",
+        hexadecimal: Bool = false
+    ) -> String {
+        let concise = conciseDisplayValue(raw, typeName: typeName)
+        guard hexadecimal else { return concise }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("\""),
+              !trimmed.hasPrefix("@\""),
+              !trimmed.hasPrefix("'"),
+              !trimmed.hasPrefix("{") else {
+            return concise
+        }
+        let lowerType = conciseTypeName(typeName).lowercased()
+        switch lowerType {
+        case "bool", "float", "double", "decimal", "string", "char", "object", "void":
+            return concise
+        default:
+            break
+        }
+        var candidate = trimmed
+        if lowerType != "ulong" && lowerType != "long" {
+            if candidate.hasPrefix("0x") || candidate.hasPrefix("0X") {
+                return concise
+            }
+        } else if candidate.hasPrefix("0x") || candidate.hasPrefix("0X") {
+            return concise
+        }
+        while let last = candidate.last, last == "L" || last == "l" || last == "U" || last == "u" {
+            candidate.removeLast()
+        }
+        if candidate.contains(".") || candidate.contains("e") || candidate.contains("E") {
+            return concise
+        }
+        switch lowerType {
+        case "byte":
+            if let v = UInt8(candidate) { return String(format: "0x%02x", v) }
+        case "sbyte":
+            if let v = Int8(candidate) { return String(format: "0x%02x", UInt8(bitPattern: v)) }
+        case "short":
+            if let v = Int16(candidate) { return String(format: "0x%04x", UInt16(bitPattern: v)) }
+        case "ushort":
+            if let v = UInt16(candidate) { return String(format: "0x%04x", v) }
+        case "int":
+            if let v = Int32(candidate) { return String(format: "0x%08x", UInt32(bitPattern: v)) }
+        case "uint":
+            if let v = UInt32(candidate) { return String(format: "0x%08x", v) }
+        case "long":
+            if let v = Int64(candidate) { return String(format: "0x%016x", UInt64(bitPattern: v)) }
+        case "ulong":
+            if let v = UInt64(candidate) { return String(format: "0x%016x", v) }
+        default:
+            if lowerType.isEmpty {
+                if let v = Int32(candidate) { return String(format: "0x%08x", UInt32(bitPattern: v)) }
+                if let v = Int64(candidate) { return String(format: "0x%016x", UInt64(bitPattern: v)) }
+                if let v = UInt64(candidate) { return String(format: "0x%016x", v) }
+            }
+        }
+        return concise
+    }
+
     /// Classifies a debugger value string for subtle Visual Studio syntax tinting.
     public static func colorKind(
         value: String,
@@ -222,6 +287,7 @@ public struct DebugCompactVariableRowsView: View {
     public let maxDepth: Int
     public let allowInlineEdit: Bool
     public let accessibilityPrefix: String
+    public let pinAnchor: (filePath: String, line: UInt32)?
     public let onCopyValue: ((String) -> Void)?
     public let onAddWatch: ((String) -> Void)?
 
@@ -234,6 +300,7 @@ public struct DebugCompactVariableRowsView: View {
         maxDepth: Int = 6,
         allowInlineEdit: Bool = true,
         accessibilityPrefix: String = "debug.dataTip.var",
+        pinAnchor: (filePath: String, line: UInt32)? = nil,
         onCopyValue: ((String) -> Void)? = nil,
         onAddWatch: ((String) -> Void)? = nil
     ) {
@@ -245,6 +312,7 @@ public struct DebugCompactVariableRowsView: View {
         self.maxDepth = maxDepth
         self.allowInlineEdit = allowInlineEdit
         self.accessibilityPrefix = accessibilityPrefix
+        self.pinAnchor = pinAnchor
         self.onCopyValue = onCopyValue
         self.onAddWatch = onAddWatch
     }
@@ -261,6 +329,7 @@ public struct DebugCompactVariableRowsView: View {
                     maxDepth: maxDepth,
                     allowInlineEdit: allowInlineEdit,
                     accessibilityPrefix: accessibilityPrefix,
+                    pinAnchor: pinAnchor,
                     onCopyValue: onCopyValue,
                     onAddWatch: onAddWatch
                 )
@@ -279,6 +348,7 @@ private struct DebugCompactVariableRowItemView: View {
     let maxDepth: Int
     let allowInlineEdit: Bool
     let accessibilityPrefix: String
+    let pinAnchor: (filePath: String, line: UInt32)?
     let onCopyValue: ((String) -> Void)?
     let onAddWatch: ((String) -> Void)?
 
@@ -352,6 +422,7 @@ private struct DebugCompactVariableRowItemView: View {
                         maxDepth: maxDepth,
                         allowInlineEdit: allowInlineEdit,
                         accessibilityPrefix: accessibilityPrefix,
+                        pinAnchor: pinAnchor,
                         onCopyValue: onCopyValue,
                         onAddWatch: onAddWatch
                     )
@@ -365,13 +436,23 @@ private struct DebugCompactVariableRowItemView: View {
     }
 
     private var rowLine: some View {
-        let conciseValue = DebugValueFormatting.conciseDisplayValue(node.value, typeName: node.typeName)
+        let displayValue = DebugValueFormatting.formatDisplayValue(
+            raw: node.value,
+            typeName: node.typeName,
+            hexadecimal: controller.hexadecimalDisplay
+        )
         let valueKind = DebugValueFormatting.colorKind(
             value: node.value,
             typeName: node.typeName,
             hasError: node.errorMessage != nil
         )
         let conciseType = DebugValueFormatting.conciseTypeName(node.typeName)
+        let visualizerKind = DebugVisualizerSupport.kind(
+            forValue: node.value,
+            typeName: node.typeName,
+            variablesReference: node.variablesReference,
+            hasChildren: node.hasChildren
+        )
 
         return HStack(spacing: 5) {
             if canExpand {
@@ -453,7 +534,7 @@ private struct DebugCompactVariableRowItemView: View {
                     .frame(width: 1, height: 11)
                     .accessibilityHidden(true)
 
-                Text(isCyclic ? "\(conciseValue) (circular)" : conciseValue)
+                Text(isCyclic ? "\(displayValue) (circular)" : displayValue)
                     .font(MinkTypography.font(size: 11.5, weight: node.changed ? .semibold : .regular, family: .monospaced))
                     .foregroundStyle(node.changed ? DebugOverlayPalette.changedValueInk.color : DebugValueFormatting.color(for: valueKind))
                     .lineLimit(1)
@@ -485,6 +566,34 @@ private struct DebugCompactVariableRowItemView: View {
 
             if isHovered && !isEditing {
                 HStack(spacing: 4) {
+                    if let visualizerKind {
+                        Button {
+                            controller.openVisualizer(for: node)
+                        } label: {
+                            MinkIcon(.search, size: 10.5, tint: MinkPalette.popoverTextSecondary.color)
+                        }
+                        .buttonStyle(.plain)
+                        .help(visualizerKind.actionLabel)
+                        .accessibilityLabel(visualizerKind.actionLabel)
+                        .accessibilityIdentifier("\(accessibilityPrefix).visualize.\(node.name)")
+                    }
+
+                    if let pinAnchor, let evalName = node.evaluateName ?? (node.name.isEmpty ? nil : node.name) {
+                        Button {
+                            controller.pinDataTip(
+                                filePath: pinAnchor.filePath,
+                                line: pinAnchor.line,
+                                expression: evalName
+                            )
+                        } label: {
+                            MinkIcon(.pin, size: 10.5, tint: MinkPalette.popoverTextSecondary.color)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Pin \(evalName) to source")
+                        .accessibilityLabel("Pin \(evalName) to source")
+                        .accessibilityIdentifier("\(accessibilityPrefix).pin.\(node.name)")
+                    }
+
                     if canEditThisNode {
                         Button {
                             draftValue = node.value
@@ -515,6 +624,12 @@ private struct DebugCompactVariableRowItemView: View {
         )
         .onHover { isHovered = $0 }
         .contextMenu {
+            if let visualizerKind {
+                Button(visualizerKind.actionLabel) {
+                    controller.openVisualizer(for: node)
+                }
+                Divider()
+            }
             Button("Copy Value") { copyValue() }
             if let evalName = node.evaluateName ?? (node.name.isEmpty ? nil : node.name) {
                 Button("Copy Expression") { DebugCompactVariableTreeHelpers.copyToPasteboard(evalName) }
@@ -525,6 +640,19 @@ private struct DebugCompactVariableRowItemView: View {
                         controller.addWatch(evalName)
                     }
                 }
+                if let pinAnchor {
+                    Button("Pin to Source") {
+                        controller.pinDataTip(
+                            filePath: pinAnchor.filePath,
+                            line: pinAnchor.line,
+                            expression: evalName
+                        )
+                    }
+                }
+            }
+            Divider()
+            Button(controller.hexadecimalDisplay ? "✓ Hexadecimal Display" : "Hexadecimal Display") {
+                controller.hexadecimalDisplay.toggle()
             }
             if canEditThisNode {
                 Divider()
@@ -653,7 +781,20 @@ public struct DebugDataTipPopoverView: View {
     }
 
     private var conciseValue: String {
-        DebugValueFormatting.conciseDisplayValue(result.value, typeName: result.typeName)
+        DebugValueFormatting.formatDisplayValue(
+            raw: result.value,
+            typeName: result.typeName,
+            hexadecimal: controller.hexadecimalDisplay
+        )
+    }
+
+    private var rootVisualizerKind: DebugVisualizerKind? {
+        DebugVisualizerSupport.kind(
+            forValue: result.value,
+            typeName: result.typeName,
+            variablesReference: result.variablesReference,
+            hasChildren: result.hasChildren
+        )
     }
 
     private var conciseType: String {
@@ -822,6 +963,23 @@ public struct DebugDataTipPopoverView: View {
             }
 
             HStack(spacing: 2) {
+                if let rootVisualizerKind {
+                    compactIconButton(
+                        id: "visualize",
+                        icon: .search,
+                        helpText: rootVisualizerKind.actionLabel,
+                        identifier: "debug.dataTip.visualize"
+                    ) {
+                        controller.openVisualizer(
+                            expression: result.expression,
+                            value: result.value,
+                            typeName: result.typeName,
+                            variablesReference: result.variablesReference,
+                            hasChildren: result.hasChildren
+                        )
+                    }
+                }
+
                 if let anchor {
                     compactIconButton(
                         id: "pin",
@@ -885,6 +1043,19 @@ public struct DebugDataTipPopoverView: View {
                 .onHover { hoveredAction = $0 ? "more" : (hoveredAction == "more" ? nil : hoveredAction) }
                 .popover(isPresented: $isMorePopoverOpen, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 2) {
+                        if let rootVisualizerKind {
+                            popoverMenuButton(rootVisualizerKind.actionLabel, icon: .search, identifier: "debug.dataTip.menu.visualize") {
+                                isMorePopoverOpen = false
+                                controller.openVisualizer(
+                                    expression: result.expression,
+                                    value: result.value,
+                                    typeName: result.typeName,
+                                    variablesReference: result.variablesReference,
+                                    hasChildren: result.hasChildren
+                                )
+                            }
+                            Divider().padding(.vertical, 2)
+                        }
                         popoverMenuButton("Add Watch", icon: .eye, identifier: "debug.dataTip.addWatch") {
                             isMorePopoverOpen = false
                             controller.addWatch(result.expression)
@@ -892,6 +1063,14 @@ public struct DebugDataTipPopoverView: View {
                         popoverMenuButton("QuickWatch…", icon: .search, identifier: "debug.dataTip.quickWatch") {
                             isMorePopoverOpen = false
                             controller.openQuickWatch(expression: result.expression)
+                        }
+                        popoverMenuButton(
+                            "Hexadecimal Display",
+                            icon: controller.hexadecimalDisplay ? .check : .squareCode,
+                            identifier: "debug.dataTip.hexToggle"
+                        ) {
+                            isMorePopoverOpen = false
+                            controller.hexadecimalDisplay.toggle()
                         }
                         Divider().padding(.vertical, 2)
                         popoverMenuButton("Copy Value", icon: .copy, identifier: "debug.dataTip.menu.copyValue") {
@@ -940,8 +1119,23 @@ public struct DebugDataTipPopoverView: View {
 
     @ViewBuilder
     private var moreMenuItems: some View {
+        if let rootVisualizerKind {
+            Button(rootVisualizerKind.actionLabel) {
+                controller.openVisualizer(
+                    expression: result.expression,
+                    value: result.value,
+                    typeName: result.typeName,
+                    variablesReference: result.variablesReference,
+                    hasChildren: result.hasChildren
+                )
+            }
+            Divider()
+        }
         Button("Add Watch") { controller.addWatch(result.expression) }
         Button("QuickWatch…") { controller.openQuickWatch(expression: result.expression) }
+        Button(controller.hexadecimalDisplay ? "✓ Hexadecimal Display" : "Hexadecimal Display") {
+            controller.hexadecimalDisplay.toggle()
+        }
         Divider()
         Button("Copy Value") { copyText(result.value, label: "value") }
         Button("Copy Expression") { copyText(result.expression, label: "expr") }
@@ -1082,6 +1276,7 @@ public struct DebugDataTipPopoverView: View {
                             depth: 0,
                             allowInlineEdit: true,
                             accessibilityPrefix: "debug.dataTip.var",
+                            pinAnchor: anchor,
                             onCopyValue: onCopy
                         )
                     }

@@ -39,7 +39,7 @@ use hot_reload::{HotReloadSession, HotReloadSourceFile};
 use inspection::{
     DebugConsoleStore, DapInspector, PinnedDataTipStore, RawDapEvaluateResult, RawDapExceptionInfo,
     RawDapScope, RawDapSetVariableResult, RawDapStackFrame, RawDapThread, RawDapVariable,
-    VariableChangeTracker, WatchStore,
+    VariableChangeTracker, VirtualVariableStore, WatchStore,
 };
 use memory_snapshot::MemorySnapshotManager;
 use profiler::CpuProfiler;
@@ -312,6 +312,7 @@ pub(crate) struct DebugState {
     pub(crate) storage_dir: PathBuf,
     pub(crate) sessions: Arc<DebugSessionManager>,
     pub(crate) change_tracker: Arc<Mutex<VariableChangeTracker>>,
+    pub(crate) virtual_variables: Arc<Mutex<VirtualVariableStore>>,
     pub(crate) watch_store: WatchStore,
     pub(crate) pinned_datatips: PinnedDataTipStore,
     pub(crate) console_store: Arc<Mutex<DebugConsoleStore>>,
@@ -337,6 +338,7 @@ impl DebugState {
             storage_dir: storage_dir.clone(),
             sessions,
             change_tracker: new_shared(VariableChangeTracker::new()),
+            virtual_variables: new_shared(VirtualVariableStore::new()),
             watch_store: WatchStore::new(&storage_dir),
             pinned_datatips: PinnedDataTipStore::new(&storage_dir),
             console_store: new_shared(DebugConsoleStore::new()),
@@ -369,6 +371,7 @@ impl DebugState {
         DebugEventSink {
             workspace_path: self.workspace_path.clone(),
             change_tracker: Arc::clone(&self.change_tracker),
+            virtual_variables: Arc::clone(&self.virtual_variables),
             console_store: Arc::clone(&self.console_store),
             perftip_tracker: Arc::clone(&self.perftip_tracker),
             history_store: Arc::clone(&self.history_store),
@@ -677,6 +680,7 @@ fn collect_csharp_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 struct DebugEventSink {
     workspace_path: String,
     change_tracker: Arc<Mutex<VariableChangeTracker>>,
+    virtual_variables: Arc<Mutex<VirtualVariableStore>>,
     console_store: Arc<Mutex<DebugConsoleStore>>,
     perftip_tracker: Arc<Mutex<PerfTipTracker>>,
     history_store: Arc<Mutex<HistoricalSnapshotStore>>,
@@ -716,6 +720,7 @@ impl DebugEventSink {
             }
         }
         self.telemetry.set_paused(session_id, false);
+        lock(&self.virtual_variables).clear_session(session_id);
         lock(&self.history_store).return_to_live(session_id);
     }
 
@@ -1066,6 +1071,7 @@ impl DebugEventSink {
         self.profiler.stop_recording(session_id);
         self.hot_reload.cleanup_session(session_id);
         lock(&self.perftip_tracker).remove_session(session_id);
+        lock(&self.virtual_variables).clear_session(session_id);
         lock(&self.telemetry_pids).remove(&session_id);
     }
 

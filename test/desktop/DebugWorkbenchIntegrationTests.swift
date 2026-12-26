@@ -685,12 +685,18 @@ struct DebugWorkbenchIntegrationTests {
         controller.requestHoverDataTip(expression: "order", filePath: "/ws/OrderService.cs", line: 25)
         controller.openBreakpointSettingsPeek(filePath: "/ws/OrderService.cs", line: 25)
         controller.openQuickWatch(expression: "order")
+        controller.openVisualizer(
+            expression: "order",
+            value: "\"hello\"",
+            typeName: "System.String"
+        )
         controller.openAttachProcessDialog()
         controller.openNewFunctionBreakpointSheet()
         controller.prepareAIContextForFrame()
         mockDebug.emit(.hotReloadUpdated(makeIntegrationRudeEditResult()))
         await settleIntegrationMainActor()
 
+        #expect(controller.activeVisualizerRequest != nil)
         #expect(controller.isQuickWatchOpen)
         #expect(controller.isAttachDialogOpen)
         #expect(controller.isNewFunctionBreakpointOpen)
@@ -699,6 +705,10 @@ struct DebugWorkbenchIntegrationTests {
         #expect(controller.editingBreakpointLocation != nil)
         #expect(controller.activeHoverDataTip != nil)
         #expect(controller.activeExceptionHelper != nil)
+
+        #expect(state.handleEscape())
+        #expect(controller.activeVisualizerRequest == nil)
+        #expect(controller.isQuickWatchOpen)
 
         #expect(state.handleEscape())
         #expect(!controller.isQuickWatchOpen)
@@ -774,6 +784,7 @@ struct DebugWorkbenchIntegrationTests {
             let liveIDs = Set(liveElements.compactMap(\.identifier))
             #expect(liveIDs.contains("workbench.debug.toolWindows"))
             #expect(liveIDs.contains(DebugToolWindowTab.locals.accessibilityIdentifier))
+            #expect(liveIDs.contains("workbench.debug.tab.immediate"))
 
             viewModel.activeBottomPanelTab = .debugConsole
             let liveConsoleElements = auditIntegrationView(
@@ -1187,5 +1198,57 @@ struct DebugWorkbenchIntegrationTests {
         )
         session.textView.onAssistanceHoverPoint?(gapPoint, false)
         #expect(model.quickInfoController.isPresented)
+    }
+
+    @Test("WorkbenchStatusStripView shows warm break-mode accent only for live checkpoint sessions")
+    func statusStripShowsDebugCueOnlyWhenLiveInCheckpointMode() async throws {
+        let idleModel = WorkbenchViewModel()
+        let idleCheckpointIDs = Set(
+            auditIntegrationView(
+                WorkbenchStatusStripView(viewModel: idleModel, style: .checkpoint),
+                size: CGSize(width: 1000, height: 24),
+                appearance: .aqua
+            ).compactMap(\.identifier)
+        )
+        #expect(!idleCheckpointIDs.contains("workbench.status.debug"))
+
+        let mockDebug = MockDebugBackend()
+        let provider = DebugIntegrationProvider(
+            debugBackend: mockDebug,
+            buildBackend: makeIntegrationBuildBackend(workspacePath: "/ws"),
+            trusted: true
+        )
+        let model = WorkbenchViewModel()
+        model.configureWorkspaceTools(
+            path: "/ws",
+            selectedPath: "/ws",
+            storageDir: "/tmp/mink-debug-status-strip-tests",
+            provider: provider,
+            workspaceName: "Harbor",
+            autoRestoreOnOpen: false
+        )
+        defer { model.closeWorkspaceTools() }
+
+        let paused = makeIntegrationSession(stage: .paused, stopGeneration: 2)
+        mockDebug.emit(.sessionUpdated(paused))
+        await settleIntegrationMainActor()
+
+        let pausedCheckpointIDs = Set(
+            auditIntegrationView(
+                WorkbenchStatusStripView(viewModel: model, style: .checkpoint),
+                size: CGSize(width: 1000, height: 24),
+                appearance: .darkAqua
+            ).compactMap(\.identifier)
+        )
+        #expect(pausedCheckpointIDs.contains("workbench.status.debug"))
+
+        let pausedLegacyIDs = Set(
+            auditIntegrationView(
+                WorkbenchStatusStripView(viewModel: model, style: .legacy),
+                size: CGSize(width: 1000, height: 24),
+                appearance: .darkAqua
+            ).compactMap(\.identifier)
+        )
+        #expect(!pausedLegacyIDs.contains("workbench.status.debug"))
     }
 }

@@ -150,10 +150,13 @@ public struct DebugVariablesTreeView: View {
     public let accessibilityPrefix: String
     public let rootParentReference: UInt64
     public let showsHeader: Bool
+    public let hexadecimalDisplay: Bool
     public let onExpand: (UInt64, [UInt64]) -> Void
     public let onCollapse: (UInt64) -> Void
     public let onSetValue: ((UInt64, String, String) -> Bool)?
     public let onAddWatch: ((String) -> Void)?
+    public let onInspectVisualizer: ((DebugVariableNode) -> Void)?
+    public let onToggleHexadecimalDisplay: (() -> Void)?
     public let onCopy: (String) -> Void
     public let onClearSetError: (() -> Void)?
 
@@ -173,10 +176,13 @@ public struct DebugVariablesTreeView: View {
         accessibilityPrefix: String = "debug.variables",
         rootParentReference: UInt64 = 0,
         showsHeader: Bool = true,
+        hexadecimalDisplay: Bool = false,
         onExpand: @escaping (UInt64, [UInt64]) -> Void,
         onCollapse: @escaping (UInt64) -> Void,
         onSetValue: ((UInt64, String, String) -> Bool)? = nil,
         onAddWatch: ((String) -> Void)? = nil,
+        onInspectVisualizer: ((DebugVariableNode) -> Void)? = nil,
+        onToggleHexadecimalDisplay: (() -> Void)? = nil,
         onCopy: @escaping (String) -> Void = DebugVariableTreeSupport.copyToPasteboard,
         onClearSetError: (() -> Void)? = nil
     ) {
@@ -189,10 +195,13 @@ public struct DebugVariablesTreeView: View {
         self.accessibilityPrefix = accessibilityPrefix
         self.rootParentReference = rootParentReference
         self.showsHeader = showsHeader
+        self.hexadecimalDisplay = hexadecimalDisplay
         self.onExpand = onExpand
         self.onCollapse = onCollapse
         self.onSetValue = onSetValue
         self.onAddWatch = onAddWatch
+        self.onInspectVisualizer = onInspectVisualizer
+        self.onToggleHexadecimalDisplay = onToggleHexadecimalDisplay
         self.onCopy = onCopy
         self.onClearSetError = onClearSetError
     }
@@ -419,8 +428,19 @@ public struct DebugVariablesTreeView: View {
                     .truncationMode(.tail)
             }
         } else {
+            let formattedValue = DebugValueFormatting.formatDisplayValue(
+                raw: row.node.value,
+                typeName: row.node.typeName,
+                hexadecimal: hexadecimalDisplay
+            )
+            let visualizerKind = DebugVisualizerSupport.kind(
+                forValue: row.node.value,
+                typeName: row.node.typeName,
+                variablesReference: row.node.variablesReference,
+                hasChildren: row.node.hasChildren
+            )
             HStack(spacing: 4) {
-                Text(row.node.value)
+                Text(formattedValue)
                     .font(MinkTypography.font(
                         size: 12,
                         weight: row.node.changed ? .semibold : .regular,
@@ -444,6 +464,26 @@ public struct DebugVariablesTreeView: View {
                             RoundedRectangle(cornerRadius: 3)
                                 .fill(MinkPalette.fail.color.opacity(0.14))
                         )
+                }
+
+                Spacer(minLength: 2)
+
+                if let visualizerKind, let onInspectVisualizer {
+                    Button {
+                        onInspectVisualizer(row.node)
+                    } label: {
+                        MinkIcon(
+                            .search,
+                            size: 11,
+                            tint: isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color
+                        )
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(visualizerKind.actionLabel)
+                    .accessibilityLabel(visualizerKind.actionLabel)
+                    .accessibilityIdentifier("\(accessibilityPrefix).visualize.\(row.node.name)")
                 }
             }
             .onTapGesture(count: 2) {
@@ -485,6 +525,18 @@ public struct DebugVariablesTreeView: View {
     @ViewBuilder
     private func contextMenuItems(for row: DebugVariableTreeRow, canEdit: Bool) -> some View {
         let expression = DebugVariableTreeSupport.copyableExpression(for: row.node)
+        if let onInspectVisualizer,
+           let kind = DebugVisualizerSupport.kind(
+               forValue: row.node.value,
+               typeName: row.node.typeName,
+               variablesReference: row.node.variablesReference,
+               hasChildren: row.node.hasChildren
+           ) {
+            Button(kind.actionLabel) {
+                onInspectVisualizer(row.node)
+            }
+            Divider()
+        }
         if let onAddWatch, !isReadOnly {
             Button("Add Watch") {
                 onAddWatch(expression)
@@ -495,6 +547,12 @@ public struct DebugVariablesTreeView: View {
         }
         Button("Copy Expression") {
             onCopy(expression)
+        }
+        if let onToggleHexadecimalDisplay {
+            Divider()
+            Button(hexadecimalDisplay ? "✓ Hexadecimal Display" : "Hexadecimal Display") {
+                onToggleHexadecimalDisplay()
+            }
         }
         if canEdit {
             Divider()

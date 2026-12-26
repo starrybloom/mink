@@ -2423,27 +2423,63 @@ public struct WorkbenchBottomPanelView: View {
 /// Horizontal Visual Studio–style Debug tool-window dock hosting all eight
 /// debug tool surfaces inside the bottom panel. At wide widths (`>= 760pt`),
 /// splits into Visual Studio's iconic dual-pane pair (`Autos | Locals | Watch`
-/// beside `Call Stack | Threads | Breakpoints | Exception Settings | Diagnostic Tools`).
+/// beside `Call Stack | Threads | Breakpoints | Immediate | Exception Settings | Diagnostic Tools`).
 @MainActor
 private struct DebugToolWindowsPanelView: View {
+    private enum PaneTab: Hashable, Identifiable {
+        case toolWindow(DebugToolWindowTab)
+        case immediate
+
+        var id: String {
+            switch self {
+            case .toolWindow(let tab): return tab.rawValue
+            case .immediate: return "immediate"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .toolWindow(let tab): return tab.title
+            case .immediate: return "Immediate"
+            }
+        }
+
+        var accessibilityIdentifier: String {
+            switch self {
+            case .toolWindow(let tab): return tab.accessibilityIdentifier
+            case .immediate: return "workbench.debug.tab.immediate"
+            }
+        }
+    }
+
     @Bindable var controller: DebugController
     @State private var leftPaneTab: DebugToolWindowTab
-    @State private var rightPaneTab: DebugToolWindowTab
+    @State private var rightPaneTab: PaneTab
 
-    private static let variablesTabs: [DebugToolWindowTab] = [.autos, .locals, .watch]
-    private static let contextTabs: [DebugToolWindowTab] = [
-        .callStack, .threads, .breakpoints, .exceptionSettings, .diagnosticTools,
+    private static let variablesTabs: [PaneTab] = [
+        .toolWindow(.autos),
+        .toolWindow(.locals),
+        .toolWindow(.watch),
     ]
+    private static let contextTabs: [PaneTab] = [
+        .toolWindow(.callStack),
+        .toolWindow(.threads),
+        .toolWindow(.breakpoints),
+        .immediate,
+        .toolWindow(.exceptionSettings),
+        .toolWindow(.diagnosticTools),
+    ]
+    private static let allTabs: [PaneTab] = variablesTabs + contextTabs
 
     init(controller: DebugController) {
         self.controller = controller
         let active = controller.activeToolWindowTab
-        if Self.variablesTabs.contains(active) {
+        if active == .autos || active == .locals || active == .watch {
             _leftPaneTab = State(initialValue: active)
-            _rightPaneTab = State(initialValue: .callStack)
+            _rightPaneTab = State(initialValue: .toolWindow(.callStack))
         } else {
             _leftPaneTab = State(initialValue: .locals)
-            _rightPaneTab = State(initialValue: active)
+            _rightPaneTab = State(initialValue: .toolWindow(active))
         }
     }
 
@@ -2455,10 +2491,12 @@ private struct DebugToolWindowsPanelView: View {
                 HStack(spacing: 0) {
                     pane(
                         tabs: Self.variablesTabs,
-                        selectedTab: leftPaneTab,
+                        selectedTab: .toolWindow(leftPaneTab),
                         onSelect: { tab in
-                            leftPaneTab = tab
-                            controller.selectToolWindowTab(tab)
+                            if case .toolWindow(let toolTab) = tab {
+                                leftPaneTab = toolTab
+                                controller.selectToolWindowTab(toolTab)
+                            }
                         }
                     )
                     .frame(width: leftWidth, height: proxy.size.height, alignment: .topLeading)
@@ -2473,26 +2511,36 @@ private struct DebugToolWindowsPanelView: View {
                         selectedTab: rightPaneTab,
                         onSelect: { tab in
                             rightPaneTab = tab
-                            controller.selectToolWindowTab(tab)
+                            if case .toolWindow(let toolTab) = tab {
+                                controller.selectToolWindowTab(toolTab)
+                            }
                         }
                     )
                     .frame(width: rightWidth, height: proxy.size.height, alignment: .topLeading)
                 }
             } else {
                 pane(
-                    tabs: DebugToolWindowTab.allCases,
-                    selectedTab: controller.activeToolWindowTab,
+                    tabs: Self.allTabs,
+                    selectedTab: rightPaneTab == .immediate ? .immediate : .toolWindow(controller.activeToolWindowTab),
                     onSelect: { tab in
-                        controller.selectToolWindowTab(tab)
+                        switch tab {
+                        case .toolWindow(let toolTab):
+                            if rightPaneTab == .immediate {
+                                rightPaneTab = .toolWindow(.callStack)
+                            }
+                            controller.selectToolWindowTab(toolTab)
+                        case .immediate:
+                            rightPaneTab = .immediate
+                        }
                     }
                 )
             }
         }
         .onChange(of: controller.activeToolWindowTab) { _, tab in
-            if Self.variablesTabs.contains(tab) {
+            if tab == .autos || tab == .locals || tab == .watch {
                 leftPaneTab = tab
             } else {
-                rightPaneTab = tab
+                rightPaneTab = .toolWindow(tab)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -2502,9 +2550,9 @@ private struct DebugToolWindowsPanelView: View {
     }
 
     private func pane(
-        tabs: [DebugToolWindowTab],
-        selectedTab: DebugToolWindowTab,
-        onSelect: @escaping (DebugToolWindowTab) -> Void
+        tabs: [PaneTab],
+        selectedTab: PaneTab,
+        onSelect: @escaping (PaneTab) -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             tabStrip(tabs: tabs, selectedTab: selectedTab, onSelect: onSelect)
@@ -2518,9 +2566,9 @@ private struct DebugToolWindowsPanelView: View {
     }
 
     private func tabStrip(
-        tabs: [DebugToolWindowTab],
-        selectedTab: DebugToolWindowTab,
-        onSelect: @escaping (DebugToolWindowTab) -> Void
+        tabs: [PaneTab],
+        selectedTab: PaneTab,
+        onSelect: @escaping (PaneTab) -> Void
     ) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 2) {
@@ -2557,23 +2605,25 @@ private struct DebugToolWindowsPanelView: View {
     }
 
     @ViewBuilder
-    private func content(for tab: DebugToolWindowTab) -> some View {
+    private func content(for tab: PaneTab) -> some View {
         switch tab {
-        case .autos:
+        case .toolWindow(.autos):
             DebugAutosView(controller: controller)
-        case .locals:
+        case .toolWindow(.locals):
             DebugLocalsView(controller: controller)
-        case .watch:
+        case .toolWindow(.watch):
             DebugWatchView(controller: controller)
-        case .callStack:
+        case .toolWindow(.callStack):
             DebugCallStackView(controller: controller)
-        case .threads:
+        case .toolWindow(.threads):
             DebugThreadsView(controller: controller)
-        case .breakpoints:
+        case .toolWindow(.breakpoints):
             DebugBreakpointsWindowView(controller: controller)
-        case .exceptionSettings:
+        case .immediate:
+            DebugConsoleImmediateView(controller: controller)
+        case .toolWindow(.exceptionSettings):
             DebugExceptionSettingsView(controller: controller)
-        case .diagnosticTools:
+        case .toolWindow(.diagnosticTools):
             DebugDiagnosticToolsView(controller: controller)
         }
     }

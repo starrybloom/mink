@@ -1150,6 +1150,19 @@ public struct WorkbenchView: View {
             DebugNewFunctionBreakpointSheetView(controller: controller, presentsBackdrop: true)
                 .frame(width: width, height: height)
         }
+        if let visualizerRequest = controller.activeVisualizerRequest {
+            ZStack {
+                MinkPalette.dialogScrim.color
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+                DebugValueVisualizerSheetView(controller: controller, request: visualizerRequest)
+            }
+            .frame(width: width, height: height)
+            .onExitCommand { controller.dismissVisualizer() }
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityIdentifier("debug.visualizer.overlay")
+        }
         if controller.isQuickWatchOpen {
             ZStack {
                 MinkPalette.dialogScrim.color

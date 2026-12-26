@@ -2581,3 +2581,818 @@ pub fn evaluate_immediate(
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Visual Studio .NET Collection/Object Proxies & Summaries
+// ---------------------------------------------------------------------------
+
+pub const VIRTUAL_VAR_REF_BIT: u64 = 1u64 << 62;
+
+const MAX_LIST_PREVIEW_ITEMS: usize = 100;
+const MAX_DICT_PREVIEW_ITEMS: usize = 64;
+const MAX_SUMMARY_LOCAL_ENRICH: usize = 24;
+const MAX_SUMMARY_AUTO_ENRICH: usize = 12;
+const MAX_ELEMENT_SUMMARY_ENRICH: usize = 32;
+const MAX_OBJECT_CHILD_ENRICH: usize = 16;
+const MAX_OBJECT_PREVIEW_CHARS: usize = 96;
+
+#[derive(Debug, Clone)]
+pub enum VirtualVariableEntry {
+    RawView { underlying_ref: u64 },
+    StaticGroup { children: Vec<DebugVariableNode> },
+}
+
+#[derive(Debug, Default)]
+pub struct VirtualVariableStore {
+    next_id: u64,
+    entries: HashMap<u64, (u64, u64, VirtualVariableEntry)>,
+    raw_cache: HashMap<(u64, u64, u64), Vec<RawDapVariable>>,
+}
+
+impl VirtualVariableStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(
+        &mut self,
+        session_id: u64,
+        stop_generation: u64,
+        entry: VirtualVariableEntry,
+    ) -> u64 {
+        self.clear_stale(session_id, stop_generation);
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let reference = VIRTUAL_VAR_REF_BIT | self.next_id;
+        self.entries
+            .insert(reference, (session_id, stop_generation, entry));
+        reference
+    }
+
+    pub fn get(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        reference: u64,
+    ) -> Option<&VirtualVariableEntry> {
+        let (sid, generation, entry) = self.entries.get(&reference)?;
+        if *sid == session_id && *generation == stop_generation {
+            Some(entry)
+        } else {
+            None
+        }
+    }
+
+    pub fn clear_session(&mut self, session_id: u64) {
+        self.entries.retain(|_, (sid, _, _)| *sid != session_id);
+        self.raw_cache.retain(|(sid, _, _), _| *sid != session_id);
+    }
+
+    pub fn clear_stale(&mut self, session_id: u64, stop_generation: u64) {
+        self.entries
+            .retain(|_, (sid, generation, _)| *sid != session_id || *generation == stop_generation);
+        self.raw_cache
+            .retain(|(sid, generation, _), _| *sid != session_id || *generation == stop_generation);
+    }
+
+    fn fetch_raw_cached(
+        &mut self,
+        session_id: u64,
+        stop_generation: u64,
+        raw_ref: u64,
+        inspector: &dyn DapInspector,
+    ) -> Result<Vec<RawDapVariable>, String> {
+        if raw_ref == 0 {
+            return Ok(Vec::new());
+        }
+        self.clear_stale(session_id, stop_generation);
+        let key = (session_id, stop_generation, raw_ref);
+        if let Some(cached) = self.raw_cache.get(&key) {
+            return Ok(cached.clone());
+        }
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        let fetched = inspector.variables(raw_ref, None, None)?;
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        self.raw_cache.insert(key, fetched.clone());
+        Ok(fetched)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CollectionProxyKind {
+    List,
+    Dictionary,
+    HashSet,
+    Queue,
+    Stack,
+    OtherCounted,
+}
+
+fn classify_collection_kind(type_name: &str) -> Option<CollectionProxyKind> {
+    let base = type_name
+        .split('<')
+        .next()
+        .unwrap_or(type_name)
+        .trim();
+    if base.ends_with(".List")
+        || base.ends_with(".ReadOnlyCollection")
+        || base.ends_with(".ObservableCollection")
+        || base.ends_with(".ImmutableList")
+        || base.ends_with(".ImmutableArray")
+        || base == "List"
+    {
+        Some(CollectionProxyKind::List)
+    } else if base.ends_with(".Dictionary")
+        || base.ends_with(".ConcurrentDictionary")
+        || base.ends_with(".SortedDictionary")
+        || base == "Dictionary"
+    {
+        Some(CollectionProxyKind::Dictionary)
+    } else if base.ends_with(".HashSet")
+        || base.ends_with(".SortedSet")
+        || base == "HashSet"
+    {
+        Some(CollectionProxyKind::HashSet)
+    } else if base.ends_with(".Queue") || base == "Queue" {
+        Some(CollectionProxyKind::Queue)
+    } else if base.ends_with(".Stack") || base == "Stack" {
+        Some(CollectionProxyKind::Stack)
+    } else if base.ends_with(".LinkedList") || base.ends_with(".ConcurrentBag") {
+        Some(CollectionProxyKind::OtherCounted)
+    } else {
+        None
+    }
+}
+
+fn is_bare_type_placeholder(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.len() < 3 || !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return false;
+    }
+    if trimmed.contains('=') || trimmed.contains('"') || trimmed.contains('\'') {
+        return false;
+    }
+    let mut generic_depth = 0usize;
+    for ch in trimmed[1..trimmed.len() - 1].chars() {
+        match ch {
+            '<' => generic_depth += 1,
+            '>' => generic_depth = generic_depth.saturating_sub(1),
+            c if c.is_whitespace() && generic_depth == 0 => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+fn is_array_placeholder(value: &str, type_name: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.starts_with('{')
+        && trimmed.ends_with('}')
+        && (trimmed.contains('[') && trimmed.contains(']') || type_name.trim().ends_with("[]"))
+        && !trimmed.contains('=')
+}
+
+fn is_target_parameter_count_error(raw: &RawDapVariable) -> bool {
+    raw.type_name
+        .as_deref()
+        .is_some_and(|t| t.contains("TargetParameterCountException"))
+        || raw.value.contains("TargetParameterCountException")
+}
+
+fn is_non_public_or_explicit_interface(raw: &RawDapVariable) -> bool {
+    if raw.name == "Static members" {
+        return false;
+    }
+    raw.name.starts_with('_')
+        || raw.name.contains("k__BackingField")
+        || raw.name.contains('.')
+}
+
+fn should_skip_object_preview(type_name: &str) -> bool {
+    type_name.contains("Exception") || type_name.starts_with("System.Reflection.")
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let prefix: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{prefix}…")
+}
+
+fn parse_usize_field(raws: &[RawDapVariable], names: &[&str]) -> Option<usize> {
+    for target in names {
+        if let Some(found) = raws.iter().find(|raw| raw.name == *target)
+            && let Ok(parsed) = found.value.trim().parse::<usize>()
+        {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+fn format_object_preview(raws: &[RawDapVariable]) -> Option<String> {
+    let mut parts = Vec::new();
+    for raw in raws {
+        if is_target_parameter_count_error(raw) || is_non_public_or_explicit_interface(raw) {
+            continue;
+        }
+        if raw.name == "Static members" {
+            continue;
+        }
+        let val = raw.value.trim();
+        if val.is_empty() || is_bare_type_placeholder(val) {
+            continue;
+        }
+        let short_val = truncate_preview(val, 28);
+        parts.push(format!("{} = {short_val}", raw.name));
+        if parts.len() >= 3 {
+            break;
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join(", ");
+    let content = truncate_preview(&joined, MAX_OBJECT_PREVIEW_CHARS.saturating_sub(4));
+    Some(format!("{{ {content} }}"))
+}
+
+fn compute_summary(
+    session_id: u64,
+    stop_generation: u64,
+    value: &str,
+    type_name: &str,
+    variables_reference: u64,
+    virtual_store: &mut VirtualVariableStore,
+    inspector: &dyn DapInspector,
+) -> Option<String> {
+    let trimmed = value.trim();
+    if is_array_placeholder(trimmed, type_name) {
+        let stripped = trimmed
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .map(str::trim)?;
+        if !stripped.is_empty() {
+            return Some(stripped.to_string());
+        }
+    }
+    if variables_reference == 0
+        || (variables_reference & VIRTUAL_VAR_REF_BIT) != 0
+        || !is_bare_type_placeholder(trimmed)
+    {
+        return None;
+    }
+    let raws = virtual_store
+        .fetch_raw_cached(session_id, stop_generation, variables_reference, inspector)
+        .ok()?;
+    if classify_collection_kind(type_name).is_some()
+        && let Some(count) = parse_usize_field(&raws, &["_size", "_count", "Count"])
+    {
+        return Some(format!("Count = {count}"));
+    }
+    if !should_skip_object_preview(type_name) {
+        return format_object_preview(&raws);
+    }
+    None
+}
+
+/// Replaces `netcoredbg` bare type placeholders with Visual Studio–style
+/// summaries (`Count = N`, `{ Name = "Alice", Language = "C#" }`, `string[0]`).
+pub fn enrich_node_summary(
+    session_id: u64,
+    stop_generation: u64,
+    node: &mut DebugVariableNode,
+    virtual_store: &mut VirtualVariableStore,
+    inspector: &dyn DapInspector,
+) {
+    if let Some(summary) = compute_summary(
+        session_id,
+        stop_generation,
+        &node.value,
+        &node.type_name,
+        node.variables_reference,
+        virtual_store,
+        inspector,
+    ) {
+        node.value = summary;
+    }
+}
+
+/// Enriches a DataTip or QuickWatch evaluation result using the same Visual
+/// Studio summary rules as Locals/Autos/Watch.
+pub fn enrich_evaluate_result(
+    session_id: u64,
+    stop_generation: u64,
+    result: &mut DebugEvaluateResult,
+    virtual_store: &mut VirtualVariableStore,
+    inspector: &dyn DapInspector,
+) {
+    if result.error_message.is_some() {
+        return;
+    }
+    if let Some(summary) = compute_summary(
+        session_id,
+        stop_generation,
+        &result.value,
+        &result.type_name,
+        result.variables_reference,
+        virtual_store,
+        inspector,
+    ) {
+        result.value = summary;
+    }
+}
+
+/// Bounded summary enrichment across Locals and Autos for low-latency pauses.
+pub fn enrich_variables_snapshot(
+    session_id: u64,
+    stop_generation: u64,
+    snapshot: &mut DebugVariablesSnapshot,
+    virtual_store: &mut VirtualVariableStore,
+    inspector: &dyn DapInspector,
+) {
+    for node in snapshot.locals.iter_mut().take(MAX_SUMMARY_LOCAL_ENRICH) {
+        enrich_node_summary(session_id, stop_generation, node, virtual_store, inspector);
+    }
+    for node in snapshot.autos.iter_mut().take(MAX_SUMMARY_AUTO_ENRICH) {
+        enrich_node_summary(session_id, stop_generation, node, virtual_store, inspector);
+    }
+}
+
+fn make_raw_view_node(
+    session_id: u64,
+    stop_generation: u64,
+    underlying_ref: u64,
+    virtual_store: &mut VirtualVariableStore,
+) -> DebugVariableNode {
+    let raw_ref = virtual_store.insert(
+        session_id,
+        stop_generation,
+        VirtualVariableEntry::RawView { underlying_ref },
+    );
+    DebugVariableNode {
+        id: format!("raw:{underlying_ref}"),
+        name: "Raw View".to_string(),
+        value: String::new(),
+        type_name: String::new(),
+        evaluate_name: None,
+        variables_reference: raw_ref,
+        has_children: true,
+        changed: false,
+        error_message: None,
+        can_set_value: false,
+    }
+}
+
+fn debug_node_from_raw(
+    parent_ref: u64,
+    index: usize,
+    raw: RawDapVariable,
+    supports_set: bool,
+    changed: bool,
+    name_override: Option<String>,
+) -> DebugVariableNode {
+    let name = name_override.unwrap_or_else(|| raw.name.clone());
+    let can_set_value = supports_set && !name.starts_with('$') && !name.starts_with('<');
+    DebugVariableNode {
+        id: format!("child:{parent_ref}:{index}:{name}"),
+        name: name.clone(),
+        value: raw.value,
+        type_name: raw.type_name.unwrap_or_default(),
+        evaluate_name: raw.evaluate_name.or(Some(name)),
+        variables_reference: raw.variables_reference,
+        has_children: raw.variables_reference != 0,
+        changed,
+        error_message: None,
+        can_set_value,
+    }
+}
+
+fn is_array_element_list(raws: &[RawDapVariable]) -> bool {
+    !raws.is_empty()
+        && raws
+            .iter()
+            .take(4)
+            .all(|raw| raw.name.starts_with('[') && raw.name.ends_with(']'))
+}
+
+/// Expands a variable reference using Visual Studio–style proxies for
+/// `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`, clean
+/// `Non-Public members` grouping, `TargetParameterCountException` filtering,
+/// and `Raw View` fallback.
+#[allow(clippy::too_many_arguments)]
+pub fn expand_variable_children_enriched(
+    session_id: u64,
+    stop_generation: u64,
+    parent_variables_ref: u64,
+    ancestor_refs: &[u64],
+    tracker: &mut VariableChangeTracker,
+    virtual_store: &mut VirtualVariableStore,
+    inspector: &dyn DapInspector,
+) -> Result<Vec<DebugVariableNode>, String> {
+    if inspector.current_stop_generation() != stop_generation {
+        return Err(stale_error(session_id, stop_generation));
+    }
+    if parent_variables_ref == 0 {
+        return Ok(Vec::new());
+    }
+    if ancestor_refs.contains(&parent_variables_ref) {
+        return Ok(vec![cycle_detected_node(parent_variables_ref)]);
+    }
+
+    if (parent_variables_ref & VIRTUAL_VAR_REF_BIT) != 0 {
+        return match virtual_store
+            .get(session_id, stop_generation, parent_variables_ref)
+            .cloned()
+        {
+            Some(VirtualVariableEntry::StaticGroup { children }) => Ok(children),
+            Some(VirtualVariableEntry::RawView { underlying_ref }) => expand_variable_children(
+                session_id,
+                stop_generation,
+                underlying_ref,
+                &[],
+                tracker,
+                inspector,
+            ),
+            None => Ok(Vec::new()),
+        };
+    }
+
+    let raw_variables = match virtual_store.fetch_raw_cached(
+        session_id,
+        stop_generation,
+        parent_variables_ref,
+        inspector,
+    ) {
+        Ok(variables) => variables,
+        Err(error) => {
+            if inspector.current_stop_generation() != stop_generation {
+                return Err(stale_error(session_id, stop_generation));
+            }
+            return Ok(vec![expansion_error_node(parent_variables_ref, error)]);
+        }
+    };
+
+    let supports_set = inspector.supports_set_variable();
+    let scope_key = format!("expand:{parent_variables_ref}");
+
+    // Case A: List<T> / ReadOnlyCollection / ObservableCollection
+    if let (Some(items_field), Some(size)) = (
+        raw_variables
+            .iter()
+            .find(|r| r.name == "_items" && r.variables_reference != 0),
+        parse_usize_field(&raw_variables, &["_size"]),
+    ) && let Ok(item_elements) = virtual_store.fetch_raw_cached(
+        session_id,
+        stop_generation,
+        items_field.variables_reference,
+        inspector,
+    ) {
+        let take_count = size.min(MAX_LIST_PREVIEW_ITEMS).min(item_elements.len());
+        let mut nodes = Vec::with_capacity(take_count + 2);
+        for (index, raw) in item_elements.into_iter().take(take_count).enumerate() {
+            let label = format!("[{index}]");
+            let changed = tracker.record_value(session_id, &scope_key, &label, &raw.value);
+            let mut node = debug_node_from_raw(
+                parent_variables_ref,
+                index,
+                raw,
+                supports_set,
+                changed,
+                Some(label),
+            );
+            if index < MAX_ELEMENT_SUMMARY_ENRICH {
+                enrich_node_summary(session_id, stop_generation, &mut node, virtual_store, inspector);
+            }
+            nodes.push(node);
+        }
+        if size > MAX_LIST_PREVIEW_ITEMS {
+            nodes.push(DebugVariableNode {
+                id: format!("more:{parent_variables_ref}"),
+                name: format!("… ({} more items)", size - MAX_LIST_PREVIEW_ITEMS),
+                value: String::new(),
+                type_name: String::new(),
+                evaluate_name: None,
+                variables_reference: 0,
+                has_children: false,
+                changed: false,
+                error_message: None,
+                can_set_value: false,
+            });
+        }
+        nodes.push(make_raw_view_node(
+            session_id,
+            stop_generation,
+            parent_variables_ref,
+            virtual_store,
+        ));
+        return Ok(nodes);
+    }
+
+    // Case B/C: Dictionary<K,V> or HashSet<T> backed by `_entries` + `_count`
+    if let (Some(entries_field), Some(count)) = (
+        raw_variables
+            .iter()
+            .find(|r| r.name == "_entries" && r.variables_reference != 0),
+        parse_usize_field(&raw_variables, &["_count"]),
+    ) && let Ok(entry_elements) = virtual_store.fetch_raw_cached(
+        session_id,
+        stop_generation,
+        entries_field.variables_reference,
+        inspector,
+    ) {
+        let free_count = parse_usize_field(&raw_variables, &["_freeCount"]).unwrap_or(0);
+        let mut nodes = Vec::new();
+        let mut emitted = 0usize;
+        for entry_raw in entry_elements {
+            if emitted >= count.min(MAX_DICT_PREVIEW_ITEMS) {
+                break;
+            }
+            if entry_raw.variables_reference == 0 {
+                continue;
+            }
+            let Ok(fields) = virtual_store.fetch_raw_cached(
+                session_id,
+                stop_generation,
+                entry_raw.variables_reference,
+                inspector,
+            ) else {
+                continue;
+            };
+            if free_count > 0
+                && let Some(next_field) = fields.iter().find(|f| f.name == "next")
+                && next_field.value.trim().parse::<i64>().is_ok_and(|v| v < -1)
+            {
+                continue;
+            }
+            let key_field = fields
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case("key"))
+                .cloned();
+            let value_field = fields
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case("value"))
+                .cloned();
+
+            if let (Some(key_raw), Some(val_raw)) = (key_field, value_field.clone()) {
+                let mut key_node = debug_node_from_raw(
+                    parent_variables_ref,
+                    emitted * 2,
+                    key_raw,
+                    false,
+                    false,
+                    Some("Key".to_string()),
+                );
+                let mut val_node = debug_node_from_raw(
+                    parent_variables_ref,
+                    emitted * 2 + 1,
+                    val_raw,
+                    supports_set,
+                    false,
+                    Some("Value".to_string()),
+                );
+                if emitted < MAX_ELEMENT_SUMMARY_ENRICH {
+                    enrich_node_summary(
+                        session_id,
+                        stop_generation,
+                        &mut key_node,
+                        virtual_store,
+                        inspector,
+                    );
+                    enrich_node_summary(
+                        session_id,
+                        stop_generation,
+                        &mut val_node,
+                        virtual_store,
+                        inspector,
+                    );
+                }
+                let summary = format!(
+                    "[{}, {}]",
+                    truncate_preview(&key_node.value, 28),
+                    truncate_preview(&val_node.value, 40)
+                );
+                let group_ref = virtual_store.insert(
+                    session_id,
+                    stop_generation,
+                    VirtualVariableEntry::StaticGroup {
+                        children: vec![key_node, val_node],
+                    },
+                );
+                let label = format!("[{emitted}]");
+                let changed = tracker.record_value(session_id, &scope_key, &label, &summary);
+                nodes.push(DebugVariableNode {
+                    id: format!("dict:{parent_variables_ref}:{emitted}"),
+                    name: label,
+                    value: summary,
+                    type_name: entry_raw.type_name.unwrap_or_default(),
+                    evaluate_name: None,
+                    variables_reference: group_ref,
+                    has_children: true,
+                    changed,
+                    error_message: None,
+                    can_set_value: false,
+                });
+                emitted += 1;
+            } else if let Some(val_raw) = value_field {
+                let label = format!("[{emitted}]");
+                let changed = tracker.record_value(session_id, &scope_key, &label, &val_raw.value);
+                let mut node = debug_node_from_raw(
+                    parent_variables_ref,
+                    emitted,
+                    val_raw,
+                    false,
+                    changed,
+                    Some(label),
+                );
+                if emitted < MAX_ELEMENT_SUMMARY_ENRICH {
+                    enrich_node_summary(
+                        session_id,
+                        stop_generation,
+                        &mut node,
+                        virtual_store,
+                        inspector,
+                    );
+                }
+                nodes.push(node);
+                emitted += 1;
+            }
+        }
+        if count > MAX_DICT_PREVIEW_ITEMS {
+            nodes.push(DebugVariableNode {
+                id: format!("more:{parent_variables_ref}"),
+                name: format!("… ({} more items)", count - MAX_DICT_PREVIEW_ITEMS),
+                value: String::new(),
+                type_name: String::new(),
+                evaluate_name: None,
+                variables_reference: 0,
+                has_children: false,
+                changed: false,
+                error_message: None,
+                can_set_value: false,
+            });
+        }
+        nodes.push(make_raw_view_node(
+            session_id,
+            stop_generation,
+            parent_variables_ref,
+            virtual_store,
+        ));
+        return Ok(nodes);
+    }
+
+    // Case D: Queue<T> / Stack<T> backed by `_array` + `_size` (optional `_head`)
+    if let (Some(array_field), Some(size)) = (
+        raw_variables
+            .iter()
+            .find(|r| r.name == "_array" && r.variables_reference != 0),
+        parse_usize_field(&raw_variables, &["_size"]),
+    ) && let Ok(elements) = virtual_store.fetch_raw_cached(
+        session_id,
+        stop_generation,
+        array_field.variables_reference,
+        inspector,
+    ) {
+        let len = elements.len();
+        let head = parse_usize_field(&raw_variables, &["_head"]).unwrap_or(0);
+        let take_count = size.min(MAX_LIST_PREVIEW_ITEMS).min(len);
+        let mut nodes = Vec::with_capacity(take_count + 2);
+        for index in 0..take_count {
+            let slot = (head + index) % len.max(1);
+            let raw = elements[slot].clone();
+            let label = format!("[{index}]");
+            let changed = tracker.record_value(session_id, &scope_key, &label, &raw.value);
+            let mut node = debug_node_from_raw(
+                parent_variables_ref,
+                index,
+                raw,
+                false,
+                changed,
+                Some(label),
+            );
+            if index < MAX_ELEMENT_SUMMARY_ENRICH {
+                enrich_node_summary(session_id, stop_generation, &mut node, virtual_store, inspector);
+            }
+            nodes.push(node);
+        }
+        if size > MAX_LIST_PREVIEW_ITEMS {
+            nodes.push(DebugVariableNode {
+                id: format!("more:{parent_variables_ref}"),
+                name: format!("… ({} more items)", size - MAX_LIST_PREVIEW_ITEMS),
+                value: String::new(),
+                type_name: String::new(),
+                evaluate_name: None,
+                variables_reference: 0,
+                has_children: false,
+                changed: false,
+                error_message: None,
+                can_set_value: false,
+            });
+        }
+        nodes.push(make_raw_view_node(
+            session_id,
+            stop_generation,
+            parent_variables_ref,
+            virtual_store,
+        ));
+        return Ok(nodes);
+    }
+
+    // Case F: Arrays (preserve numeric index order)
+    if is_array_element_list(&raw_variables) {
+        let mut nodes = Vec::with_capacity(raw_variables.len());
+        for (index, raw) in raw_variables.into_iter().enumerate() {
+            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            let mut node = debug_node_from_raw(
+                parent_variables_ref,
+                index,
+                raw,
+                supports_set,
+                changed,
+                None,
+            );
+            if index < MAX_ELEMENT_SUMMARY_ENRICH {
+                enrich_node_summary(session_id, stop_generation, &mut node, virtual_store, inspector);
+            }
+            nodes.push(node);
+        }
+        return Ok(nodes);
+    }
+
+    // Case E: Regular C# object / record / struct
+    let mut public_members = Vec::new();
+    let mut non_public_members = Vec::new();
+    let mut static_members = Vec::new();
+    for (index, raw) in raw_variables.into_iter().enumerate() {
+        if is_target_parameter_count_error(&raw) {
+            continue;
+        }
+        if raw.name == "Static members" {
+            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            static_members.push(debug_node_from_raw(
+                parent_variables_ref,
+                index,
+                raw,
+                false,
+                changed,
+                None,
+            ));
+        } else if is_non_public_or_explicit_interface(&raw) {
+            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            non_public_members.push(debug_node_from_raw(
+                parent_variables_ref,
+                index,
+                raw,
+                supports_set,
+                changed,
+                None,
+            ));
+        } else {
+            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            public_members.push(debug_node_from_raw(
+                parent_variables_ref,
+                index,
+                raw,
+                supports_set,
+                changed,
+                None,
+            ));
+        }
+    }
+    public_members.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    non_public_members.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+
+    for node in public_members.iter_mut().take(MAX_OBJECT_CHILD_ENRICH) {
+        enrich_node_summary(session_id, stop_generation, node, virtual_store, inspector);
+    }
+
+    let mut result = public_members;
+    if !non_public_members.is_empty() {
+        let group_ref = virtual_store.insert(
+            session_id,
+            stop_generation,
+            VirtualVariableEntry::StaticGroup {
+                children: non_public_members,
+            },
+        );
+        result.push(DebugVariableNode {
+            id: format!("nonpublic:{parent_variables_ref}"),
+            name: "Non-Public members".to_string(),
+            value: String::new(),
+            type_name: String::new(),
+            evaluate_name: None,
+            variables_reference: group_ref,
+            has_children: true,
+            changed: false,
+            error_message: None,
+            can_set_value: false,
+        });
+    }
+    result.extend(static_members);
+    Ok(result)
+}

@@ -251,8 +251,11 @@ public struct DebugEditorOverlayHostView: View {
     public let showModalSheets: Bool
     public let onDataTipHoverChange: ((Bool) -> Void)?
     public let onDataTipFrameChange: ((CGRect) -> Void)?
+    public let onDataTipInteractionLockChange: ((Bool) -> Void)?
     public let onGutterHoverBarHoverChange: ((Bool) -> Void)?
+    public let onGutterHoverBarFrameChange: ((CGRect) -> Void)?
     public let onRunToClickHoverChange: ((Bool) -> Void)?
+    public let onRunToClickFrameChange: ((CGRect) -> Void)?
     public let onInspectInlineValue: ((String, UInt32, CGRect) -> Void)?
 
     @State private var measuredDataTipSize = CGSize(width: 300, height: 34)
@@ -276,8 +279,11 @@ public struct DebugEditorOverlayHostView: View {
         showModalSheets: Bool = true,
         onDataTipHoverChange: ((Bool) -> Void)? = nil,
         onDataTipFrameChange: ((CGRect) -> Void)? = nil,
+        onDataTipInteractionLockChange: ((Bool) -> Void)? = nil,
         onGutterHoverBarHoverChange: ((Bool) -> Void)? = nil,
+        onGutterHoverBarFrameChange: ((CGRect) -> Void)? = nil,
         onRunToClickHoverChange: ((Bool) -> Void)? = nil,
+        onRunToClickFrameChange: ((CGRect) -> Void)? = nil,
         onInspectInlineValue: ((String, UInt32, CGRect) -> Void)? = nil
     ) {
         self.controller = controller
@@ -294,8 +300,11 @@ public struct DebugEditorOverlayHostView: View {
         self.showModalSheets = showModalSheets
         self.onDataTipHoverChange = onDataTipHoverChange
         self.onDataTipFrameChange = onDataTipFrameChange
+        self.onDataTipInteractionLockChange = onDataTipInteractionLockChange
         self.onGutterHoverBarHoverChange = onGutterHoverBarHoverChange
+        self.onGutterHoverBarFrameChange = onGutterHoverBarFrameChange
         self.onRunToClickHoverChange = onRunToClickHoverChange
+        self.onRunToClickFrameChange = onRunToClickFrameChange
         self.onInspectInlineValue = onInspectInlineValue
     }
 
@@ -393,6 +402,29 @@ public struct DebugEditorOverlayHostView: View {
                 return CGRect(origin: dataTipOrigin, size: measuredDataTipSize)
             }()
 
+            let gutterHoverBarFrame: CGRect = {
+                guard let hoveredLine = gutterBarLine,
+                      hoveredBreakpointRecord != nil,
+                      let lineY = lineYPosition(hoveredLine) else {
+                    return .zero
+                }
+                let origin = DebugEditorOverlayHostLayout.clampedOrigin(
+                    proposed: CGPoint(x: max(2, gutterWidth - 2), y: lineY - 2),
+                    overlaySize: CGSize(width: 56, height: 26),
+                    viewportSize: viewport,
+                    padding: 4
+                )
+                return CGRect(origin: origin, size: CGSize(width: 56, height: 26))
+            }()
+
+            let runToClickFrame: CGRect = {
+                guard let line = runToClickLine, let lineY = lineYPosition(line) else {
+                    return .zero
+                }
+                let origin = CGPoint(x: gutterWidth + 4, y: lineY + max(0, (lineHeight - 18) / 2))
+                return CGRect(origin: origin, size: CGSize(width: 18, height: 18))
+            }()
+
             ZStack(alignment: .topLeading) {
                 Color.clear
                     .allowsHitTesting(false)
@@ -429,7 +461,8 @@ public struct DebugEditorOverlayHostView: View {
                                 }
                             }
                             .frame(maxWidth: remainingWidth, alignment: .leading)
-                            .offset(x: baseX, y: lineY + max(0, (lineHeight - 18) / 2))
+                            .padding(.leading, max(0, baseX))
+                            .padding(.top, max(0, lineY + max(0, (lineHeight - 18) / 2)))
                         }
                     }
                 }
@@ -440,19 +473,13 @@ public struct DebugEditorOverlayHostView: View {
                     DebugPerfTipPillView(elapsedMs: elapsedMs) {
                         controller.focusDiagnosticToolsForPerfTip()
                     }
-                    .offset(x: perfTipOrigin.x, y: perfTipOrigin.y)
+                    .padding(.leading, max(0, perfTipOrigin.x))
+                    .padding(.top, max(0, perfTipOrigin.y))
                 }
 
                 // 3. Zero-gap gutter breakpoint hover bar (#118)
-                if let hoveredLine = gutterBarLine,
-                   let record = hoveredBreakpointRecord,
-                   let lineY = lineYPosition(hoveredLine) {
-                    let origin = DebugEditorOverlayHostLayout.clampedOrigin(
-                        proposed: CGPoint(x: max(2, gutterWidth - 2), y: lineY - 2),
-                        overlaySize: CGSize(width: 56, height: 26),
-                        viewportSize: viewport,
-                        padding: 4
-                    )
+                if let record = hoveredBreakpointRecord,
+                   !gutterHoverBarFrame.isEmpty {
                     DebugGutterHoverBarView(
                         record: record,
                         onOpenSettings: {
@@ -465,18 +492,28 @@ public struct DebugEditorOverlayHostView: View {
                     .onHover { hovering in
                         onGutterHoverBarHoverChange?(hovering)
                     }
-                    .offset(x: origin.x, y: origin.y)
+                    .onDisappear {
+                        onGutterHoverBarHoverChange?(false)
+                        onGutterHoverBarFrameChange?(.zero)
+                    }
+                    .padding(.leading, max(0, gutterHoverBarFrame.minX))
+                    .padding(.top, max(0, gutterHoverBarFrame.minY))
                 }
 
                 // 4. Visual Studio editor-line-hover Run to Click glyph (#822)
-                if let line = runToClickLine, let lineY = lineYPosition(line) {
+                if let line = runToClickLine, !runToClickFrame.isEmpty {
                     DebugRunToClickGlyphView(line: line) {
                         controller.runToClick(filePath: filePath, line: line)
                     }
                     .onHover { hovering in
                         onRunToClickHoverChange?(hovering)
                     }
-                    .offset(x: gutterWidth + 4, y: lineY + max(0, (lineHeight - 18) / 2))
+                    .onDisappear {
+                        onRunToClickHoverChange?(false)
+                        onRunToClickFrameChange?(.zero)
+                    }
+                    .padding(.leading, max(0, runToClickFrame.minX))
+                    .padding(.top, max(0, runToClickFrame.minY))
                 }
 
                 // 5. Pinned DataTip cards beside source (#242)
@@ -497,7 +534,8 @@ public struct DebugEditorOverlayHostView: View {
                             .opacity(effectiveControlTransparent ? 0.15 : 1.0)
                             .allowsHitTesting(!effectiveControlTransparent)
                             .animation(.easeOut(duration: 0.12), value: effectiveControlTransparent)
-                            .offset(x: origin.x, y: origin.y)
+                            .padding(.leading, max(0, origin.x))
+                            .padding(.top, max(0, origin.y))
                     }
                 }
 
@@ -515,7 +553,8 @@ public struct DebugEditorOverlayHostView: View {
                         controller: controller,
                         availableWidth: viewport.width
                     )
-                    .offset(x: origin.x, y: origin.y)
+                    .padding(.leading, max(0, origin.x))
+                    .padding(.top, max(0, origin.y))
                 }
 
                 // 7. Inline Exception Helper card beside throwing line (#819)
@@ -532,7 +571,8 @@ public struct DebugEditorOverlayHostView: View {
                         .opacity(effectiveControlTransparent ? 0.15 : 1.0)
                         .allowsHitTesting(!effectiveControlTransparent)
                         .animation(.easeOut(duration: 0.12), value: effectiveControlTransparent)
-                        .offset(x: origin.x, y: origin.y)
+                        .padding(.leading, max(0, origin.x))
+                        .padding(.top, max(0, origin.y))
                 }
 
                 // 8. Token-anchored hover DataTip popover (#823)
@@ -545,6 +585,7 @@ public struct DebugEditorOverlayHostView: View {
                         isTransparent: effectiveControlTransparent,
                         onInteractionLockChange: { locked in
                             isDataTipInteractionLocked = locked
+                            onDataTipInteractionLockChange?(locked)
                             onDataTipHoverChange?(isHoveringDataTip || locked)
                         }
                     )
@@ -558,10 +599,12 @@ public struct DebugEditorOverlayHostView: View {
                     .onDisappear {
                         isHoveringDataTip = false
                         isDataTipInteractionLocked = false
+                        onDataTipInteractionLockChange?(false)
                         onDataTipHoverChange?(false)
                         onDataTipFrameChange?(.zero)
                     }
-                    .offset(x: dataTipOrigin.x, y: dataTipOrigin.y)
+                    .padding(.leading, max(0, dataTipOrigin.x))
+                    .padding(.top, max(0, dataTipOrigin.y))
                 }
 
                 // 9. AI Context Preview modal overlay (#142)
@@ -587,8 +630,16 @@ public struct DebugEditorOverlayHostView: View {
             .onChange(of: dataTipFrame) { _, newFrame in
                 onDataTipFrameChange?(newFrame)
             }
+            .onChange(of: gutterHoverBarFrame) { _, newFrame in
+                onGutterHoverBarFrameChange?(newFrame)
+            }
+            .onChange(of: runToClickFrame) { _, newFrame in
+                onRunToClickFrameChange?(newFrame)
+            }
             .onAppear {
                 onDataTipFrameChange?(dataTipFrame)
+                onGutterHoverBarFrameChange?(gutterHoverBarFrame)
+                onRunToClickFrameChange?(runToClickFrame)
                 updateControlMonitor(enabled: shouldMonitorControlKey)
             }
             .onChange(of: shouldMonitorControlKey) { _, enabled in
@@ -597,6 +648,8 @@ public struct DebugEditorOverlayHostView: View {
             .onDisappear {
                 updateControlMonitor(enabled: false)
                 onDataTipFrameChange?(.zero)
+                onGutterHoverBarFrameChange?(.zero)
+                onRunToClickFrameChange?(.zero)
             }
         }
         .accessibilityElement(children: .contain)
