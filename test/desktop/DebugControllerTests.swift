@@ -3741,6 +3741,53 @@ struct DebugControllerAdvancedTests {
         #expect(controller.immediatePromptError != nil)
     }
 
+    @Test("PerfTip selects exact execution bounds independent of paused inspection", arguments: [UInt64(8420), UInt64(20)])
+    func perfTipExactBounds(end: UInt64) {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(sessionID: 1, stopGeneration: 3, elapsedSinceResumeMs: 42))
+        backend.setHistoricalSnapshots([makeHistoricalSnapshot(snapshotID: 99, sessionID: 1, stopGeneration: 3)], for: 1)
+        var event = makeTimelineEvent(id: 7, relativeMs: end)
+        event.elapsedMs = 42
+        event.snapshotId = 99
+        backend.setTimelineEvents([makeTimelineEvent(id: 8, relativeMs: end + 10000), event], for: 1)
+        controller.selectSession(sessionID: 1)
+        controller.timelineSearchQuery = "unrelated"
+        controller.focusDiagnosticToolsForPerfTip(sessionID: 1, stopGeneration: 3)
+        let start = end >= 42 ? end - 42 : 0
+        #expect(controller.selectedTimeRangeMs == start...end)
+        #expect(controller.selectedTimelineEventID == 7)
+        #expect(controller.timelineEvents.map(\.id) == [7])
+        #expect(backend.telemetryQueryCalls.last?.rangeStartMs == start)
+        #expect(backend.cpuProfileCalls.last?.rangeEndMs == end)
+        backend.setSession(makeSnapshot(sessionID: 2))
+        controller.selectSession(sessionID: 2)
+        #expect(controller.selectedTimeRangeMs == nil)
+        controller.focusDiagnosticToolsForPerfTip(sessionID: 1, stopGeneration: 3)
+        #expect(controller.activeSessionID == 1)
+        #expect(controller.selectedTimeRangeMs == start...end)
+        controller.continueExecution()
+        #expect(controller.activePerfTipElapsedMs == nil)
+    }
+
+    @Test("An evicted PerfTip never substitutes a later stop")
+    func perfTipEviction() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(stopGeneration: 3))
+        backend.setHistoricalSnapshots([makeHistoricalSnapshot(snapshotID: 99, sessionID: 1, stopGeneration: 3)], for: 1)
+        var later = makeTimelineEvent(id: 8, relativeMs: 9999)
+        later.snapshotId = 100
+        backend.setTimelineEvents([later], for: 1)
+        controller.selectSession(sessionID: 1)
+        controller.focusDiagnosticToolsForPerfTip(sessionID: 1, stopGeneration: 3)
+        #expect(controller.selectedTimeRangeMs == nil)
+        #expect(controller.selectedTimelineEventID == nil)
+        #expect(controller.perfTipIntervalMessage?.contains("evicted") == true)
+    }
+
     @Test("PerfTips mirror elapsed time while paused and clear on resume and step")
     func perfTipLifecycle() async {
         let backend = MockDebugBackend()

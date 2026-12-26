@@ -253,6 +253,13 @@ public struct DebugDiagnosticToolsView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let message = controller.perfTipIntervalMessage {
+                Text(message)
+                    .font(MinkTypography.font(for: .badge))
+                    .foregroundStyle(MinkPalette.warn.color)
+                    .padding(8)
+                    .accessibilityIdentifier("debug.diagnostics.perfTipIntervalMessage")
+            }
             headerToolbar
             MinkHairlineDivider()
             synchronizedGraphsSection

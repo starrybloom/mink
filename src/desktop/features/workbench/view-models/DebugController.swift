@@ -315,6 +315,8 @@ public final class DebugController {
     // MARK: - PerfTips (#253)
 
     public private(set) var activePerfTipElapsedMs: UInt64?
+    public private(set) var perfTipIntervalMessage: String?
+    @ObservationIgnored private var timeRangeSessionID: UInt64?
 
     // MARK: - Diagnostic Tools (#248, #250–#252)
 
@@ -857,6 +859,10 @@ public final class DebugController {
         refreshDiagnostics: Bool
     ) {
         let sessionID = snapshot.sessionId
+        if timeRangeSessionID != sessionID {
+            selectedTimeRangeMs = nil
+            perfTipIntervalMessage = nil
+        }
         expandedRoots = nil
         activeSessionID = sessionID
         localInFlightCommand = nil
@@ -2771,9 +2777,35 @@ public final class DebugController {
 
     // MARK: - PerfTips
 
-    public func focusDiagnosticToolsForPerfTip() {
+    public func focusDiagnosticToolsForPerfTip(sessionID: UInt64? = nil, stopGeneration: UInt64? = nil) {
         activeDiagnosticTab = .events
-        onRequestDiagnosticTools?(activeSessionID ?? 0)
+        guard let id = sessionID ?? activeSessionID, let backend else {
+            onRequestDiagnosticTools?(sessionID ?? activeSessionID ?? 0)
+            return
+        }
+        let stop = stopGeneration ?? activeSession?.stopGeneration
+        if activeSessionID != id { selectSession(sessionID: id) }
+        guard activeSessionID == id else { return }
+        activeDiagnosticTab = .events
+        defer { onRequestDiagnosticTools?(id) }
+        let retained = backend.queryTimeline(sessionID: id, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil)
+        timelineBySession[id] = retained.events
+        guard let snapshot = backend.listHistoricalSnapshots(sessionID: id).first(where: { $0.stopGeneration == stop }),
+              let event = retained.events.first(where: { $0.sessionId == id && $0.snapshotId == snapshot.snapshotID }),
+              let elapsed = event.elapsedMs else {
+            setSelectedTimeRange(nil)
+            selectedTimelineEventID = nil
+            perfTipIntervalMessage = "The PerfTip interval is unavailable or has been evicted."
+            return
+        }
+        timelineCategoryFilters = []
+        timelineSearchQuery = ""
+        let start = event.relativeMs >= elapsed ? event.relativeMs - elapsed : 0
+        setSelectedTimeRange(start...event.relativeMs)
+        selectTimelineEvent(id: event.id)
+        if let retainedFrom = retained.retainedFromMs, retainedFrom > start {
+            perfTipIntervalMessage = "Part of this PerfTip interval was evicted; only retained diagnostics are shown."
+        }
     }
 
     // MARK: - Diagnostic Tools: Events & Telemetry
@@ -2869,6 +2901,9 @@ public final class DebugController {
 
     public func setSelectedTimeRange(_ range: ClosedRange<UInt64>?) {
         selectedTimeRangeMs = range
+        timeRangeSessionID = activeSessionID
+        perfTipIntervalMessage = nil
+        refreshMemorySnapshots()
         refreshTimeline()
         refreshTelemetry()
         refreshCPUProfile()
@@ -2954,6 +2989,7 @@ public final class DebugController {
 
     private func applyMemorySnapshotSummary(_ summary: MemorySnapshotSummary) {
         guard summary.snapshotID != 0 else { return }
+        if let range = selectedTimeRangeMs, !range.contains(summary.relativeMs) { return }
         if let index = memorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
             memorySnapshots[index] = summary
         } else {
@@ -2996,7 +3032,9 @@ public final class DebugController {
         }
         let loaded = backend.listMemorySnapshots(sessionID: sessionID)
         guard activeSessionID == sessionID else { return }
-        memorySnapshots = loaded.sorted { $0.snapshotID < $1.snapshotID }
+        memorySnapshots = loaded.filter { snapshot in
+            selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
+        }.sorted { $0.snapshotID < $1.snapshotID }
         if let selected = selectedMemorySnapshotID, !memorySnapshots.contains(where: { $0.snapshotID == selected }) {
             selectedMemorySnapshotID = nil
             memoryComparison = nil
