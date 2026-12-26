@@ -1198,6 +1198,61 @@ fn evaluate_quick_watch_reuses_lazy_children_and_rejects_stale() {
     assert!(stale.to_lowercase().contains("stale"));
 }
 
+#[test]
+fn evaluate_paths_preserve_zero_frame_and_omit_negative_or_missing_frames() {
+    let mock = MockDapInspector::new(3);
+    mock.set_evaluate_ok("x", "1", Some("int"), 0);
+
+    let quick_zero = evaluate_quick_watch(1, 3, 0, "x", &mock).unwrap();
+    let quick_positive = evaluate_quick_watch(1, 3, 12, "x", &mock).unwrap();
+    let quick_synthetic = evaluate_quick_watch(1, 3, -1, "x", &mock).unwrap();
+    assert_eq!(quick_zero.frame_id, 0);
+    assert_eq!(quick_positive.frame_id, 12);
+    assert_eq!(quick_synthetic.frame_id, -1);
+
+    let hover_zero = evaluate_hover_datatip(1, 3, 0, "x", &mock)
+        .unwrap()
+        .unwrap();
+    let hover_synthetic = evaluate_hover_datatip(1, 3, -1, "x", &mock)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hover_zero.frame_id, 0);
+    assert_eq!(hover_synthetic.frame_id, -1);
+
+    let dir = temp_dir("frame-zero-watch");
+    let store = WatchStore::new(&dir);
+    store.add_watch("x").unwrap();
+    let tracker = VariableChangeTracker::new();
+    let watch_zero = evaluate_watches(1, 3, 0, &store, &tracker, &mock);
+    let watch_synthetic = evaluate_watches(1, 3, -1, &store, &tracker, &mock);
+    assert_eq!(watch_zero[0].value, "1");
+    assert_eq!(watch_synthetic[0].value, "1");
+
+    let mut console = DebugConsoleStore::new();
+    evaluate_immediate(1, 3, 0, "?x", &mut console, &mock).unwrap();
+    evaluate_immediate(1, 3, -1, "?x", &mut console, &mock).unwrap();
+
+    let frames: Vec<Option<i64>> = mock
+        .evaluate_calls()
+        .into_iter()
+        .map(|(_, frame_id, _)| frame_id)
+        .collect();
+    assert_eq!(
+        frames,
+        vec![
+            Some(0),
+            Some(12),
+            None,
+            Some(0),
+            None,
+            Some(0),
+            None,
+            Some(0),
+            None,
+        ]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Editor DataTips & pinned DataTips (#823, #242)
 // ---------------------------------------------------------------------------

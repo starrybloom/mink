@@ -1577,7 +1577,9 @@ impl WorkspaceTools {
             return None;
         }
         let thread_id = snapshot.active_thread_id?;
-        let frame_id = snapshot.active_frame_id.unwrap_or(0);
+        let frame_id = snapshot
+            .active_frame_id
+            .unwrap_or(crate::debug::inspection::NO_FRAME_ID);
         let inspector = crate::debug::SessionDapInspector::new(session);
         let mut helper = crate::debug::inspection::build_exception_helper(
             session_id,
@@ -1724,7 +1726,9 @@ impl WorkspaceTools {
             && let Some(session) = state.sessions.get_session(session_id)
         {
             let snapshot = session.snapshot();
-            let resolved_frame = frame_id.or(snapshot.active_frame_id).unwrap_or(0);
+            let resolved_frame = frame_id
+                .or(snapshot.active_frame_id)
+                .unwrap_or(crate::debug::inspection::NO_FRAME_ID);
             let inspector = crate::debug::SessionDapInspector::new(session);
             state.pinned_datatips.refresh_pinned_datatips(
                 session_id,
@@ -2178,7 +2182,7 @@ fn debug_watch_rows(
     {
         let resolved_frame = frame_id
             .or_else(|| session.snapshot().active_frame_id)
-            .unwrap_or(0);
+            .unwrap_or(crate::debug::inspection::NO_FRAME_ID);
         let inspector = crate::debug::SessionDapInspector::new(session);
         let mut rows = crate::debug::inspection::evaluate_watches(
             session_id,
