@@ -441,7 +441,7 @@ public struct DebugPinnedDataTipCardView: View {
             isChildrenExpanded = true
             controller.expandVariable(
                 reference: record.variablesReference,
-                ancestors: [record.variablesReference]
+                ancestors: []
             )
         }
     }

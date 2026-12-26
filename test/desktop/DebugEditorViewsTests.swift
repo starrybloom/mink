@@ -483,7 +483,7 @@ struct DebugEditorViewsTests {
         #expect(controller.activeAIContextPreview?.includedSources.contains(.exception) == true)
 
         // View Details expands exception object tree
-        controller.expandVariable(reference: 500, ancestors: [500])
+        controller.expandVariable(reference: 500, ancestors: [])
         #expect(controller.expandedVariableChildren[500]?.first?.name == "Message")
     }
 
@@ -1670,7 +1670,7 @@ struct DebugEditorViewsTests {
             hasChildren: true
         )
         backend.setExpandResult(locals, forReference: 700)
-        controller.expandVariable(reference: 700, ancestors: [700])
+        controller.expandVariable(reference: 700, ancestors: [])
 
         for appearanceName in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
             let hosting = NSHostingView(
@@ -1697,6 +1697,9 @@ struct DebugEditorViewsTests {
         #expect(DebugValueFormatting.formatDisplayValue(raw: "-1", typeName: "sbyte", hexadecimal: true) == "0xff")
         #expect(DebugValueFormatting.formatDisplayValue(raw: "256", typeName: "short", hexadecimal: true) == "0x0100")
         #expect(DebugValueFormatting.formatDisplayValue(raw: "65535", typeName: "ushort", hexadecimal: true) == "0xffff")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "4294967296L", typeName: "long", hexadecimal: true) == "0x0000000100000000")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "-1", typeName: "long", hexadecimal: true) == "0xffffffffffffffff")
+        #expect(DebugValueFormatting.formatDisplayValue(raw: "18446744073709551615UL", typeName: "ulong", hexadecimal: true) == "0xffffffffffffffff")
         #expect(DebugValueFormatting.formatDisplayValue(raw: "255L", typeName: "long", hexadecimal: true) == "0x00000000000000ff")
         #expect(DebugValueFormatting.formatDisplayValue(raw: "255UL", typeName: "ulong", hexadecimal: true) == "0x00000000000000ff")
         #expect(DebugValueFormatting.formatDisplayValue(raw: "16", typeName: "", hexadecimal: true) == "0x00000010")
@@ -1736,6 +1739,11 @@ struct DebugEditorViewsTests {
             DebugVariableNode(id: "e1", name: "[1]", value: "{ Name = \"Ada\" }", typeName: "Developer", variablesReference: 101, hasChildren: true),
             DebugVariableNode(id: "raw", name: "Raw View", value: "", typeName: "", variablesReference: 102, hasChildren: true),
         ]
+        let more = DebugVariableNode(id: "more:1:1:2", name: "… (1 more items)", value: "", variablesReference: 12, hasChildren: true)
+        let first = DebugVisualizerSupport.collectionPages(root: 1, children: [1: [elements[0], more, elements[2]]])
+        #expect(first.total == 2 && first.next == 12 && first.rows.count == 1)
+        let complete = DebugVisualizerSupport.collectionPages(root: 1, children: [1: [elements[0], more], 12: [elements[1]]])
+        #expect(complete.next == nil && complete.rows.map(\.name) == ["[0]", "[1]"])
         let table = DebugVisualizerSupport.buildCollectionTable(
             elements: elements,
             childPropertiesByRef: [

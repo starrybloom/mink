@@ -46,7 +46,7 @@ struct MockDapInspector {
     exception_info: Arc<Mutex<Result<Option<RawDapExceptionInfo>, String>>>,
     set_variable_results: Arc<Mutex<HashMap<(u64, String), Result<RawDapSetVariableResult, String>>>>,
     evaluate_calls: Arc<Mutex<Vec<(String, Option<i64>, String)>>>,
-    variables_calls: Arc<Mutex<Vec<u64>>>,
+    variables_calls: Arc<Mutex<Vec<(u64, Option<u32>, Option<u32>)>>>,
     evaluate_hooks: Arc<Mutex<Vec<Box<dyn Fn(&str) + Send + Sync>>>>,
     stack_trace_hooks: Arc<Mutex<Vec<Box<dyn Fn(i64) + Send + Sync>>>>,
     variables_hooks: Arc<Mutex<Vec<Box<dyn Fn(u64) + Send + Sync>>>>,
@@ -188,7 +188,7 @@ impl MockDapInspector {
     }
 
     fn variables_calls(&self) -> Vec<u64> {
-        self.variables_calls.lock().unwrap().clone()
+        self.variables_calls.lock().unwrap().iter().map(|call| call.0).collect()
     }
 }
 
@@ -238,10 +238,10 @@ impl DapInspector for MockDapInspector {
     fn variables(
         &self,
         variables_reference: u64,
-        _start: Option<u32>,
-        _count: Option<u32>,
+        start: Option<u32>,
+        count: Option<u32>,
     ) -> Result<Vec<RawDapVariable>, String> {
-        self.variables_calls.lock().unwrap().push(variables_reference);
+        self.variables_calls.lock().unwrap().push((variables_reference, start, count));
         {
             let hooks = self.variables_hooks.lock().unwrap();
             for hook in hooks.iter() {
@@ -254,6 +254,10 @@ impl DapInspector for MockDapInspector {
             .get(&variables_reference)
             .cloned()
             .unwrap_or_else(|| Ok(Vec::new()))
+            .map(|rows| rows.into_iter()
+                .skip(start.unwrap_or(0) as usize)
+                .take(count.unwrap_or(u32::MAX) as usize)
+                .collect())
     }
 
     fn set_variable(
@@ -618,14 +622,14 @@ fn fetch_variables_builds_locals_autos_and_tracks_changed_values() {
     mock.set_evaluate_ok("order.Customer.Name", "Alice", Some("string"), 0);
     mock.set_evaluate_ok("items.Count", "3", Some("int"), 0);
 
-    let mut tracker = VariableChangeTracker::new();
+    let tracker = VariableChangeTracker::new();
     let snapshot = fetch_variables(
         1,
         2,
         7,
         Some(&source_file),
         2,
-        &mut tracker,
+        &tracker,
         &mock,
     )
     .unwrap();
@@ -677,7 +681,7 @@ fn fetch_variables_builds_locals_autos_and_tracks_changed_values() {
         7,
         Some(&source_file),
         2,
-        &mut tracker,
+        &tracker,
         &mock,
     )
     .unwrap();
@@ -701,8 +705,8 @@ fn fetch_variables_rejects_stale_generation_mid_call() {
     mock.on_variables(move |_| {
         hook_mock.bump_generation();
     });
-    let mut tracker = VariableChangeTracker::new();
-    let error = fetch_variables(1, 5, 7, None, 0, &mut tracker, &mock).unwrap_err();
+    let tracker = VariableChangeTracker::new();
+    let error = fetch_variables(1, 5, 7, None, 0, &tracker, &mock).unwrap_err();
     assert!(error.to_lowercase().contains("stale"));
 }
 
@@ -718,8 +722,8 @@ fn expand_variable_children_is_lazy_cycle_safe_and_isolates_errors() {
     );
     mock.set_variables_error(999, "adapter blew up on children");
 
-    let mut tracker = VariableChangeTracker::new();
-    let children = expand_variable_children(1, 2, 200, &[100], &mut tracker, &mock).unwrap();
+    let tracker = VariableChangeTracker::new();
+    let children = expand_variable_children(1, 2, 200, &[100], &tracker, &mock).unwrap();
     assert_eq!(children.len(), 2);
     assert_eq!(children[0].name, "Name");
     assert_eq!(children[0].value, "Alice");
@@ -737,26 +741,26 @@ fn expand_variable_children_is_lazy_cycle_safe_and_isolates_errors() {
             raw_var("Orders", "List (2)", Some("List<Order>"), 300),
         ],
     );
-    let children2 = expand_variable_children(1, 2, 200, &[100], &mut tracker, &mock).unwrap();
+    let children2 = expand_variable_children(1, 2, 200, &[100], &tracker, &mock).unwrap();
     assert!(children2[0].changed);
     assert!(!children2[1].changed);
 
     let calls_before_cycle = mock.variables_calls().len();
-    let cycle = expand_variable_children(1, 2, 200, &[100, 200], &mut tracker, &mock).unwrap();
+    let cycle = expand_variable_children(1, 2, 200, &[100, 200], &tracker, &mock).unwrap();
     assert_eq!(cycle.len(), 1);
     assert_eq!(cycle[0].variables_reference, 0);
     assert!(!cycle[0].has_children);
     assert!(cycle[0].error_message.as_deref().unwrap().to_lowercase().contains("cycle"));
     assert_eq!(mock.variables_calls().len(), calls_before_cycle);
 
-    let isolated = expand_variable_children(1, 2, 999, &[], &mut tracker, &mock).unwrap();
+    let isolated = expand_variable_children(1, 2, 999, &[], &tracker, &mock).unwrap();
     assert_eq!(isolated.len(), 1);
     assert_eq!(isolated[0].variables_reference, 0);
     assert!(!isolated[0].has_children);
     assert!(isolated[0].error_message.as_deref().unwrap().contains("adapter blew up"));
     assert!(isolated[0].value.contains("adapter blew up"));
 
-    let stale_before = expand_variable_children(1, 1, 200, &[], &mut tracker, &mock).unwrap_err();
+    let stale_before = expand_variable_children(1, 1, 200, &[], &tracker, &mock).unwrap_err();
     assert!(stale_before.to_lowercase().contains("stale"));
 
     let late_mock = MockDapInspector::new(3);
@@ -768,7 +772,7 @@ fn expand_variable_children_is_lazy_cycle_safe_and_isolates_errors() {
         }
     });
     let stale_after =
-        expand_variable_children(1, 3, 500, &[], &mut tracker, &late_mock).unwrap_err();
+        expand_variable_children(1, 3, 500, &[], &tracker, &late_mock).unwrap_err();
     assert!(stale_after.to_lowercase().contains("stale"));
 }
 
@@ -900,8 +904,8 @@ fn evaluate_watches_isolates_errors_tracks_changes_and_marks_stale_when_running(
     mock.set_evaluate_error("bad.Var", "CS0103: bad does not exist");
     mock.set_evaluate_ok("items.Count", "3", Some("int"), 0);
 
-    let mut tracker = VariableChangeTracker::new();
-    let rows = evaluate_watches(1, 2, 7, &store, &mut tracker, &mock);
+    let tracker = VariableChangeTracker::new();
+    let rows = evaluate_watches(1, 2, 7, &store, &tracker, &mock);
     assert_eq!(rows.len(), 3);
     let row = |id: &str| rows.iter().find(|entry| entry.id == id).unwrap();
     assert_eq!(row(&order.id).value, "10");
@@ -920,7 +924,7 @@ fn evaluate_watches_isolates_errors_tracks_changes_and_marks_stale_when_running(
 
     mock.set_generation(3);
     mock.set_evaluate_ok("order.Total", "12", Some("decimal"), 0);
-    let rows2 = evaluate_watches(1, 3, 7, &store, &mut tracker, &mock);
+    let rows2 = evaluate_watches(1, 3, 7, &store, &tracker, &mock);
     let row2 = |id: &str| rows2.iter().find(|entry| entry.id == id).unwrap();
     assert!(row2(&order.id).changed);
     assert_eq!(row2(&order.id).value, "12");
@@ -935,13 +939,13 @@ fn evaluate_watches_isolates_errors_tracks_changes_and_marks_stale_when_running(
 
     let calls_before_running = mock.evaluate_calls().len();
     mock.set_paused(false);
-    let running_rows = evaluate_watches(1, 3, 7, &store, &mut tracker, &mock);
+    let running_rows = evaluate_watches(1, 3, 7, &store, &tracker, &mock);
     assert_eq!(running_rows.len(), 3);
     assert!(running_rows.iter().all(|entry| entry.is_stale));
     assert_eq!(mock.evaluate_calls().len(), calls_before_running);
 
     mock.set_paused(true);
-    let wrong_generation = evaluate_watches(1, 2, 7, &store, &mut tracker, &mock);
+    let wrong_generation = evaluate_watches(1, 2, 7, &store, &tracker, &mock);
     assert_eq!(wrong_generation.len(), 3);
     assert!(wrong_generation.iter().all(|entry| entry.is_stale));
 }
@@ -964,8 +968,8 @@ fn evaluate_watches_discards_in_flight_deleted_and_updated_watches() {
         }
     });
 
-    let mut tracker = VariableChangeTracker::new();
-    let rows = evaluate_watches(1, 1, 5, &store, &mut tracker, &mock);
+    let tracker = VariableChangeTracker::new();
+    let rows = evaluate_watches(1, 1, 5, &store, &tracker, &mock);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, kept.id);
     assert_eq!(rows[0].value, "2");
@@ -985,7 +989,7 @@ fn evaluate_watches_discards_in_flight_deleted_and_updated_watches() {
             let _ = hook_store2.update_watch(&watch_id, "new_expr");
         }
     });
-    let rows2 = evaluate_watches(1, 1, 5, &store2, &mut tracker, &mock2);
+    let rows2 = evaluate_watches(1, 1, 5, &store2, &tracker, &mock2);
     assert_eq!(rows2.len(), 1);
     assert_eq!(rows2[0].expression, "new_expr");
     assert_eq!(rows2[0].value, "");
@@ -1015,8 +1019,8 @@ fn evaluate_quick_watch_reuses_lazy_children_and_rejects_stale() {
     assert_eq!(calls[0].1, Some(9));
     assert_eq!(calls[0].2, "watch");
 
-    let mut tracker = VariableChangeTracker::new();
-    let children = expand_variable_children(1, 5, 42, &[], &mut tracker, &mock).unwrap();
+    let tracker = VariableChangeTracker::new();
+    let children = expand_variable_children(1, 5, 42, &[], &tracker, &mock).unwrap();
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].name, "Name");
 
@@ -1128,14 +1132,14 @@ fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
     mock.set_evaluate_ok("order.Total", "10", Some("decimal"), 0);
     mock.set_evaluate_error("items.Count", "not in scope");
 
-    let mut tracker = VariableChangeTracker::new();
+    let tracker = VariableChangeTracker::new();
     let rows = store.refresh_pinned_datatips(
         1,
         2,
         7,
         Some(&file_a),
         true,
-        &mut tracker,
+        &tracker,
         &mock,
     );
     assert_eq!(rows.len(), 2);
@@ -1156,7 +1160,7 @@ fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
         7,
         Some(&file_a),
         true,
-        &mut tracker,
+        &tracker,
         &mock,
     );
     let row2 = |id: &str| rows2.iter().find(|record| record.id == id).unwrap();
@@ -1171,7 +1175,7 @@ fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
         7,
         Some(&file_a),
         false,
-        &mut tracker,
+        &tracker,
         &mock,
     );
     assert_eq!(rows_running.len(), 2);
@@ -1195,7 +1199,7 @@ fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
         7,
         Some(&file_a),
         true,
-        &mut tracker,
+        &tracker,
         &mock,
     );
     assert!(rows_adapter_running.iter().all(|record| !record.is_available));
@@ -1216,7 +1220,7 @@ fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
         7,
         Some(&file_a),
         true,
-        &mut tracker,
+        &tracker,
         &stale_mock,
     );
     assert!(rows_stale.iter().all(|record| !record.is_available && record.value.is_empty()));
@@ -1665,8 +1669,8 @@ fn enriches_and_expands_list_with_count_object_previews_and_raw_view() {
         ],
     );
 
-    let mut store = VirtualVariableStore::new();
-    let mut tracker = VariableChangeTracker::new();
+    let store = VirtualVariableStore::new();
+    let tracker = VariableChangeTracker::new();
     let mut node = DebugVariableNode {
         id: "dev".to_string(),
         name: "developers".to_string(),
@@ -1680,7 +1684,7 @@ fn enriches_and_expands_list_with_count_object_previews_and_raw_view() {
         can_set_value: false,
     };
 
-    enrich_node_summary(1, 3, &mut node, &mut store, &mock);
+    enrich_node_summary(1, 3, &mut node, &store, &mock);
     assert_eq!(node.value, "Count = 2");
 
     // Repeated summary/expand hits cache without redundant DAP calls for ref 2.
@@ -1688,7 +1692,7 @@ fn enriches_and_expands_list_with_count_object_previews_and_raw_view() {
     assert_eq!(calls_after_summary, 1);
 
     let children =
-        expand_variable_children_enriched(1, 3, 2, &[], &mut tracker, &mut store, &mock).unwrap();
+        expand_variable_children_enriched(1, 3, 2, &[], &tracker, &store, &mock).unwrap();
     assert_eq!(children.len(), 3);
     assert_eq!(children[0].name, "[0]");
     assert_eq!(children[0].value, "{ Name = \"Alice\", Language = \"C#\" }");
@@ -1704,8 +1708,8 @@ fn enriches_and_expands_list_with_count_object_previews_and_raw_view() {
         3,
         children[2].variables_reference,
         &[2],
-        &mut tracker,
-        &mut store,
+        &tracker,
+        &store,
         &mock,
     )
     .unwrap();
@@ -1720,7 +1724,7 @@ fn enriches_and_expands_dictionary_entries_with_key_value_and_raw_view() {
         3,
         vec![
             raw_var("_entries", "{Entry[3]}", Some("Entry[]"), 10),
-            raw_var("_count", "2", Some("int"), 0),
+            raw_var("_count", "3", Some("int"), 0),
             raw_var("_freeCount", "1", Some("int"), 0),
         ],
     );
@@ -1757,8 +1761,8 @@ fn enriches_and_expands_dictionary_entries_with_key_value_and_raw_view() {
         ],
     );
 
-    let mut store = VirtualVariableStore::new();
-    let mut tracker = VariableChangeTracker::new();
+    let store = VirtualVariableStore::new();
+    let tracker = VariableChangeTracker::new();
     let mut eval = DebugEvaluateResult {
         session_id: 1,
         stop_generation: 4,
@@ -1771,11 +1775,11 @@ fn enriches_and_expands_dictionary_entries_with_key_value_and_raw_view() {
         error_message: None,
     };
 
-    enrich_evaluate_result(1, 4, &mut eval, &mut store, &mock);
+    enrich_evaluate_result(1, 4, &mut eval, &store, &mock);
     assert_eq!(eval.value, "Count = 2");
 
     let children =
-        expand_variable_children_enriched(1, 4, 3, &[], &mut tracker, &mut store, &mock).unwrap();
+        expand_variable_children_enriched(1, 4, 3, &[], &tracker, &store, &mock).unwrap();
     assert_eq!(children.len(), 3);
     assert_eq!(children[0].name, "[0]");
     assert_eq!(children[0].value, "[\"a\", 1]");
@@ -1788,8 +1792,8 @@ fn enriches_and_expands_dictionary_entries_with_key_value_and_raw_view() {
         4,
         children[0].variables_reference,
         &[3],
-        &mut tracker,
-        &mut store,
+        &tracker,
+        &store,
         &mock,
     )
     .unwrap();
@@ -1826,10 +1830,10 @@ fn filters_target_parameter_count_errors_and_groups_non_public_members() {
         ],
     );
 
-    let mut store = VirtualVariableStore::new();
-    let mut tracker = VariableChangeTracker::new();
+    let store = VirtualVariableStore::new();
+    let tracker = VariableChangeTracker::new();
     let children =
-        expand_variable_children_enriched(1, 5, 50, &[], &mut tracker, &mut store, &mock).unwrap();
+        expand_variable_children_enriched(1, 5, 50, &[], &tracker, &store, &mock).unwrap();
     let names: Vec<&str> = children.iter().map(|n| n.name.as_str()).collect();
     assert_eq!(
         names,
@@ -1844,8 +1848,8 @@ fn filters_target_parameter_count_errors_and_groups_non_public_members() {
         5,
         non_public.variables_reference,
         &[50],
-        &mut tracker,
-        &mut store,
+        &tracker,
+        &store,
         &mock,
     )
     .unwrap();
@@ -1857,8 +1861,8 @@ fn filters_target_parameter_count_errors_and_groups_non_public_members() {
 #[test]
 fn strips_array_braces_and_preserves_cycle_protection() {
     let mock = MockDapInspector::new(2);
-    let mut store = VirtualVariableStore::new();
-    let mut tracker = VariableChangeTracker::new();
+    let store = VirtualVariableStore::new();
+    let tracker = VariableChangeTracker::new();
     let mut arr = DebugVariableNode {
         id: "arr".to_string(),
         name: "args".to_string(),
@@ -1871,11 +1875,124 @@ fn strips_array_braces_and_preserves_cycle_protection() {
         error_message: None,
         can_set_value: false,
     };
-    enrich_node_summary(1, 2, &mut arr, &mut store, &mock);
+    enrich_node_summary(1, 2, &mut arr, &store, &mock);
     assert_eq!(arr.value, "string[0]");
 
     let cycle =
-        expand_variable_children_enriched(1, 2, 10, &[10], &mut tracker, &mut store, &mock).unwrap();
+        expand_variable_children_enriched(1, 2, 10, &[10], &tracker, &store, &mock).unwrap();
     assert_eq!(cycle.len(), 1);
     assert!(cycle[0].error_message.as_deref().unwrap().to_lowercase().contains("cycle"));
+}
+
+#[test]
+fn stack_pages_are_top_first_and_skip_unused_capacity() {
+    let mock = MockDapInspector::new(1);
+    mock.set_variables(
+        1,
+        vec![
+            raw_var("_array", "{int[128]}", Some("int[]"), 2),
+            raw_var("_size", "101", Some("int"), 0),
+        ],
+    );
+    mock.set_variables(
+        2,
+        (0..128)
+            .map(|i| raw_var(&format!("[{i}]"), &i.to_string(), Some("int"), 0))
+            .collect(),
+    );
+    let store = VirtualVariableStore::new();
+    let tracker = VariableChangeTracker::new();
+    let rows = expand_variable_children_enriched(1, 1, 1, &[], &tracker, &store, &mock).unwrap();
+    assert_eq!(rows[0].value, "100");
+    assert_eq!(rows[99].value, "1");
+    assert!(rows[100].has_children);
+    let tail = expand_variable_children_enriched(
+        1,
+        1,
+        rows[100].variables_reference,
+        &[1],
+        &tracker,
+        &store,
+        &mock,
+    )
+    .unwrap();
+    assert_eq!(
+        mock.variables_calls.lock().unwrap().as_slice(),
+        &[(1, None, None), (2, Some(1), Some(100)), (2, Some(0), Some(1))]
+    );
+    assert_eq!(tail[0].name, "[100]");
+    assert_eq!(tail[0].value, "0");
+}
+
+#[test]
+fn hash_set_pages_skip_freed_slots_and_never_read_unused_capacity() {
+    let mock = MockDapInspector::new(1);
+    mock.set_variables(
+        1,
+        vec![
+            raw_var("_entries", "{Entry[128]}", Some("Entry[]"), 2),
+            raw_var("_count", "67", Some("int"), 0),
+            raw_var("_freeCount", "2", Some("int"), 0),
+        ],
+    );
+    mock.set_variables(
+        2,
+        (0..128)
+            .map(|i| raw_var(&format!("[{i}]"), "{Entry}", Some("Entry"), 10 + i))
+            .collect(),
+    );
+    for i in 0..67 {
+        let next = if i == 0 || i == 64 { "-3" } else { "-1" };
+        mock.set_variables(
+            10 + i,
+            vec![
+                raw_var("Next", next, Some("int"), 0),
+                raw_var("Value", &i.to_string(), Some("int"), 0),
+            ],
+        );
+    }
+    let store = VirtualVariableStore::new();
+    let tracker = VariableChangeTracker::new();
+    let rows = expand_variable_children_enriched(1, 1, 1, &[], &tracker, &store, &mock).unwrap();
+    assert_eq!(rows[0].value, "1");
+    assert_eq!(rows[63].value, "65");
+    let tail = expand_variable_children_enriched(
+        1,
+        1,
+        rows[64].variables_reference,
+        &[1],
+        &tracker,
+        &store,
+        &mock,
+    )
+    .unwrap();
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].value, "66");
+    assert!(!mock.variables_calls().contains(&77));
+}
+
+#[test]
+fn large_list_reads_only_requested_pages_and_rejects_stale_page_handles() {
+    let mock = MockDapInspector::new(1);
+    mock.set_variables(1, vec![
+        raw_var("_items", "{int[1048576]}", Some("int[]"), 2),
+        raw_var("_size", "1000000", Some("int"), 0),
+    ]);
+    mock.set_variables(2, (0..200)
+        .map(|i| raw_var(&format!("[{i}]"), &i.to_string(), Some("int"), 0))
+        .collect());
+    let store = VirtualVariableStore::new();
+    let tracker = VariableChangeTracker::new();
+    let rows = expand_variable_children_enriched(1, 1, 1, &[], &tracker, &store, &mock).unwrap();
+    let page = rows[100].variables_reference;
+    assert_eq!(rows[100].name, "… (999900 more items)");
+    assert_eq!(mock.variables_calls.lock().unwrap()[1], (2, Some(0), Some(100)));
+    assert!(store.get(2, 1, page).is_none());
+    assert!(store.get(1, 2, page).is_none());
+    let next = expand_variable_children_enriched(1, 1, page, &[1], &tracker, &store, &mock).unwrap();
+    assert_eq!(next[99].value, "199");
+    assert_eq!(mock.variables_calls.lock().unwrap()[2], (2, Some(100), Some(100)));
+    assert_eq!(store.edit_parent(1, 1, page, "[100]"), Some(2));
+    store.invalidate_values(1);
+    assert!(store.edit_parent(1, 1, page, "[100]").is_none());
 }

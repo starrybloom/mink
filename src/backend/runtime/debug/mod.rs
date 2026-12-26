@@ -311,8 +311,8 @@ pub(crate) struct DebugState {
     #[allow(dead_code)]
     pub(crate) storage_dir: PathBuf,
     pub(crate) sessions: Arc<DebugSessionManager>,
-    pub(crate) change_tracker: Arc<Mutex<VariableChangeTracker>>,
-    pub(crate) virtual_variables: Arc<Mutex<VirtualVariableStore>>,
+    pub(crate) change_tracker: Arc<VariableChangeTracker>,
+    pub(crate) virtual_variables: Arc<VirtualVariableStore>,
     pub(crate) watch_store: WatchStore,
     pub(crate) pinned_datatips: PinnedDataTipStore,
     pub(crate) console_store: Arc<Mutex<DebugConsoleStore>>,
@@ -337,8 +337,8 @@ impl DebugState {
             workspace_path,
             storage_dir: storage_dir.clone(),
             sessions,
-            change_tracker: new_shared(VariableChangeTracker::new()),
-            virtual_variables: new_shared(VirtualVariableStore::new()),
+            change_tracker: Arc::new(VariableChangeTracker::new()),
+            virtual_variables: Arc::new(VirtualVariableStore::new()),
             watch_store: WatchStore::new(&storage_dir),
             pinned_datatips: PinnedDataTipStore::new(&storage_dir),
             console_store: new_shared(DebugConsoleStore::new()),
@@ -679,8 +679,8 @@ fn collect_csharp_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 #[derive(Clone)]
 struct DebugEventSink {
     workspace_path: String,
-    change_tracker: Arc<Mutex<VariableChangeTracker>>,
-    virtual_variables: Arc<Mutex<VirtualVariableStore>>,
+    change_tracker: Arc<VariableChangeTracker>,
+    virtual_variables: Arc<VirtualVariableStore>,
     console_store: Arc<Mutex<DebugConsoleStore>>,
     perftip_tracker: Arc<Mutex<PerfTipTracker>>,
     history_store: Arc<Mutex<HistoricalSnapshotStore>>,
@@ -720,7 +720,7 @@ impl DebugEventSink {
             }
         }
         self.telemetry.set_paused(session_id, false);
-        lock(&self.virtual_variables).clear_session(session_id);
+        self.virtual_variables.clear_session(session_id);
         lock(&self.history_store).return_to_live(session_id);
     }
 
@@ -858,19 +858,16 @@ impl DebugEventSink {
             .active_frame_id
             .or_else(|| frames.first().map(|frame| frame.frame_id))
             .unwrap_or(0);
-        let variables = {
-            let mut tracker = lock(&self.change_tracker);
-            inspection::fetch_variables(
-                session_id,
-                stop_generation,
-                frame_id,
-                snapshot.current_file.as_deref(),
-                snapshot.current_line.unwrap_or(0),
-                &mut tracker,
-                &inspector,
-            )
-            .ok()
-        };
+        let variables = inspection::fetch_variables(
+            session_id,
+            stop_generation,
+            frame_id,
+            snapshot.current_file.as_deref(),
+            snapshot.current_line.unwrap_or(0),
+            &self.change_tracker,
+            &inspector,
+        )
+        .ok();
         let current = session.snapshot();
         if current.stop_generation != stop_generation
             || current.stage != DebugSessionStage::Paused
@@ -1071,7 +1068,8 @@ impl DebugEventSink {
         self.profiler.stop_recording(session_id);
         self.hot_reload.cleanup_session(session_id);
         lock(&self.perftip_tracker).remove_session(session_id);
-        lock(&self.virtual_variables).clear_session(session_id);
+        self.virtual_variables.clear_session(session_id);
+        self.change_tracker.clear_session(session_id);
         lock(&self.telemetry_pids).remove(&session_id);
     }
 

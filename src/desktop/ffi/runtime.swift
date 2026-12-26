@@ -1385,7 +1385,7 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
      * Sets a variable value through DAP `setVariable`, keeping the previous
      * value on rejection and reporting the error on the returned node.
      */
-    func debugSetVariable(sessionId: UInt64, stopGeneration: UInt64, parentVariablesReference: UInt64, name: String, value: String)  -> DebugVariableNode
+    func debugSetVariable(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, parentVariablesReference: UInt64, name: String, value: String)  -> DebugVariableNode
     
     /**
      * Steps to the previous historical snapshot.
@@ -2514,13 +2514,14 @@ open func debugSetTelemetryRecording(sessionId: UInt64, recording: Bool)  {try! 
      * Sets a variable value through DAP `setVariable`, keeping the previous
      * value on rejection and reporting the error on the returned node.
      */
-open func debugSetVariable(sessionId: UInt64, stopGeneration: UInt64, parentVariablesReference: UInt64, name: String, value: String) -> DebugVariableNode  {
+open func debugSetVariable(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, parentVariablesReference: UInt64, name: String, value: String) -> DebugVariableNode  {
     return try!  FfiConverterTypeDebugVariableNode_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_set_variable(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(sessionId),
         FfiConverterUInt64.lower(stopGeneration),
+        FfiConverterInt64.lower(frameId),
         FfiConverterUInt64.lower(parentVariablesReference),
         FfiConverterString.lower(name),
         FfiConverterString.lower(value),uniffiCallStatus

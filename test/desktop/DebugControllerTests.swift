@@ -41,6 +41,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     struct SetVariableCall: Equatable {
         let sessionID: UInt64
         let stopGeneration: UInt64
+        let frameID: Int64
         let parentReference: UInt64
         let name: String
         let value: String
@@ -859,6 +860,9 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                     ancestors: ancestorRefs
                 )
             )
+            if ancestorRefs.contains(variablesReference) {
+                return [DebugVariableNode(id: "cycle", name: "<cycle>", value: "", errorMessage: "Cycle detected")]
+            }
             return expandResultsStorage[variablesReference] ?? []
         }
     }
@@ -869,6 +873,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     func setVariable(
         sessionID: UInt64,
         stopGeneration: UInt64,
+        frameID: Int64,
         parentVariablesReference: UInt64,
         name: String,
         value: String
@@ -878,6 +883,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 SetVariableCall(
                     sessionID: sessionID,
                     stopGeneration: stopGeneration,
+                    frameID: frameID,
                     parentReference: parentVariablesReference,
                     name: name,
                     value: value
@@ -3120,6 +3126,8 @@ struct DebugControllerInspectionTests {
         #expect(backend.stepOverCalls.isEmpty)
         #expect(opened.isEmpty)
 
+        _ = controller.setVariableValue(parentReference: 0, name: "controller", value: "null")
+        #expect(backend.setVariableCalls.last?.frameID == 101)
         controller.selectFrame(101, navigateToSource: true)
         #expect(opened.count == 1)
         #expect(opened[0].0 == "/work/OrderService.cs")
@@ -3158,6 +3166,31 @@ struct DebugControllerInspectionTests {
         #expect(backend.getCallStackCalls.last?.showExternalCode == true)
         #expect(controller.callStack.count == 2)
         #expect(controller.selectedFrameID == 200)
+    }
+
+    @Test("Stepping restores expanded roots with new references and respects collapse")
+    func stepRestoresExpandedRoots() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        for stop in UInt64(1)...3 {
+            let ref = 500 + stop
+            backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+            backend.setCallStack([makeFrame(stopGeneration: stop)], forThread: 10)
+            let root = DebugVariableNode(id: "order", name: "order", value: "{Order}", variablesReference: ref, hasChildren: true)
+            backend.setVariables(DebugVariablesSnapshot(sessionID: 1, stopGeneration: stop, frameID: 100, locals: [root], autos: [root]))
+            backend.setExpandResult([DebugVariableNode(id: "id", name: "Id", value: String(stop))], forReference: ref)
+            backend.emit(.sessionUpdated(makeSnapshot(stopGeneration: stop)))
+            await settleMainActor()
+            if stop == 1 { controller.expandVariable(reference: ref, ancestors: []) }
+            if stop == 2 {
+                #expect(controller.expandedVariableChildren[ref]?.first?.value == "2")
+                controller.collapseVariable(reference: ref)
+            }
+            backend.emit(.sessionUpdated(makeSnapshot(stage: .running, stopGeneration: stop)))
+            await settleMainActor()
+        }
+        #expect(backend.expandCalls.map(\.reference) == [501, 502])
     }
 
     @Test("variable expansion captures error rows, collapses descendants and setVariable keeps previous values on rejection")
@@ -3234,6 +3267,9 @@ struct DebugControllerInspectionTests {
         #expect(controller.variableExpansionErrors[701] == "Evaluation timed out")
         #expect(controller.expandedVariableChildren[701] == nil)
         #expect(controller.expandingVariableRefs.isEmpty)
+
+        controller.expandVariable(reference: 702, ancestors: [702])
+        #expect(controller.variableExpansionErrors[702] == "Cycle detected")
 
         // Collapsing the parent prunes descendant caches.
         controller.expandVariable(reference: 500, ancestors: [])
@@ -4596,8 +4632,24 @@ struct DebugControllerRestorationTests {
         #expect(controller.pinnedDataTips.count == 1)
         #expect(backend.getThreadsCalls.count == 1)
 
+        backend.setCallStack([makeFrame(stopGeneration: 3, threadID: 20, frameID: 200)], forThread: 20)
+        controller.selectThread(20)
+        controller.toggleShowExternalCode()
+        controller.selectThread(10)
+        for _ in 0..<80 {
+            if controller.selectedFrameID == 100 && !controller.locals.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.selectedThreadID == 10)
+        #expect(controller.selectedFrameID == 100)
+        #expect(backend.getCallStackCalls.contains { $0.showExternalCode })
+        guard let payload = controller.locals.first else {
+            Issue.record("Missing variables after thread switch")
+            return
+        }
+
         // Open visualizer and confirm resuming clears it.
-        controller.openVisualizer(for: controller.locals[0])
+        controller.openVisualizer(for: payload)
         #expect(controller.activeVisualizerRequest != nil)
 
         let running = makeSnapshot(sessionID: 88, stage: .running, stopGeneration: 3, activeThreadID: nil, activeFrameID: nil)

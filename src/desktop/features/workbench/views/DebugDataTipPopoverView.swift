@@ -147,13 +147,7 @@ public enum DebugValueFormatting {
             break
         }
         var candidate = trimmed
-        if lowerType != "ulong" && lowerType != "long" {
-            if candidate.hasPrefix("0x") || candidate.hasPrefix("0X") {
-                return concise
-            }
-        } else if candidate.hasPrefix("0x") || candidate.hasPrefix("0X") {
-            return concise
-        }
+        if candidate.hasPrefix("0x") || candidate.hasPrefix("0X") { return concise }
         while let last = candidate.last, last == "L" || last == "l" || last == "U" || last == "u" {
             candidate.removeLast()
         }
@@ -174,14 +168,14 @@ public enum DebugValueFormatting {
         case "uint":
             if let v = UInt32(candidate) { return String(format: "0x%08x", v) }
         case "long":
-            if let v = Int64(candidate) { return String(format: "0x%016x", UInt64(bitPattern: v)) }
+            if let v = Int64(candidate) { return String(format: "0x%016llx", UInt64(bitPattern: v)) }
         case "ulong":
-            if let v = UInt64(candidate) { return String(format: "0x%016x", v) }
+            if let v = UInt64(candidate) { return String(format: "0x%016llx", v) }
         default:
             if lowerType.isEmpty {
                 if let v = Int32(candidate) { return String(format: "0x%08x", UInt32(bitPattern: v)) }
-                if let v = Int64(candidate) { return String(format: "0x%016x", UInt64(bitPattern: v)) }
-                if let v = UInt64(candidate) { return String(format: "0x%016x", v) }
+                if let v = Int64(candidate) { return String(format: "0x%016llx", UInt64(bitPattern: v)) }
+                if let v = UInt64(candidate) { return String(format: "0x%016llx", v) }
             }
         }
         return concise
@@ -670,7 +664,7 @@ private struct DebugCompactVariableRowItemView: View {
         guard canExpand, !isCyclic, !isExpanded else { return }
         controller.expandVariable(
             reference: node.variablesReference,
-            ancestors: ancestors + [node.variablesReference]
+            ancestors: ancestors
         )
     }
 
@@ -1351,7 +1345,7 @@ public struct DebugDataTipPopoverView: View {
         isExpanded = true
         controller.expandVariable(
             reference: result.variablesReference,
-            ancestors: [result.variablesReference]
+            ancestors: []
         )
     }
 

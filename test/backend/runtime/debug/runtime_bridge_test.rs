@@ -252,7 +252,7 @@ fn debug_persistence_surfaces_work_while_restricted_and_round_trip() {
     assert!(tools.debug_get_call_stack(999, 1, 1, true, false).is_empty());
     assert!(tools.debug_get_threads(999, 1).is_empty());
     assert!(tools.debug_get_variables(999, 1, 1, None, None).is_none());
-    let set_var = tools.debug_set_variable(999, 1, 1, "x".to_string(), "2".to_string());
+    let set_var = tools.debug_set_variable(999, 1, 100, 1, "x".to_string(), "2".to_string());
     assert!(set_var.error_message.is_some());
     let quick = tools.debug_evaluate_quick_watch(999, 1, 1, "x".to_string());
     assert!(quick.error_message.is_some());
@@ -352,11 +352,28 @@ fn live_workspace_tools_debug_session_wires_console_timeline_history_and_shutdow
     let source = r#"using System;
 using System.Diagnostics;
 
+class Box { public int Value = 1; }
 class Program {
     static void Main() {
         Console.WriteLine("hello-out");
         Debug.WriteLine("hello-debug");
+        int count = 7;
+        Inspect();
+        Console.WriteLine(count);
+    }
+    static void Inspect() {
+        int count = 2;
+        var values = Enumerable.Range(0, 101).ToList();
+        var stack = new Stack<int>(new[] { 1, 2, 3 });
+        var map = new Dictionary<int, int> { [1] = 10, [2] = 20 };
+        map.Remove(1);
+        var queue = new Queue<int>(3);
+        queue.Enqueue(1); queue.Enqueue(2); queue.Enqueue(3);
+        queue.Dequeue(); queue.Enqueue(4);
+        var array = values.ToArray();
+        var box = new Box();
         int x = 1;
+        Console.WriteLine(values[count]);
         Console.WriteLine("done " + x);
     }
 }
@@ -502,13 +519,129 @@ class Program {
     let live = tools.debug_return_to_live(session_id);
     assert_eq!(live.active_snapshot_index, None);
 
+    let generation = snapshot.stop_generation;
+    let frames = tools.debug_get_call_stack(
+        session_id,
+        generation,
+        snapshot.active_thread_id.unwrap(),
+        true,
+        false,
+    );
+    let locals = |stop, frame| {
+        tools
+            .debug_get_variables(session_id, stop, frame, None, None)
+            .unwrap()
+            .locals
+    };
+    let inspect = |stop, frame| {
+        let vars = locals(stop, frame);
+        let list = vars.iter().find(|v| v.name == "values").unwrap();
+        let rows = tools.debug_expand_variable(session_id, stop, list.variables_reference, vec![]);
+        assert_eq!(rows[0].value, "0", "{rows:?}");
+        assert_eq!(rows[99].value, "99");
+        let tail = tools.debug_expand_variable(
+            session_id,
+            stop,
+            rows[100].variables_reference,
+            vec![list.variables_reference],
+        );
+        assert_eq!(tail[0].value, "100");
+    };
+    inspect(generation, frames[0].frame_id);
+    let variables = locals(generation, frames[0].frame_id);
+    let variable = |name| variables.iter().find(|v| v.name == name).unwrap();
+    let children = |name| {
+        tools.debug_expand_variable(
+            session_id,
+            generation,
+            variable(name).variables_reference,
+            vec![],
+        )
+    };
+    assert_eq!(children("stack")[0].value, "3");
+    assert_eq!(
+        children("queue")
+            .iter()
+            .take(3)
+            .map(|v| v.value.as_str())
+            .collect::<Vec<_>>(),
+        ["2", "3", "4"]
+    );
+    assert_eq!(variable("map").value, "Count = 1");
+    assert_eq!(children("map")[0].value, "[2, 20]");
+    assert_eq!(children("box")[0].value, "1");
+    let changed = tools.debug_set_variable(
+        session_id,
+        generation,
+        frames[0].frame_id,
+        variable("box").variables_reference,
+        "Value".into(),
+        "8".into(),
+    );
+    assert!(changed.error_message.is_none(), "{changed:?}");
+    assert_eq!(children("box")[0].value, "8");
+    let more = children("array")[100].variables_reference;
+    let tail = tools.debug_expand_variable(
+        session_id,
+        generation,
+        more,
+        vec![variable("array").variables_reference],
+    );
+    assert_eq!(tail[0].value, "100");
+    let item = tools.debug_set_variable(
+        session_id,
+        generation,
+        frames[0].frame_id,
+        more,
+        "[100]".into(),
+        "88".into(),
+    );
+    assert!(item.error_message.is_none(), "{item:?}");
+    let more = children("array")[100].variables_reference;
+    let tail = tools.debug_expand_variable(
+        session_id,
+        generation,
+        more,
+        vec![variable("array").variables_reference],
+    );
+    assert_eq!(tail[0].value, "88");
+    let edit = tools.debug_set_variable(
+        session_id,
+        generation,
+        frames[1].frame_id,
+        0,
+        "count".into(),
+        "42".into(),
+    );
+    assert!(edit.error_message.is_none(), "{edit:?}");
+    for (frame, expected) in [(0, "2"), (1, "42")] {
+        let vars = locals(generation, frames[frame].frame_id);
+        assert_eq!(
+            vars.iter().find(|v| v.name == "count").unwrap().value,
+            expected
+        );
+    }
+    tools.debug_step_over(session_id);
+    assert!(wait_until(Duration::from_secs(8), || tools
+        .debug_list_sessions()
+        .iter()
+        .any(|s| s.session_id == session_id
+            && s.stop_generation > generation
+            && s.active_frame_id.is_some())));
+    let next = tools
+        .debug_list_sessions()
+        .into_iter()
+        .find(|s| s.session_id == session_id)
+        .unwrap();
+    inspect(next.stop_generation, next.active_frame_id.unwrap());
+
     tools.debug_stop(session_id);
     assert!(
         wait_until(Duration::from_secs(8), || {
-            tools
-                .debug_list_sessions()
-                .into_iter()
-                .all(|s| s.session_id != session_id || s.stage == mink_runtime::debug::model::DebugSessionStage::Exited)
+            tools.debug_list_sessions().into_iter().all(|s| {
+                s.session_id != session_id
+                    || s.stage == mink_runtime::debug::model::DebugSessionStage::Exited
+            })
         }),
         "session did not stop cleanly"
     );
@@ -517,6 +650,14 @@ class Program {
     tools.close();
     unsubscribe(subscription);
     let captured = events.lock().unwrap();
-    assert!(captured.iter().any(|event| matches!(event, Event::DebugConsoleAppended(_))));
-    assert!(captured.iter().any(|event| matches!(event, Event::DebugTimelineEventAppended(_))));
+    assert!(
+        captured
+            .iter()
+            .any(|event| matches!(event, Event::DebugConsoleAppended(_)))
+    );
+    assert!(
+        captured
+            .iter()
+            .any(|event| matches!(event, Event::DebugTimelineEventAppended(_)))
+    );
 }

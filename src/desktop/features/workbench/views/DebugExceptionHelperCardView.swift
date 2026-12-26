@@ -549,7 +549,7 @@ public struct DebugExceptionHelperCardView: View {
         let ref = displayed.variablesReference
         guard ref != 0 else { return }
         if controller.expandedVariableChildren[ref] == nil {
-            controller.expandVariable(reference: ref, ancestors: [ref])
+            controller.expandVariable(reference: ref, ancestors: [])
         }
     }
 }

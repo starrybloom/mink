@@ -331,6 +331,24 @@ public enum DebugVisualizerSupport {
 
     /// Infers table columns and rows for Visual Studio's `IEnumerable` Visualizer
     /// across objects, dictionary entries (`Key` / `Value`), and scalar arrays.
+    public static func collectionPages(
+        root: UInt64, children: [UInt64: [DebugVariableNode]]
+    ) -> (rows: [DebugVariableNode], next: UInt64?, total: Int) {
+        var rows: [DebugVariableNode] = []
+        var visited = Set<UInt64>()
+        var reference = root
+        while visited.insert(reference).inserted, let page = children[reference] {
+            rows.append(contentsOf: page.filter { $0.name != "Raw View" && !$0.id.hasPrefix("more:") })
+            guard let more = page.first(where: { $0.id.hasPrefix("more:") }) else { break }
+            reference = more.variablesReference
+            if children[reference] == nil {
+                let total = more.id.split(separator: ":").last.flatMap { Int($0) }
+                return (rows, reference, total ?? rows.count)
+            }
+        }
+        return (rows, nil, rows.count)
+    }
+
     public static func buildCollectionTable(
         elements: [DebugVariableNode],
         childPropertiesByRef: [UInt64: [DebugVariableNode]]
@@ -443,14 +461,26 @@ public struct DebugValueVisualizerSheetView: View {
         }
     }
 
-    private var collectionElements: [DebugVariableNode] {
-        guard request.variablesReference != 0 else { return [] }
-        return controller.expandedVariableChildren[request.variablesReference] ?? []
+    private var pages: (rows: [DebugVariableNode], next: UInt64?, total: Int) {
+        DebugVisualizerSupport.collectionPages(root: request.variablesReference, children: controller.expandedVariableChildren)
+    }
+
+    private var pendingProperties: [UInt64] {
+        pages.rows.compactMap { node in
+            let ref = node.variablesReference
+            return ref != 0 && ref != request.variablesReference && controller.expandedVariableChildren[ref] == nil
+                && controller.variableExpansionErrors[ref] == nil ? ref : nil
+        }
+    }
+
+    private var partial: Bool {
+        pages.next != nil || !searchQuery.isEmpty || !pendingProperties.isEmpty
+            || pages.rows.contains { controller.variableExpansionErrors[$0.variablesReference] != nil }
     }
 
     private var tableModel: DebugCollectionTableModel {
         DebugVisualizerSupport.buildCollectionTable(
-            elements: collectionElements,
+            elements: pages.rows,
             childPropertiesByRef: controller.expandedVariableChildren
         )
     }
@@ -487,7 +517,7 @@ public struct DebugValueVisualizerSheetView: View {
         .onAppear {
             loadCollectionElementsIfNeeded()
         }
-        .onChange(of: controller.expandedVariableChildren[request.variablesReference]?.count ?? 0) { _, _ in
+        .onChange(of: [controller.expandedVariableChildren.count, controller.variableExpansionErrors.count]) { _, _ in
             loadElementPropertiesIfNeeded()
         }
         .onExitCommand {
@@ -607,14 +637,15 @@ public struct DebugValueVisualizerSheetView: View {
 
     private var collectionVisualizerBody: some View {
         let model = tableModel
-        let rows = visibleTableRows
+        let rows = model.filteredAndSorted(query: searchQuery, sortColumn: sortColumn, ascending: sortAscending)
+        let page = pages
         let isLoading = request.variablesReference != 0
             && controller.expandingVariableRefs.contains(request.variablesReference)
-            && collectionElements.isEmpty
+            && page.rows.isEmpty
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text("\(rows.count) of \(model.rows.count) item\(model.rows.count == 1 ? "" : "s")")
+                Text("\(rows.count) of \(page.total) item\(page.total == 1 ? "" : "s")")
                     .font(MinkTypography.font(for: .badge))
                     .foregroundStyle(MinkPalette.sub.color)
                     .padding(.horizontal, 7)
@@ -623,6 +654,18 @@ public struct DebugValueVisualizerSheetView: View {
                         Capsule().fill(MinkPalette.controlInactiveFill.color)
                     )
                     .accessibilityIdentifier("debug.visualizer.count")
+
+                if let next = page.next {
+                    Button(controller.variableExpansionErrors[next] == nil ? "Load more" : "Retry loading") {
+                        controller.expandVariable(reference: next, ancestors: [request.variablesReference])
+                    }
+                    .controlSize(.small)
+                    .disabled(controller.expandingVariableRefs.contains(next))
+                    .accessibilityIdentifier("debug.visualizer.more")
+                }
+                if !pendingProperties.isEmpty {
+                    ProgressView().controlSize(.small).accessibilityLabel("Loading properties")
+                }
 
                 Spacer(minLength: 8)
 
@@ -645,7 +688,7 @@ public struct DebugValueVisualizerSheetView: View {
             } else if model.rows.isEmpty {
                 VStack(spacing: 6) {
                     MinkIcon(.layers, size: 20, tint: MinkPalette.muted.color)
-                    Text("Collection is empty")
+                    Text(controller.variableExpansionErrors[request.variablesReference] ?? "Collection is empty")
                         .font(MinkTypography.font(for: .control))
                         .foregroundStyle(MinkPalette.ink.color)
                 }
@@ -807,17 +850,21 @@ public struct DebugValueVisualizerSheetView: View {
                 .controlSize(.small)
 
             case .collectionTable:
-                Button(copiedLabel == "csv" ? "Copied CSV" : "Copy CSV") {
+                let subset = partial
+                let empty = pages.rows.isEmpty
+                Button(copiedLabel == "csv" ? "Copied CSV" : (subset ? "Copy visible CSV" : "Copy CSV")) {
                     DebugCompactVariableTreeHelpers.copyToPasteboard(tableModel.exportCSV(rows: visibleTableRows))
                     copiedLabel = "csv"
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .disabled(empty)
 
-                Button(copiedLabel == "json" ? "Copied JSON" : "Copy JSON") {
+                Button(copiedLabel == "json" ? "Copied JSON" : (subset ? "Copy visible JSON" : "Copy JSON")) {
                     DebugCompactVariableTreeHelpers.copyToPasteboard(tableModel.exportJSON(rows: visibleTableRows))
                     copiedLabel = "json"
                 }
+                .disabled(empty)
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
@@ -845,7 +892,7 @@ public struct DebugValueVisualizerSheetView: View {
         if controller.expandedVariableChildren[request.variablesReference] == nil {
             controller.expandVariable(
                 reference: request.variablesReference,
-                ancestors: [request.variablesReference]
+                ancestors: []
             )
         } else {
             loadElementPropertiesIfNeeded()
@@ -854,15 +901,12 @@ public struct DebugValueVisualizerSheetView: View {
 
     private func loadElementPropertiesIfNeeded() {
         guard request.kind == .collectionTable else { return }
-        let elements = collectionElements.filter {
-            $0.name != "Raw View" && !$0.name.hasPrefix("… (") && $0.variablesReference != 0
-        }
-        for element in elements.prefix(50) {
-            let ref = element.variablesReference
-            if controller.expandedVariableChildren[ref] == nil
-                && !controller.expandingVariableRefs.contains(ref) {
-                controller.expandVariable(reference: ref, ancestors: [request.variablesReference, ref])
-            }
+        // Keep only a small batch in flight even when a page has many complex objects.
+        let pending = pendingProperties
+        let available = 4 - pending.filter { controller.expandingVariableRefs.contains($0) }.count
+        guard available > 0 else { return }
+        for ref in pending.lazy.filter({ !controller.expandingVariableRefs.contains($0) }).prefix(available) {
+            controller.expandVariable(reference: ref, ancestors: [request.variablesReference])
         }
     }
 }

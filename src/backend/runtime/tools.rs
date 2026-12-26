@@ -1459,25 +1459,21 @@ impl WorkspaceTools {
         let state = lock(&self.inner).debug.clone();
         let session = state.sessions.get_session(session_id)?;
         let inspector = crate::debug::SessionDapInspector::new(session);
-        let mut snapshot = {
-            let mut tracker = crate::tools::lock(&state.change_tracker);
-            crate::debug::inspection::fetch_variables(
-                session_id,
-                stop_generation,
-                frame_id,
-                source_file.as_deref(),
-                paused_line.unwrap_or(0),
-                &mut tracker,
-                &inspector,
-            )
-            .ok()?
-        };
-        let mut virtual_store = crate::tools::lock(&state.virtual_variables);
+        let mut snapshot = crate::debug::inspection::fetch_variables(
+            session_id,
+            stop_generation,
+            frame_id,
+            source_file.as_deref(),
+            paused_line.unwrap_or(0),
+            &state.change_tracker,
+            &inspector,
+        )
+        .ok()?;
         crate::debug::inspection::enrich_variables_snapshot(
             session_id,
             stop_generation,
             &mut snapshot,
-            &mut virtual_store,
+            &state.virtual_variables,
             &inspector,
         );
         Some(snapshot)
@@ -1496,18 +1492,18 @@ impl WorkspaceTools {
             return Vec::new();
         };
         let inspector = crate::debug::SessionDapInspector::new(session);
-        let mut tracker = crate::tools::lock(&state.change_tracker);
-        let mut virtual_store = crate::tools::lock(&state.virtual_variables);
         crate::debug::inspection::expand_variable_children_enriched(
             session_id,
             stop_generation,
             variables_reference,
             &ancestor_refs,
-            &mut tracker,
-            &mut virtual_store,
+            &state.change_tracker,
+            &state.virtual_variables,
             &inspector,
         )
-        .unwrap_or_default()
+        .unwrap_or_else(|error| {
+            vec![crate::debug::inspection::expansion_error_node(variables_reference, error)]
+        })
     }
 
     /// Sets a variable value through DAP `setVariable`, keeping the previous
@@ -1516,6 +1512,7 @@ impl WorkspaceTools {
         &self,
         session_id: u64,
         stop_generation: u64,
+        frame_id: i64,
         parent_variables_reference: u64,
         name: String,
         value: String,
@@ -1538,19 +1535,12 @@ impl WorkspaceTools {
         };
         let inspector = crate::debug::SessionDapInspector::new(session.clone());
         let effective_parent_ref = if parent_variables_reference == 0 {
-            session
-                .snapshot()
-                .active_frame_id
-                .and_then(|frame_id| {
-                    crate::debug::inspection::resolve_top_level_scope_reference(
-                        frame_id,
-                        &name,
-                        &inspector,
-                    )
-                })
+            crate::debug::inspection::resolve_top_level_scope_reference(frame_id, &name, &inspector)
                 .unwrap_or(0)
         } else {
-            parent_variables_reference
+            state.virtual_variables
+                .edit_parent(session_id, stop_generation, parent_variables_reference, &name)
+                .unwrap_or(0)
         };
         match crate::debug::inspection::set_variable_value(
             session_id,
@@ -1560,7 +1550,10 @@ impl WorkspaceTools {
             &value,
             &inspector,
         ) {
-            Ok(node) => node,
+            Ok(node) => {
+                state.virtual_variables.invalidate_values(session_id);
+                node
+            }
             Err(message) => error_node(message),
         }
     }
@@ -1670,12 +1663,11 @@ impl WorkspaceTools {
             &inspector,
         ) {
             Ok(mut result) => {
-                let mut virtual_store = crate::tools::lock(&state.virtual_variables);
                 crate::debug::inspection::enrich_evaluate_result(
                     session_id,
                     stop_generation,
                     &mut result,
-                    &mut virtual_store,
+                    &state.virtual_variables,
                     &inspector,
                 );
                 result
@@ -1704,12 +1696,11 @@ impl WorkspaceTools {
         )
         .ok()
         .flatten()?;
-        let mut virtual_store = crate::tools::lock(&state.virtual_variables);
         crate::debug::inspection::enrich_evaluate_result(
             session_id,
             stop_generation,
             &mut result,
-            &mut virtual_store,
+            &state.virtual_variables,
             &inspector,
         );
         Some(result)
@@ -1732,14 +1723,13 @@ impl WorkspaceTools {
             let snapshot = session.snapshot();
             let resolved_frame = frame_id.or(snapshot.active_frame_id).unwrap_or(0);
             let inspector = crate::debug::SessionDapInspector::new(session);
-            let mut tracker = crate::tools::lock(&state.change_tracker);
             state.pinned_datatips.refresh_pinned_datatips(
                 session_id,
                 stop_generation,
                 resolved_frame,
                 current_file.as_deref(),
                 snapshot.stage == DebugSessionStage::Paused,
-                &mut tracker,
+                &state.change_tracker,
                 &inspector,
             )
         } else if let Some(file) = current_file.as_deref().filter(|file| !file.trim().is_empty()) {
@@ -2190,40 +2180,27 @@ fn debug_watch_rows(
             .or_else(|| session.snapshot().active_frame_id)
             .unwrap_or(0);
         let inspector = crate::debug::SessionDapInspector::new(session);
-        let mut rows = {
-            let mut tracker = crate::tools::lock(&state.change_tracker);
-            crate::debug::inspection::evaluate_watches(
-                session_id,
-                stop_generation,
-                resolved_frame,
-                &state.watch_store,
-                &mut tracker,
-                &inspector,
-            )
-        };
-        let mut virtual_store = crate::tools::lock(&state.virtual_variables);
+        let mut rows = crate::debug::inspection::evaluate_watches(
+            session_id,
+            stop_generation,
+            resolved_frame,
+            &state.watch_store,
+            &state.change_tracker,
+            &inspector,
+        );
         for row in rows.iter_mut().take(24) {
-            if row.error_message.is_none() && !row.is_stale {
-                let mut temp = DebugVariableNode {
-                    id: row.id.clone(),
-                    name: row.expression.clone(),
-                    value: row.value.clone(),
-                    type_name: row.type_name.clone(),
-                    evaluate_name: Some(row.expression.clone()),
-                    variables_reference: row.variables_reference,
-                    has_children: row.has_children,
-                    changed: row.changed,
-                    error_message: None,
-                    can_set_value: false,
-                };
-                crate::debug::inspection::enrich_node_summary(
+            if row.error_message.is_none() && !row.is_stale
+                && let Some(summary) = crate::debug::inspection::compute_summary(
                     session_id,
                     stop_generation,
-                    &mut temp,
-                    &mut virtual_store,
+                    &row.value,
+                    &row.type_name,
+                    row.variables_reference,
+                    &state.virtual_variables,
                     &inspector,
-                );
-                row.value = temp.value;
+                )
+            {
+                row.value = summary;
             }
         }
         return rows;

@@ -66,6 +66,7 @@ public protocol DebugBackend: AnyObject, Sendable {
     func setVariable(
         sessionID: UInt64,
         stopGeneration: UInt64,
+        frameID: Int64,
         parentVariablesReference: UInt64,
         name: String,
         value: String
@@ -505,6 +506,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
     public func setVariable(
         sessionID: UInt64,
         stopGeneration: UInt64,
+        frameID: Int64,
         parentVariablesReference: UInt64,
         name: String,
         value: String
@@ -512,6 +514,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         Self.convert(variable: tools.debugSetVariable(
             sessionId: sessionID,
             stopGeneration: stopGeneration,
+            frameId: frameID,
             parentVariablesReference: parentVariablesReference,
             name: name,
             value: value

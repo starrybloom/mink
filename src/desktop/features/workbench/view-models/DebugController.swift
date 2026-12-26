@@ -399,6 +399,9 @@ public final class DebugController {
     @ObservationIgnored private var hotReloadResultsBySession: [UInt64: HotReloadApplyResult] = [:]
     @ObservationIgnored private var exceptionHelperBySession: [UInt64: ExceptionHelperInfo] = [:]
     @ObservationIgnored private var immediateHistoryBySession: [UInt64: [String]] = [:]
+    @ObservationIgnored private var stackRevision: UInt64 = 0
+    @ObservationIgnored private var frameRevision: UInt64 = 0
+    @ObservationIgnored private var expandedRoots: (session: UInt64, method: String, names: Set<String>)?
     @ObservationIgnored private var loadedInspectionStop: InspectionStop?
     @ObservationIgnored private var hoverDataTipGeneration: UInt64 = 0
 
@@ -716,6 +719,7 @@ public final class DebugController {
         case .paused:
             let enteringNewStop = previousStage != .paused || stopChanged
             if enteringNewStop {
+                rememberExpandedRoots()
                 activeExceptionHelper = nil
                 selectedInnerExceptionIndex = nil
                 activeHoverDataTip = nil
@@ -751,6 +755,7 @@ public final class DebugController {
             hoverDataTipAnchor = nil
             activeVisualizerRequest = nil
             if isQuickWatchOpen { quickWatchResult = nil }
+            if snapshot.stage.isTerminal { expandedRoots = nil } else { rememberExpandedRoots() }
             clearLiveInspectionState()
             loadedInspectionStop = nil
         }
@@ -823,6 +828,7 @@ public final class DebugController {
         refreshDiagnostics: Bool
     ) {
         let sessionID = snapshot.sessionId
+        expandedRoots = nil
         activeSessionID = sessionID
         localInFlightCommand = nil
         localInFlightSessionID = nil
@@ -1753,7 +1759,7 @@ public final class DebugController {
             preserveSelection: preserveSelection
         )
         selectedFrameID = chosenFrameID
-        loadFrameScopedInspection(session: session, frameID: chosenFrameID, resetExpansion: true)
+        loadFrameScopedInspection(session: session, frameID: chosenFrameID)
 
         applyExceptionHelperSync(backend: backend, session: session)
 
@@ -1800,7 +1806,7 @@ public final class DebugController {
         if let firstFrame = loadedStack.first {
             return firstFrame.frameID
         }
-        return session.activeFrameId
+        return selectedThreadID == session.activeThreadId ? session.activeFrameId : nil
     }
 
     private func applyExceptionHelperSync(backend: any DebugBackend, session: DebugSessionSnapshot) {
@@ -1849,6 +1855,8 @@ public final class DebugController {
         session: DebugSessionSnapshot,
         preserveSelection: Bool
     ) {
+        stackRevision &+= 1
+        let revision = stackRevision
         let generation = attachGeneration
         let sessionID = session.sessionId
         let stopGeneration = session.stopGeneration
@@ -1912,6 +1920,7 @@ public final class DebugController {
                 return (loadedThreads, chosenThreadID, loadedStack, helper, navState, exCaps)
             }.value
             guard let self,
+                  self.stackRevision == revision,
                   self.attachGeneration == generation,
                   self.matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else {
                 return
@@ -1929,7 +1938,7 @@ public final class DebugController {
             if session.currentFile == nil && self.pendingTransientStop == nil {
                 self.navigateToActivePausedLocation(for: session)
             }
-            self.loadFrameScopedInspection(session: session, frameID: chosenFrameID, resetExpansion: true)
+            self.loadFrameScopedInspection(session: session, frameID: chosenFrameID)
             if shouldFetchExceptionHelper {
                 self.commitFetchedExceptionHelper(helper, sessionID: sessionID, stopGeneration: stopGeneration)
             }
@@ -1939,205 +1948,120 @@ public final class DebugController {
         }
     }
 
-    private func loadFrameScopedInspection(
-        session: DebugSessionSnapshot,
-        frameID: Int64?,
-        resetExpansion: Bool
-    ) {
+    private var inspectionRoots: [(name: String, reference: UInt64)] {
+        var roots = (locals + autos).map { ($0.name, $0.variablesReference) }
+        roots += watches.filter { !$0.isStale }.map { ($0.expression, $0.variablesReference) }
+        roots += pinnedDataTips.filter(\.isAvailable).map { ($0.expression, $0.variablesReference) }
+        return roots
+    }
+
+    private func rememberExpandedRoots() {
+        guard let session = activeSessionID, let frame = selectedFrame else { return }
+        let names = Set(inspectionRoots.compactMap { root in
+            expandedVariableChildren[root.reference] == nil ? nil : root.name
+        })
+        expandedRoots = names.isEmpty ? nil : (session, frame.methodSignature, names)
+    }
+
+    private func loadFrameScopedInspection(session: DebugSessionSnapshot, frameID: Int64?) {
         guard let backend else { return }
+        frameRevision &+= 1
+        let revision = frameRevision
+        let generation = attachGeneration
         let sessionID = session.sessionId
-        let stopGeneration = session.stopGeneration
-        if resetExpansion {
-            expandedVariableChildren.removeAll()
-            expandingVariableRefs.removeAll()
-            variableExpansionErrors.removeAll()
-            setVariableError = nil
-        }
-        let frame = frameID.flatMap { id in callStack.first(where: { $0.frameID == id }) }
-        if backend.prefersAsyncBlockingCalls {
-            let generation = attachGeneration
-            let sourceFile = frame?.sourceFile ?? session.currentFile
-            let pausedLine = frame?.sourceLine ?? session.currentLine
-            Task { @MainActor [weak self] in
-                let result = await Task.detached(priority: .userInitiated) {
-                    let variables = frameID.flatMap { id in
-                        backend.getVariables(
-                            sessionID: sessionID,
-                            stopGeneration: stopGeneration,
-                            frameID: id,
-                            sourceFile: sourceFile,
-                            pausedLine: pausedLine
-                        )
-                    }
-                    let loadedWatches = backend.listWatches(
-                        sessionID: sessionID,
-                        stopGeneration: stopGeneration,
-                        frameID: frameID
-                    )
-                    let loadedPinned = backend.listPinnedDatatips(
-                        sessionID: sessionID,
-                        stopGeneration: stopGeneration,
-                        frameID: frameID,
-                        currentFile: nil
-                    )
-                    return (variables, loadedWatches, loadedPinned)
-                }.value
-                guard let self,
-                      self.attachGeneration == generation,
-                      self.matchesActivePausedContext(
-                          sessionID: sessionID,
-                          stopGeneration: stopGeneration,
-                          frameID: frameID
-                      ) else {
-                    return
-                }
-                if let frameID {
-                    if let variables = result.0,
-                       variables.sessionID == sessionID,
-                       variables.stopGeneration == stopGeneration,
-                       variables.frameID == frameID {
-                        self.locals = variables.locals
-                        self.autos = variables.autos
-                    } else {
-                        self.locals = []
-                        self.autos = []
-                    }
-                } else {
-                    self.locals = []
-                    self.autos = []
-                }
-                self.watches = result.1
-                self.pinnedDataTips = result.2
+        let stop = session.stopGeneration
+        expandedVariableChildren.removeAll()
+        expandingVariableRefs.removeAll()
+        variableExpansionErrors.removeAll()
+        setVariableError = nil
+        let frame = callStack.first { $0.frameID == frameID }
+        let file = frame?.sourceFile ?? session.currentFile
+        let line = frame?.sourceLine ?? session.currentLine
+        typealias Inspection = (DebugVariablesSnapshot?, [DebugWatchEntry], [PinnedDataTipRecord])
+        let fetch: @Sendable () -> Inspection = {
+            let variables = frameID.flatMap {
+                backend.getVariables(sessionID: sessionID, stopGeneration: stop, frameID: $0, sourceFile: file, pausedLine: line)
             }
-            return
+            let watches = backend.listWatches(sessionID: sessionID, stopGeneration: stop, frameID: frameID)
+            let pinned = backend.listPinnedDatatips(sessionID: sessionID, stopGeneration: stop, frameID: frameID, currentFile: nil)
+            return (variables, watches, pinned)
         }
-        if let frameID {
-            let variables = backend.getVariables(
-                sessionID: sessionID,
-                stopGeneration: stopGeneration,
-                frameID: frameID,
-                sourceFile: frame?.sourceFile ?? session.currentFile,
-                pausedLine: frame?.sourceLine ?? session.currentLine
-            )
-            guard matchesActivePausedContext(
-                sessionID: sessionID,
-                stopGeneration: stopGeneration,
-                frameID: frameID
-            ) else { return }
-            if let variables,
-               variables.sessionID == sessionID,
-               variables.stopGeneration == stopGeneration,
-               variables.frameID == frameID {
-                locals = variables.locals
-                autos = variables.autos
+        let apply: @MainActor (Inspection) -> Void = { [weak self] result in
+            guard let self, self.attachGeneration == generation, self.frameRevision == revision,
+                  self.matchesActivePausedContext(sessionID: sessionID, stopGeneration: stop, frameID: frameID) else { return }
+            if let variables = result.0, variables.sessionID == sessionID,
+               variables.stopGeneration == stop, variables.frameID == frameID {
+                self.locals = variables.locals
+                self.autos = variables.autos
             } else {
-                locals = []
-                autos = []
+                self.locals = []
+                self.autos = []
             }
-            let loadedWatches = backend.listWatches(
-                sessionID: sessionID,
-                stopGeneration: stopGeneration,
-                frameID: frameID
-            )
-            guard matchesActivePausedContext(
-                sessionID: sessionID,
-                stopGeneration: stopGeneration,
-                frameID: frameID
-            ) else { return }
-            watches = loadedWatches
-            let loadedPinned = backend.listPinnedDatatips(
-                sessionID: sessionID,
-                stopGeneration: stopGeneration,
-                frameID: frameID,
-                currentFile: nil
-            )
-            guard matchesActivePausedContext(
-                sessionID: sessionID,
-                stopGeneration: stopGeneration,
-                frameID: frameID
-            ) else { return }
-            pinnedDataTips = loadedPinned
+            self.watches = result.1
+            self.pinnedDataTips = result.2
+            defer { self.expandedRoots = nil }
+            if let roots = self.expandedRoots, roots.session == sessionID, roots.method == frame?.methodSignature {
+                for root in self.inspectionRoots where root.reference != 0 && roots.names.contains(root.name)
+                    && self.expandedVariableChildren[root.reference] == nil {
+                    self.expandVariable(reference: root.reference, ancestors: [])
+                }
+            }
+        }
+        if backend.prefersAsyncBlockingCalls {
+            Task { apply(await Task.detached(priority: .userInitiated, operation: fetch).value) }
         } else {
-            locals = []
-            autos = []
-            let loadedWatches = backend.listWatches(
-                sessionID: sessionID,
-                stopGeneration: stopGeneration,
-                frameID: nil
-            )
-            guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
-            watches = loadedWatches
-            let loadedPinned = backend.listPinnedDatatips(
-                sessionID: sessionID,
-                stopGeneration: stopGeneration,
-                frameID: nil,
-                currentFile: nil
-            )
-            guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
-            pinnedDataTips = loadedPinned
+            apply(fetch())
         }
     }
 
     private func refreshCallStackPreservingSelection() {
         guard let backend, let session = activeSession, !isHistoricalMode, session.stage == .paused else { return }
-        let sessionID = session.sessionId
-        let stopGeneration = session.stopGeneration
+        stackRevision &+= 1
+        let revision = stackRevision
+        let generation = attachGeneration
         let threadID = selectedThreadID ?? session.activeThreadId ?? 0
-        let loadedStack = backend.getCallStack(
-            sessionID: sessionID,
-            stopGeneration: stopGeneration,
-            threadID: threadID,
-            justMyCode: justMyCode,
-            showExternalCode: showExternalCode
-        )
-        guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration) else { return }
-        callStack = loadedStack
-        let chosenFrameID: Int64?
-        if let current = selectedFrameID, loadedStack.contains(where: { $0.frameID == current }) {
-            chosenFrameID = current
-        } else if let activeFrameID = session.activeFrameId,
-                  loadedStack.contains(where: { $0.frameID == activeFrameID }) {
-            chosenFrameID = activeFrameID
-        } else {
-            chosenFrameID = loadedStack.first?.frameID ?? session.activeFrameId
+        let justMine = justMyCode
+        let external = showExternalCode
+        let fetch: @Sendable () -> [DebugStackFrame] = {
+            backend.getCallStack(sessionID: session.sessionId, stopGeneration: session.stopGeneration,
+                                 threadID: threadID, justMyCode: justMine, showExternalCode: external)
         }
-        selectedFrameID = chosenFrameID
-        loadFrameScopedInspection(session: session, frameID: chosenFrameID, resetExpansion: true)
+        let apply: @MainActor ([DebugStackFrame]) -> Void = { [weak self] stack in
+            guard let self, self.attachGeneration == generation, self.stackRevision == revision,
+                  self.matchesActivePausedContext(sessionID: session.sessionId, stopGeneration: session.stopGeneration) else { return }
+            self.callStack = stack
+            let chosen = self.resolveChosenFrameID(loadedStack: stack, session: session, preserveSelection: true)
+            self.selectedFrameID = chosen
+            self.loadFrameScopedInspection(session: session, frameID: chosen)
+            self.invalidateAIContextPreviewIfContextChanged(previousSignature: self.aiContextSignature)
+        }
+        if backend.prefersAsyncBlockingCalls {
+            Task { apply(await Task.detached(priority: .userInitiated, operation: fetch).value) }
+        } else {
+            apply(fetch())
+        }
     }
 
     public func selectThread(_ threadID: Int64) {
-        guard !isHistoricalMode, let session = activeSession, session.stage == .paused, let backend else { return }
-        let sessionID = session.sessionId
-        let stopGeneration = session.stopGeneration
+        guard !isHistoricalMode, activeSession?.stage == .paused, backend != nil else { return }
         selectedThreadID = threadID
         selectedFrameID = nil
-        activeHoverDataTip = nil
-        hoverDataTipAnchor = nil
-        let loadedStack = backend.getCallStack(
-            sessionID: sessionID,
-            stopGeneration: stopGeneration,
-            threadID: threadID,
-            justMyCode: justMyCode,
-            showExternalCode: showExternalCode
-        )
-        guard matchesActivePausedContext(sessionID: sessionID, stopGeneration: stopGeneration),
-              selectedThreadID == threadID else { return }
-        callStack = loadedStack
-        let chosenFrameID: Int64?
-        if session.activeThreadId == threadID,
-           let activeFrameID = session.activeFrameId,
-           loadedStack.contains(where: { $0.frameID == activeFrameID }) {
-            chosenFrameID = activeFrameID
-        } else {
-            chosenFrameID = loadedStack.first?.frameID ?? session.activeFrameId
-        }
-        selectedFrameID = chosenFrameID
-        loadFrameScopedInspection(session: session, frameID: chosenFrameID, resetExpansion: true)
-        invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
+        frameRevision &+= 1
+        callStack = []
+        locals = []
+        autos = []
+        activeVisualizerRequest = nil
+        dismissHoverDataTip()
+        refreshCallStackPreservingSelection()
     }
 
     public func selectFrame(_ frameID: Int64, navigateToSource: Bool = true) {
         guard let frame = callStack.first(where: { $0.frameID == frameID }) else { return }
+        if !isHistoricalMode && selectedFrameID != frameID {
+            locals = []
+            autos = []
+            activeVisualizerRequest = nil
+        }
         selectedFrameID = frameID
         activeHoverDataTip = nil
         hoverDataTipAnchor = nil
@@ -2145,7 +2069,7 @@ public final class DebugController {
             onOpenLocation?(file, line, frame.sourceColumn)
         }
         if !isHistoricalMode, let session = activeSession, session.stage == .paused {
-            loadFrameScopedInspection(session: session, frameID: frameID, resetExpansion: true)
+            loadFrameScopedInspection(session: session, frameID: frameID)
         }
         invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
     }
@@ -2166,6 +2090,7 @@ public final class DebugController {
         variableExpansionErrors.removeValue(forKey: reference)
         if backend.prefersAsyncBlockingCalls {
             let generation = attachGeneration
+            let revision = frameRevision
             Task { @MainActor [weak self] in
                 let nodes = await Task.detached(priority: .userInitiated) {
                     backend.expandVariable(
@@ -2175,7 +2100,7 @@ public final class DebugController {
                         ancestorRefs: ancestors
                     )
                 }.value
-                guard let self, self.attachGeneration == generation else { return }
+                guard let self, self.attachGeneration == generation, self.frameRevision == revision else { return }
                 self.expandingVariableRefs.remove(reference)
                 self.applyExpandedVariableNodes(
                     nodes,
@@ -2260,10 +2185,14 @@ public final class DebugController {
             setVariableError = "Variables can only be changed while paused in a live debug session."
             return nil
         }
-        let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID ?? 0
+        guard let frameID = selectedFrameID else {
+            setVariableError = "Select a paused frame before editing a variable."
+            return nil
+        }
         let node = backend.setVariable(
             sessionID: session.sessionId,
             stopGeneration: session.stopGeneration,
+            frameID: frameID,
             parentVariablesReference: parentReference,
             name: name,
             value: value
@@ -2282,29 +2211,20 @@ public final class DebugController {
         }
         setVariableError = nil
 
-        func mergedNode(with existing: DebugVariableNode) -> DebugVariableNode {
-            var merged = node
-            merged.id = existing.id
-            if merged.evaluateName == nil { merged.evaluateName = existing.evaluateName }
-            return merged
-        }
-
-        if var children = expandedVariableChildren[parentReference],
-           let index = children.firstIndex(where: { $0.name == name }) {
-            let merged = mergedNode(with: children[index])
-            children[index] = merged
-            expandedVariableChildren[parentReference] = children
-            return merged
-        }
-        if let index = locals.firstIndex(where: { $0.name == name }) {
-            let merged = mergedNode(with: locals[index])
-            locals[index] = merged
-            return merged
-        }
-        if let index = autos.firstIndex(where: { $0.name == name }) {
-            let merged = mergedNode(with: autos[index])
-            autos[index] = merged
-            return merged
+        let hoverWasExpanded = activeHoverDataTip.map { expandedVariableChildren[$0.variablesReference] != nil } ?? false
+        rememberExpandedRoots()
+        loadFrameScopedInspection(session: session, frameID: frameID)
+        if isQuickWatchOpen { reevaluateQuickWatch() }
+        if parentReference == 0 {
+            for index in locals.indices where locals[index].name == name { locals[index].value = node.value }
+            for index in autos.indices where autos[index].name == name { autos[index].value = node.value }
+            for index in watches.indices where watches[index].expression == name { watches[index].value = node.value }
+        } else if let tip = activeHoverDataTip, let anchor = hoverDataTipAnchor {
+            requestHoverDataTip(expression: tip.expression, filePath: anchor.filePath, line: anchor.line) { [weak self] in
+                guard hoverWasExpanded, let self, let ref = self.activeHoverDataTip?.variablesReference,
+                      ref != 0, self.expandedVariableChildren[ref] == nil else { return }
+                self.expandVariable(reference: ref, ancestors: [])
+            }
         }
         if parentReference == 0, var tip = activeHoverDataTip, tip.expression == name {
             tip.value = node.value

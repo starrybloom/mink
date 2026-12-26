@@ -617,7 +617,7 @@ void uniffi_mink_runtime_fn_method_workspacetools_debug_set_telemetry_recording(
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_DEBUG_SET_VARIABLE
 #define UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_DEBUG_SET_VARIABLE
-RustBuffer uniffi_mink_runtime_fn_method_workspacetools_debug_set_variable(uint64_t ptr, uint64_t session_id, uint64_t stop_generation, uint64_t parent_variables_reference, RustBuffer name, RustBuffer value, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_mink_runtime_fn_method_workspacetools_debug_set_variable(uint64_t ptr, uint64_t session_id, uint64_t stop_generation, int64_t frame_id, uint64_t parent_variables_reference, RustBuffer name, RustBuffer value, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MINK_RUNTIME_FN_METHOD_WORKSPACETOOLS_DEBUG_STEP_BACKWARD
