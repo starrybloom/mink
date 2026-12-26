@@ -11,6 +11,10 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/dist/Mink.app"
 SKIP_PROVISION=0
+BUNDLE_NETCOREDBG=0
+if [ "$(uname -m)" = "arm64" ]; then
+    BUNDLE_NETCOREDBG=1
+fi
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -137,9 +141,11 @@ rsync -a --delete --exclude '.gitkeep' \
 rsync -a --delete --exclude '.gitkeep' \
     "$ROOT/src/desktop/features/Resources/companion-tools/" \
     "$APP/Contents/Resources/companion-tools/"
-rsync -a --delete --exclude '.gitkeep' \
-    "$ROOT/src/desktop/features/Resources/netcoredbg/" \
-    "$APP/Contents/Resources/netcoredbg/"
+if [ "$BUNDLE_NETCOREDBG" = "1" ]; then
+    rsync -a --delete --exclude '.gitkeep' \
+        "$ROOT/src/desktop/features/Resources/netcoredbg/" \
+        "$APP/Contents/Resources/netcoredbg/"
+fi
 rsync -a --delete --exclude '.gitkeep' \
     "$ROOT/src/desktop/features/Resources/hot-reload/" \
     "$APP/Contents/Resources/hot-reload/"
@@ -157,6 +163,9 @@ for required in \
     "$APP/Contents/Resources/hot-reload/MinkHotReloadHook.dll" \
     "$APP/Contents/Resources/hot-reload/MinkHotReloadDelta.dll"
 do
+    case "$required" in
+        */netcoredbg/*) [ "$BUNDLE_NETCOREDBG" = "1" ] || continue ;;
+    esac
     if [ ! -e "$required" ]; then
         echo "error: missing bundled artifact: $required" >&2
         exit 1
@@ -172,6 +181,12 @@ for mach_o in \
     "$APP/Contents/Resources/netcoredbg/netcoredbg" \
     "$APP/Contents/Resources/netcoredbg/libdbgshim.dylib"
 do
+    case "$mach_o" in
+        */netcoredbg/*)
+            [ "$BUNDLE_NETCOREDBG" = "1" ] || continue
+            lipo "$mach_o" -verify_arch arm64
+            ;;
+    esac
     BAD_DYLIBS="$(otool -L "$mach_o" | tail -n +2 | awk '{print $1}' | grep -vE '^(/System/Library/|/usr/lib/|@rpath/|@executable_path/|@loader_path/)' || true)"
     if [ -n "$BAD_DYLIBS" ]; then
         echo "error: $mach_o links against non-system dynamic libraries:" >&2
@@ -186,14 +201,18 @@ file "$APP/Contents/MacOS/Mink" \
      "$APP/Contents/Resources/roslyn-language-server/Microsoft.CodeAnalysis.LanguageServer" \
      "$APP/Contents/Resources/companion-tools/tsgo/tsgo" \
      "$APP/Contents/Resources/companion-tools/postgres-language-server/postgres-language-server" \
-     "$APP/Contents/Resources/companion-tools/sqls/sqls" \
-     "$APP/Contents/Resources/netcoredbg/netcoredbg" \
-     "$APP/Contents/Resources/netcoredbg/libdbgshim.dylib"
+     "$APP/Contents/Resources/companion-tools/sqls/sqls"
+if [ "$BUNDLE_NETCOREDBG" = "1" ]; then
+    file "$APP/Contents/Resources/netcoredbg/netcoredbg" \
+         "$APP/Contents/Resources/netcoredbg/libdbgshim.dylib"
+fi
 
 echo "==> Ad-hoc signing $APP"
 codesign --force --sign - "$APP/Contents/Frameworks/libmink_backend.dylib"
-codesign --force --sign - "$APP/Contents/Resources/netcoredbg/libdbgshim.dylib"
-codesign --force --sign - "$APP/Contents/Resources/netcoredbg/netcoredbg"
+if [ "$BUNDLE_NETCOREDBG" = "1" ]; then
+    codesign --force --sign - "$APP/Contents/Resources/netcoredbg/libdbgshim.dylib"
+    codesign --force --sign - "$APP/Contents/Resources/netcoredbg/netcoredbg"
+fi
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 du -sh "$APP"

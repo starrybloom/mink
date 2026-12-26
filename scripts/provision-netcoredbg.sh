@@ -1,7 +1,7 @@
 #!/bin/sh
 # Provisions the bundled netcoredbg debugger (and its sibling runtime/DLL
 # files) into the app's resource directory so Mink.app ships a self-contained
-# debugger with zero external user prerequisites.
+# debugger on Apple Silicon. Intel macOS uses NETCOREDBG_PATH or PATH (#827).
 #
 # By default provisioning is offline/cache-only: the cached tool directory is
 # copied from $NETCOREDBG_DIR (default $HOME/.mink/tools/netcoredbg). Pass
@@ -88,6 +88,12 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "x86_64" ]; then
+    echo "Skipping bundled netcoredbg on macOS x86_64: 3.2.0-1092 is arm64-only."
+    echo "For debugging, set NETCOREDBG_PATH to a compatible x64 executable or directory, or use PATH; then Retry Check. Run Without Debugger remains available."
+    exit 0
+fi
 
 find_tool() {
     if [ -f "$SRC_ROOT/netcoredbg" ]; then
