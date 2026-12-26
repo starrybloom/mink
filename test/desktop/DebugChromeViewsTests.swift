@@ -111,12 +111,51 @@ extension DesktopAppKitTestSuite {
 
         // MARK: - 1. DebugToolbarClusterView (8 Pencil variants, multi-session, attached, Hot Reload)
 
+        @Test("PerfTip exact interval renders in both appearances")
+        func perfTipVisualEvidence() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            activateSession(makeChromeSession(id: 1), in: controller, backend: backend)
+            #expect(DiagnosticFormatting.formatTimelineTime(8378) == "00:08.378")
+            #expect(DiagnosticFormatting.formatTimelineTime(8420) == "00:08.420")
+            backend.setHistoricalSnapshots([DebugHistoricalSnapshot(snapshotID: 99, sessionID: 1, stopGeneration: 1, timestampMs: 8420, reason: .breakpoint)], for: 1)
+            backend.setTimelineEvents([DiagnosticTimelineEvent(id: 7, sessionId: 1, timestampMs: 8420, relativeMs: 8420, elapsedMs: 42, category: .breakpoint, title: "Breakpoint hit", detail: "OrderService.cs:25", sourceFile: "/ws/OrderService.cs", sourceLine: 25, snapshotId: 99)], for: 1)
+            controller.focusDiagnosticToolsForPerfTip()
+            for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+                let image = try VisualSnapshotHarness().renderView(DebugDiagnosticToolsView(controller: controller), size: CGSize(width: 1080, height: 600), appearance: appearance)
+                let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                let directory = VisualSnapshotHarness.artifactsDirectory.appendingPathComponent("m19-wave1")
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try png.write(to: directory.appendingPathComponent("253-\(appearance == .aqua ? "light" : "dark").png"))
+            }
+        }
+
+        @Test("Copy All Frames writes synthetic clipboard text and restores original items")
+        func copyAllFramesClipboard() throws {
+            let pasteboard = NSPasteboard.general
+            let saved = (pasteboard.pasteboardItems ?? []).map { item in
+                item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
+            }
+            defer {
+                pasteboard.clearContents()
+                let items = saved.map { values in
+                    let item = NSPasteboardItem()
+                    for (type, data) in values { item.setData(data, forType: type) }
+                    return item
+                }
+                pasteboard.writeObjects(items)
+            }
+            let frames = [DebugStackFrame(stopGeneration: 1, threadID: 10, frameID: 100, moduleName: "Synthetic.dll", methodSignature: "Fixture.Run()", sourceFile: "/fixture/Test.cs", sourceLine: 42, isExternalCode: false, hasSource: true)]
+            let text = DebugCallStackSupport.formattedCopyAllFrames(frames: frames, activeFrame: nil, selectedCallerFrame: nil, showExternalCode: false)
+            DebugCallStackSupport.copyAllFramesToPasteboard(frames: frames, activeFrame: nil, selectedCallerFrame: nil, showExternalCode: false)
+            #expect(pasteboard.string(forType: .string) == text)
+        }
+
         @Test("Starting toolbar retains Stop in both appearances")
         func startingStopVisualEvidence() throws {
             let (controller, backend) = makeControllerWithBackend()
             activateSession(makeChromeSession(id: 1, stage: .starting), in: controller, backend: backend)
             for appearance in [NSAppearance.Name.darkAqua, .aqua] {
-                let elements = audit(DebugToolbarClusterView(controller: controller), size: toolbarSize, appearance: appearance)
+                let elements = audit(DebugToolbarClusterView(controller: controller), size: CGSize(width: 720, height: 52), appearance: appearance)
                 #expect(elements.first { $0.identifier == "debug.toolbar.stop" }?.isEnabled == true)
                 #expect(elements.first { $0.identifier == "debug.toolbar.restart" }?.isEnabled == false)
                 let image = try VisualSnapshotHarness().renderView(DebugToolbarClusterView(controller: controller), size: toolbarSize, appearance: appearance)

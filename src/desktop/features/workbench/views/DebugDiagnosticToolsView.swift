@@ -152,6 +152,10 @@ public enum DiagnosticFormatting {
         return String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), seconds)
     }
 
+    public static func formatTimelineTime(_ ms: UInt64) -> String {
+        String(format: "%02llu:%02llu.%03llu", ms / 60_000, (ms / 1_000) % 60, ms % 1_000)
+    }
+
     public static func evictionBannerText(
         evictedCount: UInt64,
         retainedFromMs: UInt64?
@@ -315,7 +319,7 @@ public struct DebugDiagnosticToolsView: View {
             if let range = controller.selectedTimeRangeMs {
                 HStack(spacing: 6) {
                     Text(
-                        "\(DiagnosticFormatting.formatMilliseconds(range.lowerBound)) – \(DiagnosticFormatting.formatMilliseconds(range.upperBound))"
+                        "\(DiagnosticFormatting.formatTimelineTime(range.lowerBound))–\(DiagnosticFormatting.formatTimelineTime(range.upperBound)) · \(range.upperBound - range.lowerBound) ms"
                     )
                     .font(MinkTypography.font(size: 11, weight: .medium, family: .monospaced))
                     .foregroundStyle(MinkPalette.accent.color)
