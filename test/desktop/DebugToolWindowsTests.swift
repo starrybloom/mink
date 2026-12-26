@@ -598,6 +598,320 @@ struct DebugToolWindowsTests {
         #expect(controller.callStack.first?.frameID == 200)
     }
 
+    @Test("Copy All Frames formats displayed order across collapsed/expanded external frames, recursion, source-less frames, and empty stacks")
+    func callStackCopyAllFramesFormatting() {
+        let topFrame = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 100,
+            moduleName: "ShopApp.dll",
+            methodSignature: "OrderService.Submit(Order order)",
+            sourceFile: "/work/OrderService.cs",
+            sourceLine: 42,
+            isExternalCode: false,
+            hasSource: true
+        )
+        let ext1 = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 101,
+            moduleName: "System.Private.CoreLib.dll",
+            methodSignature: "System.Threading.Tasks.Task.Execute()",
+            isExternalCode: true,
+            hasSource: false
+        )
+        let ext2 = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 102,
+            moduleName: "Microsoft.AspNetCore.dll",
+            methodSignature: "Middleware.InvokeAsync()",
+            isExternalCode: true,
+            hasSource: false
+        )
+        let recursive1 = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 103,
+            moduleName: "ShopApp.dll",
+            methodSignature: "OrderService.Calculate(int)",
+            sourceFile: "/work/OrderService.cs",
+            sourceLine: 17,
+            isExternalCode: false,
+            hasSource: true
+        )
+        let recursive2 = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 104,
+            moduleName: "ShopApp.dll",
+            methodSignature: "OrderService.Calculate(int)",
+            sourceFile: "/work/OrderService.cs",
+            sourceLine: 23,
+            isExternalCode: false,
+            hasSource: true
+        )
+        let sourceLess = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 105,
+            moduleName: "Harbor.Core.dll",
+            methodSignature: "PipelineRunner.ExecuteAsync(context)",
+            isExternalCode: false,
+            hasSource: false
+        )
+        let callerFrame = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 106,
+            moduleName: "ShopApp.dll",
+            methodSignature: "CheckoutController.Post()",
+            sourceFile: "/work/CheckoutController.cs",
+            sourceLine: 19,
+            isExternalCode: false,
+            hasSource: true
+        )
+        let frames = [topFrame, ext1, ext2, recursive1, recursive2, sourceLess, callerFrame]
+
+        let collapsed = DebugCallStackSupport.formattedCopyAllFrames(
+            frames: frames,
+            activeFrame: topFrame,
+            selectedCallerFrame: callerFrame,
+            showExternalCode: false
+        )
+        #expect(collapsed == [
+            "ShopApp.dll!OrderService.Submit(Order order) (OrderService.cs:42)",
+            "[External Code]",
+            "ShopApp.dll!OrderService.Calculate(int) (OrderService.cs:17)",
+            "ShopApp.dll!OrderService.Calculate(int) (OrderService.cs:23)",
+            "Harbor.Core.dll!PipelineRunner.ExecuteAsync(context) (Source not available)",
+            "ShopApp.dll!CheckoutController.Post() (CheckoutController.cs:19)",
+        ].joined(separator: "\n"))
+
+        let collapsedLines = collapsed.components(separatedBy: "\n")
+        #expect(collapsedLines.count == 6)
+        #expect(collapsedLines[2] == "ShopApp.dll!OrderService.Calculate(int) (OrderService.cs:17)")
+        #expect(collapsedLines[3] == "ShopApp.dll!OrderService.Calculate(int) (OrderService.cs:23)")
+
+        let expanded = DebugCallStackSupport.formattedCopyAllFrames(
+            frames: frames,
+            activeFrame: topFrame,
+            selectedCallerFrame: callerFrame,
+            showExternalCode: true
+        )
+        let expandedLines = expanded.components(separatedBy: "\n")
+        #expect(expandedLines == [
+            "ShopApp.dll!OrderService.Submit(Order order) (OrderService.cs:42)",
+            "System.Private.CoreLib.dll!System.Threading.Tasks.Task.Execute() (Source not available)",
+            "Microsoft.AspNetCore.dll!Middleware.InvokeAsync() (Source not available)",
+            "ShopApp.dll!OrderService.Calculate(int) (OrderService.cs:17)",
+            "ShopApp.dll!OrderService.Calculate(int) (OrderService.cs:23)",
+            "Harbor.Core.dll!PipelineRunner.ExecuteAsync(context) (Source not available)",
+            "ShopApp.dll!CheckoutController.Post() (CheckoutController.cs:19)",
+        ])
+        #expect(expandedLines.count == 7)
+        #expect(!expandedLines.contains("[External Code]"))
+
+        #expect(DebugCallStackSupport.formattedCopyAllFrames(
+            frames: [],
+            activeFrame: nil,
+            selectedCallerFrame: nil,
+            showExternalCode: false
+        ) == "")
+    }
+
+    @Test("Copy All Frames retains selected external frames, preserves selection and caller markers, and performs no backend fetch")
+    func callStackCopyAllFramesSelectedExternalAndSelection() {
+        let topFrame = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 100,
+            moduleName: "ShopApp.dll",
+            methodSignature: "OrderService.Submit(Order order)",
+            sourceFile: "/work/OrderService.cs",
+            sourceLine: 42,
+            isExternalCode: false,
+            hasSource: true
+        )
+        let ext1 = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 101,
+            moduleName: "System.Private.CoreLib.dll",
+            methodSignature: "System.Threading.Tasks.Task.Execute()",
+            isExternalCode: true,
+            hasSource: false
+        )
+        let selectedExternal = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 102,
+            moduleName: "Microsoft.AspNetCore.dll",
+            methodSignature: "Middleware.InvokeAsync()",
+            isExternalCode: true,
+            hasSource: false
+        )
+        let ext3 = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 103,
+            moduleName: "Microsoft.AspNetCore.Server.Kestrel.dll",
+            methodSignature: "KestrelServerImpl.AcceptAsync()",
+            isExternalCode: true,
+            hasSource: false
+        )
+        let callerFrame = DebugStackFrame(
+            stopGeneration: 1,
+            threadID: 10,
+            frameID: 104,
+            moduleName: "ShopApp.dll",
+            methodSignature: "CheckoutController.Post()",
+            sourceFile: "/work/CheckoutController.cs",
+            sourceLine: 19,
+            isExternalCode: false,
+            hasSource: true
+        )
+        let threads = [
+            DebugThreadInfo(id: 10, name: "Main Thread", topFrameLocation: "OrderService.cs:42", isActive: true),
+        ]
+        let (controller, backend) = attachPausedController(
+            frames: [topFrame, ext1, selectedExternal, ext3, callerFrame],
+            threads: threads
+        )
+        controller.selectFrame(102, navigateToSource: false)
+
+        #expect(controller.selectedThreadID == 10)
+        #expect(controller.selectedFrameID == 102)
+        #expect(controller.activeExecutionFrame?.frameID == 100)
+        #expect(controller.selectedCallerFrame?.frameID == 102)
+        #expect(!controller.showExternalCode)
+
+        let items = DebugCallStackSupport.buildDisplayItems(
+            frames: controller.callStack,
+            activeFrame: controller.activeExecutionFrame,
+            selectedCallerFrame: controller.selectedCallerFrame,
+            showExternalCode: controller.showExternalCode
+        )
+        #expect(items.count == 5)
+        if case .collapsedExternal(_, let count, _) = items[1] {
+            #expect(count == 1)
+        } else {
+            Issue.record("Expected collapsed external row before selected external frame")
+        }
+        if case .frame(let frame, let indicator) = items[2] {
+            #expect(frame.frameID == 102)
+            #expect(indicator == .selectedCaller)
+        } else {
+            Issue.record("Expected selected external frame to remain visible")
+        }
+        if case .collapsedExternal(_, let count, _) = items[3] {
+            #expect(count == 1)
+        } else {
+            Issue.record("Expected collapsed external row after selected external frame")
+        }
+
+        let callsBefore = backend.getCallStackCalls.count
+        let copied = DebugCallStackSupport.formattedCopyAllFrames(
+            frames: controller.callStack,
+            activeFrame: controller.activeExecutionFrame,
+            selectedCallerFrame: controller.selectedCallerFrame,
+            showExternalCode: controller.showExternalCode
+        )
+        #expect(copied == [
+            "ShopApp.dll!OrderService.Submit(Order order) (OrderService.cs:42)",
+            "[External Code]",
+            "Microsoft.AspNetCore.dll!Middleware.InvokeAsync() (Source not available)",
+            "[External Code]",
+            "ShopApp.dll!CheckoutController.Post() (CheckoutController.cs:19)",
+        ].joined(separator: "\n"))
+        #expect(backend.getCallStackCalls.count == callsBefore)
+        #expect(controller.selectedThreadID == 10)
+        #expect(controller.selectedFrameID == 102)
+        #expect(controller.activeExecutionFrame?.frameID == 100)
+        #expect(controller.selectedCallerFrame?.frameID == 102)
+        #expect(!controller.showExternalCode)
+    }
+
+    @Test("Copy All Frames stays empty after resume when a late call-stack response arrives and does not fetch")
+    func callStackCopyAllFramesIgnoresLateResponseAfterResume() async {
+        let backend = MockDebugBackend()
+        backend.setPrefersAsyncBlockingCalls(true)
+        let gate = DispatchSemaphore(value: 0)
+        let lateFrame = DebugStackFrame(
+            stopGeneration: 3,
+            threadID: 10,
+            frameID: 100,
+            moduleName: "ShopApp.dll",
+            methodSignature: "OrderService.Submit(Order order)",
+            sourceFile: "/work/OrderService.cs",
+            sourceLine: 42,
+            isExternalCode: false,
+            hasSource: true
+        )
+        backend.setGetCallStackHandler { _, _, _, _, _ in
+            gate.wait()
+            return [lateFrame]
+        }
+        let paused = makePausedSession(sessionID: 1, stopGeneration: 3, activeThreadID: 10, activeFrameID: 100)
+        backend.setSession(paused)
+        backend.setThreads([
+            DebugThreadInfo(id: 10, name: "Main Thread", topFrameLocation: "OrderService.cs:42", isActive: true),
+        ])
+        backend.setCallStack([lateFrame], forThread: 10)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+
+        for _ in 0..<200 {
+            if controller.activeSession?.stage == .paused, backend.getCallStackCalls.count == 1 {
+                break
+            }
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(controller.activeSession?.stage == .paused)
+        #expect(backend.getCallStackCalls.count == 1)
+        #expect(controller.callStack.isEmpty)
+
+        var running = paused
+        running.stage = .running
+        running.stopReason = nil
+        running.activeThreadId = nil
+        running.activeFrameId = nil
+        running.currentFile = nil
+        running.currentLine = nil
+        backend.emit(.sessionUpdated(running))
+
+        for _ in 0..<100 {
+            if controller.activeSession?.stage == .running {
+                break
+            }
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(controller.activeSession?.stage == .running)
+        #expect(controller.callStack.isEmpty)
+
+        gate.signal()
+        for _ in 0..<50 {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+
+        #expect(controller.callStack.isEmpty)
+        #expect(controller.selectedFrameID == nil)
+        #expect(controller.selectedThreadID == nil)
+        let callsBefore = backend.getCallStackCalls.count
+        let copied = DebugCallStackSupport.formattedCopyAllFrames(
+            frames: controller.callStack,
+            activeFrame: controller.activeExecutionFrame,
+            selectedCallerFrame: controller.selectedCallerFrame,
+            showExternalCode: controller.showExternalCode
+        )
+        #expect(copied.isEmpty)
+        #expect(backend.getCallStackCalls.count == callsBefore)
+    }
+
     // MARK: - 5. DebugAutosLocalsView & Support (#124)
 
     @Test("Autos and Locals empty states distinguish idle, running, paused, and historical")

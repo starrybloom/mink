@@ -745,6 +745,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     private var threadsResultStorage: [DebugThreadInfo] = []
     private var callStackByThreadStorage: [Int64: [DebugStackFrame]] = [:]
     private var callStackResultStorage: [DebugStackFrame] = []
+    private var getCallStackHandlerStorage: ((UInt64, UInt64, Int64, Bool, Bool) -> [DebugStackFrame])?
     private var variablesByFrameStorage: [Int64: DebugVariablesSnapshot] = [:]
     private var variablesResultStorage: DebugVariablesSnapshot?
     private var expandResultsStorage: [UInt64: [DebugVariableNode]] = [:]
@@ -772,6 +773,12 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 callStackResultStorage = frames
             }
         }
+    }
+
+    func setGetCallStackHandler(
+        _ handler: @escaping (UInt64, UInt64, Int64, Bool, Bool) -> [DebugStackFrame]
+    ) {
+        locked { getCallStackHandlerStorage = handler }
     }
 
     func setVariables(_ snapshot: DebugVariablesSnapshot?, forFrame frameID: Int64? = nil) {
@@ -814,7 +821,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         justMyCode: Bool,
         showExternalCode: Bool
     ) -> [DebugStackFrame] {
-        locked {
+        let handler = locked {
             getCallStackCallsStorage.append(
                 CallStackCall(
                     sessionID: sessionID,
@@ -824,8 +831,12 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                     showExternalCode: showExternalCode
                 )
             )
-            return callStackByThreadStorage[threadID] ?? callStackResultStorage
+            return getCallStackHandlerStorage
         }
+        if let handler {
+            return handler(sessionID, stopGeneration, threadID, justMyCode, showExternalCode)
+        }
+        return locked { callStackByThreadStorage[threadID] ?? callStackResultStorage }
     }
 
     func getVariables(

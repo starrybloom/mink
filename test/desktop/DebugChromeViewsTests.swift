@@ -706,7 +706,7 @@ extension DesktopAppKitTestSuite {
 
         // MARK: - 7. DebuggerSettingsView (#116, #259, #250, #490)
 
-        @Test("Debugger settings view binds all 5 preferences, shows provenance badges, adapter status, and resets defaults")
+        @Test("Debugger settings view binds all 5 preferences, shows the netcoredbg step filtering disclosure, provenance badges, adapter status, and resets defaults")
         func debuggerSettingsViewBindingsAndReset() throws {
             let (defaults, suiteName) = makeDebuggerSettingsTestDefaults()
             defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -735,6 +735,7 @@ extension DesktopAppKitTestSuite {
                 #expect(ids.contains("settings.debugger.justMyCode.toggle"))
                 #expect(ids.contains("settings.debugger.justMyCode.source"))
                 #expect(ids.contains("settings.debugger.stepOverProperties.toggle"))
+                #expect(ids.contains("settings.debugger.stepOverProperties.description"))
                 #expect(ids.contains("settings.debugger.hotReloadOnSave.toggle"))
                 #expect(ids.contains("settings.debugger.diagnosticTools.toggle"))
                 #expect(ids.contains("settings.debugger.historicalLimit.value"))
@@ -750,6 +751,7 @@ extension DesktopAppKitTestSuite {
                 #expect(text.contains("3.1.2"))
                 #expect(text.contains("bundled"))
                 #expect(text.contains("Available"))
+                #expect(text.contains("Request step filtering. netcoredbg support is best effort; some properties or operators may still be stepped into."))
             }
 
             // Mutate preferences -> Saved provenance reflects immediately

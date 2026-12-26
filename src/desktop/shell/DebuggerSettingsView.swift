@@ -154,7 +154,7 @@ public struct DebuggerSettingsView: View {
             toggleSettingRow(
                 id: .debuggerStepOverPropertiesAndOperators,
                 title: "Step over properties and operators",
-                description: "Automatically step over C# property getters, setters, and overloaded operators when stepping into calls.",
+                description: "Request step filtering. netcoredbg support is best effort; some properties or operators may still be stepped into.",
                 identifierPrefix: "settings.debugger.stepOverProperties",
                 isOn: Binding(
                     get: { preferences.debuggerStepOverPropertiesAndOperators },
@@ -451,6 +451,7 @@ public struct DebuggerSettingsView: View {
                     .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
                     .foregroundStyle(SettingsTheme.sub.color)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(identifierPrefix).description")
             }
 
             Spacer(minLength: 12)
