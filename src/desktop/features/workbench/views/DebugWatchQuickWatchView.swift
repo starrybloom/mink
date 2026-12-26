@@ -34,14 +34,13 @@ public enum DebugWatchSupport {
         return entry.isStale ? "<unavailable>" : ""
     }
 
-    public static func filterEntries(_ entries: [DebugWatchEntry], query: String) -> [DebugWatchEntry] {
+    public static func filterEntries(
+        _ entries: [DebugWatchEntry], query: String, expanded: [UInt64: [DebugVariableNode]] = [:], hexadecimal: Bool = false
+    ) -> [DebugWatchEntry] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return entries }
-        return entries.filter { entry in
-            entry.expression.localizedCaseInsensitiveContains(trimmed)
-                || entry.value.localizedCaseInsensitiveContains(trimmed)
-                || entry.typeName.localizedCaseInsensitiveContains(trimmed)
-        }
+        let search = DebugVariableSearch(query: trimmed, hexadecimal: hexadecimal, expanded: expanded)
+        return entries.filter { search.matches($0.expression, $0.value, $0.typeName, $0.errorMessage, $0.variablesReference) }
     }
 
     public static func normalizedWatchExpression(_ raw: String) -> String? {
@@ -61,13 +60,14 @@ public struct DebugWatchView: View {
 
     @State private var selectedWatchID: String?
     @State private var hoveredWatchID: String?
+    @FocusState private var editingWatch: Bool
     @State private var editingWatchID: String?
     @State private var editingExpression: String = ""
     @State private var newWatchExpression: String = ""
     @State private var filterQuery: String = ""
 
     private var filteredWatches: [DebugWatchEntry] {
-        DebugWatchSupport.filterEntries(controller.watches, query: filterQuery)
+        DebugWatchSupport.filterEntries(controller.watches, query: filterQuery, expanded: controller.expandedVariableChildren, hexadecimal: controller.hexadecimalDisplay)
     }
 
     public init(controller: DebugController) {
@@ -78,19 +78,12 @@ public struct DebugWatchView: View {
         VStack(alignment: .leading, spacing: 0) {
             headerBar
             MinkHairlineDivider()
-            columnHeader
-            MinkHairlineDivider()
-
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(filteredWatches) { entry in
-                        watchEntryBlock(entry)
-                    }
-
-                    addWatchBottomRow
+            DebugVariableGrid(identifier: "debug.watch.list") { columns in
+                ForEach(filteredWatches) { entry in
+                    watchEntryBlock(entry, columns: columns)
                 }
+                addWatchBottomRow
             }
-            .accessibilityIdentifier("debug.watch.list")
         }
         .background(MinkPalette.canvas.color)
         .accessibilityElement(children: .contain)
@@ -134,6 +127,7 @@ public struct DebugWatchView: View {
                     .accessibilityHidden(true)
                 TextField("Filter Watch…", text: $filterQuery)
                     .textFieldStyle(.plain)
+                    .onExitCommand { filterQuery = "" }
                     .font(MinkTypography.font(for: .meta))
                     .foregroundStyle(MinkPalette.ink.color)
                     .frame(width: 110)
@@ -212,44 +206,10 @@ public struct DebugWatchView: View {
         .background(MinkPalette.bar.color)
     }
 
-    private var columnHeader: some View {
-        HStack(spacing: 0) {
-            headerCell("Name")
-                .frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
-            headerDivider
-            headerCell("Value")
-                .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
-            headerDivider
-            headerCell("Type")
-                .frame(minWidth: 120, maxWidth: 180, alignment: .leading)
-            // Actions column space
-            Color.clear
-                .frame(width: 52)
-                .accessibilityHidden(true)
-        }
-        .frame(height: 24)
-        .background(MinkPalette.bar.color)
-    }
-
-    private func headerCell(_ title: String) -> some View {
-        Text(title)
-            .font(MinkTypography.font(for: .sectionHeader))
-            .foregroundStyle(MinkPalette.sub.color)
-            .padding(.horizontal, 8)
-            .lineLimit(1)
-    }
-
-    private var headerDivider: some View {
-        Rectangle()
-            .fill(MinkPalette.line.color)
-            .frame(width: 1, height: 14)
-            .accessibilityHidden(true)
-    }
-
     // MARK: - Watch rows
 
     @ViewBuilder
-    private func watchEntryBlock(_ entry: DebugWatchEntry) -> some View {
+    private func watchEntryBlock(_ entry: DebugWatchEntry, columns: DebugVariableColumns) -> some View {
         let isSelected = selectedWatchID == entry.id
         let isHovered = hoveredWatchID == entry.id
         let isEditing = editingWatchID == entry.id
@@ -292,8 +252,11 @@ public struct DebugWatchView: View {
                             .accessibilityHidden(true)
                     }
 
+                    DebugVariableIcon(name: entry.expression)
                     if isEditing {
                         TextField("Expression", text: $editingExpression)
+                            .focused($editingWatch)
+                            .onAppear { editingWatch = true }
                             .textFieldStyle(.plain)
                             .font(MinkTypography.font(size: 12, weight: .medium, family: .monospaced))
                             .padding(.horizontal, 4)
@@ -314,7 +277,7 @@ public struct DebugWatchView: View {
                                 editingExpression = ""
                             }
                     } else {
-                        Text(entry.expression)
+                        DebugVariableSearch.text(entry.expression, query: filterQuery)
                             .font(MinkTypography.font(size: 12, weight: .medium, family: .monospaced))
                             .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.symbol.color)
                             .lineLimit(1)
@@ -325,7 +288,7 @@ public struct DebugWatchView: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
+                .frame(width: columns.name, alignment: .leading)
 
                 // Value / Error column
                 HStack(spacing: 4) {
@@ -337,13 +300,13 @@ public struct DebugWatchView: View {
                     )
                     if hasError {
                         MinkIcon(.triangleAlert, size: 11, tint: MinkPalette.fail.color)
-                        Text(DebugWatchSupport.displayValue(for: entry, hexadecimal: controller.hexadecimalDisplay))
+                        DebugVariableSearch.text(DebugWatchSupport.displayValue(for: entry, hexadecimal: controller.hexadecimalDisplay), query: filterQuery)
                             .font(MinkTypography.font(for: .meta))
                             .foregroundStyle(MinkPalette.fail.color)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     } else {
-                        Text(DebugWatchSupport.displayValue(for: entry, hexadecimal: controller.hexadecimalDisplay))
+                        DebugVariableSearch.text(DebugWatchSupport.displayValue(for: entry, hexadecimal: controller.hexadecimalDisplay), query: filterQuery)
                             .font(MinkTypography.font(
                                 size: 12,
                                 weight: entry.changed ? .semibold : .regular,
@@ -357,7 +320,7 @@ public struct DebugWatchView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
 
-                        if entry.changed {
+                        if entry.changed && columns.value >= 210 {
                             Text("Changed")
                                 .font(MinkTypography.font(for: .badge))
                                 .foregroundStyle(MinkPalette.fail.color)
@@ -393,9 +356,7 @@ public struct DebugWatchView: View {
                                     hasChildren: entry.hasChildren
                                 )
                             } label: {
-                                MinkIcon(.search, size: 11, tint: isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color)
-                                    .frame(width: 18, height: 18)
-                                    .contentShape(Rectangle())
+                                DebugVisualizerLabel(width: columns.value)
                             }
                             .buttonStyle(.plain)
                             .help(visualizerKind.actionLabel)
@@ -405,46 +366,51 @@ public struct DebugWatchView: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+                .frame(width: columns.value, alignment: .leading)
+                .help(entry.errorMessage ?? entry.value)
 
                 // Type column
-                Text(entry.typeName)
+                DebugVariableSearch.text(DebugValueFormatting.conciseTypeName(entry.typeName), query: filterQuery)
+                    .help(entry.typeName)
                     .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
                     .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.type.color)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .padding(.horizontal, 8)
-                    .frame(minWidth: 120, maxWidth: 180, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 // Per-row Refresh & Delete actions
-                HStack(spacing: 4) {
-                    Button {
-                        controller.refreshWatch(id: entry.id)
-                    } label: {
-                        MinkIcon(.refreshCw, size: 11, tint: MinkPalette.sub.color)
-                            .frame(width: 20, height: 20)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(controller.isHistoricalMode)
-                    .help("Re-evaluate watch expression")
-                    .accessibilityLabel("Refresh watch \(entry.expression)")
-                    .accessibilityIdentifier("debug.watch.refresh.\(entry.id)")
+                if columns.type >= 175 || isHovered || isSelected {
+                    HStack(spacing: 4) {
+                        Button {
+                            controller.refreshWatch(id: entry.id)
+                        } label: {
+                            MinkIcon(.refreshCw, size: 11, tint: MinkPalette.sub.color)
+                                .frame(width: 20, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(controller.isHistoricalMode)
+                        .help("Re-evaluate watch expression")
+                        .accessibilityLabel("Refresh watch \(entry.expression)")
+                        .accessibilityIdentifier("debug.watch.refresh.\(entry.id)")
 
-                    Button {
-                        controller.removeWatch(id: entry.id)
-                    } label: {
-                        MinkIcon(.x, size: 11, tint: MinkPalette.sub.color)
-                            .frame(width: 20, height: 20)
+                        Button {
+                            controller.removeWatch(id: entry.id)
+                        } label: {
+                            MinkIcon(.x, size: 11, tint: MinkPalette.sub.color)
+                                .frame(width: 20, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove watch expression")
+                        .accessibilityLabel("Delete watch \(entry.expression)")
+                        .accessibilityIdentifier("debug.watch.delete.\(entry.id)")
                     }
-                    .buttonStyle(.plain)
-                    .help("Remove watch expression")
-                    .accessibilityLabel("Delete watch \(entry.expression)")
-                    .accessibilityIdentifier("debug.watch.delete.\(entry.id)")
+                    .frame(width: 52, alignment: .trailing)
+                    .padding(.trailing, 6)
                 }
-                .frame(width: 52, alignment: .trailing)
-                .padding(.trailing, 6)
             }
-            .frame(minHeight: 24)
+            .frame(minHeight: 20)
+            .overlay(alignment: .bottom) { MinkHairlineDivider().opacity(0.5) }
             .opacity(entry.isStale ? 0.62 : 1.0)
             .background(
                 isSelected
@@ -484,13 +450,13 @@ public struct DebugWatchView: View {
                     rootParentReference: entry.variablesReference
                 )
                 ForEach(flattened) { childRow in
-                    watchChildRow(childRow, baseDepth: 1)
+                    watchChildRow(childRow, baseDepth: 1, columns: columns)
                 }
             }
         }
     }
 
-    private func watchChildRow(_ row: DebugVariableTreeRow, baseDepth: Int) -> some View {
+    private func watchChildRow(_ row: DebugVariableTreeRow, baseDepth: Int, columns: DebugVariableColumns) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: 4) {
                 if row.isExpanding {
@@ -519,23 +485,25 @@ public struct DebugWatchView: View {
                         .accessibilityHidden(true)
                 }
 
-                Text(row.node.name)
+                DebugVariableIcon(name: row.node.name, child: true)
+                DebugVariableSearch.text(row.node.name, query: filterQuery)
                     .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
                     .foregroundStyle(MinkPalette.symbol.color)
                     .lineLimit(1)
             }
-            .padding(.leading, 8 + CGFloat(row.depth + baseDepth) * 14)
+            .padding(.leading, min(8 + CGFloat(row.depth + baseDepth) * 14, max(0, columns.name - 68)))
             .padding(.trailing, 8)
-            .frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
+            .frame(width: columns.name, alignment: .leading)
 
             HStack(spacing: 4) {
-                Text(
-                    DebugValueFormatting.formatDisplayValue(
+                DebugVariableSearch.text(
+                    row.node.value.isEmpty && row.node.hasChildren ? "" : DebugValueFormatting.formatDisplayValue(
                         raw: row.node.value,
                         typeName: row.node.typeName,
                         hexadecimal: controller.hexadecimalDisplay
-                    )
+                    ), query: filterQuery
                 )
+                .help(row.node.value)
                 .font(MinkTypography.font(size: 12, weight: row.node.changed ? .semibold : .regular, family: .monospaced))
                 .foregroundStyle(row.node.changed ? MinkPalette.fail.color : MinkPalette.code.color)
                 .lineLimit(1)
@@ -552,8 +520,7 @@ public struct DebugWatchView: View {
                     Button {
                         controller.openVisualizer(for: row.node)
                     } label: {
-                        MinkIcon(.search, size: 10.5, tint: MinkPalette.sub.color)
-                            .frame(width: 16, height: 16)
+                        DebugVisualizerLabel(width: columns.value)
                     }
                     .buttonStyle(.plain)
                     .help(kind.actionLabel)
@@ -561,19 +528,20 @@ public struct DebugWatchView: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+            .frame(width: columns.value, alignment: .leading)
 
-            Text(row.node.typeName)
+            DebugVariableSearch.text(DebugValueFormatting.conciseTypeName(row.node.typeName), query: filterQuery)
+                .help(row.node.typeName)
                 .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
                 .foregroundStyle(MinkPalette.type.color)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .padding(.horizontal, 8)
-                .frame(minWidth: 120, maxWidth: 180, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-            Color.clear.frame(width: 52)
         }
-        .frame(minHeight: 22)
+        .frame(minHeight: 20)
+        .overlay(alignment: .bottom) { MinkHairlineDivider().opacity(0.5) }
     }
 
     private var addWatchBottomRow: some View {
@@ -595,7 +563,7 @@ public struct DebugWatchView: View {
                 .accessibilityIdentifier("debug.watch.addInput")
         }
         .padding(.horizontal, 8)
-        .frame(height: 26)
+        .frame(height: 21)
         .background(MinkPalette.rail.color.opacity(0.45))
     }
 

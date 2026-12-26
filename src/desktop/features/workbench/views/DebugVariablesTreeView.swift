@@ -15,7 +15,7 @@ public struct DebugVariableTreeRow: Identifiable, Sendable, Equatable {
     public let expansionError: String?
 
     public var canExpand: Bool {
-        node.hasChildren && node.variablesReference != 0
+        node.hasChildren && node.variablesReference != 0 && !ancestors.contains(node.variablesReference)
     }
 
     public init(
@@ -137,6 +137,151 @@ public enum DebugVariableTreeSupport {
     }
 }
 
+struct DebugVariableColumns {
+    let name: CGFloat
+    let value: CGFloat
+    let type: CGFloat
+
+    init(width: CGFloat, nameEnd: CGFloat, valueEnd: CGFloat) {
+        let minimum = min(90, width / 4)
+        name = min(max(width * nameEnd, minimum), width - minimum * 2)
+        value = min(max(width * valueEnd - name, minimum), width - name - minimum)
+        type = width - name - value
+    }
+}
+
+struct DebugVariableGrid<Rows: View>: View {
+    var showsHeader = true
+    let identifier: String
+    @ViewBuilder let rows: (DebugVariableColumns) -> Rows
+    @State private var nameEnd: CGFloat = 0.32
+    @State private var valueEnd: CGFloat = 0.71
+    @Namespace private var space
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(1, proxy.size.width)
+            let columns = DebugVariableColumns(width: width, nameEnd: nameEnd, valueEnd: valueEnd)
+            VStack(spacing: 0) {
+                if showsHeader {
+                    HStack(spacing: 0) {
+                        Text("Name").padding(.leading, 7).frame(width: columns.name, alignment: .leading)
+                        Text("Value").padding(.leading, 7).frame(width: columns.value, alignment: .leading)
+                        Text("Type").padding(.leading, 7).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(MinkTypography.font(for: .sectionHeader))
+                    .foregroundStyle(MinkPalette.sub.color)
+                    .frame(height: 21)
+                    .background(MinkPalette.bar.color)
+                    .overlay(alignment: .leading) {
+                        divider("Name", edge: $nameEnd, position: columns.name, width: width, reset: 0.32)
+                        divider("Value", edge: $valueEnd, position: columns.name + columns.value, width: width, reset: 0.71)
+                    }
+                    .coordinateSpace(name: space)
+                    MinkHairlineDivider()
+                }
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 0) { rows(columns) }
+                }
+                .accessibilityIdentifier(identifier)
+            }
+            .overlay(alignment: .leading) {
+                ForEach([columns.name, columns.name + columns.value], id: \.self) { position in
+                    Rectangle().fill(MinkPalette.line.color.opacity(0.65))
+                        .frame(width: 1).offset(x: position).allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    private func divider(_ title: String, edge: Binding<CGFloat>, position: CGFloat, width: CGFloat, reset: CGFloat) -> some View {
+        Color.clear.frame(width: 10, height: 21)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(space)).onChanged {
+                edge.wrappedValue = min(1, max(0, $0.location.x / width))
+            })
+            .onTapGesture(count: 2) { edge.wrappedValue = reset }
+            .help("Drag to resize \(title). Double-click to reset.")
+            .accessibilityElement()
+            .accessibilityLabel("\(title) column divider")
+            .accessibilityAdjustableAction { direction in
+                edge.wrappedValue = (position + (direction == .increment ? 12 : -12)) / width
+            }
+            .offset(x: position - 5)
+    }
+}
+
+struct DebugVisualizerLabel: View {
+    let width: CGFloat
+
+    var body: some View {
+        HStack(spacing: 3) {
+            MinkIcon(.search, size: 11, tint: MinkPalette.sub.color)
+            if width >= 210 {
+                Text("View")
+                    .font(MinkTypography.font(for: .meta))
+                    .foregroundStyle(MinkPalette.sub.color)
+            }
+        }
+        .frame(minWidth: 18, minHeight: 18)
+        .contentShape(Rectangle())
+    }
+}
+
+struct DebugVariableIcon: View {
+    let name: String
+    var child = false
+    var body: some View {
+        let member = child && !name.hasPrefix("[") && name != "Raw View"
+        MinkIcon(member ? .wrench : .box, size: 12, tint: member ? MinkPalette.sub.color : MinkPalette.link.color)
+            .accessibilityHidden(true)
+    }
+}
+
+struct DebugVariableSearch {
+    let query: String
+    let hexadecimal: Bool
+    let expanded: [UInt64: [DebugVariableNode]]
+
+    func matches(_ name: String, _ value: String, _ type: String, _ error: String?, _ reference: UInt64) -> Bool {
+        func contains(_ name: String, _ value: String, _ type: String, _ error: String?) -> Bool {
+            name.localizedCaseInsensitiveContains(query) || value.localizedCaseInsensitiveContains(query)
+                || type.localizedCaseInsensitiveContains(query) || error?.localizedCaseInsensitiveContains(query) == true
+                || DebugValueFormatting.conciseTypeName(type).localizedCaseInsensitiveContains(query)
+                || (hexadecimal && DebugValueFormatting.formatDisplayValue(raw: value, typeName: type, hexadecimal: true)
+                    .localizedCaseInsensitiveContains(query))
+        }
+        if contains(name, value, type, error) { return true }
+        var pending = [reference]
+        var visited = Set<UInt64>()
+        while let ref = pending.popLast() {
+            guard ref != 0, visited.insert(ref).inserted, let children = expanded[ref] else { continue }
+            for child in children {
+                if contains(child.name, child.value, child.typeName, child.errorMessage) { return true }
+                if child.variablesReference != 0 { pending.append(child.variablesReference) }
+            }
+        }
+        return false
+    }
+
+    static func text(_ string: String, query: String) -> Text {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return Text(verbatim: string) }
+        var result = AttributedString(string)
+        var start = result.startIndex
+        while let range = result[start...].range(of: term, options: .caseInsensitive) {
+            guard !range.isEmpty else { break }
+            result[range].backgroundColor = MinkPalette.selection.color
+            result[range].foregroundColor = MinkPalette.onSelected.color
+            start = range.upperBound
+        }
+        return Text(result)
+    }
+}
+
 /// Reusable, lazy 3-column (`Name`, `Value`, `Type`) debugger variable tree grid
 /// shared by Autos, Locals, Watch children, QuickWatch, and Console object results (#124, #125).
 @MainActor
@@ -149,6 +294,7 @@ public struct DebugVariablesTreeView: View {
     public let isReadOnly: Bool
     public let accessibilityPrefix: String
     public let rootParentReference: UInt64
+    public let filterQuery: String
     public let showsHeader: Bool
     public let hexadecimalDisplay: Bool
     public let onExpand: (UInt64, [UInt64]) -> Void
@@ -160,6 +306,7 @@ public struct DebugVariablesTreeView: View {
     public let onCopy: (String) -> Void
     public let onClearSetError: (() -> Void)?
 
+    @FocusState private var editingValue: Bool
     @State private var selectedRowID: String?
     @State private var editingRowID: String?
     @State private var editingDraftValue: String = ""
@@ -176,6 +323,7 @@ public struct DebugVariablesTreeView: View {
         accessibilityPrefix: String = "debug.variables",
         rootParentReference: UInt64 = 0,
         showsHeader: Bool = true,
+        filterQuery: String = "",
         hexadecimalDisplay: Bool = false,
         onExpand: @escaping (UInt64, [UInt64]) -> Void,
         onCollapse: @escaping (UInt64) -> Void,
@@ -194,6 +342,7 @@ public struct DebugVariablesTreeView: View {
         self.isReadOnly = isReadOnly
         self.accessibilityPrefix = accessibilityPrefix
         self.rootParentReference = rootParentReference
+        self.filterQuery = filterQuery
         self.showsHeader = showsHeader
         self.hexadecimalDisplay = hexadecimalDisplay
         self.onExpand = onExpand
@@ -217,18 +366,9 @@ public struct DebugVariablesTreeView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if showsHeader {
-                columnHeader
-                MinkHairlineDivider()
-            }
-
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(rows) { row in
-                        rowView(for: row)
-                    }
-                }
+        DebugVariableGrid(showsHeader: showsHeader, identifier: "\(accessibilityPrefix).list") { columns in
+            ForEach(rows) { row in
+                rowView(for: row, columns: columns)
             }
         }
         .background(MinkPalette.canvas.color)
@@ -236,38 +376,8 @@ public struct DebugVariablesTreeView: View {
         .accessibilityIdentifier("\(accessibilityPrefix).tree")
     }
 
-    private var columnHeader: some View {
-        HStack(spacing: 0) {
-            headerCell("Name")
-                .frame(minWidth: 140, maxWidth: .infinity, alignment: .leading)
-            headerDivider
-            headerCell("Value")
-                .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
-            headerDivider
-            headerCell("Type")
-                .frame(minWidth: 120, maxWidth: 200, alignment: .leading)
-        }
-        .frame(height: 24)
-        .background(MinkPalette.bar.color)
-    }
-
-    private func headerCell(_ title: String) -> some View {
-        Text(title)
-            .font(MinkTypography.font(for: .sectionHeader))
-            .foregroundStyle(MinkPalette.sub.color)
-            .padding(.horizontal, 8)
-            .lineLimit(1)
-    }
-
-    private var headerDivider: some View {
-        Rectangle()
-            .fill(MinkPalette.line.color)
-            .frame(width: 1, height: 14)
-            .accessibilityHidden(true)
-    }
-
     @ViewBuilder
-    private func rowView(for row: DebugVariableTreeRow) -> some View {
+    private func rowView(for row: DebugVariableTreeRow, columns: DebugVariableColumns) -> some View {
         let isSelected = selectedRowID == row.id
         let isHovered = hoveredRowID == row.id
         let isEditing = editingRowID == row.id
@@ -278,31 +388,34 @@ public struct DebugVariablesTreeView: View {
                 // Name column
                 HStack(spacing: 4) {
                     disclosureControl(for: row)
-                    Text(row.node.name)
+                    DebugVariableIcon(name: row.node.name, child: row.depth > 0)
+                    DebugVariableSearch.text(row.node.name, query: filterQuery)
                         .font(MinkTypography.font(size: 12, weight: .medium, family: .monospaced))
                         .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.symbol.color)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                .padding(.leading, 8 + CGFloat(row.depth) * 14)
+                .padding(.leading, min(8 + CGFloat(row.depth) * 14, max(0, columns.name - 68)))
                 .padding(.trailing, 8)
-                .frame(minWidth: 140, maxWidth: .infinity, alignment: .leading)
+                .frame(width: columns.name, alignment: .leading)
 
                 // Value column
-                valueCell(for: row, isSelected: isSelected, isEditing: isEditing, canEdit: canEdit)
+                valueCell(for: row, width: columns.value, isSelected: isSelected, isEditing: isEditing, canEdit: canEdit)
                     .padding(.horizontal, 8)
-                    .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+                    .frame(width: columns.value, alignment: .leading)
 
                 // Type column
-                Text(row.node.typeName)
+                DebugVariableSearch.text(DebugValueFormatting.conciseTypeName(row.node.typeName), query: filterQuery)
+                    .help(row.node.typeName)
                     .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
                     .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.type.color)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .padding(.horizontal, 8)
-                    .frame(minWidth: 120, maxWidth: 200, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(minHeight: 23)
+            .frame(minHeight: 20)
+            .overlay(alignment: .bottom) { MinkHairlineDivider().opacity(0.5) }
             .background(rowBackground(isSelected: isSelected, isHovered: isHovered))
             .contentShape(Rectangle())
             .onHover { hovering in
@@ -376,6 +489,7 @@ public struct DebugVariablesTreeView: View {
     @ViewBuilder
     private func valueCell(
         for row: DebugVariableTreeRow,
+        width: CGFloat,
         isSelected: Bool,
         isEditing: Bool,
         canEdit: Bool
@@ -383,6 +497,8 @@ public struct DebugVariablesTreeView: View {
         if isEditing {
             HStack(spacing: 4) {
                 TextField("Value", text: $editingDraftValue)
+                    .focused($editingValue)
+                    .onAppear { editingValue = true }
                     .textFieldStyle(.plain)
                     .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
                     .foregroundStyle(MinkPalette.ink.color)
@@ -421,7 +537,7 @@ public struct DebugVariablesTreeView: View {
         } else if let error = row.node.errorMessage, !error.isEmpty {
             HStack(spacing: 4) {
                 MinkIcon(.triangleAlert, size: 11, tint: MinkPalette.fail.color)
-                Text(error)
+                DebugVariableSearch.text(error, query: filterQuery)
                     .font(MinkTypography.font(for: .meta))
                     .foregroundStyle(MinkPalette.fail.color)
                     .lineLimit(1)
@@ -440,7 +556,8 @@ public struct DebugVariablesTreeView: View {
                 hasChildren: row.node.hasChildren
             )
             HStack(spacing: 4) {
-                Text(formattedValue)
+                DebugVariableSearch.text(row.node.value.isEmpty && row.node.hasChildren ? "" : formattedValue, query: filterQuery)
+                    .help(row.node.value)
                     .font(MinkTypography.font(
                         size: 12,
                         weight: row.node.changed ? .semibold : .regular,
@@ -454,7 +571,7 @@ public struct DebugVariablesTreeView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                if row.node.changed {
+                if row.node.changed && width >= 210 {
                     Text("Changed")
                         .font(MinkTypography.font(for: .badge))
                         .foregroundStyle(MinkPalette.fail.color)
@@ -472,13 +589,7 @@ public struct DebugVariablesTreeView: View {
                     Button {
                         onInspectVisualizer(row.node)
                     } label: {
-                        MinkIcon(
-                            .search,
-                            size: 11,
-                            tint: isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color
-                        )
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
+                        DebugVisualizerLabel(width: width)
                     }
                     .buttonStyle(.plain)
                     .help(visualizerKind.actionLabel)

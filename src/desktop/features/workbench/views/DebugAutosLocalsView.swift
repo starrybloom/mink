@@ -55,14 +55,13 @@ public enum DebugAutosLocalsSupport {
         "\(max(0, count))"
     }
 
-    public static func filterNodes(_ nodes: [DebugVariableNode], query: String) -> [DebugVariableNode] {
+    public static func filterNodes(
+        _ nodes: [DebugVariableNode], query: String, expanded: [UInt64: [DebugVariableNode]] = [:], hexadecimal: Bool = false
+    ) -> [DebugVariableNode] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nodes }
-        return nodes.filter { node in
-            node.name.localizedCaseInsensitiveContains(trimmed)
-                || node.value.localizedCaseInsensitiveContains(trimmed)
-                || node.typeName.localizedCaseInsensitiveContains(trimmed)
-        }
+        let search = DebugVariableSearch(query: trimmed, hexadecimal: hexadecimal, expanded: expanded)
+        return nodes.filter { search.matches($0.name, $0.value, $0.typeName, $0.errorMessage, $0.variablesReference) }
     }
 }
 
@@ -113,7 +112,7 @@ private struct DebugVariablesWindowContainer: View {
     @State private var filterQuery: String = ""
 
     private var filteredNodes: [DebugVariableNode] {
-        DebugAutosLocalsSupport.filterNodes(nodes, query: filterQuery)
+        DebugAutosLocalsSupport.filterNodes(nodes, query: filterQuery, expanded: controller.expandedVariableChildren, hexadecimal: controller.hexadecimalDisplay)
     }
 
     var body: some View {
@@ -121,9 +120,10 @@ private struct DebugVariablesWindowContainer: View {
             headerBar
             MinkHairlineDivider()
 
+            let results = filteredNodes
             if nodes.isEmpty {
                 emptyStateView
-            } else if filteredNodes.isEmpty {
+            } else if results.isEmpty {
                 VStack(spacing: 6) {
                     MinkIcon(.search, size: 18, tint: MinkPalette.muted.color)
                     Text("No \(title.lowercased()) match \"\(filterQuery.trimmingCharacters(in: .whitespacesAndNewlines))\"")
@@ -141,13 +141,14 @@ private struct DebugVariablesWindowContainer: View {
                 .accessibilityIdentifier("\(accessibilityPrefix).filterEmpty")
             } else {
                 DebugVariablesTreeView(
-                    nodes: filteredNodes,
+                    nodes: results,
                     expandedChildren: controller.expandedVariableChildren,
                     expandingRefs: controller.expandingVariableRefs,
                     expansionErrors: controller.variableExpansionErrors,
                     setVariableError: controller.setVariableError,
                     isReadOnly: controller.isHistoricalMode,
                     accessibilityPrefix: accessibilityPrefix,
+                    filterQuery: filterQuery,
                     hexadecimalDisplay: controller.hexadecimalDisplay,
                     onExpand: { reference, ancestors in
                         controller.expandVariable(reference: reference, ancestors: ancestors)
@@ -226,6 +227,7 @@ private struct DebugVariablesWindowContainer: View {
                     .accessibilityHidden(true)
                 TextField("Filter \(title)…", text: $filterQuery)
                     .textFieldStyle(.plain)
+                    .onExitCommand { filterQuery = "" }
                     .font(MinkTypography.font(for: .meta))
                     .foregroundStyle(MinkPalette.ink.color)
                     .frame(width: 120)

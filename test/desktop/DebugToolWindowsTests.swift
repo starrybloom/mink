@@ -80,6 +80,32 @@ struct DebugToolWindowsTests {
 
     // MARK: - 1. DebugVariablesTreeView & Support (#124, #125)
 
+    @Test("Search finds expanded children, formatted numbers and errors without following cycles")
+    func searchVisibleVariables() {
+        let list = DebugVariableNode(id: "list", name: "dinosaurs", value: "Count = 1", variablesReference: 7, hasChildren: true)
+        let child = DebugVariableNode(id: "child", name: "[0]", value: "Tyrannosaurus")
+        let children: [UInt64: [DebugVariableNode]] = [7: [list, child]]
+        let watch = DebugWatchEntry(id: "w", expression: "dinosaurs", variablesReference: 7, hasChildren: true, isStale: false)
+        #expect(DebugAutosLocalsSupport.filterNodes([list], query: " tyranno ", expanded: children) == [list])
+        #expect(DebugWatchSupport.filterEntries([watch], query: "TYRANNO", expanded: children) == [watch])
+        #expect(DebugWatchSupport.filterEntries([watch], query: "tyranno").isEmpty)
+        #expect(DebugAutosLocalsSupport.filterNodes([list], query: "missing", expanded: children).isEmpty)
+        let number = DebugVariableNode(id: "n", name: "n", value: "255", typeName: "int")
+        #expect(DebugAutosLocalsSupport.filterNodes([number], query: "00ff", hexadecimal: true) == [number])
+        let error = DebugWatchEntry(id: "e", expression: "missing", errorMessage: "CS0103")
+        #expect(DebugWatchSupport.filterEntries([error], query: "cs0103") == [error])
+    }
+
+    @Test("Debugger column dividers stay ordered after resizing a narrow dock")
+    func debugColumnWidths() {
+        for width in [CGFloat(260), 420, 700, 1500] {
+            let columns = DebugVariableColumns(width: width, nameEnd: 0.99, valueEnd: 0.01)
+            #expect(columns.name > 0 && columns.value > 0)
+            #expect(columns.name + columns.value < width)
+            #expect(columns.type == width - columns.name - columns.value)
+        }
+    }
+
     @Test("Variable tree flattens nested children lazily with cycle protection")
     func variableTreeFlatteningAndCycleGuard() {
         let rootA = DebugVariableNode(
