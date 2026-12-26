@@ -3,6 +3,177 @@ import Foundation
 import MinkDesignSystem
 import SwiftUI
 
+// MARK: - Visual Studio Value Formatting & Color Classification (#823, #242, #124)
+
+public enum DebugValueColorKind: Sendable, Equatable {
+    case string
+    case number
+    case keyword
+    case object
+    case error
+    case plain
+}
+
+public enum DebugValueFormatting {
+    private static let primitiveAliases: [String: String] = [
+        "System.String": "string",
+        "System.Int16": "short",
+        "System.Int32": "int",
+        "System.Int64": "long",
+        "System.UInt16": "ushort",
+        "System.UInt32": "uint",
+        "System.UInt64": "ulong",
+        "System.Byte": "byte",
+        "System.SByte": "sbyte",
+        "System.Boolean": "bool",
+        "System.Decimal": "decimal",
+        "System.Double": "double",
+        "System.Single": "float",
+        "System.Char": "char",
+        "System.Object": "object",
+        "System.Void": "void",
+    ]
+
+    /// Simplifies fully-qualified .NET type names (including generics and
+    /// `System.Nullable<T>`) while leaving the raw type available for tooltips.
+    public static func conciseTypeName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return simplifyTypeFragment(trimmed)
+    }
+
+    private static func simplifyTypeFragment(_ fragment: String) -> String {
+        let s = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasSuffix("?") {
+            return simplifyTypeFragment(String(s.dropLast())) + "?"
+        }
+        if s.hasSuffix("[]") {
+            return simplifyTypeFragment(String(s.dropLast(2))) + "[]"
+        }
+        if let alias = primitiveAliases[s] {
+            return alias
+        }
+        if let ltIndex = s.firstIndex(of: "<"),
+           s.hasSuffix(">") {
+            let baseRaw = String(s[..<ltIndex])
+            let baseShort = shortIdentifier(baseRaw)
+            let innerStart = s.index(after: ltIndex)
+            let innerEnd = s.index(before: s.endIndex)
+            let inner = String(s[innerStart..<innerEnd])
+            let args = splitGenericArguments(inner).map { simplifyTypeFragment($0) }
+            if (baseRaw == "System.Nullable" || baseShort == "Nullable"), args.count == 1 {
+                return "\(args[0])?"
+            }
+            return "\(baseShort)<\(args.joined(separator: ", "))>"
+        }
+        return shortIdentifier(s)
+    }
+
+    private static func shortIdentifier(_ qualified: String) -> String {
+        let trimmed = qualified.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let alias = primitiveAliases[trimmed] {
+            return alias
+        }
+        if let dot = trimmed.lastIndex(of: ".") {
+            return String(trimmed[trimmed.index(after: dot)...])
+        }
+        return trimmed
+    }
+
+    private static func splitGenericArguments(_ raw: String) -> [String] {
+        var result: [String] = []
+        var depth = 0
+        var current = ""
+        for ch in raw {
+            if ch == "<" {
+                depth += 1
+                current.append(ch)
+            } else if ch == ">" {
+                depth = max(0, depth - 1)
+                current.append(ch)
+            } else if ch == "," && depth == 0 {
+                result.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty {
+            result.append(current)
+        }
+        return result
+    }
+
+    /// Simplifies `{Fully.Qualified.Type<Ns.Arg>}` display summaries while
+    /// preserving scalar values, quoted strings, `{ Count = N }`, and records.
+    public static func conciseDisplayValue(_ raw: String, typeName: String = "") -> String {
+        _ = typeName
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "(empty)" }
+        if trimmed.hasPrefix("{"), trimmed.hasSuffix("}"), trimmed.count >= 2 {
+            let inner = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inner.isEmpty,
+               !inner.contains("="),
+               !inner.contains(" "),
+               inner.contains(".") {
+                return "{\(simplifyTypeFragment(inner))}"
+            }
+        }
+        return raw
+    }
+
+    /// Classifies a debugger value string for subtle Visual Studio syntax tinting.
+    public static func colorKind(
+        value: String,
+        typeName: String,
+        hasError: Bool = false
+    ) -> DebugValueColorKind {
+        if hasError { return .error }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .plain }
+        if (trimmed.hasPrefix("\"") && trimmed.hasSuffix("\""))
+            || (trimmed.hasPrefix("@\"") && trimmed.hasSuffix("\""))
+            || (trimmed.hasPrefix("'") && trimmed.hasSuffix("'")) {
+            return .string
+        }
+        switch trimmed {
+        case "null", "true", "false", "True", "False":
+            return .keyword
+        default:
+            break
+        }
+        if trimmed.hasPrefix("{") && trimmed.hasSuffix("}") {
+            return .object
+        }
+        let numericCandidate = trimmed.hasSuffix("m") || trimmed.hasSuffix("M")
+            || trimmed.hasSuffix("f") || trimmed.hasSuffix("F")
+            || trimmed.hasSuffix("d") || trimmed.hasSuffix("D")
+            || trimmed.hasSuffix("L") || trimmed.hasSuffix("l")
+            ? String(trimmed.dropLast())
+            : trimmed
+        if Double(numericCandidate) != nil {
+            return .number
+        }
+        let lowerType = typeName.lowercased()
+        if lowerType == "string" || lowerType == "system.string" {
+            return .string
+        }
+        return .plain
+    }
+
+    /// Adaptive color matching `MinkPalette` for a classified debugger value.
+    public static func color(for kind: DebugValueColorKind) -> Color {
+        switch kind {
+        case .string: return MinkPalette.string.color
+        case .number: return MinkPalette.number.color
+        case .keyword: return MinkPalette.keyword.color
+        case .object: return MinkPalette.popoverTextPrimary.color
+        case .error: return MinkPalette.fail.color
+        case .plain: return MinkPalette.popoverTextPrimary.color
+        }
+    }
+}
+
 // MARK: - Pure Helpers for DataTips & Compact Variable Tree (#823, #242)
 
 public enum DebugCompactVariableTreeHelpers {
@@ -114,6 +285,7 @@ private struct DebugCompactVariableRowItemView: View {
     @State private var isEditing = false
     @State private var draftValue = ""
     @State private var isHovered = false
+    @State private var hoverExpandTask: Task<Void, Never>?
 
     private var canExpand: Bool {
         node.hasChildren && node.variablesReference != 0 && depth < maxDepth
@@ -186,11 +358,22 @@ private struct DebugCompactVariableRowItemView: View {
                 }
             }
         }
+        .onDisappear {
+            hoverExpandTask?.cancel()
+            hoverExpandTask = nil
+        }
     }
 
     private var rowLine: some View {
-        HStack(spacing: 5) {
-            // Disclosure / loading / cycle indicator
+        let conciseValue = DebugValueFormatting.conciseDisplayValue(node.value, typeName: node.typeName)
+        let valueKind = DebugValueFormatting.colorKind(
+            value: node.value,
+            typeName: node.typeName,
+            hasError: node.errorMessage != nil
+        )
+        let conciseType = DebugValueFormatting.conciseTypeName(node.typeName)
+
+        return HStack(spacing: 5) {
             if canExpand {
                 if isCyclic {
                     MinkIcon(.rotateCcw, size: 10, tint: MinkPalette.warn.color)
@@ -202,6 +385,7 @@ private struct DebugCompactVariableRowItemView: View {
                         .frame(width: 14, height: 14)
                 } else {
                     Button {
+                        hoverExpandTask?.cancel()
                         toggleExpansion()
                     } label: {
                         MinkIcon(
@@ -213,6 +397,15 @@ private struct DebugCompactVariableRowItemView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onHover { hovering in
+                        hoverExpandTask?.cancel()
+                        guard hovering, !isExpanded else { return }
+                        hoverExpandTask = Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(240))
+                            guard !Task.isCancelled, !isExpanded else { return }
+                            expandIfNeeded()
+                        }
+                    }
                     .accessibilityLabel(isExpanded ? "Collapse \(node.name)" : "Expand \(node.name)")
                     .accessibilityIdentifier("\(accessibilityPrefix).toggle.\(node.name)")
                 }
@@ -220,13 +413,11 @@ private struct DebugCompactVariableRowItemView: View {
                 Spacer().frame(width: 14)
             }
 
-            // Variable name
             Text(node.name)
                 .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))
                 .foregroundStyle(MinkPalette.symbol.color)
                 .lineLimit(1)
 
-            // Value or inline edit field
             if isEditing {
                 TextField("Value", text: $draftValue)
                     .textFieldStyle(.plain)
@@ -243,6 +434,7 @@ private struct DebugCompactVariableRowItemView: View {
                             .strokeBorder(MinkPalette.focusRing.color, lineWidth: 1)
                     )
                     .onSubmit { commitEdit() }
+                    .onExitCommand { isEditing = false }
 
                 Button("Set") { commitEdit() }
                     .buttonStyle(.plain)
@@ -256,13 +448,14 @@ private struct DebugCompactVariableRowItemView: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                Text("=")
-                    .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.popoverTextSecondary.color)
+                Rectangle()
+                    .fill(MinkPalette.popoverSeparator.color)
+                    .frame(width: 1, height: 11)
+                    .accessibilityHidden(true)
 
-                Text(isCyclic ? "\(node.value) (circular)" : node.value)
+                Text(isCyclic ? "\(conciseValue) (circular)" : conciseValue)
                     .font(MinkTypography.font(size: 11.5, weight: node.changed ? .semibold : .regular, family: .monospaced))
-                    .foregroundStyle(node.changed ? DebugOverlayPalette.changedValueInk.color : MinkPalette.popoverTextPrimary.color)
+                    .foregroundStyle(node.changed ? DebugOverlayPalette.changedValueInk.color : DebugValueFormatting.color(for: valueKind))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .padding(.horizontal, node.changed ? 4 : 0)
@@ -271,16 +464,23 @@ private struct DebugCompactVariableRowItemView: View {
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
                             .fill(node.changed ? DebugOverlayPalette.changedValueFill.color : Color.clear)
                     )
+                    .help(node.typeName.isEmpty ? node.value : "\(node.value)\nType: \(node.typeName)")
+                    .onTapGesture(count: 2) {
+                        guard canEditThisNode else { return }
+                        draftValue = node.value
+                        isEditing = true
+                    }
             }
 
             Spacer(minLength: 6)
 
-            if !node.typeName.isEmpty && !isEditing {
-                Text(node.typeName)
+            if !conciseType.isEmpty && !isEditing {
+                Text(conciseType)
                     .font(MinkTypography.font(size: 10.5, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.type.color.opacity(0.9))
+                    .foregroundStyle(MinkPalette.type.color.opacity(0.85))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .help(node.typeName)
             }
 
             if isHovered && !isEditing {
@@ -308,7 +508,7 @@ private struct DebugCompactVariableRowItemView: View {
         }
         .padding(.leading, CGFloat(depth) * 14 + 4)
         .padding(.trailing, 6)
-        .padding(.vertical, 3)
+        .padding(.vertical, 2.5)
         .background(
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .fill(isHovered ? MinkPalette.hoverHighlightFill.color : Color.clear)
@@ -338,15 +538,20 @@ private struct DebugCompactVariableRowItemView: View {
         .accessibilityIdentifier("\(accessibilityPrefix).row.\(node.name)")
     }
 
+    private func expandIfNeeded() {
+        guard canExpand, !isCyclic, !isExpanded else { return }
+        controller.expandVariable(
+            reference: node.variablesReference,
+            ancestors: ancestors + [node.variablesReference]
+        )
+    }
+
     private func toggleExpansion() {
         guard canExpand, !isCyclic else { return }
         if isExpanded {
             controller.collapseVariable(reference: node.variablesReference)
         } else {
-            controller.expandVariable(
-                reference: node.variablesReference,
-                ancestors: ancestors + [node.variablesReference]
-            )
+            expandIfNeeded()
         }
     }
 
@@ -372,33 +577,47 @@ private struct DebugCompactVariableRowItemView: View {
 
 // MARK: - Editor Hover DataTip Popover (`xkDDK` / `tZgLm`, #823, #242)
 
-/// Compact non-modal hover popover anchored beside an inspected expression in
-/// the source editor, supporting lazy multi-level inspection, pinning, watch
-/// promotion, copy actions, and inline value editing.
+/// Visual Studio–style compact non-modal hover DataTip bar anchored directly
+/// beneath the hovered token, with hover-to-expand disclosure, searchable
+/// nested members, inline double-click editing, compact inline icon actions,
+/// and `Control`-key transparency to peek at code underneath.
 @MainActor
 public struct DebugDataTipPopoverView: View {
     @Bindable private var controller: DebugController
     public let result: DebugEvaluateResult
     public let anchor: (filePath: String, line: UInt32)?
+    public let isTransparent: Bool
     public let onCopy: ((String) -> Void)?
+    public let onInteractionLockChange: ((Bool) -> Void)?
 
     @State private var isExpanded = false
     @State private var isEditingValue = false
     @State private var editDraftValue = ""
+    @State private var searchQuery = ""
     @State private var copiedLabel: String?
+    @State private var isMorePopoverOpen = false
+    @State private var hoverExpandTask: Task<Void, Never>?
+    @State private var hoveredAction: String?
 
     public static let preferredWidth: CGFloat = 390
+    public static let compactMinWidth: CGFloat = 240
+    public static let compactMaxWidth: CGFloat = 420
+    public static let expandedMaxWidth: CGFloat = 440
 
     public init(
         controller: DebugController,
         result: DebugEvaluateResult,
         anchor: (filePath: String, line: UInt32)? = nil,
-        onCopy: ((String) -> Void)? = nil
+        isTransparent: Bool = false,
+        onCopy: ((String) -> Void)? = nil,
+        onInteractionLockChange: ((Bool) -> Void)? = nil
     ) {
         self.controller = controller
         self.result = result
         self.anchor = anchor
+        self.isTransparent = isTransparent
         self.onCopy = onCopy
+        self.onInteractionLockChange = onInteractionLockChange
     }
 
     private var canExpandRoot: Bool {
@@ -417,16 +636,44 @@ public struct DebugDataTipPopoverView: View {
         result.variablesReference != 0 ? controller.expandedVariableChildren[result.variablesReference] : nil
     }
 
+    private var filteredChildren: [DebugVariableNode]? {
+        guard let rootChildren else { return nil }
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return rootChildren }
+        return rootChildren.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+                || $0.value.localizedCaseInsensitiveContains(query)
+                || $0.typeName.localizedCaseInsensitiveContains(query)
+        }
+    }
+
     private var rootExpansionError: String? {
         guard result.variablesReference != 0 else { return nil }
         return controller.variableExpansionErrors[result.variablesReference]
     }
 
+    private var conciseValue: String {
+        DebugValueFormatting.conciseDisplayValue(result.value, typeName: result.typeName)
+    }
+
+    private var conciseType: String {
+        DebugValueFormatting.conciseTypeName(result.typeName)
+    }
+
+    private var valueColor: Color {
+        DebugValueFormatting.color(
+            for: DebugValueFormatting.colorKind(
+                value: result.value,
+                typeName: result.typeName,
+                hasError: result.errorMessage != nil
+            )
+        )
+    }
+
     public var body: some View {
+        let maxWidth = isExpanded ? Self.expandedMaxWidth : Self.compactMaxWidth
         VStack(alignment: .leading, spacing: 0) {
-            summaryHeader
-            Divider().overlay(MinkPalette.popoverSeparator.color)
-            actionBar
+            primaryRow
 
             if isEditingValue {
                 Divider().overlay(MinkPalette.popoverSeparator.color)
@@ -440,175 +687,326 @@ public struct DebugDataTipPopoverView: View {
                     .font(MinkTypography.font(size: 11.5, weight: .regular, family: .ui))
                     .foregroundStyle(MinkPalette.fail.color)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
+                    .padding(.vertical, 6)
                     .accessibilityIdentifier("debug.dataTip.error")
             }
 
             if isExpanded && canExpandRoot {
                 Divider().overlay(MinkPalette.popoverSeparator.color)
+                expandedHeader
+                if shouldShowSearchBar {
+                    searchBar
+                    Divider().overlay(MinkPalette.popoverSeparator.color)
+                }
                 expandedMembersSection
             }
         }
-        .frame(width: Self.preferredWidth, alignment: .leading)
+        .frame(minWidth: Self.compactMinWidth, maxWidth: maxWidth, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .background(MinkPalette.popoverSurface.color)
         .overlay {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(MinkPalette.popoverBorder.color, lineWidth: 1)
         }
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .shadow(color: .black.opacity(0.24), radius: 10, y: 5)
+        .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
+        .opacity(isTransparent ? 0.15 : 1.0)
+        .allowsHitTesting(!isTransparent)
+        .animation(.easeOut(duration: 0.12), value: isTransparent)
+        .contextMenu {
+            moreMenuItems
+        }
         .onExitCommand {
             controller.dismissHoverDataTip()
+        }
+        .onChange(of: isMorePopoverOpen || isEditingValue) { _, locked in
+            onInteractionLockChange?(locked)
+        }
+        .onChange(of: result.expression) { _, _ in
+            hoverExpandTask?.cancel()
+            hoverExpandTask = nil
+            isExpanded = false
+            isEditingValue = false
+            isMorePopoverOpen = false
+            searchQuery = ""
+            copiedLabel = nil
+            onInteractionLockChange?(false)
+        }
+        .onDisappear {
+            hoverExpandTask?.cancel()
+            hoverExpandTask = nil
+            onInteractionLockChange?(false)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("DataTip for \(result.expression)")
         .accessibilityIdentifier("debug.dataTip.popover")
     }
 
-    private var summaryHeader: some View {
-        HStack(alignment: .top, spacing: 6) {
+    private var shouldShowSearchBar: Bool {
+        let count = rootChildren?.count ?? 0
+        return count >= 6 || !searchQuery.isEmpty
+    }
+
+    private var primaryRow: some View {
+        let valueTooltip: String = {
+            if result.typeName.isEmpty { return result.value }
+            return "\(result.value)\nType: \(result.typeName)"
+        }()
+
+        return HStack(alignment: .center, spacing: 6) {
             if canExpandRoot {
                 Button {
+                    hoverExpandTask?.cancel()
                     toggleRootExpansion()
                 } label: {
                     if isRootLoading {
                         ProgressView()
                             .controlSize(.mini)
-                            .frame(width: 16, height: 16)
+                            .frame(width: 16, height: 18)
                     } else {
                         MinkIcon(
                             isExpanded ? .chevronDown : .chevronRight,
-                            size: 12,
+                            size: 11.5,
                             tint: MinkPalette.popoverTextSecondary.color
                         )
-                        .frame(width: 16, height: 16)
+                        .frame(width: 16, height: 18)
                         .contentShape(Rectangle())
                     }
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 1)
+                .onHover { hovering in
+                    hoverExpandTask?.cancel()
+                    guard hovering, !isExpanded else { return }
+                    hoverExpandTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(220))
+                        guard !Task.isCancelled, !isExpanded else { return }
+                        expandRoot()
+                    }
+                }
+                .help(isExpanded ? "Collapse members" : "Expand members")
                 .accessibilityLabel(isExpanded ? "Collapse members" : "Expand members")
                 .accessibilityIdentifier("debug.dataTip.expand")
             }
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(result.expression)
-                        .font(MinkTypography.font(size: 12, weight: .semibold, family: .monospaced))
-                        .foregroundStyle(MinkPalette.symbol.color)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .accessibilityIdentifier("debug.dataTip.expression")
+            Text(result.expression)
+                .font(MinkTypography.font(size: 12, weight: .semibold, family: .monospaced))
+                .foregroundStyle(MinkPalette.symbol.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+                .accessibilityIdentifier("debug.dataTip.expression")
 
-                    if !result.typeName.isEmpty {
-                        Text(result.typeName)
-                            .font(MinkTypography.font(size: 10.5, weight: .medium, family: .monospaced))
-                            .foregroundStyle(MinkPalette.type.color)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(MinkPalette.popoverControlSurface.color)
-                            )
-                            .accessibilityIdentifier("debug.dataTip.type")
-                    }
-                }
+            if result.errorMessage == nil {
+                Rectangle()
+                    .fill(MinkPalette.popoverSeparator.color)
+                    .frame(width: 1, height: 13)
+                    .accessibilityHidden(true)
 
-                if result.errorMessage == nil {
-                    Text(result.value.isEmpty ? "(empty)" : result.value)
-                        .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
-                        .foregroundStyle(MinkPalette.popoverTextPrimary.color)
-                        .lineLimit(3)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("debug.dataTip.value")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button {
-                controller.dismissHoverDataTip()
-            } label: {
-                MinkIcon(.x, size: 12, tint: MinkPalette.popoverTextSecondary.color)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Dismiss DataTip (Esc)")
-            .accessibilityLabel("Dismiss DataTip")
-            .accessibilityIdentifier("debug.dataTip.close")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(MinkPalette.bar.color.opacity(0.65))
-    }
-
-    private var actionBar: some View {
-        HStack(spacing: 6) {
-            if let anchor {
-                actionButton(
-                    icon: .pin,
-                    title: "Pin",
-                    helpText: "Pin DataTip to source",
-                    identifier: "debug.dataTip.pin"
-                ) {
-                    controller.pinDataTip(
-                        filePath: anchor.filePath,
-                        line: anchor.line,
-                        expression: result.expression
-                    )
-                }
-            }
-
-            actionButton(
-                icon: .eye,
-                title: "Watch",
-                helpText: "Add to Watch window",
-                identifier: "debug.dataTip.addWatch"
-            ) {
-                controller.addWatch(result.expression)
-            }
-
-            actionButton(
-                icon: .copy,
-                title: copiedLabel == "value" ? "Copied" : "Value",
-                helpText: "Copy Value",
-                identifier: "debug.dataTip.copyValue"
-            ) {
-                copyText(result.value, label: "value")
-            }
-
-            actionButton(
-                icon: .squareCode,
-                title: copiedLabel == "expr" ? "Copied" : "Expr",
-                helpText: "Copy Expression",
-                identifier: "debug.dataTip.copyExpression"
-            ) {
-                copyText(result.expression, label: "expr")
-            }
-
-            Spacer(minLength: 4)
-
-            if canEditRoot {
-                actionButton(
-                    icon: .pencil,
-                    title: isEditingValue ? "Cancel" : "Set Value",
-                    helpText: "Edit variable value",
-                    identifier: "debug.dataTip.editToggle"
-                ) {
-                    if isEditingValue {
-                        isEditingValue = false
-                    } else {
+                Text(conciseValue)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
+                    .foregroundStyle(valueColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .textSelection(.enabled)
+                    .help(valueTooltip)
+                    .onTapGesture(count: 2) {
+                        guard canEditRoot else { return }
                         editDraftValue = result.value
                         isEditingValue = true
                     }
+                    .accessibilityIdentifier("debug.dataTip.value")
+            }
+
+            if isExpanded || isEditingValue {
+                Spacer(minLength: 6)
+            }
+
+            HStack(spacing: 2) {
+                if let anchor {
+                    compactIconButton(
+                        id: "pin",
+                        icon: .pin,
+                        helpText: "Pin DataTip to source",
+                        identifier: "debug.dataTip.pin"
+                    ) {
+                        controller.pinDataTip(
+                            filePath: anchor.filePath,
+                            line: anchor.line,
+                            expression: result.expression
+                        )
+                    }
                 }
+
+                compactIconButton(
+                    id: "copy",
+                    icon: copiedLabel == "value" ? .check : .copy,
+                    tint: copiedLabel == "value" ? MinkPalette.pass.color : MinkPalette.popoverTextSecondary.color,
+                    helpText: copiedLabel == "value" ? "Copied Value" : "Copy Value",
+                    identifier: "debug.dataTip.copyValue"
+                ) {
+                    copyText(result.value, label: "value")
+                }
+
+                if canEditRoot {
+                    compactIconButton(
+                        id: "edit",
+                        icon: .pencil,
+                        tint: isEditingValue ? MinkPalette.link.color : MinkPalette.popoverTextSecondary.color,
+                        helpText: isEditingValue ? "Cancel Edit" : "Edit Value",
+                        identifier: "debug.dataTip.editToggle"
+                    ) {
+                        if isEditingValue {
+                            isEditingValue = false
+                        } else {
+                            editDraftValue = result.value
+                            isEditingValue = true
+                        }
+                    }
+                }
+
+                Button {
+                    isMorePopoverOpen.toggle()
+                } label: {
+                    MinkIcon(
+                        .ellipsis,
+                        size: 12,
+                        tint: hoveredAction == "more" || isMorePopoverOpen
+                            ? MinkPalette.popoverTextPrimary.color
+                            : MinkPalette.popoverTextSecondary.color
+                    )
+                    .frame(width: 20, height: 20)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(hoveredAction == "more" || isMorePopoverOpen ? MinkPalette.hoverHighlightFill.color : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hoveredAction = $0 ? "more" : (hoveredAction == "more" ? nil : hoveredAction) }
+                .popover(isPresented: $isMorePopoverOpen, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        popoverMenuButton("Add Watch", icon: .eye, identifier: "debug.dataTip.addWatch") {
+                            isMorePopoverOpen = false
+                            controller.addWatch(result.expression)
+                        }
+                        popoverMenuButton("QuickWatch…", icon: .search, identifier: "debug.dataTip.quickWatch") {
+                            isMorePopoverOpen = false
+                            controller.openQuickWatch(expression: result.expression)
+                        }
+                        Divider().padding(.vertical, 2)
+                        popoverMenuButton("Copy Value", icon: .copy, identifier: "debug.dataTip.menu.copyValue") {
+                            isMorePopoverOpen = false
+                            copyText(result.value, label: "value")
+                        }
+                        popoverMenuButton("Copy Expression", icon: .squareCode, identifier: "debug.dataTip.copyExpression") {
+                            isMorePopoverOpen = false
+                            copyText(result.expression, label: "expr")
+                        }
+                        if let anchor {
+                            popoverMenuButton("Pin to Source", icon: .pin, identifier: "debug.dataTip.menu.pin") {
+                                isMorePopoverOpen = false
+                                controller.pinDataTip(
+                                    filePath: anchor.filePath,
+                                    line: anchor.line,
+                                    expression: result.expression
+                                )
+                            }
+                        }
+                        if canEditRoot {
+                            popoverMenuButton("Set Value…", icon: .pencil, identifier: "debug.dataTip.menu.setValue") {
+                                isMorePopoverOpen = false
+                                editDraftValue = result.value
+                                isEditingValue = true
+                            }
+                        }
+                        Divider().padding(.vertical, 2)
+                        popoverMenuButton("Close (Esc)", icon: .x, identifier: "debug.dataTip.close") {
+                            isMorePopoverOpen = false
+                            controller.dismissHoverDataTip()
+                        }
+                    }
+                    .padding(6)
+                    .frame(width: 176)
+                }
+                .help("More actions")
+                .accessibilityLabel("More DataTip actions")
+                .accessibilityIdentifier("debug.dataTip.more")
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(MinkPalette.rail.color)
+        .background(MinkPalette.bar.color.opacity(0.6))
+    }
+
+    @ViewBuilder
+    private var moreMenuItems: some View {
+        Button("Add Watch") { controller.addWatch(result.expression) }
+        Button("QuickWatch…") { controller.openQuickWatch(expression: result.expression) }
+        Divider()
+        Button("Copy Value") { copyText(result.value, label: "value") }
+        Button("Copy Expression") { copyText(result.expression, label: "expr") }
+        if let anchor {
+            Button("Pin to Source") {
+                controller.pinDataTip(
+                    filePath: anchor.filePath,
+                    line: anchor.line,
+                    expression: result.expression
+                )
+            }
+        }
+        if canEditRoot {
+            Divider()
+            Button("Set Value…") {
+                editDraftValue = result.value
+                isEditingValue = true
+            }
+        }
+    }
+
+    private var expandedHeader: some View {
+        HStack(spacing: 6) {
+            if !conciseType.isEmpty {
+                Text(conciseType)
+                    .font(MinkTypography.font(size: 10.5, weight: .medium, family: .monospaced))
+                    .foregroundStyle(MinkPalette.type.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(result.typeName)
+                    .accessibilityIdentifier("debug.dataTip.type")
+            }
+            Spacer(minLength: 6)
+            Text("Hold ⌃ to peek")
+                .font(MinkTypography.font(size: 10, weight: .regular, family: .ui))
+                .foregroundStyle(MinkPalette.popoverTextSecondary.color.opacity(0.85))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(MinkPalette.rail.color.opacity(0.7))
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 5) {
+            MinkIcon(.search, size: 11, tint: MinkPalette.popoverTextSecondary.color)
+                .accessibilityHidden(true)
+            TextField("Filter members…", text: $searchQuery)
+                .textFieldStyle(.plain)
+                .font(MinkTypography.font(size: 11.5, weight: .regular, family: .ui))
+                .foregroundStyle(MinkPalette.popoverTextPrimary.color)
+                .accessibilityLabel("Filter DataTip members")
+                .accessibilityIdentifier("debug.dataTip.search")
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                } label: {
+                    MinkIcon(.x, size: 10, tint: MinkPalette.popoverTextSecondary.color)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(MinkPalette.popoverEditorSurface.color)
     }
 
     private var inlineEditBar: some View {
@@ -629,6 +1027,7 @@ public struct DebugDataTipPopoverView: View {
                             .strokeBorder(MinkPalette.focusRing.color, lineWidth: 1)
                     )
                     .onSubmit { commitRootValueEdit() }
+                    .onExitCommand { isEditingValue = false }
                     .accessibilityLabel("Set variable value")
                     .accessibilityIdentifier("debug.dataTip.editField")
 
@@ -668,9 +1067,9 @@ public struct DebugDataTipPopoverView: View {
                         .foregroundStyle(MinkPalette.fail.color)
                         .padding(8)
                         .accessibilityIdentifier("debug.dataTip.expandError")
-                } else if let children = rootChildren {
+                } else if let children = filteredChildren {
                     if children.isEmpty {
-                        Text("No inspectable members")
+                        Text(searchQuery.isEmpty ? "No inspectable members" : "No members match \"\(searchQuery)\"")
                             .font(MinkTypography.font(size: 11.5, weight: .regular, family: .ui))
                             .foregroundStyle(MinkPalette.popoverTextSecondary.color)
                             .padding(8)
@@ -699,35 +1098,66 @@ public struct DebugDataTipPopoverView: View {
             .padding(.vertical, 4)
             .padding(.horizontal, 4)
         }
-        .frame(maxHeight: 220)
+        .frame(maxHeight: 240)
     }
 
-    private func actionButton(
+    private func compactIconButton(
+        id: String,
         icon: MinkIconName,
-        title: String,
+        tint: Color = MinkPalette.popoverTextSecondary.color,
         helpText: String,
         identifier: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                MinkIcon(icon, size: 11, tint: MinkPalette.popoverTextSecondary.color)
-                Text(title)
-                    .font(MinkTypography.font(size: 11, weight: .medium, family: .ui))
-                    .foregroundStyle(MinkPalette.popoverTextPrimary.color)
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
+            MinkIcon(
+                icon,
+                size: 11.5,
+                tint: hoveredAction == id ? MinkPalette.popoverTextPrimary.color : tint
+            )
+            .frame(width: 20, height: 20)
             .background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(MinkPalette.popoverControlSurface.color)
+                    .fill(hoveredAction == id ? MinkPalette.hoverHighlightFill.color : Color.clear)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hoveredAction = $0 ? id : (hoveredAction == id ? nil : hoveredAction) }
         .help(helpText)
         .accessibilityLabel(helpText)
         .accessibilityIdentifier(identifier)
+    }
+
+    private func popoverMenuButton(
+        _ title: String,
+        icon: MinkIconName,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                MinkIcon(icon, size: 12, tint: MinkPalette.popoverTextSecondary.color)
+                Text(title)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(MinkPalette.popoverTextPrimary.color)
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func expandRoot() {
+        guard canExpandRoot, !isExpanded else { return }
+        isExpanded = true
+        controller.expandVariable(
+            reference: result.variablesReference,
+            ancestors: [result.variablesReference]
+        )
     }
 
     private func toggleRootExpansion() {
@@ -736,11 +1166,7 @@ public struct DebugDataTipPopoverView: View {
             isExpanded = false
             controller.collapseVariable(reference: result.variablesReference)
         } else {
-            isExpanded = true
-            controller.expandVariable(
-                reference: result.variablesReference,
-                ancestors: [result.variablesReference]
-            )
+            expandRoot()
         }
     }
 

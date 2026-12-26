@@ -239,37 +239,124 @@ enum DocumentEditorText {
 
     // MARK: - Debug expression helpers (#822, #823)
 
-    /// Extracts a C# identifier or dotted member expression around a UTF-16
-    /// offset for debugger hover DataTips, context-menu watches, and QuickWatch.
-    static func debugExpression(in text: String, utf16Offset: Int) -> String? {
+    struct DebugHoverTarget: Equatable {
+        let expression: String
+        let tokenRange: NSRange
+        let expressionRange: NSRange
+    }
+
+    private static let csharpHoverKeywords: Set<String> = [
+        "abstract", "as", "async", "await", "bool", "break", "byte", "case",
+        "catch", "char", "checked", "class", "const", "continue", "decimal",
+        "default", "delegate", "do", "double", "dynamic", "else", "enum",
+        "event", "explicit", "extern", "false", "finally", "fixed", "float",
+        "for", "foreach", "get", "goto", "if", "implicit", "in", "int",
+        "interface", "internal", "is", "lock", "long", "namespace", "new",
+        "null", "object", "operator", "out", "override", "params", "private",
+        "protected", "public", "readonly", "record", "ref", "return", "sbyte",
+        "sealed", "set", "short", "sizeof", "stackalloc", "static", "string",
+        "struct", "switch", "throw", "true", "try", "typeof", "uint", "ulong",
+        "unchecked", "unsafe", "ushort", "using", "var", "virtual", "void",
+        "volatile", "while", "yield",
+    ]
+
+    /// Extracts a token-accurate C# identifier or partial member chain ending
+    /// at the hovered identifier (`order` in `order.Items.Count`, `order.Items`
+    /// when hovering `Items`, `order.Items.Count` when hovering `Count`),
+    /// suppressing method calls, keywords, and numeric literals.
+    static func debugHoverTarget(in text: String, utf16Offset: Int) -> DebugHoverTarget? {
         let ns = text as NSString
         guard ns.length > 0 else { return nil }
-        func isIdentifierCharacter(_ character: unichar) -> Bool {
-            (character >= 48 && character <= 57) // 0-9
-                || (character >= 65 && character <= 90) // A-Z
-                || (character >= 97 && character <= 122) // a-z
-                || character == 95 // _
-                || character == 46 // .
+        func isIdentChar(_ ch: unichar) -> Bool {
+            (ch >= 48 && ch <= 57) // 0-9
+                || (ch >= 65 && ch <= 90) // A-Z
+                || (ch >= 97 && ch <= 122) // a-z
+                || ch == 95 // _
+        }
+        func isWhitespace(_ ch: unichar) -> Bool {
+            ch == 32 || ch == 9 || ch == 10 || ch == 13
         }
         var index = min(max(utf16Offset, 0), ns.length - 1)
-        if !isIdentifierCharacter(ns.character(at: index)) {
-            if index > 0, isIdentifierCharacter(ns.character(at: index - 1)) {
+        if !isIdentChar(ns.character(at: index)) {
+            if index > 0, isIdentChar(ns.character(at: index - 1)) {
                 index -= 1
             } else {
                 return nil
             }
         }
-        var start = index
-        while start > 0, isIdentifierCharacter(ns.character(at: start - 1)) {
-            start -= 1
+        var tokenStart = index
+        while tokenStart > 0, isIdentChar(ns.character(at: tokenStart - 1)) {
+            tokenStart -= 1
         }
-        var end = index + 1
-        while end < ns.length, isIdentifierCharacter(ns.character(at: end)) {
-            end += 1
+        var tokenEnd = index + 1
+        while tokenEnd < ns.length, isIdentChar(ns.character(at: tokenEnd)) {
+            tokenEnd += 1
         }
-        let raw = ns.substring(with: NSRange(location: start, length: end - start))
-        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        return trimmed.isEmpty ? nil : trimmed
+        let tokenRange = NSRange(location: tokenStart, length: tokenEnd - tokenStart)
+        let token = ns.substring(with: tokenRange)
+        guard !token.isEmpty else { return nil }
+        let firstUnit = ns.character(at: tokenStart)
+        if firstUnit >= 48 && firstUnit <= 57 {
+            return nil
+        }
+        if csharpHoverKeywords.contains(token) {
+            return nil
+        }
+        // Visual Studio never auto-invokes methods on hover.
+        var after = tokenEnd
+        while after < ns.length, isWhitespace(ns.character(at: after)) {
+            after += 1
+        }
+        if after < ns.length, ns.character(at: after) == 40 { // '('
+            return nil
+        }
+        // Scan left across `.` and `?.` member chains.
+        var exprStart = tokenStart
+        var cursor = tokenStart
+        var parts = [token]
+        while cursor > 0 {
+            var sepEnd = cursor
+            if sepEnd > 0, ns.character(at: sepEnd - 1) == 46 { // '.'
+                sepEnd -= 1
+                if sepEnd > 0, ns.character(at: sepEnd - 1) == 63 { // '?.'
+                    sepEnd -= 1
+                }
+            } else {
+                break
+            }
+            let prevEnd = sepEnd
+            guard prevEnd > 0, isIdentChar(ns.character(at: prevEnd - 1)) else {
+                break
+            }
+            var prevStart = prevEnd
+            while prevStart > 0, isIdentChar(ns.character(at: prevStart - 1)) {
+                prevStart -= 1
+            }
+            let prevToken = ns.substring(with: NSRange(location: prevStart, length: prevEnd - prevStart))
+            if prevToken.isEmpty || (ns.character(at: prevStart) >= 48 && ns.character(at: prevStart) <= 57) {
+                break
+            }
+            if csharpHoverKeywords.contains(prevToken) {
+                break
+            }
+            parts.append(prevToken)
+            exprStart = prevStart
+            cursor = prevStart
+        }
+        parts.reverse()
+        let expression = parts.joined(separator: ".")
+        guard !expression.isEmpty else { return nil }
+        return DebugHoverTarget(
+            expression: expression,
+            tokenRange: tokenRange,
+            expressionRange: NSRange(location: exprStart, length: tokenEnd - exprStart)
+        )
+    }
+
+    /// Extracts a C# identifier or dotted member expression around a UTF-16
+    /// offset for debugger hover DataTips, context-menu watches, and QuickWatch.
+    static func debugExpression(in text: String, utf16Offset: Int) -> String? {
+        debugHoverTarget(in: text, utf16Offset: utf16Offset)?.expression
     }
 
     /// Returns a single-line non-empty selection suitable for debugger evaluation.
@@ -752,6 +839,7 @@ final class NativeDocumentTextView: NSTextView {
     private var formatPrefix: (timestamp: TimeInterval, selection: NSRange)?
     var onAssistanceKey: ((EditorAssistanceKey) -> Bool)?
     var onAssistanceHoverPoint: ((CGPoint?, Bool) -> Void)?
+    var onAssistancePointerExited: (() -> Void)?
     var onCommandClickAtViewPoint: ((CGPoint) -> Bool)?
     private var assistanceTrackingArea: NSTrackingArea?
     private var lastHoverWindowPoint: CGPoint?
@@ -783,12 +871,25 @@ final class NativeDocumentTextView: NSTextView {
     var debugFilePath: String = ""
     var debugHoveredLine: UInt32?
     var debugLineStateProvider: (@MainActor (UInt32) -> DebugGutterLineState?)?
+    var onDebugHoverTargetPresented: ((CGRect?) -> Void)?
+    var onDebugHoveredEditorLineChange: ((UInt32?) -> Void)?
+    var onDebugControlModifierChange: ((Bool) -> Void)?
+    var onSuppressQuickInfo: (() -> Void)?
+    var onAssistanceImmediateDismiss: (() -> Void)?
+    var activeDataTipTokenRect: CGRect?
+    var activeDataTipPopoverFrame: CGRect = .zero
     private var debugRenderSignature: DebugEditorRenderSignature?
     private var debugHoverTask: Task<Void, Never>?
     private var debugDismissTask: Task<Void, Never>?
     private var debugContextMenuLine: UInt32 = 1
     private var debugContextMenuExpression: String = ""
+    private var debugHoveredEditorLine: UInt32?
     var isPointerInDebugPopover: Bool = false
+
+    var isLivePausedDebugging: Bool {
+        debugController?.activeSession?.stage == .paused
+            && !(debugController?.isHistoricalMode ?? false)
+    }
 
     override var undoManager: UndoManager? { sessionUndoManager }
 
@@ -839,20 +940,52 @@ final class NativeDocumentTextView: NSTextView {
         guard !hasMarkedText() else { return }
         lastHoverWindowPoint = event.locationInWindow
         let point = convert(event.locationInWindow, from: nil)
+        let commandPressed = event.modifierFlags.contains(.command)
+        if isLivePausedDebugging {
+            if commandPressed {
+                cancelDebugHover()
+                debugController?.dismissHoverDataTip()
+                onDebugHoverTargetPresented?(nil)
+                if debugHoveredEditorLine != nil {
+                    debugHoveredEditorLine = nil
+                    onDebugHoveredEditorLineChange?(nil)
+                }
+                onAssistanceHoverPoint?(point, true)
+            } else {
+                onSuppressQuickInfo?()
+                handleDebugPointerMoved(at: point)
+            }
+            return
+        }
         handleDebugPointerMoved(at: point)
         guard onAssistanceHoverPoint != nil else { return }
-        onAssistanceHoverPoint?(point, event.modifierFlags.contains(.command))
+        onAssistanceHoverPoint?(point, commandPressed)
     }
 
     override func flagsChanged(with event: NSEvent) {
         super.flagsChanged(with: event)
-        guard onAssistanceHoverPoint != nil, !hasMarkedText() else { return }
+        let controlPressed = event.modifierFlags.contains(.control)
+        onDebugControlModifierChange?(controlPressed)
+        guard !hasMarkedText() else { return }
         let commandPressed = event.modifierFlags.contains(.command)
         guard let windowPoint = lastHoverWindowPoint else {
             if !commandPressed { setCommandLinkRange(nil) }
             return
         }
         let point = convert(windowPoint, from: nil)
+        if isLivePausedDebugging {
+            if commandPressed && bounds.contains(point) {
+                cancelDebugHover()
+                debugController?.dismissHoverDataTip()
+                onDebugHoverTargetPresented?(nil)
+                onAssistanceHoverPoint?(point, true)
+            } else if !commandPressed {
+                setCommandLinkRange(nil)
+                onSuppressQuickInfo?()
+            }
+            return
+        }
+        guard onAssistanceHoverPoint != nil else { return }
         if bounds.contains(point) {
             onAssistanceHoverPoint?(point, commandPressed)
         } else if !commandPressed {
@@ -864,13 +997,23 @@ final class NativeDocumentTextView: NSTextView {
         super.mouseExited(with: event)
         lastHoverWindowPoint = nil
         setCommandLinkRange(nil)
-        onAssistanceHoverPoint?(nil, false)
+        if let onAssistancePointerExited {
+            onAssistancePointerExited()
+        } else {
+            onAssistanceHoverPoint?(nil, false)
+        }
         handleDebugPointerExited()
     }
 
     override func mouseDown(with event: NSEvent) {
         setCommandLinkRange(nil)
+        onAssistanceImmediateDismiss?()
         onAssistanceHoverPoint?(nil, false)
+        cancelDebugHover()
+        if debugController?.activeHoverDataTip != nil {
+            debugController?.dismissHoverDataTip()
+            onDebugHoverTargetPresented?(nil)
+        }
         if event.modifierFlags.contains(.command), !hasMarkedText(),
            let onCommandClickAtViewPoint,
            onCommandClickAtViewPoint(convert(event.locationInWindow, from: nil)) {
@@ -1008,69 +1151,244 @@ final class NativeDocumentTextView: NSTextView {
 
     func debugPopoverHoverChanged(_ inside: Bool) {
         isPointerInDebugPopover = inside
-        if !inside {
-            scheduleDebugHoverDismissIfNeeded()
+        if inside {
+            debugDismissTask?.cancel()
+            debugDismissTask = nil
+        } else {
+            scheduleDebugHoverDismissIfNeeded(delayMs: 380)
         }
     }
 
     private func handleDebugPointerMoved(at point: CGPoint) {
-        debugHoverTask?.cancel()
-        debugHoverTask = nil
         guard let controller = debugController,
               !debugFilePath.isEmpty,
               !controller.isHistoricalMode,
-              controller.activeSession?.stage == .paused else { return }
-        let text = string
-        let starts = DocumentEditorText.lineStarts(in: text)
-        let offset = debugCharacterOffset(atViewPoint: point) ?? selectedRange().location
-        let lineNumber = DocumentEditorText.lineNumber(forUTF16Location: offset, lineStarts: starts)
-        var expression: String?
-        if selectedRange().length > 0,
-           let selectedRect = debugViewRect(forCharacterRange: selectedRange()),
-           selectedRect.contains(point) {
-            expression = DocumentEditorText.debugExpression(in: text, selectionRange: selectedRange())
-        }
-        if expression == nil {
-            expression = DocumentEditorText.debugExpression(in: text, utf16Offset: offset)
-        }
-        guard let expression, !expression.isEmpty else {
-            if controller.activeHoverDataTip != nil {
-                controller.dismissHoverDataTip()
+              controller.activeSession?.stage == .paused else {
+            debugHoverTask?.cancel()
+            debugHoverTask = nil
+            if debugHoveredEditorLine != nil {
+                debugHoveredEditorLine = nil
+                onDebugHoveredEditorLineChange?(nil)
             }
             return
         }
-        if controller.activeHoverDataTip != nil,
-           controller.hoverDataTipAnchor?.line == UInt32(lineNumber) {
+
+        let text = string
+        let starts = DocumentEditorText.lineStarts(in: text)
+
+        // Update Visual Studio editor-line-hover Run to Click target (#822).
+        let eligibleEditorLine = eligibleRunToClickLine(atViewY: point.y, text: text, lineStarts: starts, controller: controller)
+        if eligibleEditorLine != debugHoveredEditorLine {
+            debugHoveredEditorLine = eligibleEditorLine
+            onDebugHoveredEditorLineChange?(eligibleEditorLine)
+        }
+
+        // Suppress hover DataTips while modal/peek debug UI is active.
+        if controller.editingBreakpointLocation != nil
+            || controller.activeAIContextPreview != nil
+            || controller.isQuickWatchOpen {
+            debugHoverTask?.cancel()
+            debugHoverTask = nil
             return
         }
-        let filePath = debugFilePath
-        let line = UInt32(lineNumber)
+
+        let viewportPoint = enclosingScrollView.map { convert(point, to: $0) } ?? point
+
+        var resolvedExpression: String?
+        var resolvedTokenRange: NSRange?
+        let selection = selectedRange()
+        if selection.length > 0,
+           let selectedRect = debugViewRect(forCharacterRange: selection),
+           selectedRect.contains(point),
+           let selectedExpr = DocumentEditorText.debugExpression(in: text, selectionRange: selection) {
+            resolvedExpression = selectedExpr
+            resolvedTokenRange = selection
+        }
+        if resolvedExpression == nil,
+           let offset = debugCharacterOffset(atViewPoint: point),
+           let target = DocumentEditorText.debugHoverTarget(in: text, utf16Offset: offset) {
+            resolvedExpression = target.expression
+            resolvedTokenRange = target.tokenRange
+        }
+
+        let targetLine: UInt32? = resolvedTokenRange.map {
+            UInt32(DocumentEditorText.lineNumber(forUTF16Location: $0.location, lineStarts: starts))
+        }
+
+        // Protect active DataTip when hovering inside popover, anchor, or corridor.
+        if let activeTip = controller.activeHoverDataTip {
+            if isPointerInDebugPopover {
+                debugHoverTask?.cancel()
+                debugHoverTask = nil
+                debugDismissTask?.cancel()
+                debugDismissTask = nil
+                return
+            }
+            if let tokenRect = activeDataTipTokenRect,
+               EditorHoverCorridor.isPointerProtected(
+                   pointer: viewportPoint,
+                   anchorRect: tokenRect,
+                   popoverRect: activeDataTipPopoverFrame
+               ) {
+                debugHoverTask?.cancel()
+                debugHoverTask = nil
+                debugDismissTask?.cancel()
+                debugDismissTask = nil
+                return
+            }
+            if let resolvedExpression,
+               let targetLine,
+               controller.hoverDataTipAnchor?.line == targetLine,
+               activeTip.expression == resolvedExpression {
+                debugHoverTask?.cancel()
+                debugHoverTask = nil
+                debugDismissTask?.cancel()
+                debugDismissTask = nil
+                return
+            }
+            if let resolvedExpression, let targetLine, let tokenRange = resolvedTokenRange {
+                debugDismissTask?.cancel()
+                debugDismissTask = nil
+                scheduleHoverDataTipRequest(
+                    expression: resolvedExpression,
+                    filePath: debugFilePath,
+                    line: targetLine,
+                    tokenRange: tokenRange
+                )
+            } else {
+                debugHoverTask?.cancel()
+                debugHoverTask = nil
+                scheduleDebugHoverDismissIfNeeded(delayMs: 380)
+            }
+            return
+        }
+
+        debugHoverTask?.cancel()
+        debugHoverTask = nil
+        guard let resolvedExpression, let targetLine, let tokenRange = resolvedTokenRange else {
+            return
+        }
+        scheduleHoverDataTipRequest(
+            expression: resolvedExpression,
+            filePath: debugFilePath,
+            line: targetLine,
+            tokenRange: tokenRange
+        )
+    }
+
+    private func scheduleHoverDataTipRequest(
+        expression: String,
+        filePath: String,
+        line: UInt32,
+        tokenRange: NSRange
+    ) {
+        debugHoverTask?.cancel()
         debugHoverTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(320))
+            try? await Task.sleep(for: .milliseconds(280))
             guard !Task.isCancelled, let self,
                   let controller = self.debugController,
                   controller.activeSession?.stage == .paused,
                   !controller.isHistoricalMode else { return }
-            controller.requestHoverDataTip(expression: expression, filePath: filePath, line: line)
+            let tokenRect = self.debugViewportRect(forCharacterRange: tokenRange)
+            controller.requestHoverDataTip(
+                expression: expression,
+                filePath: filePath,
+                line: line,
+                suppressErrors: true,
+                onPresented: { [weak self] in
+                    self?.onDebugHoverTargetPresented?(tokenRect)
+                }
+            )
         }
     }
 
     private func handleDebugPointerExited() {
         debugHoverTask?.cancel()
         debugHoverTask = nil
-        scheduleDebugHoverDismissIfNeeded()
+        if debugHoveredEditorLine != nil {
+            debugHoveredEditorLine = nil
+            onDebugHoveredEditorLineChange?(nil)
+        }
+        scheduleDebugHoverDismissIfNeeded(delayMs: 380)
     }
 
-    private func scheduleDebugHoverDismissIfNeeded() {
+    private func scheduleDebugHoverDismissIfNeeded(delayMs: UInt64 = 380) {
         debugDismissTask?.cancel()
         guard debugController?.activeHoverDataTip != nil else { return }
         debugDismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(220))
+            try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, let self else { return }
             if !self.isPointerInDebugPopover {
                 self.debugController?.dismissHoverDataTip()
+                self.onDebugHoverTargetPresented?(nil)
             }
         }
+    }
+
+    private func eligibleRunToClickLine(
+        atViewY y: CGFloat,
+        text: String,
+        lineStarts starts: [Int],
+        controller: DebugController
+    ) -> UInt32? {
+        guard let line = debugEditorLine(atViewY: y, lineStarts: starts) else { return nil }
+        if controller.activeExecutionFrame?.sourceLine == line {
+            return nil
+        }
+        if let helper = controller.activeExceptionHelper,
+           (helper.sourceLine ?? controller.activeExecutionFrame?.sourceLine) == line,
+           DiagnosticTargetIdentity.pathsMatch(helper.sourceFile ?? controller.activeExecutionFrame?.sourceFile ?? "", debugFilePath) {
+            return nil
+        }
+        let index = Int(line) - 1
+        guard index >= 0, index < starts.count else { return nil }
+        let ns = text as NSString
+        let nextStart = index + 1 < starts.count ? starts[index + 1] : ns.length
+        let contentEnd = DocumentEditorText.lineContentEnd(
+            lineStart: starts[index],
+            nextLineStart: nextStart,
+            in: ns
+        )
+        let lineLength = max(0, contentEnd - starts[index])
+        let trimmed = ns.substring(with: NSRange(location: starts[index], length: lineLength))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("//"),
+              trimmed != "{",
+              trimmed != "}" else {
+            return nil
+        }
+        return line
+    }
+
+    private func debugEditorLine(atViewY y: CGFloat, lineStarts starts: [Int]) -> UInt32? {
+        guard let layoutManager, let textContainer else { return nil }
+        layoutManager.ensureLayout(for: textContainer)
+        let origin = textContainerOrigin
+        let containerY = y - origin.y
+        let usedRect = layoutManager.usedRect(for: textContainer)
+        guard containerY >= -2, containerY <= max(usedRect.maxY, layoutManager.extraLineFragmentRect.maxY) + 4 else {
+            return nil
+        }
+        guard layoutManager.numberOfGlyphs > 0 else { return nil }
+        let glyphIndex = layoutManager.glyphIndex(
+            for: CGPoint(x: 0, y: max(0, containerY)),
+            in: textContainer,
+            fractionOfDistanceThroughGlyph: nil
+        )
+        let clampedGlyph = min(max(0, glyphIndex), layoutManager.numberOfGlyphs - 1)
+        let lineRect = layoutManager.lineFragmentRect(forGlyphAt: clampedGlyph, effectiveRange: nil)
+        guard containerY >= lineRect.minY - 2, containerY <= lineRect.maxY + 2 else { return nil }
+        let charIndex = layoutManager.characterIndexForGlyph(at: clampedGlyph)
+        return UInt32(DocumentEditorText.lineNumber(forUTF16Location: charIndex, lineStarts: starts))
+    }
+
+    func debugViewportRect(forCharacterRange range: NSRange) -> CGRect? {
+        guard let viewRect = debugViewRect(forCharacterRange: range),
+              let scrollView = enclosingScrollView else {
+            return nil
+        }
+        return convert(viewRect, to: scrollView)
     }
 
     private func drawDebugLineHighlights(in rect: NSRect) {
@@ -1856,11 +2174,7 @@ final class LineNumberRulerView: NSRulerView {
            let line = debugLine(atRulerPoint: point),
            let controller = debugController,
            !debugFilePath.isEmpty {
-            if let state = debugStateProvider?(line), state.showRunToClickGlyph {
-                controller.runToClick(filePath: debugFilePath, line: line)
-            } else {
-                controller.toggleSourceBreakpoint(filePath: debugFilePath, line: line)
-            }
+            controller.toggleSourceBreakpoint(filePath: debugFilePath, line: line)
             needsDisplay = true
             return
         }
@@ -1975,7 +2289,6 @@ final class LineNumberRulerView: NSRulerView {
         let hasMarker = state.showExceptionBadge
             || state.showNextStatementArrow
             || state.showCallerArrow
-            || state.showRunToClickGlyph
         guard hasMarker else { return }
         let markerX = state.breakpointGlyph != nil ? baseX + ceil(1 * scale) : baseX
         let markerRect = NSRect(x: markerX, y: y, width: side, height: side)
@@ -1985,8 +2298,6 @@ final class LineNumberRulerView: NSRulerView {
             DebugGutterAppKitDrawing.drawNextStatementArrow(in: markerRect)
         } else if state.showCallerArrow {
             DebugGutterAppKitDrawing.drawCallerFrameArrow(in: markerRect)
-        } else if state.showRunToClickGlyph {
-            DebugGutterAppKitDrawing.drawRunToClickGlyph(in: markerRect, isHovered: true)
         }
     }
 
@@ -2203,6 +2514,10 @@ final class DebugEditorGeometryModel {
     @ObservationIgnored weak var coordinator: DocumentEditorCoordinator?
     var revision: Int = 0
     var hoveredGutterLine: UInt32?
+    var hoveredEditorLine: UInt32?
+    var hoverDataTipTokenRect: CGRect?
+    var hoverDataTipPopoverFrame: CGRect = .zero
+    var isControlKeyHeld: Bool = false
 
     func lineYPosition(_ line: UInt32) -> CGFloat? {
         coordinator?.debugLineYPosition(line)
@@ -2226,6 +2541,15 @@ final class DebugEditorGeometryModel {
 
     func setPointerInDebugGutterHoverBar(_ inside: Bool) {
         coordinator?.setPointerInDebugGutterHoverBar(inside)
+    }
+
+    func setPointerInRunToClick(_ inside: Bool) {
+        coordinator?.setPointerInRunToClick(inside)
+    }
+
+    func setHoverDataTipPopoverFrame(_ frame: CGRect) {
+        hoverDataTipPopoverFrame = frame
+        coordinator?.setHoverDataTipPopoverFrame(frame)
     }
 }
 
@@ -2281,6 +2605,11 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private var debugGeometryNotifyScheduled = false
     private var debugGutterHoverDismissTask: Task<Void, Never>?
     private var isPointerInDebugGutterHoverBar = false
+    private var debugRunToClickDismissTask: Task<Void, Never>?
+    private var isPointerInRunToClick = false
+    private var isPointerInQuickInfoPopover = false
+    private var quickInfoPopoverFrame: CGRect = .zero
+    private var quickInfoDismissTask: Task<Void, Never>?
 
     private static func visibleViewportSize(of clipView: NSClipView) -> NSSize {
         let boundsSize = clipView.bounds.size
@@ -2648,6 +2977,28 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         textView.onAssistanceHoverPoint = { [weak self] point, commandPressed in
             self?.handleAssistanceHover(point, commandPressed: commandPressed)
         }
+        textView.onAssistancePointerExited = { [weak self] in
+            self?.handleAssistancePointerExited()
+        }
+        textView.onAssistanceImmediateDismiss = { [weak self] in
+            self?.quickInfoDismissTask?.cancel()
+            self?.quickInfoDismissTask = nil
+        }
+        textView.onSuppressQuickInfo = { [weak self] in
+            self?.suppressQuickInfoForDebugging()
+        }
+        textView.onDebugHoverTargetPresented = { [weak self] rect in
+            self?.debugGeometry?.hoverDataTipTokenRect = rect
+            self?.session?.textView.activeDataTipTokenRect = rect
+        }
+        textView.onDebugHoveredEditorLineChange = { [weak self] line in
+            self?.handleDebugEditorLineHover(line)
+        }
+        textView.onDebugControlModifierChange = { [weak self] held in
+            if self?.debugGeometry?.isControlKeyHeld != held {
+                self?.debugGeometry?.isControlKeyHeld = held
+            }
+        }
         textView.onCommandClickAtViewPoint = { [weak self] point in
             guard let self, let model = self.configuredViewModel, let session = self.session else {
                 return false
@@ -2698,9 +3049,15 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         oldTextView.onFocusGained = nil
         oldTextView.onAssistanceKey = nil
         oldTextView.onAssistanceHoverPoint = nil
+        oldTextView.onAssistancePointerExited = nil
         oldTextView.onCommandClickAtViewPoint = nil
         oldTextView.debugController = nil
         oldTextView.debugLineStateProvider = nil
+        oldTextView.onDebugHoverTargetPresented = nil
+        oldTextView.onDebugHoveredEditorLineChange = nil
+        oldTextView.onDebugControlModifierChange = nil
+        oldTextView.onSuppressQuickInfo = nil
+        oldTextView.onAssistanceImmediateDismiss = nil
         oldTextView.cancelDebugHover()
         if scrollView.documentView === oldTextView {
             scrollView.documentView = nil
@@ -2718,6 +3075,10 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         isReady = false
         debugGutterHoverDismissTask?.cancel()
         debugGutterHoverDismissTask = nil
+        debugRunToClickDismissTask?.cancel()
+        debugRunToClickDismissTask = nil
+        quickInfoDismissTask?.cancel()
+        quickInfoDismissTask = nil
         NotificationCenter.default.removeObserver(self)
         scrollView.contentView.postsBoundsChangedNotifications = false
         if let session {
@@ -2729,9 +3090,15 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             textView.onFocusGained = nil
             textView.onAssistanceKey = nil
             textView.onAssistanceHoverPoint = nil
+            textView.onAssistancePointerExited = nil
             textView.onCommandClickAtViewPoint = nil
             textView.debugController = nil
             textView.debugLineStateProvider = nil
+            textView.onDebugHoverTargetPresented = nil
+            textView.onDebugHoveredEditorLineChange = nil
+            textView.onDebugControlModifierChange = nil
+            textView.onSuppressQuickInfo = nil
+            textView.onAssistanceImmediateDismiss = nil
             textView.cancelDebugHover()
             if scrollView.documentView === textView {
                 scrollView.documentView = nil
@@ -3148,18 +3515,68 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         return completionController.accept(in: session.textView)
     }
 
+    private func suppressQuickInfoForDebugging() {
+        quickInfoDismissTask?.cancel()
+        quickInfoDismissTask = nil
+        session?.textView.setCommandLinkRange(nil)
+        if quickInfoController?.anchor != nil || quickInfoController?.isPresented == true {
+            quickInfoController?.dismiss()
+        }
+    }
+
+    func setPointerInQuickInfoPopover(_ inside: Bool) {
+        isPointerInQuickInfoPopover = inside
+        if inside {
+            quickInfoDismissTask?.cancel()
+            quickInfoDismissTask = nil
+        } else if quickInfoController?.isPresented == true {
+            scheduleQuickInfoDismiss(delayMs: 360)
+        }
+    }
+
+    func setQuickInfoPopoverFrame(_ frame: CGRect?) {
+        quickInfoPopoverFrame = frame ?? .zero
+    }
+
+    private func scheduleQuickInfoDismiss(delayMs: UInt64 = 360) {
+        quickInfoDismissTask?.cancel()
+        quickInfoDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled, let self else { return }
+            guard !self.isPointerInQuickInfoPopover else { return }
+            self.quickInfoController?.dismiss()
+        }
+    }
+
+    private func handleAssistancePointerExited() {
+        session?.textView.setCommandLinkRange(nil)
+        guard let quickInfoController else { return }
+        if quickInfoController.isPresented && !quickInfoController.isCommandHover {
+            scheduleQuickInfoDismiss(delayMs: 360)
+        } else {
+            quickInfoDismissTask?.cancel()
+            quickInfoDismissTask = nil
+            quickInfoController.dismiss()
+        }
+    }
+
     private func handleAssistanceHover(_ point: CGPoint?, commandPressed: Bool) {
         guard let session, let documentId = currentDocumentId else { return }
         let textView = session.textView
+        if textView.isLivePausedDebugging && !commandPressed {
+            suppressQuickInfoForDebugging()
+            return
+        }
         guard assistanceLanguageEnabled(session.language), let quickInfoController else {
             textView.setCommandLinkRange(nil)
             quickInfoController?.dismiss()
             return
         }
         let document = lspDocument(for: documentId, text: textView.string)
-        guard let point,
-              let offset = characterOffset(atViewPoint: point, in: textView) else {
+        guard let point else {
             textView.setCommandLinkRange(nil)
+            quickInfoDismissTask?.cancel()
+            quickInfoDismissTask = nil
             quickInfoController.pointerDidHover(
                 characterOffset: nil,
                 document: document,
@@ -3167,6 +3584,40 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             )
             return
         }
+        if quickInfoController.isPresented && !commandPressed {
+            if isPointerInQuickInfoPopover {
+                quickInfoDismissTask?.cancel()
+                quickInfoDismissTask = nil
+                return
+            }
+            if let scrollView,
+               EditorHoverCorridor.isPointerProtected(
+                   pointer: textView.convert(point, to: scrollView),
+                   anchorRect: quickInfoController.anchorRect,
+                   popoverRect: quickInfoPopoverFrame
+               ) {
+                quickInfoDismissTask?.cancel()
+                quickInfoDismissTask = nil
+                return
+            }
+        }
+        guard let offset = characterOffset(atViewPoint: point, in: textView) else {
+            textView.setCommandLinkRange(nil)
+            if quickInfoController.isPresented && !commandPressed {
+                scheduleQuickInfoDismiss(delayMs: 360)
+            } else {
+                quickInfoDismissTask?.cancel()
+                quickInfoDismissTask = nil
+                quickInfoController.pointerDidHover(
+                    characterOffset: nil,
+                    document: document,
+                    commandPressed: false
+                )
+            }
+            return
+        }
+        quickInfoDismissTask?.cancel()
+        quickInfoDismissTask = nil
         if commandPressed,
            let anchor = SymbolAnchorResolver.anchor(
                containingUTF16Offset: offset,
@@ -3243,6 +3694,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             )
         }
         if let textView = session?.textView {
+            textView.activeDataTipTokenRect = geometry.hoverDataTipTokenRect
+            textView.activeDataTipPopoverFrame = geometry.hoverDataTipPopoverFrame
             textView.updateDebugConfiguration(
                 controller: controller,
                 filePath: filePath,
@@ -3266,6 +3719,13 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         if signature != lastDebugStopSignature {
             lastDebugStopSignature = signature
             session?.textView.cancelDebugHover()
+            geometry.hoverDataTipTokenRect = nil
+            geometry.hoverDataTipPopoverFrame = .zero
+            session?.textView.activeDataTipTokenRect = nil
+            session?.textView.activeDataTipPopoverFrame = .zero
+            if controller.activeSession?.stage == .paused && !controller.isHistoricalMode {
+                suppressQuickInfoForDebugging()
+            }
             if controller.activeHoverDataTip != nil {
                 Task { @MainActor [weak controller] in
                     controller?.dismissHoverDataTip()
@@ -3292,7 +3752,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private func scheduleDebugGutterHoverDismiss() {
         debugGutterHoverDismissTask?.cancel()
         debugGutterHoverDismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(200))
+            try? await Task.sleep(for: .milliseconds(360))
             guard !Task.isCancelled, let self else { return }
             guard !self.isPointerInDebugGutterHoverBar,
                   self.rulerView?.debugHoveredLine == nil else {
@@ -3303,6 +3763,35 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             self.rulerView?.needsDisplay = true
             self.session?.textView.needsDisplay = true
         }
+    }
+
+    private func handleDebugEditorLineHover(_ line: UInt32?) {
+        debugRunToClickDismissTask?.cancel()
+        debugRunToClickDismissTask = nil
+        if let line {
+            debugGeometry?.hoveredEditorLine = line
+            return
+        }
+        guard !isPointerInRunToClick else { return }
+        debugRunToClickDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled, let self, !self.isPointerInRunToClick else { return }
+            self.debugGeometry?.hoveredEditorLine = nil
+        }
+    }
+
+    func setPointerInRunToClick(_ inside: Bool) {
+        isPointerInRunToClick = inside
+        if inside {
+            debugRunToClickDismissTask?.cancel()
+            debugRunToClickDismissTask = nil
+        } else {
+            handleDebugEditorLineHover(nil)
+        }
+    }
+
+    func setHoverDataTipPopoverFrame(_ frame: CGRect) {
+        session?.textView.activeDataTipPopoverFrame = frame
     }
 
     func setPointerInDebugPopover(_ inside: Bool) {
@@ -3362,8 +3851,6 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             )
             lineRect = glyphRect.isEmpty ? fragmentRect : glyphRect
         }
-        let scrollOrigin = scrollView.contentView.bounds.origin
-        let y = origin.y + lineRect.minY - scrollOrigin.y
         let nextStart = index + 1 < starts.count ? starts[index + 1] : length
         let contentEnd = DocumentEditorText.lineContentEnd(
             lineStart: starts[index],
@@ -3374,18 +3861,25 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             location: starts[index],
             length: max(0, contentEnd - starts[index])
         )
-        let maxX: CGFloat
+        let maxXInView: CGFloat
         if contentRange.length > 0 {
             let glyphRange = layoutManager.glyphRange(
                 forCharacterRange: contentRange,
                 actualCharacterRange: nil
             )
             let bounding = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
-            maxX = origin.x + bounding.maxX - scrollOrigin.x
+            maxXInView = origin.x + bounding.maxX
         } else {
-            maxX = origin.x - scrollOrigin.x
+            maxXInView = origin.x
         }
-        return (y, max(1, lineRect.height), maxX)
+        let viewRect = CGRect(
+            x: 0,
+            y: origin.y + lineRect.minY,
+            width: max(1, maxXInView),
+            height: max(1, lineRect.height)
+        )
+        let viewportRect = textView.convert(viewRect, to: scrollView)
+        return (viewportRect.minY, viewportRect.height, viewportRect.maxX)
     }
 
     func debugLineYPosition(_ line: UInt32) -> CGFloat? {
@@ -3800,15 +4294,20 @@ public struct NativeDocumentEditor: View {
         let _ = debugController.activeExecutionFrame?.frameID
         let _ = debugController.activeExceptionHelper?.exceptionType
         let _ = debugController.activeHoverDataTip?.expression
+        let _ = debugController.activeHoverDataTip?.value
         let _ = debugController.hoverDataTipAnchor?.line
         let _ = debugController.activePerfTipElapsedMs
         let _ = debugController.pinnedDataTips
+        let _ = debugController.locals
+        let _ = debugController.autos
         let _ = debugController.activeAIContextPreview?.id
         let _ = debugController.editingBreakpointLocation?.line
         let _ = debugController.isHistoricalMode
         let _ = debugController.isNewFunctionBreakpointOpen
         let _ = debugGeometry.revision
         let hoveredGutterLine = debugGeometry.hoveredGutterLine
+        let hoveredEditorLine = debugGeometry.hoveredEditorLine
+        let sourceText = DocumentEditorText.resolvedText(for: document).text
         let fileBreakpoints = documentPath.isEmpty ? [] : debugController.breakpointsForFile(documentPath)
         let filePinnedDataTips = documentPath.isEmpty ? [] : debugController.pinnedDataTipsForFile(documentPath)
         let debugRenderSignature = DebugEditorRenderSignature.make(
@@ -3850,12 +4349,34 @@ public struct NativeDocumentEditor: View {
                     lineEndX: { line in debugGeometry.lineEndX(line) },
                     gutterWidth: debugGeometry.gutterWidth,
                     hoveredGutterLine: hoveredGutterLine,
+                    hoveredEditorLine: hoveredEditorLine,
+                    hoverDataTipTokenRect: debugGeometry.hoverDataTipTokenRect,
+                    isControlTransparent: debugGeometry.isControlKeyHeld,
+                    sourceText: sourceText,
                     showModalSheets: false,
                     onDataTipHoverChange: { inside in
                         debugGeometry.setPointerInDebugPopover(inside)
                     },
+                    onDataTipFrameChange: { frame in
+                        debugGeometry.setHoverDataTipPopoverFrame(frame)
+                    },
                     onGutterHoverBarHoverChange: { inside in
                         debugGeometry.setPointerInDebugGutterHoverBar(inside)
+                    },
+                    onRunToClickHoverChange: { inside in
+                        debugGeometry.setPointerInRunToClick(inside)
+                    },
+                    onInspectInlineValue: { expr, line, pillRect in
+                        debugController.requestHoverDataTip(
+                            expression: expr,
+                            filePath: documentPath,
+                            line: line,
+                            suppressErrors: true,
+                            onPresented: {
+                                debugGeometry.hoverDataTipTokenRect = pillRect
+                                debugGeometry.coordinator?.session?.textView.activeDataTipTokenRect = pillRect
+                            }
+                        )
                     }
                 )
             }
@@ -3869,7 +4390,13 @@ public struct NativeDocumentEditor: View {
                     viewModel.completionController.select(index: index)
                     _ = viewModel.acceptCompletionInActiveEditor()
                 },
-                onGoToDefinition: { viewModel.goToDefinitionFromQuickInfo() }
+                onGoToDefinition: { viewModel.goToDefinitionFromQuickInfo() },
+                onQuickInfoHoverChange: { inside in
+                    debugGeometry.coordinator?.setPointerInQuickInfoPopover(inside)
+                },
+                onQuickInfoFrameChange: { frame in
+                    debugGeometry.coordinator?.setQuickInfoPopoverFrame(frame)
+                }
             )
             NavigationOverlayView(model: viewModel, document: document)
         }

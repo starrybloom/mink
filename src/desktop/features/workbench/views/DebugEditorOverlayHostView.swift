@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MinkDesignSystem
 import SwiftUI
@@ -85,6 +86,41 @@ public enum DebugEditorOverlayHostLayout {
         let y = min(max(padding, proposed.y), maxY)
         return CGPoint(x: x, y: y)
     }
+
+    /// Places a hover DataTip tightly below `tokenRect`, flipping above if the
+    /// bottom edge would clip, and clamping comfortably within `viewportSize`.
+    public static func dataTipOrigin(
+        tokenRect: CGRect?,
+        fallbackLineY: CGFloat,
+        lineHeight: CGFloat,
+        gutterWidth: CGFloat,
+        overlaySize: CGSize,
+        viewportSize: CGSize,
+        padding: CGFloat = 8
+    ) -> CGPoint {
+        if let tokenRect, !tokenRect.isEmpty {
+            let belowY = tokenRect.maxY + 1
+            let fitsBelow = belowY + overlaySize.height <= viewportSize.height - padding
+            let aboveY = tokenRect.minY - overlaySize.height - 1
+            let y = fitsBelow || aboveY < padding ? belowY : aboveY
+            return clampedOrigin(
+                proposed: CGPoint(x: tokenRect.minX, y: y),
+                overlaySize: overlaySize,
+                viewportSize: viewportSize,
+                padding: padding
+            )
+        }
+        let belowY = fallbackLineY + lineHeight + 1
+        let fitsBelow = belowY + overlaySize.height <= viewportSize.height - padding
+        let aboveY = fallbackLineY - overlaySize.height - 1
+        let y = fitsBelow || aboveY < padding ? belowY : aboveY
+        return clampedOrigin(
+            proposed: CGPoint(x: gutterWidth + 28, y: y),
+            overlaySize: overlaySize,
+            viewportSize: viewportSize,
+            padding: padding
+        )
+    }
 }
 
 // MARK: - Inline PerfTip Pill (`NigaE` / `mIFFc`, #253)
@@ -151,6 +187,50 @@ public struct DebugPerfTipPillView: View {
     }
 }
 
+// MARK: - Subtle Inline Variable Value Pill (Visual Studio 2022+)
+
+@MainActor
+private struct DebugInlineValuesPillView: View {
+    let annotation: DebugInlineLineAnnotation
+    let onInspect: (String, UInt32) -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            if let first = annotation.items.first {
+                onInspect(first.name, annotation.line)
+            }
+        } label: {
+            Text(annotation.formattedText)
+                .font(MinkTypography.font(size: 11, weight: annotation.hasChangedValue ? .medium : .regular, family: .monospaced))
+                .foregroundStyle(
+                    annotation.hasChangedValue
+                        ? DebugOverlayPalette.changedValueInk.color
+                        : MinkPalette.inlineDebug.color
+                )
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(
+                            isHovered
+                                ? MinkPalette.hoverHighlightFill.color
+                                : (annotation.hasChangedValue ? DebugOverlayPalette.changedValueFill.color.opacity(0.75) : Color.clear)
+                        )
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(annotation.items.map { "\($0.name) = \($0.fullValue)" }.joined(separator: "\n"))
+        .accessibilityLabel("Inline values line \(annotation.line): \(annotation.formattedText)")
+        .accessibilityIdentifier("debug.inlineValues.\(annotation.line)")
+    }
+}
+
 // MARK: - Editor Overlay Host (`#118, #119, #242, #253, #819, #822, #823, #142`)
 
 /// Coordinates all inline and floating debugging overlays above an editor
@@ -164,9 +244,22 @@ public struct DebugEditorOverlayHostView: View {
     public let lineEndX: ((UInt32) -> CGFloat?)?
     public let gutterWidth: CGFloat
     public let hoveredGutterLine: UInt32?
+    public let hoveredEditorLine: UInt32?
+    public let hoverDataTipTokenRect: CGRect?
+    public let isControlTransparent: Bool
+    public let sourceText: String
     public let showModalSheets: Bool
     public let onDataTipHoverChange: ((Bool) -> Void)?
+    public let onDataTipFrameChange: ((CGRect) -> Void)?
     public let onGutterHoverBarHoverChange: ((Bool) -> Void)?
+    public let onRunToClickHoverChange: ((Bool) -> Void)?
+    public let onInspectInlineValue: ((String, UInt32, CGRect) -> Void)?
+
+    @State private var measuredDataTipSize = CGSize(width: 300, height: 34)
+    @State private var localControlHeld = false
+    @State private var controlMonitor: Any?
+    @State private var isHoveringDataTip = false
+    @State private var isDataTipInteractionLocked = false
 
     public init(
         controller: DebugController,
@@ -176,9 +269,16 @@ public struct DebugEditorOverlayHostView: View {
         lineEndX: ((UInt32) -> CGFloat?)? = nil,
         gutterWidth: CGFloat = 56,
         hoveredGutterLine: UInt32? = nil,
+        hoveredEditorLine: UInt32? = nil,
+        hoverDataTipTokenRect: CGRect? = nil,
+        isControlTransparent: Bool = false,
+        sourceText: String = "",
         showModalSheets: Bool = true,
         onDataTipHoverChange: ((Bool) -> Void)? = nil,
-        onGutterHoverBarHoverChange: ((Bool) -> Void)? = nil
+        onDataTipFrameChange: ((CGRect) -> Void)? = nil,
+        onGutterHoverBarHoverChange: ((Bool) -> Void)? = nil,
+        onRunToClickHoverChange: ((Bool) -> Void)? = nil,
+        onInspectInlineValue: ((String, UInt32, CGRect) -> Void)? = nil
     ) {
         self.controller = controller
         self.filePath = filePath
@@ -187,9 +287,16 @@ public struct DebugEditorOverlayHostView: View {
         self.lineEndX = lineEndX
         self.gutterWidth = gutterWidth
         self.hoveredGutterLine = hoveredGutterLine
+        self.hoveredEditorLine = hoveredEditorLine
+        self.hoverDataTipTokenRect = hoverDataTipTokenRect
+        self.isControlTransparent = isControlTransparent
+        self.sourceText = sourceText
         self.showModalSheets = showModalSheets
         self.onDataTipHoverChange = onDataTipHoverChange
+        self.onDataTipFrameChange = onDataTipFrameChange
         self.onGutterHoverBarHoverChange = onGutterHoverBarHoverChange
+        self.onRunToClickHoverChange = onRunToClickHoverChange
+        self.onInspectInlineValue = onInspectInlineValue
     }
 
     private var filePinnedDataTips: [PinnedDataTipRecord] {
@@ -203,69 +310,176 @@ public struct DebugEditorOverlayHostView: View {
         }
     }
 
+    private var effectiveControlTransparent: Bool {
+        isControlTransparent || localControlHeld
+    }
+
+    private var shouldMonitorControlKey: Bool {
+        controller.activeHoverDataTip != nil
+            || controller.activeExceptionHelper != nil
+            || !filePinnedDataTips.isEmpty
+    }
+
+    private var activeInlineAnnotations: [UInt32: DebugInlineLineAnnotation] {
+        guard !sourceText.isEmpty,
+              controller.isHistoricalMode || controller.activeSession?.stage == .paused,
+              let frame = controller.activeExecutionFrame,
+              let frameFile = frame.sourceFile,
+              let frameLine = frame.sourceLine,
+              DiagnosticTargetIdentity.pathsMatch(frameFile, filePath) else {
+            return [:]
+        }
+        return DebugInlineValuesResolver.resolve(
+            sourceText: sourceText,
+            pausedLine: frameLine,
+            locals: controller.locals,
+            autos: controller.autos
+        )
+    }
+
     public var body: some View {
+        let perfLine = DebugEditorOverlayHostLayout.perfTipLine(controller: controller, filePath: filePath)
+        let pinnedLines = Set(filePinnedDataTips.map(\.line))
+        let inlineAnnotations = activeInlineAnnotations
+        let gutterBarLine = hoveredBreakpointRecord != nil ? hoveredGutterLine : nil
+        let runToClickLine: UInt32? = {
+            guard controller.activeSession?.stage == .paused,
+                  !controller.isHistoricalMode else { return nil }
+            let candidate = hoveredEditorLine ?? (hoveredBreakpointRecord == nil ? hoveredGutterLine : nil)
+            guard let candidate,
+                  candidate != controller.activeExecutionFrame?.sourceLine,
+                  candidate != DebugEditorOverlayHostLayout.exceptionHelperLine(controller: controller, filePath: filePath),
+                  candidate != gutterBarLine else {
+                return nil
+            }
+            return candidate
+        }()
+
         GeometryReader { geometry in
             let viewport = geometry.size
+            let perfTipWidth: CGFloat = 156
+            let perfTipOrigin: CGPoint? = {
+                guard controller.activePerfTipElapsedMs != nil,
+                      let perfLine,
+                      let lineY = lineYPosition(perfLine) else { return nil }
+                let proposedX = (lineEndX?(perfLine)).map { $0 + 18 } ?? max(gutterWidth + 240, viewport.width - 175)
+                return DebugEditorOverlayHostLayout.clampedOrigin(
+                    proposed: CGPoint(x: proposedX, y: lineY + max(0, (lineHeight - 20) / 2)),
+                    overlaySize: CGSize(width: perfTipWidth, height: 22),
+                    viewportSize: viewport,
+                    padding: 8
+                )
+            }()
+
+            let dataTipOrigin: CGPoint? = {
+                guard controller.activeHoverDataTip != nil,
+                      let tipLine = DebugEditorOverlayHostLayout.hoverDataTipLine(controller: controller, filePath: filePath),
+                      let lineY = lineYPosition(tipLine) else {
+                    return nil
+                }
+                return DebugEditorOverlayHostLayout.dataTipOrigin(
+                    tokenRect: hoverDataTipTokenRect,
+                    fallbackLineY: lineY,
+                    lineHeight: lineHeight,
+                    gutterWidth: gutterWidth,
+                    overlaySize: measuredDataTipSize,
+                    viewportSize: viewport,
+                    padding: 8
+                )
+            }()
+
+            let dataTipFrame: CGRect = {
+                guard let dataTipOrigin else { return .zero }
+                return CGRect(origin: dataTipOrigin, size: measuredDataTipSize)
+            }()
 
             ZStack(alignment: .topLeading) {
-                // Transparent hit-test-transparent canvas anchor so editor input
-                // (typing, scrolling, selection) remains 100% responsive.
                 Color.clear
                     .allowsHitTesting(false)
 
-                // 1. Inline PerfTip pill at end of active execution line (#253)
+                // 1. Subtle inline variable values on visible lines <= pausedLine
+                ForEach(inlineAnnotations.keys.sorted(), id: \.self) { line in
+                    if let annotation = inlineAnnotations[line],
+                       !pinnedLines.contains(line),
+                       let lineY = lineYPosition(line) {
+                        let baseX: CGFloat = {
+                            if line == perfLine, let perfTipOrigin {
+                                return perfTipOrigin.x + perfTipWidth + 12
+                            }
+                            return (lineEndX?(line)).map { $0 + 18 } ?? (gutterWidth + 240)
+                        }()
+                        let remainingWidth = viewport.width - baseX - 12
+                        if remainingWidth >= 80 {
+                            let pillRect = CGRect(
+                                x: baseX,
+                                y: lineY,
+                                width: min(remainingWidth, 160),
+                                height: lineHeight
+                            )
+                            DebugInlineValuesPillView(annotation: annotation) { expr, targetLine in
+                                if let onInspectInlineValue {
+                                    onInspectInlineValue(expr, targetLine, pillRect)
+                                } else {
+                                    controller.requestHoverDataTip(
+                                        expression: expr,
+                                        filePath: filePath,
+                                        line: targetLine,
+                                        suppressErrors: true
+                                    )
+                                }
+                            }
+                            .frame(maxWidth: remainingWidth, alignment: .leading)
+                            .offset(x: baseX, y: lineY + max(0, (lineHeight - 18) / 2))
+                        }
+                    }
+                }
+
+                // 2. Inline PerfTip pill at end of active execution line (#253)
                 if let elapsedMs = controller.activePerfTipElapsedMs,
-                   let perfLine = DebugEditorOverlayHostLayout.perfTipLine(controller: controller, filePath: filePath),
-                   let lineY = lineYPosition(perfLine) {
-                    let proposedX = (lineEndX?(perfLine)).map { $0 + 18 } ?? max(gutterWidth + 240, viewport.width - 175)
-                    let origin = DebugEditorOverlayHostLayout.clampedOrigin(
-                        proposed: CGPoint(x: proposedX, y: lineY + max(0, (lineHeight - 20) / 2)),
-                        overlaySize: CGSize(width: 156, height: 22),
-                        viewportSize: viewport,
-                        padding: 8
-                    )
+                   let perfTipOrigin {
                     DebugPerfTipPillView(elapsedMs: elapsedMs) {
                         controller.focusDiagnosticToolsForPerfTip()
+                    }
+                    .offset(x: perfTipOrigin.x, y: perfTipOrigin.y)
+                }
+
+                // 3. Zero-gap gutter breakpoint hover bar (#118)
+                if let hoveredLine = gutterBarLine,
+                   let record = hoveredBreakpointRecord,
+                   let lineY = lineYPosition(hoveredLine) {
+                    let origin = DebugEditorOverlayHostLayout.clampedOrigin(
+                        proposed: CGPoint(x: max(2, gutterWidth - 2), y: lineY - 2),
+                        overlaySize: CGSize(width: 56, height: 26),
+                        viewportSize: viewport,
+                        padding: 4
+                    )
+                    DebugGutterHoverBarView(
+                        record: record,
+                        onOpenSettings: {
+                            controller.openBreakpointSettingsPeek(breakpointID: record.id)
+                        },
+                        onToggleEnabled: {
+                            controller.setBreakpointEnabled(id: record.id, enabled: !record.enabled)
+                        }
+                    )
+                    .onHover { hovering in
+                        onGutterHoverBarHoverChange?(hovering)
                     }
                     .offset(x: origin.x, y: origin.y)
                 }
 
-                // 2. Optional gutter hover bar & Run to Click glyph (#118, #822)
-                if let hoveredLine = hoveredGutterLine, let lineY = lineYPosition(hoveredLine) {
-                    if let record = hoveredBreakpointRecord {
-                        let origin = DebugEditorOverlayHostLayout.clampedOrigin(
-                            proposed: CGPoint(x: gutterWidth + 4, y: lineY - 2),
-                            overlaySize: CGSize(width: 56, height: 26),
-                            viewportSize: viewport,
-                            padding: 4
-                        )
-                        DebugGutterHoverBarView(
-                            record: record,
-                            onOpenSettings: {
-                                controller.openBreakpointSettingsPeek(breakpointID: record.id)
-                            },
-                            onToggleEnabled: {
-                                controller.setBreakpointEnabled(id: record.id, enabled: !record.enabled)
-                            }
-                        )
-                        .onHover { hovering in
-                            onGutterHoverBarHoverChange?(hovering)
-                        }
-                        .offset(x: origin.x, y: origin.y)
-                    } else if controller.activeSession?.stage == .paused,
-                              !controller.isHistoricalMode,
-                              controller.activeExecutionFrame?.sourceLine != hoveredLine {
-                        DebugRunToClickGlyphView(line: hoveredLine) {
-                            controller.runToClick(filePath: filePath, line: hoveredLine)
-                        }
-                        .onHover { hovering in
-                            onGutterHoverBarHoverChange?(hovering)
-                        }
-                        .offset(x: gutterWidth + 4, y: lineY + max(0, (lineHeight - 18) / 2))
+                // 4. Visual Studio editor-line-hover Run to Click glyph (#822)
+                if let line = runToClickLine, let lineY = lineYPosition(line) {
+                    DebugRunToClickGlyphView(line: line) {
+                        controller.runToClick(filePath: filePath, line: line)
                     }
+                    .onHover { hovering in
+                        onRunToClickHoverChange?(hovering)
+                    }
+                    .offset(x: gutterWidth + 4, y: lineY + max(0, (lineHeight - 18) / 2))
                 }
 
-                // 3. Pinned DataTip cards beside source (#242)
+                // 5. Pinned DataTip cards beside source (#242)
                 ForEach(filePinnedDataTips) { record in
                     if let lineY = lineYPosition(record.line) {
                         let baseX = max(gutterWidth + 160, viewport.width - DebugPinnedDataTipCardView.preferredWidth - 20)
@@ -280,11 +494,14 @@ public struct DebugEditorOverlayHostView: View {
                             padding: 8
                         )
                         DebugPinnedDataTipCardView(controller: controller, record: record)
+                            .opacity(effectiveControlTransparent ? 0.15 : 1.0)
+                            .allowsHitTesting(!effectiveControlTransparent)
+                            .animation(.easeOut(duration: 0.12), value: effectiveControlTransparent)
                             .offset(x: origin.x, y: origin.y)
                     }
                 }
 
-                // 4. Inline Breakpoint Settings peek beneath breakpoint line (#119)
+                // 6. Inline Breakpoint Settings peek beneath breakpoint line (#119)
                 if let bpLine = DebugEditorOverlayHostLayout.breakpointPeekLine(controller: controller, filePath: filePath),
                    let lineY = lineYPosition(bpLine) {
                     let peekWidth = min(DebugBreakpointSettingsPeekView.preferredWidth, max(340, viewport.width - 24))
@@ -301,7 +518,7 @@ public struct DebugEditorOverlayHostView: View {
                     .offset(x: origin.x, y: origin.y)
                 }
 
-                // 5. Inline Exception Helper card beside throwing line (#819)
+                // 7. Inline Exception Helper card beside throwing line (#819)
                 if let helper = controller.activeExceptionHelper,
                    let exLine = DebugEditorOverlayHostLayout.exceptionHelperLine(controller: controller, filePath: filePath),
                    let lineY = lineYPosition(exLine) {
@@ -312,31 +529,42 @@ public struct DebugEditorOverlayHostView: View {
                         padding: 12
                     )
                     DebugExceptionHelperCardView(controller: controller, helper: helper)
+                        .opacity(effectiveControlTransparent ? 0.15 : 1.0)
+                        .allowsHitTesting(!effectiveControlTransparent)
+                        .animation(.easeOut(duration: 0.12), value: effectiveControlTransparent)
                         .offset(x: origin.x, y: origin.y)
                 }
 
-                // 6. Hover DataTip popover beside hovered token line (#823)
+                // 8. Token-anchored hover DataTip popover (#823)
                 if let evalResult = controller.activeHoverDataTip,
-                   let tipLine = DebugEditorOverlayHostLayout.hoverDataTipLine(controller: controller, filePath: filePath),
-                   let lineY = lineYPosition(tipLine) {
-                    let origin = DebugEditorOverlayHostLayout.clampedOrigin(
-                        proposed: CGPoint(x: gutterWidth + 32, y: lineY + lineHeight + 4),
-                        overlaySize: CGSize(width: DebugDataTipPopoverView.preferredWidth, height: 140),
-                        viewportSize: viewport,
-                        padding: 10
-                    )
+                   let dataTipOrigin {
                     DebugDataTipPopoverView(
                         controller: controller,
                         result: evalResult,
-                        anchor: controller.hoverDataTipAnchor
+                        anchor: controller.hoverDataTipAnchor,
+                        isTransparent: effectiveControlTransparent,
+                        onInteractionLockChange: { locked in
+                            isDataTipInteractionLocked = locked
+                            onDataTipHoverChange?(isHoveringDataTip || locked)
+                        }
                     )
-                    .onHover { hovering in
-                        onDataTipHoverChange?(hovering)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                        measuredDataTipSize = newSize
                     }
-                    .offset(x: origin.x, y: origin.y)
+                    .onHover { hovering in
+                        isHoveringDataTip = hovering
+                        onDataTipHoverChange?(hovering || isDataTipInteractionLocked)
+                    }
+                    .onDisappear {
+                        isHoveringDataTip = false
+                        isDataTipInteractionLocked = false
+                        onDataTipHoverChange?(false)
+                        onDataTipFrameChange?(.zero)
+                    }
+                    .offset(x: dataTipOrigin.x, y: dataTipOrigin.y)
                 }
 
-                // 7. AI Context Preview modal overlay (#142)
+                // 9. AI Context Preview modal overlay (#142)
                 if let aiPreview = controller.activeAIContextPreview {
                     DebugAIContextPreviewView(
                         controller: controller,
@@ -346,7 +574,7 @@ public struct DebugEditorOverlayHostView: View {
                     .frame(width: viewport.width, height: viewport.height)
                 }
 
-                // 8. Optional New Function Breakpoint sheet (#120)
+                // 10. Optional New Function Breakpoint sheet (#120)
                 if showModalSheets && controller.isNewFunctionBreakpointOpen {
                     DebugNewFunctionBreakpointSheetView(
                         controller: controller,
@@ -356,8 +584,44 @@ public struct DebugEditorOverlayHostView: View {
                 }
             }
             .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
+            .onChange(of: dataTipFrame) { _, newFrame in
+                onDataTipFrameChange?(newFrame)
+            }
+            .onAppear {
+                onDataTipFrameChange?(dataTipFrame)
+                updateControlMonitor(enabled: shouldMonitorControlKey)
+            }
+            .onChange(of: shouldMonitorControlKey) { _, enabled in
+                updateControlMonitor(enabled: enabled)
+            }
+            .onDisappear {
+                updateControlMonitor(enabled: false)
+                onDataTipFrameChange?(.zero)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.editorOverlayHost")
+    }
+
+    private func updateControlMonitor(enabled: Bool) {
+        if enabled {
+            guard controlMonitor == nil else { return }
+            localControlHeld = NSEvent.modifierFlags.contains(.control)
+            controlMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+                let held = event.modifierFlags.contains(.control)
+                if held != localControlHeld {
+                    localControlHeld = held
+                }
+                return event
+            }
+        } else {
+            if let monitor = controlMonitor {
+                NSEvent.removeMonitor(monitor)
+                controlMonitor = nil
+            }
+            if localControlHeld {
+                localControlHeld = false
+            }
+        }
     }
 }

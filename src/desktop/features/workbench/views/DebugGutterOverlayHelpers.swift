@@ -916,3 +916,194 @@ public struct DebugGutterHoverBarView: View {
         .accessibilityIdentifier("debug.gutter.hoverBar")
     }
 }
+
+// MARK: - Inline Variable Values Resolver (Visual Studio 2022+, Zero Extra DAP Calls)
+
+public struct DebugInlineValueItem: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let displayValue: String
+    public let fullValue: String
+    public let typeName: String
+    public let changed: Bool
+
+    public init(
+        id: String,
+        name: String,
+        displayValue: String,
+        fullValue: String,
+        typeName: String,
+        changed: Bool
+    ) {
+        self.id = id
+        self.name = name
+        self.displayValue = displayValue
+        self.fullValue = fullValue
+        self.typeName = typeName
+        self.changed = changed
+    }
+}
+
+public struct DebugInlineLineAnnotation: Sendable, Equatable {
+    public let line: UInt32
+    public let items: [DebugInlineValueItem]
+    public let formattedText: String
+    public let hasChangedValue: Bool
+
+    public init(line: UInt32, items: [DebugInlineValueItem], formattedText: String, hasChangedValue: Bool) {
+        self.line = line
+        self.items = items
+        self.formattedText = formattedText
+        self.hasChangedValue = hasChangedValue
+    }
+}
+
+public enum DebugInlineValuesResolver {
+    /// Extracts subtle end-of-line variable value annotations for lines
+    /// `max(1, pausedLine - maxLinesAbove)...pausedLine` using already-fetched
+    /// `locals` and `autos` with zero additional DAP traffic.
+    public static func resolve(
+        sourceText: String,
+        pausedLine: UInt32,
+        locals: [DebugVariableNode],
+        autos: [DebugVariableNode],
+        maxLinesAbove: Int = 20,
+        maxItemsPerLine: Int = 3,
+        maxCharsPerLine: Int = 56
+    ) -> [UInt32: DebugInlineLineAnnotation] {
+        guard pausedLine > 0, !sourceText.isEmpty, (!locals.isEmpty || !autos.isEmpty) else {
+            return [:]
+        }
+        var byName: [String: DebugVariableNode] = [:]
+        for node in locals + autos {
+            let name = node.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty,
+                  !name.hasPrefix("$"),
+                  !name.hasPrefix("<"),
+                  !name.contains("."),
+                  node.errorMessage == nil,
+                  !node.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                continue
+            }
+            if byName[name] == nil || node.changed {
+                byName[name] = node
+            }
+        }
+        guard !byName.isEmpty else { return [:] }
+
+        let lines = sourceText.components(separatedBy: .newlines)
+        let startLine = max(1, Int(pausedLine) - max(0, maxLinesAbove))
+        let endLine = min(Int(pausedLine), lines.count)
+        guard startLine <= endLine else { return [:] }
+
+        var result: [UInt32: DebugInlineLineAnnotation] = [:]
+        for lineNumber in startLine...endLine {
+            let rawLine = lines[lineNumber - 1]
+            let stripped = stripCommentsAndLiterals(from: rawLine)
+            let identifiers = extractIdentifiers(from: stripped)
+            var seen = Set<String>()
+            var items: [DebugInlineValueItem] = []
+            var totalChars = 0
+
+            for ident in identifiers {
+                guard seen.insert(ident).inserted,
+                      let node = byName[ident] else {
+                    continue
+                }
+                let concise = DebugValueFormatting.conciseDisplayValue(node.value, typeName: node.typeName)
+                let clipped = concise.count > 24 ? String(concise.prefix(23)) + "…" : concise
+                let segment = "\(ident): \(clipped)"
+                let projected = totalChars + (items.isEmpty ? 0 : 3) + segment.count
+                if !items.isEmpty && projected > maxCharsPerLine {
+                    break
+                }
+                items.append(
+                    DebugInlineValueItem(
+                        id: "\(lineNumber):\(ident)",
+                        name: ident,
+                        displayValue: clipped,
+                        fullValue: node.value,
+                        typeName: node.typeName,
+                        changed: node.changed
+                    )
+                )
+                totalChars = projected
+                if items.count >= maxItemsPerLine {
+                    break
+                }
+            }
+
+            if !items.isEmpty {
+                let formatted = items.map { "\($0.name): \($0.displayValue)" }.joined(separator: "  ·  ")
+                result[UInt32(lineNumber)] = DebugInlineLineAnnotation(
+                    line: UInt32(lineNumber),
+                    items: items,
+                    formattedText: formatted,
+                    hasChangedValue: items.contains(where: \.changed)
+                )
+            }
+        }
+        return result
+    }
+
+    private static func stripCommentsAndLiterals(from line: String) -> String {
+        let chars = Array(line)
+        var out = String()
+        out.reserveCapacity(chars.count)
+        var i = 0
+        var inDouble = false
+        var inSingle = false
+        while i < chars.count {
+            let ch = chars[i]
+            if !inDouble && !inSingle && ch == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
+                break
+            }
+            if !inSingle && ch == "\"" {
+                inDouble.toggle()
+                out.append(" ")
+                i += 1
+                continue
+            }
+            if !inDouble && ch == "'" {
+                inSingle.toggle()
+                out.append(" ")
+                i += 1
+                continue
+            }
+            if inDouble || inSingle {
+                if ch == "\\" && i + 1 < chars.count {
+                    i += 2
+                    continue
+                }
+                out.append(" ")
+                i += 1
+                continue
+            }
+            out.append(ch)
+            i += 1
+        }
+        return out
+    }
+
+    private static func extractIdentifiers(from line: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        for scalar in line.unicodeScalars {
+            let v = scalar.value
+            let isStart = (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || v == 95
+            let isCont = isStart || (v >= 48 && v <= 57)
+            if current.isEmpty {
+                if isStart { current.unicodeScalars.append(scalar) }
+            } else if isCont {
+                current.unicodeScalars.append(scalar)
+            } else {
+                result.append(current)
+                current = ""
+            }
+        }
+        if !current.isEmpty {
+            result.append(current)
+        }
+        return result
+    }
+}

@@ -810,6 +810,45 @@ fn set_variable_value_validates_support_and_reports_clean_rollback_errors() {
     assert!(stale.to_lowercase().contains("stale"));
 }
 
+#[test]
+fn resolve_top_level_scope_reference_finds_locals_arguments_and_falls_back_to_locals() {
+    let mock = MockDapInspector::new(2);
+    mock.set_supports_set_variable(true);
+    mock.set_scopes(
+        7,
+        vec![
+            raw_scope("Return Value", 99),
+            raw_scope("Locals", 100),
+            raw_scope("Arguments", 101),
+        ],
+    );
+    mock.set_variables(100, vec![raw_var("count", "1", Some("int"), 0)]);
+    mock.set_variables(101, vec![raw_var("args", "string[0]", Some("string[]"), 0)]);
+
+    assert_eq!(resolve_top_level_scope_reference(7, "count", &mock), Some(100));
+    assert_eq!(resolve_top_level_scope_reference(7, "args", &mock), Some(101));
+    assert_eq!(resolve_top_level_scope_reference(7, "unknownLocal", &mock), Some(100));
+
+    // End-to-end with set_variable_value
+    mock.set_set_variable_result(
+        100,
+        "count",
+        Ok(RawDapSetVariableResult {
+            value: "42".to_string(),
+            type_name: Some("int".to_string()),
+            variables_reference: Some(0),
+        }),
+    );
+    let parent_ref = resolve_top_level_scope_reference(7, "count", &mock).unwrap();
+    let updated = set_variable_value(1, 2, parent_ref, "count", "42", &mock).unwrap();
+    assert_eq!(updated.value, "42");
+    assert_eq!(updated.type_name, "int");
+
+    // Frame with no Locals/Arguments scopes returns None
+    mock.set_scopes(8, vec![raw_scope("Registers", 200)]);
+    assert_eq!(resolve_top_level_scope_reference(8, "count", &mock), None);
+}
+
 // ---------------------------------------------------------------------------
 // Watch, QuickWatch (#125)
 // ---------------------------------------------------------------------------

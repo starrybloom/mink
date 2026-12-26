@@ -235,6 +235,8 @@ public final class WorkbenchViewModel {
     public let testExplorerController = TestExplorerController()
     /// Milestone 19 debugger state for the active workspace visit.
     public let debugController = DebugController()
+    @ObservationIgnored private var debugAutoOpenedBottomPanel = false
+    @ObservationIgnored private var preDebugBottomPanelTab: BottomPanelTab?
     /// Last notice that a clean rebuild cleared obsolete Build rows (#97).
     public private(set) var lastClearedBuildRowsNotice: BuildRunClearedNotice?
     @ObservationIgnored private var buildRunTargetsTask: Task<Void, Never>?
@@ -413,7 +415,35 @@ public final class WorkbenchViewModel {
                 self.runState = .running
             case .paused:
                 self.runState = .paused
-            case .starting, .stopping, .ready, .exited, .failed, .none:
+                self.quickInfoController.dismiss()
+                if !self.bottomPanelVisible {
+                    self.debugAutoOpenedBottomPanel = true
+                    self.preDebugBottomPanelTab = self.activeBottomPanelTab
+                    self.activeBottomPanelTab = .debugTools
+                    self.bottomPanelVisible = true
+                } else if self.activeBottomPanelTab == .build {
+                    if self.preDebugBottomPanelTab == nil {
+                        self.preDebugBottomPanelTab = .build
+                    }
+                    self.activeBottomPanelTab = .debugTools
+                }
+            case .exited, .failed, .none:
+                self.runState = .ready
+                if !self.debugController.hasLiveSession {
+                    if self.debugAutoOpenedBottomPanel {
+                        self.bottomPanelVisible = false
+                        if let saved = self.preDebugBottomPanelTab {
+                            self.activeBottomPanelTab = saved
+                        }
+                        self.debugAutoOpenedBottomPanel = false
+                        self.preDebugBottomPanelTab = nil
+                    } else if let saved = self.preDebugBottomPanelTab,
+                              self.activeBottomPanelTab == .debugTools {
+                        self.activeBottomPanelTab = saved
+                        self.preDebugBottomPanelTab = nil
+                    }
+                }
+            case .starting, .stopping, .ready:
                 self.runState = .ready
             }
         }
@@ -2389,6 +2419,8 @@ public final class WorkbenchViewModel {
     // MARK: - Bottom panel
 
     public func selectBottomPanelTab(_ tab: BottomPanelTab) {
+        debugAutoOpenedBottomPanel = false
+        preDebugBottomPanelTab = nil
         if tab == .issues, languageStatus.isActive, bottomPanelHeight == Self.defaultBottomPanelHeight {
             setBottomPanelHeight(248)
         }
@@ -2396,6 +2428,8 @@ public final class WorkbenchViewModel {
     }
 
     public func toggleBottomPanel() {
+        debugAutoOpenedBottomPanel = false
+        preDebugBottomPanelTab = nil
         bottomPanelVisible.toggle()
         restoreFocusIfHidden()
     }

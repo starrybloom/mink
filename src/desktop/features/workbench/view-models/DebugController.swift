@@ -397,6 +397,7 @@ public final class DebugController {
     @ObservationIgnored private var exceptionHelperBySession: [UInt64: ExceptionHelperInfo] = [:]
     @ObservationIgnored private var immediateHistoryBySession: [UInt64: [String]] = [:]
     @ObservationIgnored private var loadedInspectionStop: InspectionStop?
+    @ObservationIgnored private var hoverDataTipGeneration: UInt64 = 0
 
     @ObservationIgnored private var suppressDiagnosticRefresh = false
     @ObservationIgnored private var suppressCPUProfileRefresh = false
@@ -1953,19 +1954,60 @@ public final class DebugController {
     public func expandVariable(reference: UInt64, ancestors: [UInt64]) {
         guard !isHistoricalMode, let session = activeSession, session.stage == .paused, let backend else { return }
         guard !expandingVariableRefs.contains(reference) else { return }
+        let sessionID = session.sessionId
+        let stopGeneration = session.stopGeneration
         let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID
         expandingVariableRefs.insert(reference)
         variableExpansionErrors.removeValue(forKey: reference)
+        if backend.prefersAsyncBlockingCalls {
+            let generation = attachGeneration
+            Task { @MainActor [weak self] in
+                let nodes = await Task.detached(priority: .userInitiated) {
+                    backend.expandVariable(
+                        sessionID: sessionID,
+                        stopGeneration: stopGeneration,
+                        variablesReference: reference,
+                        ancestorRefs: ancestors
+                    )
+                }.value
+                guard let self, self.attachGeneration == generation else { return }
+                self.expandingVariableRefs.remove(reference)
+                self.applyExpandedVariableNodes(
+                    nodes,
+                    reference: reference,
+                    sessionID: sessionID,
+                    stopGeneration: stopGeneration,
+                    frameID: frameID
+                )
+            }
+            return
+        }
         let nodes = backend.expandVariable(
-            sessionID: session.sessionId,
-            stopGeneration: session.stopGeneration,
+            sessionID: sessionID,
+            stopGeneration: stopGeneration,
             variablesReference: reference,
             ancestorRefs: ancestors
         )
         expandingVariableRefs.remove(reference)
+        applyExpandedVariableNodes(
+            nodes,
+            reference: reference,
+            sessionID: sessionID,
+            stopGeneration: stopGeneration,
+            frameID: frameID
+        )
+    }
+
+    private func applyExpandedVariableNodes(
+        _ nodes: [DebugVariableNode],
+        reference: UInt64,
+        sessionID: UInt64,
+        stopGeneration: UInt64,
+        frameID: Int64?
+    ) {
         guard matchesActivePausedContext(
-            sessionID: session.sessionId,
-            stopGeneration: session.stopGeneration,
+            sessionID: sessionID,
+            stopGeneration: stopGeneration,
             frameID: frameID
         ) else { return }
         if nodes.count == 1,
@@ -2058,6 +2100,14 @@ public final class DebugController {
             let merged = mergedNode(with: autos[index])
             autos[index] = merged
             return merged
+        }
+        if parentReference == 0, var tip = activeHoverDataTip, tip.expression == name {
+            tip.value = node.value
+            if !node.typeName.isEmpty { tip.typeName = node.typeName }
+            tip.variablesReference = node.variablesReference
+            tip.hasChildren = node.hasChildren
+            tip.errorMessage = nil
+            activeHoverDataTip = tip
         }
         return node
     }
@@ -2172,34 +2222,90 @@ public final class DebugController {
 
     // MARK: - Hover & pinned DataTips
 
-    public func requestHoverDataTip(expression: String, filePath: String, line: UInt32) {
+    public func requestHoverDataTip(
+        expression: String,
+        filePath: String,
+        line: UInt32,
+        suppressErrors: Bool = false,
+        onPresented: (() -> Void)? = nil
+    ) {
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let context = currentLiveStopContext(), let backend else {
             dismissHoverDataTip()
             return
         }
-        hoverDataTipAnchor = (filePath: filePath, line: line)
-        activeHoverDataTip = nil
+        hoverDataTipGeneration &+= 1
+        let requestGeneration = hoverDataTipGeneration
+        if backend.prefersAsyncBlockingCalls {
+            let attachGen = attachGeneration
+            Task { @MainActor [weak self] in
+                let result = await Task.detached(priority: .userInitiated) {
+                    backend.evaluateHoverDatatip(
+                        sessionID: context.sessionID,
+                        stopGeneration: context.stopGeneration,
+                        frameID: context.frameID,
+                        expression: trimmed
+                    )
+                }.value
+                guard let self,
+                      self.attachGeneration == attachGen,
+                      self.hoverDataTipGeneration == requestGeneration,
+                      self.currentLiveStopContext() == context else {
+                    return
+                }
+                guard let result,
+                      result.sessionID == context.sessionID,
+                      result.stopGeneration == context.stopGeneration,
+                      result.frameID == context.frameID else {
+                    if !suppressErrors {
+                        self.activeHoverDataTip = nil
+                    }
+                    return
+                }
+                if suppressErrors, result.errorMessage != nil {
+                    return
+                }
+                self.hoverDataTipAnchor = (filePath: filePath, line: line)
+                self.activeHoverDataTip = result
+                onPresented?()
+            }
+            return
+        }
+        if !suppressErrors {
+            hoverDataTipAnchor = (filePath: filePath, line: line)
+            activeHoverDataTip = nil
+        }
         let result = backend.evaluateHoverDatatip(
             sessionID: context.sessionID,
             stopGeneration: context.stopGeneration,
             frameID: context.frameID,
             expression: trimmed
         )
-        guard currentLiveStopContext() == context,
-              hoverDataTipAnchor?.filePath == filePath,
-              hoverDataTipAnchor?.line == line else { return }
+        guard hoverDataTipGeneration == requestGeneration,
+              currentLiveStopContext() == context else { return }
+        if !suppressErrors {
+            guard hoverDataTipAnchor?.filePath == filePath,
+                  hoverDataTipAnchor?.line == line else { return }
+        }
         guard let result,
               result.sessionID == context.sessionID,
               result.stopGeneration == context.stopGeneration,
               result.frameID == context.frameID else {
-            activeHoverDataTip = nil
+            if !suppressErrors {
+                activeHoverDataTip = nil
+            }
             return
         }
+        if suppressErrors, result.errorMessage != nil {
+            return
+        }
+        hoverDataTipAnchor = (filePath: filePath, line: line)
         activeHoverDataTip = result
+        onPresented?()
     }
 
     public func dismissHoverDataTip() {
+        hoverDataTipGeneration &+= 1
         activeHoverDataTip = nil
         hoverDataTipAnchor = nil
     }

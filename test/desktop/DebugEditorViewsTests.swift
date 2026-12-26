@@ -1333,4 +1333,355 @@ struct DebugEditorViewsTests {
         #expect(Self.countAmberPixels(in: rep, rows: bandStart...bandEnd, xRange: 0...xEnd) == 0)
         #expect(Self.countAmberPixels(in: rep, rows: codeStart...codeEnd, xRange: 0...xEnd) >= 20)
     }
+
+    // MARK: - 8. Hover Corridor, Expression Extraction, Formatting, Inline Values & VS UX Parity
+
+    @Test("EditorHoverCorridor protects anchor, popover, below/above bridges, and horizontal gutter bridge")
+    func hoverCorridorGeometry() {
+        let anchor = CGRect(x: 120, y: 80, width: 80, height: 20)
+        let popoverBelow = CGRect(x: 120, y: 106, width: 320, height: 48)
+        #expect(EditorHoverCorridor.isPointerProtected(pointer: CGPoint(x: 150, y: 90), anchorRect: anchor, popoverRect: popoverBelow))
+        #expect(EditorHoverCorridor.isPointerProtected(pointer: CGPoint(x: 260, y: 130), anchorRect: anchor, popoverRect: popoverBelow))
+        // Dead-zone gap directly between token and popover below
+        #expect(EditorHoverCorridor.isPointerProtected(pointer: CGPoint(x: 155, y: 103), anchorRect: anchor, popoverRect: popoverBelow))
+        // Diagonal corridor traveling toward wider right side of popover
+        #expect(EditorHoverCorridor.isPointerProtected(pointer: CGPoint(x: 215, y: 103), anchorRect: anchor, popoverRect: popoverBelow))
+        // Clearly outside
+        #expect(!EditorHoverCorridor.isPointerProtected(pointer: CGPoint(x: 520, y: 90), anchorRect: anchor, popoverRect: popoverBelow))
+        #expect(!EditorHoverCorridor.isPointerProtected(pointer: CGPoint(x: 150, y: 240), anchorRect: anchor, popoverRect: popoverBelow))
+
+        // Popover above anchor
+        let popoverAbove = CGRect(x: 100, y: 24, width: 300, height: 48)
+        #expect(EditorHoverCorridor.isPointerProtected(pointer: CGPoint(x: 160, y: 76), anchorRect: anchor, popoverRect: popoverAbove))
+        #expect(!EditorHoverCorridor.isPointerProtected(pointer: CGPoint(x: 160, y: 150), anchorRect: anchor, popoverRect: popoverAbove))
+
+        // Horizontal bridge (gutter icon -> hover bar to the right)
+        let gutterAnchor = CGRect(x: 4, y: 100, width: 48, height: 20)
+        let hoverBar = CGRect(x: 54, y: 96, width: 56, height: 26)
+        #expect(EditorHoverCorridor.isPointerProtected(pointer: CGPoint(x: 53, y: 108), anchorRect: gutterAnchor, popoverRect: hoverBar))
+        #expect(!EditorHoverCorridor.isPointerProtected(pointer: CGPoint(x: 250, y: 108), anchorRect: gutterAnchor, popoverRect: hoverBar))
+    }
+
+    @Test("DocumentEditorText.debugHoverTarget resolves partial member chains and rejects keywords and calls")
+    func debugHoverTargetExtraction() {
+        let chain = "var n = order.Items.Count;"
+        let orderOffset = (chain as NSString).range(of: "order").location + 1
+        let itemsOffset = (chain as NSString).range(of: "Items").location + 2
+        let countOffset = (chain as NSString).range(of: "Count").location + 1
+
+        #expect(DocumentEditorText.debugHoverTarget(in: chain, utf16Offset: orderOffset)?.expression == "order")
+        #expect(DocumentEditorText.debugHoverTarget(in: chain, utf16Offset: itemsOffset)?.expression == "order.Items")
+        #expect(DocumentEditorText.debugHoverTarget(in: chain, utf16Offset: countOffset)?.expression == "order.Items.Count")
+        #expect(DocumentEditorText.debugExpression(in: chain, utf16Offset: itemsOffset) == "order.Items")
+
+        // Null-conditional member access
+        let nullCond = "var c = order?.Customer.Name;"
+        let nameOffset = (nullCond as NSString).range(of: "Name").location + 1
+        #expect(DocumentEditorText.debugHoverTarget(in: nullCond, utf16Offset: nameOffset)?.expression == "order.Customer.Name")
+
+        // Method call suppressed
+        let call = "var x = service.Compute(1);"
+        let computeOffset = (call as NSString).range(of: "Compute").location + 2
+        #expect(DocumentEditorText.debugHoverTarget(in: call, utf16Offset: computeOffset) == nil)
+        // Receiver before call still works
+        let serviceOffset = (call as NSString).range(of: "service").location + 1
+        #expect(DocumentEditorText.debugHoverTarget(in: call, utf16Offset: serviceOffset)?.expression == "service")
+
+        // Keywords and numbers rejected; this and base allowed
+        let keywords = "var value = true; if (null == 123) { return this.Name; }"
+        #expect(DocumentEditorText.debugHoverTarget(in: keywords, utf16Offset: 1) == nil)
+        #expect(DocumentEditorText.debugHoverTarget(in: keywords, utf16Offset: (keywords as NSString).range(of: "true").location) == nil)
+        #expect(DocumentEditorText.debugHoverTarget(in: keywords, utf16Offset: (keywords as NSString).range(of: "return").location) == nil)
+        #expect(DocumentEditorText.debugHoverTarget(in: keywords, utf16Offset: (keywords as NSString).range(of: "123").location) == nil)
+        #expect(DocumentEditorText.debugHoverTarget(in: keywords, utf16Offset: (keywords as NSString).range(of: "this").location)?.expression == "this")
+        #expect(DocumentEditorText.debugHoverTarget(in: "base.Init", utf16Offset: 1)?.expression == "base")
+        #expect(DocumentEditorText.debugHoverTarget(in: "   var x = 1;", utf16Offset: 1) == nil)
+    }
+
+    @Test("DebugValueFormatting simplifies generic types and object summaries and classifies colors")
+    func debugValueFormattingHelpers() {
+        #expect(
+            DebugValueFormatting.conciseTypeName("System.Collections.Generic.List<Fondness.Cipher.Sample.Developer>")
+                == "List<Developer>"
+        )
+        #expect(DebugValueFormatting.conciseTypeName("System.String") == "string")
+        #expect(DebugValueFormatting.conciseTypeName("System.Int32") == "int")
+        #expect(DebugValueFormatting.conciseTypeName("System.Nullable<System.Decimal>") == "decimal?")
+        #expect(
+            DebugValueFormatting.conciseDisplayValue("{System.Collections.Generic.List<Fondness.Cipher.Sample.Developer>}")
+                == "{List<Developer>}"
+        )
+        #expect(DebugValueFormatting.conciseDisplayValue("Count = 12") == "Count = 12")
+        #expect(DebugValueFormatting.conciseDisplayValue("\"hello\"") == "\"hello\"")
+
+        #expect(DebugValueFormatting.colorKind(value: "\"hello\"", typeName: "string") == .string)
+        #expect(DebugValueFormatting.colorKind(value: "42.5", typeName: "decimal") == .number)
+        #expect(DebugValueFormatting.colorKind(value: "null", typeName: "object") == .keyword)
+        #expect(DebugValueFormatting.colorKind(value: "true", typeName: "bool") == .keyword)
+        #expect(DebugValueFormatting.colorKind(value: "{List<Developer>}", typeName: "List<Developer>") == .object)
+        #expect(DebugValueFormatting.colorKind(value: "boom", typeName: "", hasError: true) == .error)
+    }
+
+    @Test("DebugInlineValuesResolver extracts in-scope values up to paused line and ignores comments, strings, future lines, and compiler temps")
+    func inlineValuesResolution() {
+        let source = [
+            "public void Run()",
+            "{",
+            "    var count = 5;",
+            "    // count should be ignored in comments",
+            "    var label = \"count in string\";",
+            "    var total = count * 10;",
+            "    var future = 99;",
+            "}",
+        ].joined(separator: "\n")
+
+        let locals = [
+            DebugVariableNode(id: "1", name: "count", value: "5", typeName: "System.Int32", changed: false),
+            DebugVariableNode(id: "2", name: "label", value: "\"count in string\"", typeName: "System.String", changed: true),
+            DebugVariableNode(id: "3", name: "total", value: "50", typeName: "System.Int32", changed: true),
+            DebugVariableNode(id: "4", name: "future", value: "99", typeName: "System.Int32", changed: false),
+            DebugVariableNode(id: "5", name: "$exception", value: "err", typeName: "Exception", changed: false),
+            DebugVariableNode(id: "6", name: "<>c", value: "tmp", typeName: "object", changed: false),
+        ]
+
+        let annotations = DebugInlineValuesResolver.resolve(
+            sourceText: source,
+            pausedLine: 6,
+            locals: locals,
+            autos: []
+        )
+        #expect(annotations[3]?.items.map(\.name) == ["count"])
+        #expect(annotations[4] == nil) // comment only
+        #expect(annotations[5]?.items.map(\.name) == ["label"]) // string literal ignored
+        #expect(annotations[5]?.hasChangedValue == true)
+        #expect(annotations[6]?.items.map(\.name) == ["total", "count"])
+        #expect(annotations[7] == nil) // after paused line
+    }
+
+    @Test("Gutter click while paused toggles breakpoint instead of Run to Click, and editor hover tracks Run to Click line")
+    func gutterClickTogglesBreakpointAndEditorHoverTracksRunToClick() async throws {
+        _ = NSApplication.shared
+        let file = "/ws/RunToClickTest.cs"
+        let text = [
+            "class Program",
+            "{",
+            "    static void Main()",
+            "    {",
+            "        var a = 1;",
+            "        var b = 2;",
+            "        // comment",
+            "        var c = a + b;",
+            "    }",
+            "}",
+        ].joined(separator: "\n")
+        let pausedSession = Self.makeSession(stage: .paused, currentFile: file, currentLine: 5)
+        let (controller, backend) = makePausedController(
+            session: pausedSession,
+            frames: [Self.makeFrame(frameID: 100, file: file, line: 5)]
+        )
+        let hosted = hostEditorForTest(filePath: file, text: text, controller: controller, cursorLine: 5)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+
+        let rows8 = try Self.lineYRange(forLine: 8, in: hosted.session.textView, relativeTo: hosted.ruler)
+        let midY8 = CGFloat(rows8.lowerBound + rows8.upperBound) / 2
+        let gutterClick = try Self.makeSyntheticMouseEvent(
+            type: .leftMouseDown,
+            pointInView: NSPoint(x: 10, y: midY8),
+            in: hosted.ruler,
+            window: hosted.window
+        )
+        hosted.ruler.mouseDown(with: gutterClick)
+        #expect(controller.breakpointsForFile(file).contains(where: { $0.requestedLine == 8 }))
+        #expect(backend.runToLocationCalls.isEmpty)
+
+        // Editor hover on executable non-active line 8 sets hoveredEditorLine
+        let textRows8 = try Self.lineYRange(forLine: 8, in: hosted.session.textView, relativeTo: hosted.session.textView)
+        let hover8 = try Self.makeSyntheticMouseEvent(
+            type: .mouseMoved,
+            pointInView: NSPoint(x: 80, y: CGFloat(textRows8.lowerBound + textRows8.upperBound) / 2),
+            in: hosted.session.textView,
+            window: hosted.window
+        )
+        hosted.session.textView.mouseMoved(with: hover8)
+        #expect(hosted.geometry.hoveredEditorLine == 8)
+
+        // Hovering comment line 7 clears hoveredEditorLine
+        let textRows7 = try Self.lineYRange(forLine: 7, in: hosted.session.textView, relativeTo: hosted.session.textView)
+        let hover7 = try Self.makeSyntheticMouseEvent(
+            type: .mouseMoved,
+            pointInView: NSPoint(x: 80, y: CGFloat(textRows7.lowerBound + textRows7.upperBound) / 2),
+            in: hosted.session.textView,
+            window: hosted.window
+        )
+        hosted.session.textView.mouseMoved(with: hover7)
+        try await Task.sleep(for: .milliseconds(420))
+        #expect(hosted.geometry.hoveredEditorLine == nil)
+    }
+
+    @Test("Paused debugging suppresses QuickInfo, protects DataTip in corridor, and updates DataTip after top-level edit")
+    func pausedQuickInfoSuppressionDataTipCorridorAndEditRefresh() async throws {
+        _ = NSApplication.shared
+        let file = "/ws/HoverTest.cs"
+        let text = "var developers = new List<string>();\nvar nextLine = developers.Count;\n"
+        let pausedSession = Self.makeSession(stage: .paused, currentFile: file, currentLine: 1)
+        let (controller, backend) = makePausedController(
+            session: pausedSession,
+            frames: [Self.makeFrame(frameID: 100, file: file, line: 1)]
+        )
+        let evalResult = DebugEvaluateResult(
+            sessionID: 1,
+            stopGeneration: 1,
+            frameID: 100,
+            expression: "developers",
+            value: "{System.Collections.Generic.List<System.String>}",
+            typeName: "System.Collections.Generic.List<System.String>",
+            variablesReference: 0,
+            hasChildren: false
+        )
+        backend.setHoverHandler { _, _, _, expr in
+            expr == "developers" ? evalResult : nil
+        }
+        backend.setSetVariableHandler { _, _, _, name, value in
+            DebugVariableNode(id: "dev", name: name, value: value, typeName: "System.Collections.Generic.List<System.String>")
+        }
+
+        let lspService = ControllableLspService(hoverResult: MockLspService.propertyQuickInfo)
+        let quickInfo = QuickInfoController(service: lspService, hoverDebounce: .zero)
+        let hosted = hostEditorForTest(filePath: file, text: text, controller: controller, cursorLine: 1)
+        hosted.coordinator.quickInfoController = quickInfo
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+
+        // Seed QuickInfo and verify plain hover while paused dismisses it instead of colliding
+        let devRange = (text as NSString).range(of: "developers")
+        let doc = LspDocument(uri: "file://\(file)", languageId: "csharp", version: 1, text: text)
+        quickInfo.pointerDidHover(characterOffset: devRange.location, document: doc)
+        await waitUntil { quickInfo.isPresented }
+
+        let devViewRect = try #require(hosted.session.textView.layoutManager.flatMap { lm in
+            let tc = hosted.session.textView.textContainer!
+            lm.ensureLayout(for: tc)
+            let gr = lm.glyphRange(forCharacterRange: devRange, actualCharacterRange: nil)
+            let br = lm.boundingRect(forGlyphRange: gr, in: tc)
+            let o = hosted.session.textView.textContainerOrigin
+            return NSRect(x: o.x + br.minX, y: o.y + br.minY, width: br.width, height: br.height)
+        })
+        let devHover = try Self.makeSyntheticMouseEvent(
+            type: .mouseMoved,
+            pointInView: NSPoint(x: devViewRect.midX, y: devViewRect.midY),
+            in: hosted.session.textView,
+            window: hosted.window
+        )
+        hosted.session.textView.mouseMoved(with: devHover)
+        #expect(!quickInfo.isPresented)
+
+        // Present DataTip and anchor token rect + popover frame in viewport coords
+        controller.requestHoverDataTip(expression: "developers", filePath: file, line: 1)
+        let tokenViewportRect = hosted.session.textView.convert(devViewRect, to: hosted.scrollView)
+        hosted.geometry.hoverDataTipTokenRect = tokenViewportRect
+        hosted.geometry.hoverDataTipPopoverFrame = CGRect(
+            x: tokenViewportRect.minX,
+            y: tokenViewportRect.maxY + 2,
+            width: 320,
+            height: 44
+        )
+        // Moving into gap directly beneath token keeps DataTip open
+        let gapViewPoint = hosted.session.textView.convert(
+            CGPoint(x: tokenViewportRect.midX, y: tokenViewportRect.maxY + 1),
+            from: hosted.scrollView
+        )
+        let gapEvent = try Self.makeSyntheticMouseEvent(
+            type: .mouseMoved,
+            pointInView: gapViewPoint,
+            in: hosted.session.textView,
+            window: hosted.window
+        )
+        hosted.session.textView.mouseMoved(with: gapEvent)
+        #expect(controller.activeHoverDataTip != nil)
+
+        // Clicking inside editor dismisses DataTip immediately (queue matching mouseUp so AppKit tracking exits)
+        let clickEvent = try Self.makeSyntheticMouseEvent(
+            type: .leftMouseDown,
+            pointInView: NSPoint(x: 20, y: 20),
+            in: hosted.session.textView,
+            window: hosted.window
+        )
+        let releaseEvent = try Self.makeSyntheticMouseEvent(
+            type: .leftMouseUp,
+            pointInView: NSPoint(x: 20, y: 20),
+            in: hosted.session.textView,
+            window: hosted.window
+        )
+        NSApp.postEvent(releaseEvent, atStart: true)
+        hosted.session.textView.mouseDown(with: clickEvent)
+        #expect(controller.activeHoverDataTip == nil)
+
+        // Editing top-level variable updates activeHoverDataTip immediately
+        var presentedCount = 0
+        controller.requestHoverDataTip(
+            expression: "developers",
+            filePath: file,
+            line: 1,
+            onPresented: { presentedCount += 1 }
+        )
+        #expect(presentedCount == 1)
+        let updated = controller.setVariableValue(parentReference: 0, name: "developers", value: "null")
+        #expect(updated?.value == "null")
+        #expect(controller.activeHoverDataTip?.value == "null")
+
+        // Suppressed error hover must NOT invoke onPresented or clobber active DataTip
+        backend.setHoverHandler { sid, gen, fid, expr in
+            if expr == "unknownType" {
+                return DebugEvaluateResult(sessionID: sid, stopGeneration: gen, frameID: fid, expression: expr, errorMessage: "CS0103")
+            }
+            return evalResult
+        }
+        var suppressedPresented = false
+        controller.requestHoverDataTip(
+            expression: "unknownType",
+            filePath: file,
+            line: 2,
+            suppressErrors: true,
+            onPresented: { suppressedPresented = true }
+        )
+        #expect(!suppressedPresented)
+        #expect(controller.activeHoverDataTip?.expression == "developers")
+    }
+
+    @Test("DebugDataTipPopoverView renders compact, expanded with search, and transparent Ctrl-peek states")
+    func dataTipPopoverVariantsRender() {
+        let locals = (1...8).map { i in
+            DebugVariableNode(id: "c-\(i)", name: "Item\(i)", value: "\"val\(i)\"", typeName: "System.String", canSetValue: true)
+        }
+        let (controller, backend) = makePausedController()
+        let evalResult = DebugEvaluateResult(
+            sessionID: 1,
+            stopGeneration: 1,
+            frameID: 100,
+            expression: "developers",
+            value: "{System.Collections.Generic.List<Fondness.Cipher.Sample.Developer>}",
+            typeName: "System.Collections.Generic.List<Fondness.Cipher.Sample.Developer>",
+            variablesReference: 700,
+            hasChildren: true
+        )
+        backend.setExpandResult(locals, forReference: 700)
+        controller.expandVariable(reference: 700, ancestors: [700])
+
+        for appearanceName in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
+            let hosting = NSHostingView(
+                rootView: VStack {
+                    DebugDataTipPopoverView(controller: controller, result: evalResult, anchor: ("/workspace/OrderService.cs", 42))
+                    DebugDataTipPopoverView(controller: controller, result: evalResult, anchor: ("/workspace/OrderService.cs", 42), isTransparent: true)
+                }
+            )
+            hosting.appearance = NSAppearance(named: appearanceName)
+            hosting.layoutSubtreeIfNeeded()
+            #expect(hosting.fittingSize.width >= 0)
+        }
+    }
 }

@@ -2420,20 +2420,80 @@ public struct WorkbenchBottomPanelView: View {
 }
 
 
-/// Horizontal Visual Studio–style Debug tool-window strip hosting all eight
-/// debug tool surfaces inside the bottom panel.
+/// Horizontal Visual Studio–style Debug tool-window dock hosting all eight
+/// debug tool surfaces inside the bottom panel. At wide widths (`>= 760pt`),
+/// splits into Visual Studio's iconic dual-pane pair (`Autos | Locals | Watch`
+/// beside `Call Stack | Threads | Breakpoints | Exception Settings | Diagnostic Tools`).
 @MainActor
 private struct DebugToolWindowsPanelView: View {
     @Bindable var controller: DebugController
+    @State private var leftPaneTab: DebugToolWindowTab
+    @State private var rightPaneTab: DebugToolWindowTab
+
+    private static let variablesTabs: [DebugToolWindowTab] = [.autos, .locals, .watch]
+    private static let contextTabs: [DebugToolWindowTab] = [
+        .callStack, .threads, .breakpoints, .exceptionSettings, .diagnosticTools,
+    ]
+
+    init(controller: DebugController) {
+        self.controller = controller
+        let active = controller.activeToolWindowTab
+        if Self.variablesTabs.contains(active) {
+            _leftPaneTab = State(initialValue: active)
+            _rightPaneTab = State(initialValue: .callStack)
+        } else {
+            _leftPaneTab = State(initialValue: .locals)
+            _rightPaneTab = State(initialValue: active)
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            tabStrip
-            Rectangle()
-                .fill(MinkPalette.line.color)
-                .frame(height: 1)
-                .accessibilityHidden(true)
-            content
+        GeometryReader { proxy in
+            if proxy.size.width >= 760 {
+                let leftWidth = floor(proxy.size.width * 0.56)
+                let rightWidth = max(0, proxy.size.width - leftWidth - 1)
+                HStack(spacing: 0) {
+                    pane(
+                        tabs: Self.variablesTabs,
+                        selectedTab: leftPaneTab,
+                        onSelect: { tab in
+                            leftPaneTab = tab
+                            controller.selectToolWindowTab(tab)
+                        }
+                    )
+                    .frame(width: leftWidth, height: proxy.size.height, alignment: .topLeading)
+
+                    Rectangle()
+                        .fill(MinkPalette.line.color)
+                        .frame(width: 1, height: proxy.size.height)
+                        .accessibilityHidden(true)
+
+                    pane(
+                        tabs: Self.contextTabs,
+                        selectedTab: rightPaneTab,
+                        onSelect: { tab in
+                            rightPaneTab = tab
+                            controller.selectToolWindowTab(tab)
+                        }
+                    )
+                    .frame(width: rightWidth, height: proxy.size.height, alignment: .topLeading)
+                }
+            } else {
+                pane(
+                    tabs: DebugToolWindowTab.allCases,
+                    selectedTab: controller.activeToolWindowTab,
+                    onSelect: { tab in
+                        controller.selectToolWindowTab(tab)
+                    }
+                )
+            }
+        }
+        .onChange(of: controller.activeToolWindowTab) { _, tab in
+            if Self.variablesTabs.contains(tab) {
+                leftPaneTab = tab
+            } else {
+                rightPaneTab = tab
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(MinkPalette.console.color)
@@ -2441,13 +2501,33 @@ private struct DebugToolWindowsPanelView: View {
         .accessibilityIdentifier("workbench.debug.toolWindows")
     }
 
-    private var tabStrip: some View {
+    private func pane(
+        tabs: [DebugToolWindowTab],
+        selectedTab: DebugToolWindowTab,
+        onSelect: @escaping (DebugToolWindowTab) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            tabStrip(tabs: tabs, selectedTab: selectedTab, onSelect: onSelect)
+            Rectangle()
+                .fill(MinkPalette.line.color)
+                .frame(height: 1)
+                .accessibilityHidden(true)
+            content(for: selectedTab)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func tabStrip(
+        tabs: [DebugToolWindowTab],
+        selectedTab: DebugToolWindowTab,
+        onSelect: @escaping (DebugToolWindowTab) -> Void
+    ) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 2) {
-                ForEach(DebugToolWindowTab.allCases) { tab in
-                    let isSelected = controller.activeToolWindowTab == tab
+                ForEach(tabs) { tab in
+                    let isSelected = selectedTab == tab
                     Button {
-                        controller.selectToolWindowTab(tab)
+                        onSelect(tab)
                     } label: {
                         Text(tab.title)
                             .font(MinkTypography.font(
@@ -2477,8 +2557,8 @@ private struct DebugToolWindowsPanelView: View {
     }
 
     @ViewBuilder
-    private var content: some View {
-        switch controller.activeToolWindowTab {
+    private func content(for tab: DebugToolWindowTab) -> some View {
+        switch tab {
         case .autos:
             DebugAutosView(controller: controller)
         case .locals:

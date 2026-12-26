@@ -8,18 +8,24 @@ public struct EditorAssistanceOverlay: View {
     private let quickInfoController: QuickInfoController?
     private let onAcceptCompletion: ((Int) -> Void)?
     private let onGoToDefinition: (() -> Void)?
+    private let onQuickInfoHoverChange: ((Bool) -> Void)?
+    private let onQuickInfoFrameChange: ((CGRect?) -> Void)?
     @State private var definitionCardSize = CGSize(width: 393, height: 65)
 
     public init(
         completionController: CompletionController?,
         quickInfoController: QuickInfoController?,
         onAcceptCompletion: ((Int) -> Void)? = nil,
-        onGoToDefinition: (() -> Void)? = nil
+        onGoToDefinition: (() -> Void)? = nil,
+        onQuickInfoHoverChange: ((Bool) -> Void)? = nil,
+        onQuickInfoFrameChange: ((CGRect?) -> Void)? = nil
     ) {
         self.completionController = completionController
         self.quickInfoController = quickInfoController
         self.onAcceptCompletion = onAcceptCompletion
         self.onGoToDefinition = onGoToDefinition
+        self.onQuickInfoHoverChange = onQuickInfoHoverChange
+        self.onQuickInfoFrameChange = onQuickInfoFrameChange
     }
 
     public var body: some View {
@@ -27,43 +33,67 @@ public struct EditorAssistanceOverlay: View {
         let hasCompletion = completionController?.isPresented == true
         let hasSignature = completionController?.signatureHelp.signatures.isEmpty == false
         GeometryReader { proxy in
+            let quickInfoFrame: CGRect? = {
+                guard hasQuickInfo,
+                      let quickInfoController,
+                      let info = quickInfoController.info else {
+                    return nil
+                }
+                if quickInfoController.isCommandHover {
+                    let cardWidth = definitionCardSize.width > 0 ? definitionCardSize.width : 393
+                    let cardHeight = definitionCardSize.height > 0
+                        ? definitionCardSize.height
+                        : (quickInfoController.definitionDestinationLabel != nil ? 65 : 46)
+                    let anchor = quickInfoController.anchorRect
+                    let below = anchor.maxY + 8
+                    let y = below + cardHeight <= proxy.size.height - 8
+                        ? below
+                        : max(8, anchor.minY - cardHeight - 8)
+                    let x = max(8, min(anchor.minX - 16, proxy.size.width - cardWidth - 8))
+                    return CGRect(x: x, y: y, width: cardWidth, height: cardHeight)
+                }
+                let layout = QuickInfoPopoverLayout.layout(
+                    for: info,
+                    availableWidth: proxy.size.width,
+                    showsGoToDefinitionHint: false
+                )
+                let size = CGSize(width: layout.width, height: min(layout.height, proxy.size.height))
+                let origin = EditorPopoverPlacement.place(
+                    anchor: quickInfoController.anchorRect,
+                    size: size,
+                    in: proxy.size
+                )
+                return CGRect(origin: origin, size: size)
+            }()
+
             ZStack(alignment: .topLeading) {
                 if hasQuickInfo,
                    let quickInfoController,
-                   let info = quickInfoController.info {
+                   let info = quickInfoController.info,
+                   let frame = quickInfoFrame {
                     if quickInfoController.isCommandHover {
                         let card = DefinitionHoverPopoverView(
                             signature: info.signature,
                             destination: quickInfoController.definitionDestinationLabel,
                             onGoToDefinition: onGoToDefinition
                         )
-                        let cardWidth = definitionCardSize.width > 0 ? definitionCardSize.width : 393
-                        let cardHeight = definitionCardSize.height > 0
-                            ? definitionCardSize.height
-                            : (quickInfoController.definitionDestinationLabel != nil ? 65 : 46)
-                        let anchor = quickInfoController.anchorRect
-                        let below = anchor.maxY + 8
-                        let y = below + cardHeight <= proxy.size.height - 8
-                            ? below
-                            : max(8, anchor.minY - cardHeight - 8)
-                        let x = max(8, min(anchor.minX - 16, proxy.size.width - cardWidth - 8))
                         card
+                            .onHover { hovering in
+                                onQuickInfoHoverChange?(hovering)
+                            }
                             .onGeometryChange(for: CGSize.self) { $0.size } action: { definitionCardSize = $0 }
-                            .offset(x: x, y: y)
+                            .offset(x: frame.minX, y: frame.minY)
                     } else {
                         let layout = QuickInfoPopoverLayout.layout(
                             for: info,
                             availableWidth: proxy.size.width,
                             showsGoToDefinitionHint: false
                         )
-                        let size = CGSize(width: layout.width, height: min(layout.height, proxy.size.height))
-                        let origin = EditorPopoverPlacement.place(
-                            anchor: quickInfoController.anchorRect,
-                            size: size,
-                            in: proxy.size
-                        )
-                        documentation(info, layout: layout, height: size.height)
-                            .offset(x: origin.x, y: origin.y)
+                        documentation(info, layout: layout, height: frame.height)
+                            .onHover { hovering in
+                                onQuickInfoHoverChange?(hovering)
+                            }
+                            .offset(x: frame.minX, y: frame.minY)
                     }
                 }
 
@@ -119,6 +149,16 @@ public struct EditorAssistanceOverlay: View {
                     .measured(metrics)
                     .offset(x: origin.x, y: origin.y)
                 }
+            }
+            .onAppear {
+                onQuickInfoFrameChange?(quickInfoFrame)
+            }
+            .onChange(of: quickInfoFrame) { _, newFrame in
+                onQuickInfoFrameChange?(newFrame)
+            }
+            .onDisappear {
+                onQuickInfoHoverChange?(false)
+                onQuickInfoFrameChange?(nil)
             }
         }
         .allowsHitTesting(hasQuickInfo || hasCompletion || hasSignature)

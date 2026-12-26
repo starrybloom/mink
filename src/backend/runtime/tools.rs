@@ -1523,11 +1523,26 @@ impl WorkspaceTools {
         let Some(session) = state.sessions.get_session(session_id) else {
             return error_node(format!("Debug session {session_id} was not found."));
         };
-        let inspector = crate::debug::SessionDapInspector::new(session);
+        let inspector = crate::debug::SessionDapInspector::new(session.clone());
+        let effective_parent_ref = if parent_variables_reference == 0 {
+            session
+                .snapshot()
+                .active_frame_id
+                .and_then(|frame_id| {
+                    crate::debug::inspection::resolve_top_level_scope_reference(
+                        frame_id,
+                        &name,
+                        &inspector,
+                    )
+                })
+                .unwrap_or(0)
+        } else {
+            parent_variables_reference
+        };
         match crate::debug::inspection::set_variable_value(
             session_id,
             stop_generation,
-            parent_variables_reference,
+            effective_parent_ref,
             &name,
             &value,
             &inspector,

@@ -1134,6 +1134,39 @@ pub fn expand_variable_children(
     Ok(children)
 }
 
+/// Resolves the DAP scope `variables_reference` (`Locals` or `Arguments`) that
+/// contains a top-level variable named `name` on `frame_id`. Falls back to the
+/// first non-zero `Locals` scope reference when the variable is not listed.
+pub fn resolve_top_level_scope_reference(
+    frame_id: i64,
+    name: &str,
+    inspector: &dyn DapInspector,
+) -> Option<u64> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let scopes = inspector.scopes(frame_id).ok()?;
+    let mut fallback_locals: Option<u64> = None;
+    for scope in scopes {
+        let kind = classify_scope(&scope.name);
+        if (kind != ScopeKind::Locals && kind != ScopeKind::Arguments)
+            || scope.variables_reference == 0
+        {
+            continue;
+        }
+        if kind == ScopeKind::Locals && fallback_locals.is_none() {
+            fallback_locals = Some(scope.variables_reference);
+        }
+        if let Ok(raw_variables) = inspector.variables(scope.variables_reference, None, None)
+            && raw_variables.iter().any(|raw| raw.name == trimmed)
+        {
+            return Some(scope.variables_reference);
+        }
+    }
+    fallback_locals
+}
+
 /// Sets a variable value through DAP `setVariable`, validating capability and
 /// returning a rollback-safe error message on rejection.
 pub fn set_variable_value(

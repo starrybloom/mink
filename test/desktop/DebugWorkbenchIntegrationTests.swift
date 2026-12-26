@@ -1052,4 +1052,140 @@ struct DebugWorkbenchIntegrationTests {
         panelView.clearActivePanelLogs()
         #expect(viewModel.debugController.consoleEntries.isEmpty)
     }
+
+    @Test("Entering break mode auto-opens Debug Tools without stealing editor focus and restores on exit unless overridden")
+    func breakModeAutoOpensAndRestoresBottomPanel() async throws {
+        let mockDebug = MockDebugBackend()
+        let viewModel = WorkbenchViewModel()
+        viewModel.bottomPanelVisible = false
+        viewModel.activeBottomPanelTab = .build
+        viewModel.focusRegion(.editor)
+        viewModel.debugController.attachBackend(mockDebug, workspaceRoot: "/ws")
+        defer { viewModel.detachDebugBackend() }
+
+        let paused = makeIntegrationSession(sessionID: 1, stage: .paused)
+        mockDebug.setSession(paused)
+        mockDebug.emit(.sessionUpdated(paused))
+        await settleIntegrationMainActor()
+
+        #expect(viewModel.bottomPanelVisible)
+        #expect(viewModel.activeBottomPanelTab == .debugTools)
+        #expect(viewModel.focusedRegion == .editor)
+
+        // Exited session restores hidden panel and prior tab
+        let exited = makeIntegrationSession(sessionID: 1, stage: .exited, currentFile: nil, currentLine: nil)
+        mockDebug.setSession(exited)
+        mockDebug.emit(.sessionUpdated(exited))
+        await settleIntegrationMainActor()
+        #expect(!viewModel.bottomPanelVisible)
+        #expect(viewModel.activeBottomPanelTab == .build)
+
+        // Manual override prevents auto-close on exit
+        let paused2 = makeIntegrationSession(sessionID: 2, stage: .paused)
+        mockDebug.setSession(paused2)
+        mockDebug.emit(.sessionUpdated(paused2))
+        await settleIntegrationMainActor()
+        #expect(viewModel.bottomPanelVisible)
+        viewModel.selectBottomPanelTab(.debugConsole)
+        let exited2 = makeIntegrationSession(sessionID: 2, stage: .exited, currentFile: nil, currentLine: nil)
+        mockDebug.setSession(exited2)
+        mockDebug.emit(.sessionUpdated(exited2))
+        await settleIntegrationMainActor()
+        #expect(viewModel.bottomPanelVisible)
+        #expect(viewModel.activeBottomPanelTab == .debugConsole)
+    }
+
+    @Test("Debug tool windows render dual-pane layout at wide widths and single-pane fallback when narrow")
+    func debugToolWindowsDualPaneAndCompactFallback() {
+        let viewModel = SampleHarborWorkspace.makeViewModel(for: .debug)
+        viewModel.bottomPanelVisible = true
+        viewModel.bottomPanelHeight = 300
+        viewModel.activeBottomPanelTab = .debugTools
+        viewModel.debugController.selectToolWindowTab(.locals)
+
+        let wide = auditIntegrationView(
+            WorkbenchBottomPanelView(viewModel: viewModel, usesLiveLayout: true),
+            size: CGSize(width: 1000, height: 300),
+            appearance: .darkAqua
+        )
+        let wideIDs = Set(wide.compactMap(\.identifier))
+        #expect(wideIDs.contains("debug.locals.view"))
+        #expect(wideIDs.contains("debug.callStack.view"))
+        #expect(wideIDs.contains(DebugToolWindowTab.autos.accessibilityIdentifier))
+        #expect(wideIDs.contains(DebugToolWindowTab.watch.accessibilityIdentifier))
+        #expect(wideIDs.contains(DebugToolWindowTab.threads.accessibilityIdentifier))
+
+        let narrow = auditIntegrationView(
+            WorkbenchBottomPanelView(viewModel: viewModel, usesLiveLayout: true),
+            size: CGSize(width: 600, height: 300),
+            appearance: .darkAqua
+        )
+        let narrowIDs = Set(narrow.compactMap(\.identifier))
+        #expect(narrowIDs.contains("debug.locals.view"))
+        #expect(!narrowIDs.contains("debug.callStack.view"))
+    }
+
+    @Test("QuickInfo stays alive while pointer moves across hover corridor when not debugging")
+    func quickInfoCorridorKeepsPopoverAlive() async throws {
+        let text = "var total = Order.Subtotal;\n"
+        let service = ControllableLspService(hoverResult: MockLspService.propertyQuickInfo)
+        let model = WorkbenchViewModel(lspService: service)
+        var doc = WorkbenchDocument(
+            id: "Order.cs",
+            fileName: "Order.cs",
+            breadcrumbs: [],
+            lineEnding: "LF",
+            language: "C#"
+        )
+        doc.editableText = text
+        model.configureWorkspace(solutionTree: [], fileTree: [], documents: ["Order.cs": doc])
+        model.openDocument("Order.cs")
+
+        let coordinator = DocumentEditorCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 640, height: 360)
+        let session = model.editorSession(for: "Order.cs")
+        coordinator.configureCallbacks(for: model)
+        coordinator.update(
+            session: session,
+            documentId: "Order.cs",
+            text: text,
+            isEditable: true,
+            lineEnding: "LF",
+            cursorLine: 1,
+            cursorColumn: 1,
+            scrollOffset: 0,
+            zoomPercent: 100,
+            isFocused: true,
+            selection: nil,
+            language: .csharp
+        )
+        defer { coordinator.dismantle(scrollView: scrollView) }
+
+        let subRange = (text as NSString).range(of: "Subtotal")
+        let lspDoc = model.lspDocument(for: "Order.cs", text: text)
+        model.quickInfoController.pointerDidHover(characterOffset: subRange.location, document: lspDoc)
+        await waitUntil { model.quickInfoController.isPresented }
+
+        let lm = try #require(session.textView.layoutManager)
+        let tc = try #require(session.textView.textContainer)
+        lm.ensureLayout(for: tc)
+        let gr = lm.glyphRange(forCharacterRange: subRange, actualCharacterRange: nil)
+        let br = lm.boundingRect(forGlyphRange: gr, in: tc)
+        let o = session.textView.textContainerOrigin
+        let anchorViewRect = NSRect(x: o.x + br.minX, y: o.y + br.minY, width: br.width, height: br.height)
+        let anchorViewportRect = session.textView.convert(anchorViewRect, to: scrollView)
+        model.quickInfoController.updateAnchorRect(anchorViewportRect)
+        coordinator.setQuickInfoPopoverFrame(
+            CGRect(x: anchorViewportRect.minX, y: anchorViewportRect.maxY + 6, width: 320, height: 80)
+        )
+
+        // Move into the gap between Subtotal and the QuickInfo card
+        let gapPoint = session.textView.convert(
+            CGPoint(x: anchorViewportRect.midX, y: anchorViewportRect.maxY + 3),
+            from: scrollView
+        )
+        session.textView.onAssistanceHoverPoint?(gapPoint, false)
+        #expect(model.quickInfoController.isPresented)
+    }
 }
