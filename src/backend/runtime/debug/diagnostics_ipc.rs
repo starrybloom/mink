@@ -8,11 +8,13 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1311,6 +1313,55 @@ pub(crate) struct ProcessSample {
     pub(crate) cpu_percent_hundredths: u32,
 }
 
+fn logical_cpu_count() -> usize {
+    static COUNT: OnceLock<usize> = OnceLock::new();
+    *COUNT.get_or_init(|| thread::available_parallelism().map_or(1, usize::from))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn cpu_hundredths(
+    current_ticks: u64,
+    previous_ticks: u64,
+    elapsed_ns: u128,
+    numer: u32,
+    denom: u32,
+    cores: usize,
+) -> u32 {
+    if elapsed_ns == 0 || denom == 0 || cores == 0 {
+        return 0;
+    }
+    let numerator =
+        u128::from(current_ticks.saturating_sub(previous_ticks)) * u128::from(numer) * 10_000;
+    let denominator = elapsed_ns
+        .saturating_mul(u128::from(denom))
+        .saturating_mul(cores as u128);
+    (numerator / denominator).min(10_000) as u32
+}
+
+fn ps_cpu_hundredths(percent: f64, cores: usize) -> u32 {
+    if !percent.is_finite() || cores == 0 {
+        return 0;
+    }
+    (percent * 100.0 / cores as f64)
+        .round()
+        .clamp(0.0, 10_000.0) as u32
+}
+
+#[cfg(target_os = "macos")]
+#[expect(
+    deprecated,
+    reason = "reuse libc for the platform timebase without adding a dependency"
+)]
+fn mach_timebase() -> Option<(u32, u32)> {
+    static TIMEBASE: OnceLock<Option<(u32, u32)>> = OnceLock::new();
+    *TIMEBASE.get_or_init(|| {
+        let mut info = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: info points to a valid, writable Mach timebase structure.
+        (unsafe { libc::mach_timebase_info(&mut info) } == 0 && info.numer > 0 && info.denom > 0)
+            .then_some((info.numer, info.denom))
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn sample_os_process(
     pid: u32,
@@ -1331,23 +1382,31 @@ pub(crate) fn sample_os_process(
             info.ri_resident_size
         };
         if memory > 0 {
-            let cpu_ns = info.ri_user_time.saturating_add(info.ri_system_time);
+            let Some((numer, denom)) = mach_timebase() else {
+                *previous = None;
+                return sample_ps_process(pid);
+            };
+            let cpu_ticks = info.ri_user_time.saturating_add(info.ri_system_time);
             let now = Instant::now();
             let cpu_hundredths = match previous {
-                Some((last_time, last_cpu)) => {
-                    let elapsed_ns = now.duration_since(*last_time).as_nanos().max(1);
-                    let delta = cpu_ns.saturating_sub(*last_cpu) as u128;
-                    ((delta * 10_000) / elapsed_ns).min(u32::MAX as u128) as u32
-                }
+                Some((last_time, last_cpu)) => cpu_hundredths(
+                    cpu_ticks,
+                    *last_cpu,
+                    now.duration_since(*last_time).as_nanos(),
+                    numer,
+                    denom,
+                    logical_cpu_count(),
+                ),
                 None => 0,
             };
-            *previous = Some((now, cpu_ns));
+            *previous = Some((now, cpu_ticks));
             return Some(ProcessSample {
                 memory_bytes: memory,
                 cpu_percent_hundredths: cpu_hundredths,
             });
         }
     }
+    *previous = None;
     sample_ps_process(pid)
 }
 
@@ -1371,12 +1430,15 @@ fn sample_ps_process(pid: u32) -> Option<ProcessSample> {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     let mut parts = line.split_whitespace();
     let rss_kb: u64 = parts.next()?.parse().ok()?;
-    let cpu_percent: f64 = parts.next().and_then(|value| value.parse().ok()).unwrap_or(0.0);
+    let cpu_percent: f64 = parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0.0);
     let memory_bytes = rss_kb.saturating_mul(1024);
     if memory_bytes == 0 {
         return None;
     }
-    let cpu_percent_hundredths = (cpu_percent * 100.0).round().clamp(0.0, u32::MAX as f64) as u32;
+    let cpu_percent_hundredths = ps_cpu_hundredths(cpu_percent, logical_cpu_count());
     Some(ProcessSample {
         memory_bytes,
         cpu_percent_hundredths,
@@ -1392,6 +1454,7 @@ struct SampleRing {
 struct PauseFlags {
     paused: bool,
     recording_paused: bool,
+    epoch: u64,
 }
 
 impl PauseFlags {
@@ -1402,9 +1465,6 @@ impl PauseFlags {
 
 struct ActiveCollector {
     stop: Arc<AtomicBool>,
-    stop_tracing_sent: Arc<AtomicBool>,
-    eventpipe_session_id: Arc<Mutex<Option<u64>>>,
-    socket_path: Option<PathBuf>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -1435,7 +1495,12 @@ impl CollectorInner {
         }
     }
 
-    fn push_sample_locked(&self, state: &mut CollectorState, session_id: u64, sample: DiagnosticTelemetrySample) {
+    fn push_sample_locked(
+        &self,
+        state: &mut CollectorState,
+        session_id: u64,
+        sample: DiagnosticTelemetrySample,
+    ) {
         let ring = state.samples.entry(session_id).or_default();
         ring.samples.push_back(sample);
         while ring.samples.len() > self.max_samples {
@@ -1453,8 +1518,16 @@ impl CollectorInner {
     }
 
     fn push_gap(&self, session_id: u64) -> DiagnosticTelemetrySample {
-        let timestamp_ms = now_unix_ms();
         let mut state = self.state.lock().unwrap();
+        self.push_gap_locked(&mut state, session_id)
+    }
+
+    fn push_gap_locked(
+        &self,
+        state: &mut CollectorState,
+        session_id: u64,
+    ) -> DiagnosticTelemetrySample {
+        let timestamp_ms = now_unix_ms();
         let start = *state
             .session_start_ms
             .entry(session_id)
@@ -1469,28 +1542,8 @@ impl CollectorInner {
             is_gap: true,
             gc_generation: None,
         };
-        self.push_sample_locked(&mut state, session_id, sample.clone());
+        self.push_sample_locked(state, session_id, sample.clone());
         sample
-    }
-
-    fn is_suppressed(&self, session_id: u64) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .pause
-            .get(&session_id)
-            .copied()
-            .unwrap_or_default()
-            .is_suppressed()
-    }
-
-    fn relative_ms(&self, session_id: u64, timestamp_ms: u64) -> u64 {
-        let mut state = self.state.lock().unwrap();
-        let start = *state
-            .session_start_ms
-            .entry(session_id)
-            .or_insert(timestamp_ms);
-        timestamp_ms.saturating_sub(start)
     }
 }
 
@@ -1529,76 +1582,57 @@ impl TelemetryCollector {
         if pid == 0 {
             return Err("invalid process id".to_string());
         }
-        let mut state = self.inner.state.lock().unwrap();
-        if let Some(previous) = state.active.remove(&session_id) {
-            // Stop an already-running collector for this session.
-            previous.stop.store(true, Ordering::Relaxed);
-            if let Some(thread) = previous.thread {
-                drop(state);
-                let _ = thread.join();
-                state = self.inner.state.lock().unwrap();
-            }
-        }
-        let start_ms = now_unix_ms();
-        state.session_start_ms.insert(session_id, start_ms);
+        let identity =
+            process_identity(pid).ok_or_else(|| "target process is unavailable".to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
-        let stop_tracing_sent = Arc::new(AtomicBool::new(false));
-        let eventpipe_session_id = Arc::new(Mutex::new(None));
-        let socket_path = find_diagnostic_socket(pid);
+        let previous = {
+            let mut state = self.inner.state.lock().unwrap();
+            let previous = state.active.remove(&session_id);
+            if let Some(previous) = &previous {
+                previous.stop.store(true, Ordering::Relaxed);
+            }
+            state.active.insert(
+                session_id,
+                ActiveCollector {
+                    stop: Arc::clone(&stop),
+                    thread: None,
+                },
+            );
+            state.session_start_ms.insert(session_id, now_unix_ms());
+            previous
+        };
+        if let Some(previous) = previous {
+            finish_collector(previous);
+        }
+        let mut state = self.inner.state.lock().unwrap();
+        let Some(active) = state
+            .active
+            .get_mut(&session_id)
+            .filter(|active| Arc::ptr_eq(&active.stop, &stop))
+        else {
+            return Ok(());
+        };
         let inner = Arc::clone(&self.inner);
         let thread_stop = Arc::clone(&stop);
-        let thread_sent = Arc::clone(&stop_tracing_sent);
-        let thread_eventpipe_sid = Arc::clone(&eventpipe_session_id);
-        let thread_socket = socket_path.clone();
-        let handle = thread::Builder::new()
+        match thread::Builder::new()
             .name(format!("mink-telemetry-{session_id}"))
-            .spawn(move || {
-                collector_loop(
-                    inner,
-                    session_id,
-                    pid,
-                    thread_stop,
-                    thread_sent,
-                    thread_eventpipe_sid,
-                    thread_socket,
-                );
-            })
-            .map_err(|error| format!("failed to spawn telemetry collector: {error}"))?;
-        state.active.insert(
-            session_id,
-            ActiveCollector {
-                stop,
-                stop_tracing_sent,
-                eventpipe_session_id,
-                socket_path,
-                thread: Some(handle),
-            },
-        );
+            .spawn(move || collector_loop(inner, session_id, pid, identity, thread_stop))
+        {
+            Ok(handle) => active.thread = Some(handle),
+            Err(error) => {
+                state.active.remove(&session_id);
+                return Err(format!("failed to spawn telemetry collector: {error}"));
+            }
+        }
         Ok(())
     }
 
-    /// Stops sampling, sends `StopTracing` when an EventPipe session is
-    /// active, closes the socket and joins the collector thread. It never
-    /// signals or terminates the target process.
+    /// Stops sampling and joins the collector, which owns EventPipe cleanup.
+    /// No collector state lock is held during IO or the join.
     pub fn stop_collector(&self, session_id: u64) {
-        let active = {
-            let mut state = self.inner.state.lock().unwrap();
-            state.active.remove(&session_id)
-        };
-        let Some(active) = active else {
-            return;
-        };
-        active.stop.store(true, Ordering::Relaxed);
-        if !active.stop_tracing_sent.swap(true, Ordering::SeqCst)
-            && let (Some(socket_path), Some(ep_session)) = (
-                active.socket_path.as_deref(),
-                *active.eventpipe_session_id.lock().unwrap(),
-            )
-        {
-            let _ = send_stop_tracing(socket_path, ep_session);
-        }
-        if let Some(thread) = active.thread {
-            let _ = thread.join();
+        let active = self.inner.state.lock().unwrap().active.remove(&session_id);
+        if let Some(active) = active {
+            finish_collector(active);
         }
     }
 
@@ -1631,6 +1665,9 @@ impl TelemetryCollector {
             let slot = selector(flags);
             let changed = *slot != value;
             *slot = value;
+            if changed {
+                flags.epoch = flags.epoch.wrapping_add(1);
+            }
             changed
         };
         if changed {
@@ -1673,6 +1710,7 @@ impl TelemetryCollector {
     }
 
     pub fn clear_session(&self, session_id: u64) {
+        self.stop_collector(session_id);
         let mut state = self.inner.state.lock().unwrap();
         state.samples.remove(&session_id);
         state.pause.remove(&session_id);
@@ -1687,19 +1725,215 @@ impl Drop for TelemetryCollector {
             state.active.drain().collect()
         };
         for (_session_id, active) in active {
-            active.stop.store(true, Ordering::Relaxed);
-            if !active.stop_tracing_sent.swap(true, Ordering::SeqCst)
-                && let (Some(socket_path), Some(ep_session)) = (
-                    active.socket_path.as_deref(),
-                    *active.eventpipe_session_id.lock().unwrap(),
-                )
-            {
-                let _ = send_stop_tracing(socket_path, ep_session);
+            finish_collector(active);
+        }
+    }
+}
+
+fn finish_collector(active: ActiveCollector) {
+    active.stop.store(true, Ordering::Relaxed);
+    if let Some(thread) = active.thread {
+        thread.thread().unpark();
+        let _ = thread.join();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn process_identity(pid: u32) -> Option<u64> {
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    // SAFETY: info is the correctly sized output buffer for RUSAGE_INFO_V4.
+    let result = unsafe {
+        libc::proc_pid_rusage(
+            pid as libc::c_int,
+            libc::RUSAGE_INFO_V4,
+            (&mut info as *mut libc::rusage_info_v4).cast(),
+        )
+    };
+    (result == 0).then_some(info.ri_proc_start_abstime)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_identity(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+fn connect_nonblocking(path: &Path) -> std::io::Result<UnixStream> {
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: a zeroed sockaddr_un is valid before setting family and path.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.contains(&0) || bytes.len() >= address.sun_path.len() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid diagnostic socket path",
+        ));
+    }
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (out, byte) in address.sun_path.iter_mut().zip(bytes) {
+        *out = *byte as libc::c_char;
+    }
+    let length = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    #[cfg(target_os = "macos")]
+    {
+        address.sun_len = length as u8;
+    }
+    // SAFETY: socket returns a new owned descriptor, checked before taking ownership.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fd is a valid, uniquely owned Unix stream descriptor.
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    // SAFETY: fd is owned by stream; do not inherit diagnostic sockets into tools.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let enabled: libc::c_int = 1;
+        // SAFETY: enabled is a valid integer option for this owned socket.
+        if unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_NOSIGPIPE,
+                (&enabled as *const libc::c_int).cast(),
+                std::mem::size_of_val(&enabled) as libc::socklen_t,
+            )
+        } < 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    stream.set_nonblocking(true)?;
+    // SAFETY: address and length describe a valid Unix socket address.
+    if unsafe {
+        libc::connect(
+            stream.as_raw_fd(),
+            (&address as *const libc::sockaddr_un).cast(),
+            length,
+        )
+    } != 0
+    {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EINPROGRESS) {
+            return Err(error);
+        }
+    }
+    Ok(stream)
+}
+
+struct TraceSession {
+    path: PathBuf,
+    id: u64,
+    pid: u32,
+    identity: u64,
+}
+
+impl Drop for TraceSession {
+    fn drop(&mut self) {
+        // A reused PID/socket must never receive cleanup for its predecessor.
+        if process_identity(self.pid) != Some(self.identity) {
+            return;
+        }
+        if let Ok(mut stream) = connect_nonblocking(&self.path)
+            && let Ok(header) = build_ipc_header(EVENTPIPE_COMMAND_SET, EVENTPIPE_STOP_TRACING, 8)
+        {
+            let mut request = [0; IPC_HEADER_SIZE + 8];
+            request[..IPC_HEADER_SIZE].copy_from_slice(&header);
+            request[IPC_HEADER_SIZE..].copy_from_slice(&self.id.to_le_bytes());
+            // StopTracing needs no reply; never wait on the runtime during cancellation.
+            let _ = stream.write_all(&request);
+        }
+    }
+}
+
+struct PendingTrace {
+    stream: UnixStream,
+    path: PathBuf,
+    request: Vec<u8>,
+    written: usize,
+    response: Vec<u8>,
+    started: Instant,
+}
+
+impl PendingTrace {
+    fn new(path: PathBuf, providers: &[EventPipeProviderConfig]) -> Result<Self, String> {
+        let payload = build_collect_tracing2_payload(64, NETTRACE_FORMAT, false, providers);
+        let mut request = build_ipc_header(
+            EVENTPIPE_COMMAND_SET,
+            EVENTPIPE_COLLECT_TRACING2,
+            payload.len(),
+        )?
+        .to_vec();
+        request.extend_from_slice(&payload);
+        let stream = connect_nonblocking(&path).map_err(|error| error.to_string())?;
+        Ok(Self {
+            stream,
+            path,
+            request,
+            written: 0,
+            response: Vec::new(),
+            started: Instant::now(),
+        })
+    }
+
+    fn poll(&mut self) -> Result<Option<u64>, String> {
+        if self.started.elapsed() >= Duration::from_secs(2) {
+            return Err("EventPipe handshake timed out".to_string());
+        }
+        if self.written < self.request.len() {
+            match self.stream.write(&self.request[self.written..]) {
+                Ok(0) => return Err("EventPipe handshake closed".to_string()),
+                Ok(count) => self.written += count,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
+                Err(error) => return Err(error.to_string()),
             }
-            if let Some(thread) = active.thread {
-                let _ = thread.join();
+            if self.written < self.request.len() {
+                return Ok(None);
             }
         }
+        loop {
+            let size = if self.response.len() < IPC_HEADER_SIZE {
+                IPC_HEADER_SIZE
+            } else {
+                let size = u16::from_le_bytes([self.response[14], self.response[15]]) as usize;
+                if self.response[..14] != DOTNET_IPC_MAGIC || size < IPC_HEADER_SIZE {
+                    return Err("invalid EventPipe response".to_string());
+                }
+                if self.response.len() == size {
+                    break;
+                }
+                size
+            };
+            let mut buffer = [0; 1024];
+            let remaining = (size - self.response.len()).min(buffer.len());
+            match self.stream.read(&mut buffer[..remaining]) {
+                Ok(0) => return Err("EventPipe handshake closed".to_string()),
+                Ok(count) => self.response.extend_from_slice(&buffer[..count]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        let response = read_ipc_response(&mut self.response.as_slice())?;
+        if !response.is_ok() || response.payload.len() < 8 {
+            return Err("EventPipe request rejected or missing session id".to_string());
+        }
+        let mut id = [0; 8];
+        id.copy_from_slice(&response.payload[..8]);
+        Ok(Some(u64::from_le_bytes(id)))
     }
 }
 
@@ -1707,59 +1941,99 @@ fn collector_loop(
     inner: Arc<CollectorInner>,
     session_id: u64,
     pid: u32,
+    identity: u64,
     stop: Arc<AtomicBool>,
-    stop_tracing_sent: Arc<AtomicBool>,
-    eventpipe_session_id: Arc<Mutex<Option<u64>>>,
-    socket_path: Option<PathBuf>,
 ) {
-    let providers = vec![
-        EventPipeProviderConfig::new(
-            "System.Runtime",
-            u64::MAX,
-            5,
-            "EventCounterIntervalSec=1",
-        ),
+    let providers = [
+        EventPipeProviderConfig::new("System.Runtime", u64::MAX, 5, "EventCounterIntervalSec=1"),
         EventPipeProviderConfig::new("Microsoft-Windows-DotNETRuntime", 0x1, 5, ""),
     ];
     let mut stream: Option<UnixStream> = None;
+    let mut pending: Option<PendingTrace> = None;
+    let mut trace: Option<TraceSession> = None;
     let mut parser = NettraceStreamParser::new();
-    if let Some(path) = socket_path.as_deref() {
-        if let Ok((connected, ep_session)) = connect_and_start_eventpipe(
-            path,
-            &providers,
-            64,
-            false,
-            Duration::from_secs(2),
-        ) {
-            *eventpipe_session_id.lock().unwrap() = Some(ep_session);
-            let _ = connected.set_read_timeout(Some(Duration::from_millis(100)));
-            stream = Some(connected);
-        }
-    }
-
-    let mut ep_working_set_bytes: u64 = 0;
-    let mut ep_gc_heap_bytes: u64 = 0;
-    let mut ep_cpu_hundredths: u32 = 0;
-    let mut latest_gc_generation: Option<u32> = None;
-    let mut previous_cpu: Option<(Instant, u64)> = None;
+    let mut retry_at = Instant::now();
+    let mut backoff = Duration::from_millis(100);
+    let mut ep_working_set_bytes = 0;
+    let mut ep_gc_heap_bytes = 0;
+    let mut ep_cpu_hundredths = None;
+    let mut latest_gc_generation = None;
+    let mut pause_epoch = 0;
+    let mut previous_cpu = None;
     let mut last_sample = Instant::now();
-    let mut buffer = [0u8; 8192];
+    let mut buffer = [0; 8192];
 
     while !stop.load(Ordering::Relaxed) {
+        let flags = {
+            let state = inner.state.lock().unwrap();
+            if !state
+                .active
+                .get(&session_id)
+                .is_some_and(|active| Arc::ptr_eq(&active.stop, &stop))
+            {
+                break;
+            }
+            state.pause.get(&session_id).copied().unwrap_or_default()
+        };
+        if flags.is_suppressed() || pause_epoch != flags.epoch {
+            latest_gc_generation = None;
+        }
+        pause_epoch = flags.epoch;
+
+        if stream.is_none() && pending.is_none() && Instant::now() >= retry_at {
+            if process_identity(pid) != Some(identity) {
+                break;
+            }
+            pending = find_diagnostic_socket(pid)
+                .and_then(|path| PendingTrace::new(path, &providers).ok());
+            retry_at = Instant::now() + backoff;
+            backoff = (backoff * 2).min(Duration::from_secs(2));
+        }
+        if let Some(handshake) = pending.as_mut() {
+            match handshake.poll() {
+                Ok(Some(id)) => {
+                    if let Some(connected) = pending.take() {
+                        trace = Some(TraceSession {
+                            path: connected.path,
+                            id,
+                            pid,
+                            identity,
+                        });
+                        // Every connection starts a distinct FastSerialization stream.
+                        parser = NettraceStreamParser::new();
+                        if process_identity(pid) != Some(identity) || stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        stream = Some(connected.stream);
+                        backoff = Duration::from_millis(100);
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    pending = None;
+                    retry_at = Instant::now() + backoff;
+                }
+            }
+        }
+
+        let mut disconnected = false;
         if let Some(active_stream) = stream.as_mut() {
             match active_stream.read(&mut buffer) {
-                Ok(0) => {
-                    stream = None;
-                }
-                Ok(count) => {
-                    if let Ok(events) = parser.push(&buffer[..count]) {
+                Ok(0) => disconnected = true,
+                Ok(count) => match parser.push(&buffer[..count]) {
+                    Ok(events) => {
+                        if parser
+                            .header()
+                            .is_some_and(|header| header.process_id != pid)
+                        {
+                            break;
+                        }
                         for event in events {
-                            let Some(metadata) = parser.metadata().get(&event.metadata_id).cloned()
-                            else {
+                            let Some(metadata) = parser.metadata().get(&event.metadata_id) else {
                                 continue;
                             };
                             if let Some(counter) =
-                                decode_event_counter_payload(&metadata, &event.payload)
+                                decode_event_counter_payload(metadata, &event.payload)
                             {
                                 let value = if counter.value.is_finite() {
                                     counter.value.max(0.0)
@@ -1768,96 +2042,292 @@ fn collector_loop(
                                 };
                                 match counter.name.as_str() {
                                     "working-set" => {
-                                        ep_working_set_bytes =
-                                            (value * 1_000_000.0).round() as u64;
+                                        ep_working_set_bytes = (value * 1_000_000.0).round() as u64
                                     }
                                     "gc-heap-size" => {
-                                        ep_gc_heap_bytes = (value * 1_000_000.0).round() as u64;
+                                        ep_gc_heap_bytes = (value * 1_000_000.0).round() as u64
                                     }
                                     "cpu-usage" => {
-                                        ep_cpu_hundredths = (value * 100.0)
-                                            .round()
-                                            .clamp(0.0, u32::MAX as f64)
-                                            as u32;
+                                        ep_cpu_hundredths = Some(
+                                            (value * 100.0).round().clamp(0.0, 10_000.0) as u32,
+                                        )
                                     }
                                     _ => {}
                                 }
                             }
-                            if let Some(gc) = decode_gc_payload(&metadata, &event.payload) {
+                            if !flags.is_suppressed()
+                                && let Some(gc) = decode_gc_payload(metadata, &event.payload)
+                            {
                                 latest_gc_generation = Some(gc.generation);
                             }
                         }
                     }
-                }
+                    Err(_) => disconnected = true,
+                },
                 Err(error)
                     if matches!(
                         error.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
                     ) => {}
-                Err(_) => {
-                    stream = None;
-                }
+                Err(_) => disconnected = true,
             }
+        }
+        if disconnected {
+            stream = None;
+            drop(trace.take());
+            ep_working_set_bytes = 0;
+            ep_gc_heap_bytes = 0;
+            ep_cpu_hundredths = None;
+            retry_at = Instant::now() + backoff;
         }
 
         if last_sample.elapsed() >= inner.interval {
             last_sample = Instant::now();
-            if !inner.is_suppressed(session_id) {
-                if let Some(os_sample) = sample_os_process(pid, &mut previous_cpu) {
-                    let memory_bytes = if ep_working_set_bytes > 0 {
-                        ep_working_set_bytes
+            if process_identity(pid) != Some(identity) {
+                let gap = {
+                    let mut state = inner.state.lock().unwrap();
+                    if !stop.load(Ordering::Relaxed)
+                        && state
+                            .active
+                            .get(&session_id)
+                            .is_some_and(|active| Arc::ptr_eq(&active.stop, &stop))
+                    {
+                        Some(inner.push_gap_locked(&mut state, session_id))
                     } else {
-                        os_sample.memory_bytes
-                    };
-                    let cpu_hundredths = if ep_cpu_hundredths > 0 {
-                        ep_cpu_hundredths
-                    } else {
-                        os_sample.cpu_percent_hundredths
-                    };
+                        None
+                    }
+                };
+                if let Some(gap) = gap {
+                    crate::events::dispatch(gap);
+                }
+                break;
+            }
+            let os_sample = sample_os_process(pid, &mut previous_cpu);
+            let sample = {
+                let mut state = inner.state.lock().unwrap();
+                let current = state
+                    .active
+                    .get(&session_id)
+                    .is_some_and(|active| Arc::ptr_eq(&active.stop, &stop));
+                if !current || stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let flags = state.pause.get(&session_id).copied().unwrap_or_default();
+                if flags.is_suppressed() || pause_epoch != flags.epoch {
+                    latest_gc_generation = None;
+                }
+                if flags.is_suppressed() {
+                    None
+                } else if let Some(os_sample) = os_sample {
                     let timestamp_ms = now_unix_ms();
-                    let relative_ms = inner.relative_ms(session_id, timestamp_ms);
+                    let start = *state
+                        .session_start_ms
+                        .entry(session_id)
+                        .or_insert(timestamp_ms);
                     let sample = DiagnosticTelemetrySample {
                         session_id,
                         timestamp_ms,
-                        relative_ms,
-                        process_memory_bytes: memory_bytes,
+                        relative_ms: timestamp_ms.saturating_sub(start),
+                        process_memory_bytes: if ep_working_set_bytes > 0 {
+                            ep_working_set_bytes
+                        } else {
+                            os_sample.memory_bytes
+                        },
                         gc_heap_bytes: ep_gc_heap_bytes,
-                        cpu_percent_hundredths: cpu_hundredths,
+                        cpu_percent_hundredths: ep_cpu_hundredths
+                            .unwrap_or(os_sample.cpu_percent_hundredths),
                         is_gap: false,
-                        gc_generation: latest_gc_generation,
+                        gc_generation: latest_gc_generation.take(),
                     };
-                    inner.push_sample(session_id, sample.clone());
-                    crate::events::dispatch(sample);
-                } else if stream.is_none() {
-                    // The target process is gone and no EventPipe stream is
-                    // still draining; record an explicit interruption and stop.
-                    let gap = inner.push_gap(session_id);
-                    crate::events::dispatch(gap);
-                    break;
+                    inner.push_sample_locked(&mut state, session_id, sample.clone());
+                    Some(sample)
+                } else {
+                    None
                 }
+            };
+            if let Some(sample) = sample {
+                crate::events::dispatch(sample);
             }
         }
+        // Bound both stream polling and cancellation latency without another thread.
+        thread::park_timeout(Duration::from_millis(50));
+    }
+    // Capture an already available handshake reply before cancellation closes it.
+    if let Some(mut handshake) = pending
+        && let Ok(Some(id)) = handshake.poll()
+    {
+        trace = Some(TraceSession {
+            path: handshake.path,
+            id,
+            pid,
+            identity,
+        });
+    }
+    drop(trace);
+    let mut state = inner.state.lock().unwrap();
+    if state
+        .active
+        .get(&session_id)
+        .is_some_and(|active| Arc::ptr_eq(&active.stop, &stop))
+    {
+        state.active.remove(&session_id);
+    }
+}
 
-        if stream.is_none() {
-            let remaining = inner
-                .interval
-                .checked_sub(last_sample.elapsed())
-                .unwrap_or(Duration::from_millis(20))
-                .min(Duration::from_millis(50));
-            if !remaining.is_zero() {
-                thread::sleep(remaining);
-            }
+#[cfg(test)]
+mod telemetry_tests {
+    use super::*;
+
+    #[test]
+    fn mach_cpu_conversion_handles_fractional_timebases_cores_overflow_and_resets() {
+        assert_eq!(
+            cpu_hundredths(24_000_000, 0, 1_000_000_000, 125, 3, 8),
+            1250
+        );
+        assert_eq!(
+            cpu_hundredths(1_000_000_000, 0, 1_000_000_000, 1, 1, 4),
+            2500
+        );
+        assert_eq!(
+            cpu_hundredths(8_000_000_000, 0, 1_000_000_000, 1, 1, 4),
+            10_000
+        );
+        assert_eq!(cpu_hundredths(u64::MAX, 0, 1, u32::MAX, 1, 1), 10_000);
+        assert_eq!(
+            cpu_hundredths(u64::MAX, 0, u128::MAX, u32::MAX, u32::MAX, usize::MAX),
+            0
+        );
+        assert_eq!(cpu_hundredths(10, 20, 1, 125, 3, 4), 0);
+        assert_eq!(cpu_hundredths(20, 20, 1, 125, 3, 4), 0);
+        assert_eq!(cpu_hundredths(20, 0, 0, 125, 3, 4), 0);
+        assert_eq!(cpu_hundredths(20, 0, 1, 125, 0, 4), 0);
+    }
+
+    #[test]
+    fn ps_cpu_conversion_normalizes_clamps_and_rejects_nonfinite_values() {
+        for (percent, cores, expected) in [
+            (100.0, 8, 1250),
+            (800.0, 8, 10_000),
+            (900.0, 8, 10_000),
+            (-1.0, 8, 0),
+            (0.0, 8, 0),
+            (f64::NAN, 8, 0),
+            (f64::INFINITY, 8, 0),
+            (100.0, 0, 0),
+        ] {
+            assert_eq!(ps_cpu_hundredths(percent, cores), expected);
         }
     }
 
-    // Ensure the EventPipe session is stopped even if the thread exits on its
-    // own (e.g. the target process exited) and the caller never raced us.
-    if !stop_tracing_sent.swap(true, Ordering::SeqCst)
-        && let (Some(socket_path), Some(ep_session)) = (
-            socket_path.as_deref(),
-            *eventpipe_session_id.lock().unwrap(),
-        )
-    {
-        let _ = send_stop_tracing(socket_path, ep_session);
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn os_sampling_initializes_and_resets_cpu_baseline() {
+        let mut previous = None;
+        let initial = sample_os_process(std::process::id(), &mut previous).unwrap();
+        assert_eq!(initial.cpu_percent_hundredths, 0);
+        assert!(initial.memory_bytes > 0);
+        assert!(previous.is_some());
+        previous = Some((Instant::now() - Duration::from_secs(1), u64::MAX));
+        let reset = sample_os_process(std::process::id(), &mut previous).unwrap();
+        assert_eq!(reset.cpu_percent_hundredths, 0);
+        assert!(previous.unwrap().1 < u64::MAX);
+    }
+
+    #[test]
+    fn trace_cleanup_does_not_contact_a_reused_process() {
+        let path = std::env::temp_dir().join(format!("mink-trace-identity-{}", std::process::id()));
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        drop(TraceSession {
+            path: path.clone(),
+            id: 7,
+            pid: std::process::id(),
+            identity: u64::MAX,
+        });
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn handshake_validates_frames_and_leaves_stream_bytes_for_the_parser() {
+        for reply in [
+            b"invalid IPC header!!!".to_vec(),
+            build_ipc_header(SERVER_COMMAND_SET, SERVER_COMMAND_ERROR, 0)
+                .unwrap()
+                .to_vec(),
+            build_ipc_header(SERVER_COMMAND_SET, SERVER_COMMAND_OK, 0)
+                .unwrap()
+                .to_vec(),
+        ] {
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            stream.set_nonblocking(true).unwrap();
+            peer.write_all(&reply).unwrap();
+            let mut pending = PendingTrace {
+                stream,
+                path: PathBuf::new(),
+                request: Vec::new(),
+                written: 0,
+                response: Vec::new(),
+                started: Instant::now(),
+            };
+            assert!(pending.poll().is_err());
+        }
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let mut reply = build_ipc_header(SERVER_COMMAND_SET, SERVER_COMMAND_OK, 8)
+            .unwrap()
+            .to_vec();
+        reply.extend_from_slice(&123u64.to_le_bytes());
+        reply.extend_from_slice(b"Nettrace");
+        peer.write_all(&reply).unwrap();
+        let mut pending = PendingTrace {
+            stream,
+            path: PathBuf::new(),
+            request: Vec::new(),
+            written: 0,
+            response: Vec::new(),
+            started: Instant::now(),
+        };
+        assert_eq!(pending.poll().unwrap(), Some(123));
+        let mut magic = [0; 8];
+        pending.stream.read_exact(&mut magic).unwrap();
+        assert_eq!(&magic, b"Nettrace");
+        pending.started = Instant::now() - Duration::from_secs(3);
+        assert!(pending.poll().is_err());
+    }
+
+    #[test]
+    fn collector_rejects_reused_pid_before_discovery_or_sampling() {
+        let inner = Arc::new(CollectorInner::new(
+            DEFAULT_TELEMETRY_INTERVAL,
+            DEFAULT_MAX_TELEMETRY_SAMPLES,
+        ));
+        let stop = Arc::new(AtomicBool::new(false));
+        inner.state.lock().unwrap().active.insert(
+            1,
+            ActiveCollector {
+                stop: Arc::clone(&stop),
+                thread: None,
+            },
+        );
+        collector_loop(Arc::clone(&inner), 1, std::process::id(), u64::MAX, stop);
+        let state = inner.state.lock().unwrap();
+        assert!(state.active.is_empty());
+        assert!(state.samples.is_empty());
+    }
+
+    #[test]
+    #[ignore = "release performance check"]
+    fn cpu_conversion_performance() {
+        let started = Instant::now();
+        for tick in 1..=1_000_000 {
+            let result = cpu_hundredths(std::hint::black_box(tick), 0, 1_000_000_000, 125, 3, 8);
+            assert!(std::hint::black_box(result) <= 10_000);
+        }
+        eprintln!("1,000,000 cached CPU conversions: {:?}", started.elapsed());
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

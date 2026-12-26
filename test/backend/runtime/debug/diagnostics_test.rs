@@ -1,4 +1,6 @@
 use std::fs;
+use std::io::Write;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -517,6 +519,293 @@ fn build_synthetic_nettrace() -> Vec<u8> {
 
     out.push(1); // NullReference end of trace
     out
+}
+
+struct TelemetrySocketFixture {
+    child: Child,
+    path: PathBuf,
+    listener: Option<UnixListener>,
+}
+
+impl TelemetrySocketFixture {
+    fn new() -> Self {
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        let path =
+            std::env::temp_dir().join(format!("dotnet-diagnostic-{}-m19-socket", child.id()));
+        Self {
+            child,
+            path,
+            listener: None,
+        }
+    }
+
+    fn publish(&mut self) {
+        let listener = UnixListener::bind(&self.path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        self.listener = Some(listener);
+    }
+
+    fn accept(&self, command: u8) -> (UnixStream, Vec<u8>) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.listener.as_ref().unwrap().accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    if let Err(error) = stream.set_read_timeout(Some(Duration::from_secs(2))) {
+                        // Darwin rejects timeout options after the StopTracing peer has closed.
+                        assert!(
+                            command == EVENTPIPE_STOP_TRACING
+                                && error.kind() == std::io::ErrorKind::InvalidInput
+                        );
+                    }
+                    let request = read_ipc_response(&mut stream).unwrap();
+                    assert_eq!(
+                        (request.command_set, request.command_id),
+                        (EVENTPIPE_COMMAND_SET, command)
+                    );
+                    return (stream, request.payload);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out accepting command {command}"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept: {error}"),
+            }
+        }
+    }
+
+    fn attach(&self, id: u64) -> UnixStream {
+        let (mut stream, _) = self.accept(EVENTPIPE_COLLECT_TRACING2);
+        let mut reply = build_ipc_header(0xff, 0, 8).unwrap().to_vec();
+        reply.extend_from_slice(&id.to_le_bytes());
+        // Exercise a fragmented IPC reply without consuming NetTrace bytes.
+        stream.write_all(&reply[..7]).unwrap();
+        thread::sleep(Duration::from_millis(15));
+        stream.write_all(&reply[7..]).unwrap();
+        stream
+    }
+
+    fn trace_bytes(&self) -> Vec<u8> {
+        let mut trace = build_synthetic_nettrace();
+        let offset = trace
+            .windows(4)
+            .position(|bytes| bytes == 4242i32.to_le_bytes())
+            .unwrap();
+        trace[offset..offset + 4].copy_from_slice(&self.child.id().to_le_bytes());
+        trace.pop(); // Leave the live stream open for later event blocks.
+        trace
+    }
+
+    fn write_gc(&self, stream: &mut UnixStream, generation: u32) {
+        let mut trace = self.trace_bytes();
+        let offset = trace.len();
+        let mut block = Vec::new();
+        block.extend_from_slice(&20u16.to_le_bytes());
+        block.extend_from_slice(&1u16.to_le_bytes());
+        block.extend_from_slice(&[0; 16]);
+        let mut payload = 8u32.to_le_bytes().to_vec();
+        payload.extend_from_slice(&generation.to_le_bytes());
+        write_compressed_event(&mut block, &mut 0, 3, 77, 1, 2_000_000_000, &payload);
+        write_block_object(&mut trace, 2, "EventBlock", &block);
+        stream.write_all(&trace[offset..]).unwrap();
+    }
+
+    fn assert_stop(&self, id: u64) {
+        let (_, payload) = self.accept(EVENTPIPE_STOP_TRACING);
+        assert_eq!(payload, id.to_le_bytes());
+    }
+
+    fn assert_no_connection(&self) {
+        assert_eq!(
+            self.listener.as_ref().unwrap().accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+impl Drop for TelemetrySocketFixture {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn wait_for_telemetry(
+    collector: &TelemetryCollector,
+    session: u64,
+    predicate: impl Fn(&[DiagnosticTelemetrySample]) -> bool,
+) -> Vec<DiagnosticTelemetrySample> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let samples = collector.samples_in_range(session, 0, u64::MAX);
+        if predicate(&samples) {
+            return samples;
+        }
+        assert!(Instant::now() < deadline, "telemetry timeout: {samples:?}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn telemetry_late_clr_consumes_gc_once_then_reconnects_with_fresh_parser_and_cleanup() {
+    let mut fixture = TelemetrySocketFixture::new();
+    let collector = TelemetryCollector::with_interval(Duration::from_millis(80), 100);
+    collector.start_collector(830, fixture.child.id()).unwrap();
+    let os = wait_for_telemetry(&collector, 830, |samples| samples.len() >= 2);
+    assert!(
+        os.iter()
+            .all(|sample| sample.gc_heap_bytes == 0 && sample.gc_generation.is_none())
+    );
+    fixture.publish();
+    let mut first = fixture.attach(71);
+    first.write_all(&fixture.trace_bytes()).unwrap();
+    let samples = wait_for_telemetry(&collector, 830, |samples| {
+        samples
+            .iter()
+            .filter(|sample| sample.gc_heap_bytes > 0)
+            .count()
+            >= 3
+    });
+    let clr: Vec<_> = samples
+        .iter()
+        .filter(|sample| sample.gc_heap_bytes > 0)
+        .collect();
+    assert_eq!(
+        clr.iter()
+            .map(|sample| sample.gc_generation)
+            .collect::<Vec<_>>(),
+        vec![Some(2), None, None]
+    );
+    fixture.write_gc(&mut first, 1);
+    wait_for_telemetry(&collector, 830, |samples| {
+        samples.iter().any(|sample| sample.gc_generation == Some(1))
+    });
+    drop(first);
+    fixture.assert_stop(71);
+    let mut second = fixture.attach(72);
+    second.write_all(&fixture.trace_bytes()).unwrap();
+    wait_for_telemetry(&collector, 830, |samples| {
+        samples
+            .iter()
+            .filter(|sample| sample.gc_generation == Some(2))
+            .count()
+            == 2
+    });
+    collector.stop_collector(830);
+    fixture.assert_stop(72);
+    collector.stop_collector(830);
+    drop(collector);
+    fixture.assert_no_connection();
+}
+
+#[test]
+fn telemetry_pause_and_recording_pause_discard_gc_without_leaking_to_other_sessions() {
+    for recording in [false, true] {
+        let mut fixture = TelemetrySocketFixture::new();
+        fixture.publish();
+        let collector = TelemetryCollector::with_interval(Duration::from_millis(80), 100);
+        collector.start_collector(1, fixture.child.id()).unwrap();
+        let mut stream = fixture.attach(99);
+        if recording {
+            collector.set_recording_paused(1, true);
+        } else {
+            collector.set_paused(1, true);
+        }
+        stream.write_all(&fixture.trace_bytes()).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        if recording {
+            collector.set_recording_paused(1, false);
+        } else {
+            collector.set_paused(1, false);
+        }
+        let samples = wait_for_telemetry(&collector, 1, |samples| {
+            samples.iter().filter(|sample| !sample.is_gap).count() >= 3
+        });
+        assert!(samples.iter().all(|sample| sample.gc_generation.is_none()));
+        assert!(collector.samples_in_range(2, 0, u64::MAX).is_empty());
+        fixture.write_gc(&mut stream, 1);
+        wait_for_telemetry(&collector, 1, |samples| {
+            samples.iter().any(|sample| sample.gc_generation == Some(1))
+        });
+        collector.clear_session(1);
+        fixture.assert_stop(99);
+        assert!(!collector.is_collecting(1));
+        assert!(collector.samples_in_range(1, 0, u64::MAX).is_empty());
+    }
+}
+
+#[test]
+fn telemetry_stop_and_drop_cancel_backoff_and_handshake_without_waiting_for_runtime() {
+    for handshake in [false, true] {
+        let mut fixture = TelemetrySocketFixture::new();
+        let collector = TelemetryCollector::with_interval(Duration::from_millis(40), 100);
+        if handshake {
+            fixture.publish();
+        }
+        collector.start_collector(1, fixture.child.id()).unwrap();
+        let held = handshake.then(|| fixture.accept(EVENTPIPE_COLLECT_TRACING2).0);
+        wait_for_telemetry(&collector, 1, |samples| samples.len() >= 3);
+        if handshake {
+            fixture.assert_no_connection();
+        }
+        let before = Instant::now();
+        if handshake {
+            drop(collector);
+        } else {
+            collector.stop_collector(1);
+        }
+        assert!(
+            before.elapsed() < Duration::from_millis(500),
+            "slow cancellation: {:?}",
+            before.elapsed()
+        );
+        drop(held);
+        if handshake {
+            fixture.assert_no_connection();
+        }
+    }
+}
+
+#[test]
+fn telemetry_replacing_session_cleans_old_trace_before_attaching_the_new_pid() {
+    let mut old = TelemetrySocketFixture::new();
+    let mut new = TelemetrySocketFixture::new();
+    old.publish();
+    new.publish();
+    let collector = TelemetryCollector::with_interval(Duration::from_millis(80), 100);
+    collector.start_collector(1, old.child.id()).unwrap();
+    let _old_stream = old.attach(111);
+    // Wait until the trace id is accepted, then replace the session before a GC is emitted.
+    wait_for_telemetry(&collector, 1, |samples| !samples.is_empty());
+    collector.start_collector(1, new.child.id()).unwrap();
+    old.assert_stop(111);
+    old.assert_no_connection();
+    let mut new_stream = new.attach(112);
+    new_stream.write_all(&new.trace_bytes()).unwrap();
+    wait_for_telemetry(&collector, 1, |samples| {
+        samples.iter().any(|sample| sample.gc_generation == Some(2))
+    });
+    collector.clear_session(1);
+    new.assert_stop(112);
+    new.assert_no_connection();
+    assert!(collector.samples_in_range(1, 0, u64::MAX).is_empty());
+}
+
+#[test]
+fn telemetry_cancellation_consumes_available_handshake_id_and_stops_trace_once() {
+    let mut fixture = TelemetrySocketFixture::new();
+    fixture.publish();
+    let collector = TelemetryCollector::new();
+    collector.start_collector(1, fixture.child.id()).unwrap();
+    let _stream = fixture.attach(113);
+    collector.stop_collector(1);
+    fixture.assert_stop(113);
+    collector.stop_collector(1);
+    fixture.assert_no_connection();
 }
 
 #[test]
