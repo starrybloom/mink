@@ -56,6 +56,13 @@
       "source": "apollographql/skills",
       "sourceType": "github"
     },
+    "senior-pm": {
+      "commit": "40b19f35dbeb989f87fae219f700cbc7af635a61",
+      "computedHash": "93f7241f8784a42efbadb104a9934020c08bb9cd6feaf79b54533e24c9163072",
+      "skillPath": "project-management/skills/senior-pm/SKILL.md",
+      "source": "alirezarezvani/claude-skills",
+      "sourceType": "github"
+    },
     "swift-concurrency": {
       "commit": "73194a07a3f1ae43bcd0a2c985a9c49c0a8d371f",
       "computedHash": "2682794a1f906fbac0bcefdb7090748c6b81a50e282d6d958d1c8c05e7531a44",

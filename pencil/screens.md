@@ -33,6 +33,7 @@ Each Pencil link points to the local file with the frame ID as its fragment. If 
 | 11 Components | [Status / Zoom](./mink-desktop.pen#L32jP) · [Light](./mink-desktop.pen#OkCXS) / [Dark](./mink-desktop.pen#Lb9xZ) | One percentage opens independent App and Text editor zoom controls, each with Reset. |
 | 11 Components | [Document / Code](./mink-desktop.pen#i7jW2) | Shared by 206 editors: 152 regular, 12 compact, 12 paused, 12 editor assistance examples and 18 test documents. Compare [regular code](./mink-desktop.pen#f2cFq) with [test code](./mink-desktop.pen#K0ECkV). |
 | 11 Components | [Shell / Desktop](./mink-desktop.pen#g2I9B) · [Sidebar tabs & tool rails](./mink-desktop.pen#MYaRt) | All 250 desktop workspace windows (125 light, 125 dark) share the panel-free shell and its [unified toolbar](./mink-desktop.pen#kBALD), including Zoom and Full Screen. Compare the centered [Ready actions](./mink-desktop.pen#Qy0Xp) with the [expanded debug actions](./mink-desktop.pen#g9E2AC). Edit the shared [tool tab](./mink-desktop.pen#V7xTcM), [navigator](./mink-desktop.pen#PQbJ4) and [inspector](./mink-desktop.pen#b6EE8k) masters. |
+| 11 Components | [Debug / Unified toolbar](./mink-desktop.pen#e0QWm) | Shared 52 pt debug toolbar variants across Paused, Running, Starting, Stepping, Stopping, Attached, Unavailable and Historical states, used by all [44 · .NET debugging and breakpoints](#44--net-debugging-and-breakpoints) screens. |
 
 ## Native macOS checkpoint
 
@@ -235,6 +236,40 @@ Package sources resolve offline in priority order from user and workspace `NuGet
 
 Extends the [Tests / Explorer](./mink-desktop.pen#EXoCS) baseline across multi-targeted discovery (`net8.0` and `net9.0` kept distinct with runner identity), empty/missing-SDK recovery, failed discovery preserving stale results, `Project → Framework → Class` grouping and filtering, opt-in automatic discovery in Settings → Testing, restricted workspaces with unverified cached results, explicit refusal to silently broaden ambiguous `[Theory]`/`[InlineData]` runs, live group execution and cancellation, failure details with clickable stack frames and skipped reasons, disabled/unavailable `Rerun Failed` handling, declaration disambiguation using [Location result row](./mink-desktop.pen#gESmV) with missing-source fallback, and Visual Studio–style inline CodeLens test strips that never shift gutter line numbers.
 
+## 44 · .NET debugging and breakpoints
+
+[Milestone 19](https://github.com/starrybloom/mink/milestone/19) · [07 Run & debug](./mink-desktop.pen#U2t1Ed) · [08 Settings](./mink-desktop.pen#v2st3) · [11 Components](./mink-desktop.pen#IfEtO) · Section heading [19 · Milestone 19 — Managed Debugging](./mink-desktop.pen#DOQ7o)
+
+| Screen | Issues | Dark | Light |
+| --- | --- | --- | --- |
+| Debug toolbar lifecycle & top-level Debug menu | #116, #122 | [Dark](./mink-desktop.pen#z5LOA) | [Light](./mink-desktop.pen#bgpzU) |
+| Debugger unavailable / incompatible diagnostic | #116 | [Dark](./mink-desktop.pen#QPI5Y) | [Light](./mink-desktop.pen#dyBgr) |
+| Settings → Debugger · Managed debugging & Hot Reload | #116, #259 | [Dark](./mink-desktop.pen#u13EG) | [Light](./mink-desktop.pen#mRF3l) |
+| Attach to Process dialog | #117 | [Dark](./mink-desktop.pen#p21zgV) | [Light](./mink-desktop.pen#TKFXZ) |
+| Attached session state & attach failure | #117 | [Dark](./mink-desktop.pen#GXaTP) | [Light](./mink-desktop.pen#efIqy) |
+| Editor gutter breakpoint states & hover bar | #118 | [Dark](./mink-desktop.pen#W30vSG) | [Light](./mink-desktop.pen#uXulD) |
+| Inline Breakpoint Settings peek (Conditions & Hit Count) | #119 | [Dark](./mink-desktop.pen#uTrPd) | [Light](./mink-desktop.pen#Zx43w) |
+| New Function Breakpoint dialog & states | #120 | [Dark](./mink-desktop.pen#ef1GK) | [Light](./mink-desktop.pen#udSMR) |
+| Breakpoints tool window | #821, #118, #119, #120 | [Dark](./mink-desktop.pen#Fccdq) | [Light](./mink-desktop.pen#eiyFg) |
+| Exception Settings tool window | #121 | [Dark](./mink-desktop.pen#yP6CO) | [Light](./mink-desktop.pen#UALDY) |
+| Inline Exception Helper card | #819, #121, #142 | [Dark](./mink-desktop.pen#ZrxJJ) | [Light](./mink-desktop.pen#NrGoF) |
+| Paused editor · Next Statement, Run to Click & PerfTip | #122, #253, #822 | [Dark](./mink-desktop.pen#NigaE) | [Light](./mink-desktop.pen#mIFFc) |
+| Call Stack & Threads windows + caller highlight | #123, #822 | [Dark](./mink-desktop.pen#HiugO) | [Light](./mink-desktop.pen#S86v3A) |
+| Autos & Locals windows | #124 | [Dark](./mink-desktop.pen#btKz0) | [Light](./mink-desktop.pen#HAmTQ) |
+| Watch window & QuickWatch dialog | #125 | [Dark](./mink-desktop.pen#wDGZt) | [Light](./mink-desktop.pen#WxSPk) |
+| Editor hover DataTip popover | #823 | [Dark](./mink-desktop.pen#xkDDK) | [Light](./mink-desktop.pen#tZgLm) |
+| Pinned DataTips beside source | #242 | [Dark](./mink-desktop.pen#KPgEQ) | [Light](./mink-desktop.pen#l8fXG) |
+| Debug Console & Immediate expression prompt | #824 | [Dark](./mink-desktop.pen#TVZjH) | [Light](./mink-desktop.pen#IOw6p) |
+| Simultaneous sessions picker & Debug sidebar | #126 | [Dark](./mink-desktop.pen#O8wRb) | [Light](./mink-desktop.pen#l4T83) |
+| AI debugging context preview & unconfigured state | #142 | [Dark](./mink-desktop.pen#eB6xy) | [Light](./mink-desktop.pen#enfbV) |
+| Diagnostic Tools · Live CPU, Memory & Events timeline | #250, #248 | [Dark](./mink-desktop.pen#Z8Rvpp) | [Light](./mink-desktop.pen#Jui8b) |
+| Diagnostic Tools · CPU Usage tab | #251 | [Dark](./mink-desktop.pen#V2FW4x) | [Light](./mink-desktop.pen#MzZww) |
+| Diagnostic Tools · Memory Usage tab | #252 | [Dark](./mink-desktop.pen#i7uxoJ) | [Light](./mink-desktop.pen#fj8Kb) |
+| Hot Reload (Apply Code Changes) & Rude Edit prompt | #259 | [Dark](./mink-desktop.pen#K0rVjv) | [Light](./mink-desktop.pen#bGihi) |
+| Historical Snapshot mode (Step Backward / Forward) | #490 | [Dark](./mink-desktop.pen#XpNAw) | [Light](./mink-desktop.pen#B8oo3z) |
+
+All 25 pairs reuse the shared [Debug / Unified toolbar](./mink-desktop.pen#e0QWm) variants component (8 states), native [Paused source](./mink-desktop.pen#uYAY7) / [Light](./mink-desktop.pen#WASd4) with authentic syntax highlighting, [macOS / Menu bar · Dark](./mink-desktop.pen#ohW8K) / [Light](./mink-desktop.pen#lJph6), and the native [Shell / Desktop](./mink-desktop.pen#g2I9B) frame. Settings → Debugger lives on **08 Settings** alongside [Settings · Editor](./mink-desktop.pen#W5BvR) / [Light](./mink-desktop.pen#CJFee).
+
 ## Application shell checkpoint
 
 [Board 10 dark](../pencil/mink-desktop.pen#LR1a1) / [light](../pencil/mink-desktop.pen#GBIvz) shows the [shared workspace toolbar](./mink-desktop.pen#kBALD), [compact toolbar](../pencil/mink-desktop.pen#OW0Qa), [status strip](../pencil/mink-desktop.pen#ZJ0vq) and [Output](../pencil/mink-desktop.pen#vsawX). Sections 23–25 use live instances. These are visual state links, not a clickable prototype.
@@ -377,7 +412,7 @@ Launch artwork studies (not app states): [First Light](../pencil/mink-desktop.pe
 | Build output, run configuration and launch status | [42 · .NET build and run](#42--net-build-and-run) | Select the intended project and framework, build explicitly and inspect each run’s output. | [#92–99](https://github.com/starrybloom/mink/milestone/16) · .NET build and run |
 | NuGet browser, package details and change preview | [43 · NuGet package management](#43--nuget-package-management) | Inspect dependencies offline and make deliberate, project-scoped package changes. | [#100–106](https://github.com/starrybloom/mink/milestone/17) · NuGet package management |
 | Test tree, inline run controls and results | [33 · Test Explorer and inline test runs](#33--test-explorer-and-inline-test-runs) | Discover multi-targeted tests, filter and run groups or single cases, inspect failure traces and use synced inline CodeLens actions. | [#107–115](https://github.com/starrybloom/mink/milestone/18) · Test Explorer and inline test runs |
-| Debug toolbar, breakpoint editor and session picker | [dZcUd](../pencil/mink-desktop.pen#dZcUd) | Launch or attach a debugger, control execution and inspect independent sessions. | [#116–126](https://github.com/starrybloom/mink/milestone/19) · .NET debugging and breakpoints |
+| Debug toolbar, breakpoint editor and session picker | [44 · .NET debugging and breakpoints](#44--net-debugging-and-breakpoints) · [dZcUd](../pencil/mink-desktop.pen#dZcUd) | Launch or attach a debugger, control execution and inspect independent sessions. | [#116–126](https://github.com/starrybloom/mink/milestone/19) · .NET debugging and breakpoints |
 | Changes list, staged diff and commit editor | [N6hE4](../pencil/mink-desktop.pen#N6hE4) | Identify the active repository, inspect working tree and staged changes, and review diffs without modifying files. | [#127–130](https://github.com/starrybloom/mink/milestone/20) · Git changes and diff review |
 | Agent setup, chat and approval prompt | [35 · Dark](./mink-desktop.pen#XRGuS) / [Light](./mink-desktop.pen#N2oBG4) · Partial | Choose an agent explicitly, control shared context and review proposed work before it affects the project. | [#131–139](https://github.com/starrybloom/mink/milestone/21) · Optional AI agents and chat |
 | Agent task panel and suggested diff | [35 · Dark](./mink-desktop.pen#O5COnE) / [Light](./mink-desktop.pen#LiObv) · Partial | Let people choose precise evidence for a question and keep proposed edits within a reviewed scope. | [#140–146](https://github.com/starrybloom/mink/milestone/22) · AI assistance for development tasks |
