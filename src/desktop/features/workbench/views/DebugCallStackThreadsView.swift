@@ -112,6 +112,44 @@ public enum DebugCallStackSupport {
         let modulePrefix = frame.moduleName.isEmpty ? "" : "\(frame.moduleName)!"
         return "\(modulePrefix)\(frame.methodSignature) (\(sourceLocationLabel(for: frame)))"
     }
+
+    public static func formattedCopyAllFrames(
+        frames: [DebugStackFrame],
+        activeFrame: DebugStackFrame?,
+        selectedCallerFrame: DebugStackFrame?,
+        showExternalCode: Bool
+    ) -> String {
+        buildDisplayItems(
+            frames: frames,
+            activeFrame: activeFrame,
+            selectedCallerFrame: selectedCallerFrame,
+            showExternalCode: showExternalCode
+        ).map { item in
+            switch item {
+            case .frame(let frame, _):
+                return formattedCopyLine(for: frame)
+            case .collapsedExternal:
+                return "[External Code]"
+            }
+        }.joined(separator: "\n")
+    }
+
+    @MainActor
+    public static func copyAllFramesToPasteboard(
+        frames: [DebugStackFrame],
+        activeFrame: DebugStackFrame?,
+        selectedCallerFrame: DebugStackFrame?,
+        showExternalCode: Bool
+    ) {
+        DebugVariableTreeSupport.copyToPasteboard(
+            formattedCopyAllFrames(
+                frames: frames,
+                activeFrame: activeFrame,
+                selectedCallerFrame: selectedCallerFrame,
+                showExternalCode: showExternalCode
+            )
+        )
+    }
 }
 
 /// Visual Studio–fidelity Call Stack tool window (`HiugO` / `S86v3A`, #123, #822).
@@ -447,6 +485,15 @@ public struct DebugCallStackView: View {
         Button("Copy") {
             DebugVariableTreeSupport.copyToPasteboard(
                 DebugCallStackSupport.formattedCopyLine(for: frame)
+            )
+        }
+
+        Button("Copy All Frames") {
+            DebugCallStackSupport.copyAllFramesToPasteboard(
+                frames: controller.callStack,
+                activeFrame: controller.activeExecutionFrame,
+                selectedCallerFrame: controller.selectedCallerFrame,
+                showExternalCode: controller.showExternalCode
             )
         }
     }
