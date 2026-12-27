@@ -2343,6 +2343,7 @@ struct DebugControllerLifecycleTests {
         controller.attachBackend(backend, workspaceRoot: "/work")
         backend.setSession(makeSnapshot())
         backend.setSession(makeSnapshot(sessionID: 2))
+        controller.selectSession(sessionID: 2)
         controller.selectSession(sessionID: 1)
         controller.onRequestBuildForLaunch = { _, _, _, _ in }
         var cancelled = false
@@ -2390,6 +2391,38 @@ struct DebugControllerLifecycleTests {
         controller.restartActiveSession()
         #expect(backend.continueCalls.isEmpty)
         #expect(backend.restartCalls.isEmpty)
+    }
+
+    @Test("Existing session Stop stays independent while another backend launch is blocked")
+    func stopExistingSessionDuringBackendLaunch() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot())
+        backend.setSession(makeSnapshot(sessionID: 2))
+        backend.setSession(makeSnapshot(sessionID: 77, stage: .running))
+        controller.selectSession(sessionID: 2)
+        controller.selectSession(sessionID: 1)
+        backend.setPrefersAsyncBlockingCalls(true)
+        backend.setLaunchResult(DebugStartResult(started: true, sessionID: 77, message: "Started"))
+        let gate = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { started in
+            backend.setLaunchHandler { started.resume(); gate.wait() }
+            #expect(controller.startDebugging(request: DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")))
+        }
+        controller.stopSession(sessionID: 2)
+        #expect(controller.activeSessionID == 1)
+        #expect(controller.canStopDebugging)
+        #expect(controller.canRestartDebugging == false)
+        #expect(controller.canContinueDebugging == false)
+        controller.stopActiveSession()
+        gate.signal()
+        for _ in 0..<100 {
+            if !controller.isLaunchingSession && backend.stopCalls.count == 2 { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(Set(backend.stopCalls) == Set([UInt64(1), UInt64(2)]))
+        #expect(controller.activeSessionID == 77)
     }
 
     @Test("Stop cancels a pre-session build and invalidates its late completion")
