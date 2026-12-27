@@ -98,13 +98,17 @@ public final class DebugController {
         return sessions.first { $0.sessionId == activeSessionID }
     }
 
+    public func canStopSession(sessionID: UInt64) -> Bool {
+        guard let session = sessions.first(where: { $0.sessionId == sessionID }),
+              session.ownership == .launched, !session.stage.isTerminal, session.stage != .stopping else { return false }
+        return !stopRequestedSessionIDs.contains(sessionID)
+    }
+
     public var canStopDebugging: Bool {
-        if let session = activeSession, !session.stage.isTerminal, session.ownership == .attached { return false }
-        guard !isStoppingLaunch, !isAttachingSession else { return false }
-        if isLaunchingSession || isLaunchHookPending { return true }
-        guard let session = activeSession, session.ownership == .launched,
-              !session.stage.isTerminal, session.stage != .stopping else { return false }
-        return !stopRequestedSessionIDs.contains(session.sessionId)
+        if let session = activeSession, !session.stage.isTerminal {
+            return canStopSession(sessionID: session.sessionId)
+        }
+        return !isStoppingLaunch && !isAttachingSession && (isLaunchingSession || isLaunchHookPending)
     }
 
     public var toolbarDisplayState: DebugToolbarDisplayState {
@@ -1227,6 +1231,11 @@ public final class DebugController {
 
     public func stopActiveSession() {
         guard canStopDebugging, let backend else { return }
+        if let session = activeSession, !session.stage.isTerminal,
+           !isLaunchingSession || launchExistingSessionIDs.contains(session.sessionId) {
+            stopSession(sessionID: session.sessionId)
+            return
+        }
         launchGeneration &+= 1
         if isLaunchHookPending {
             isLaunchHookPending = false
@@ -1240,6 +1249,16 @@ public final class DebugController {
            !isLaunchingSession || !launchExistingSessionIDs.contains(session.sessionId) {
             stopSessionOnce(session.sessionId, backend: backend)
         }
+        notifyRunStateIfChanged()
+    }
+
+    public func stopSession(sessionID: UInt64) {
+        guard canStopSession(sessionID: sessionID), let backend else { return }
+        if isLaunchingSession, !launchExistingSessionIDs.contains(sessionID) {
+            launchGeneration &+= 1
+            isStoppingLaunch = true
+        }
+        stopSessionOnce(sessionID, backend: backend)
         notifyRunStateIfChanged()
     }
 

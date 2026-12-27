@@ -2336,6 +2336,26 @@ struct DebugControllerLifecycleTests {
         #expect(backend.detachCalls == [1])
     }
 
+    @Test("Stopping an existing session preserves an unrelated pending launch")
+    func stopExistingSessionDuringPendingLaunch() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot())
+        backend.setSession(makeSnapshot(sessionID: 2))
+        controller.selectSession(sessionID: 1)
+        controller.onRequestBuildForLaunch = { _, _, _, _ in }
+        var cancelled = false
+        controller.onCancelBuildForLaunch = { cancelled = true }
+        #expect(controller.startDebugging(request: DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")))
+        controller.stopSession(sessionID: 2)
+        #expect(controller.activeSessionID == 1)
+        #expect(controller.canStopDebugging)
+        controller.stopActiveSession()
+        #expect(backend.stopCalls == [2, 1])
+        #expect(cancelled == false)
+    }
+
     @Test("Stop cancels a pre-session build and invalidates its late completion")
     func stopPendingLaunchBuild() {
         let backend = MockDebugBackend()

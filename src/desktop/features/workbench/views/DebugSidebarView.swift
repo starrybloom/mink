@@ -362,13 +362,11 @@ public struct DebugSidebarView: View {
 
             if !session.stage.isTerminal {
                 Button {
-                    if !isActive {
-                        controller.selectSession(sessionID: session.sessionId)
-                    }
                     if isAttached {
+                        if !isActive { controller.selectSession(sessionID: session.sessionId) }
                         controller.detachActiveSession()
                     } else {
-                        controller.stopActiveSession()
+                        controller.stopSession(sessionID: session.sessionId)
                     }
                 } label: {
                     MinkIcon(
