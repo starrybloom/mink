@@ -99,6 +99,7 @@ public final class DebugController {
     }
 
     public var canStopDebugging: Bool {
+        if let session = activeSession, !session.stage.isTerminal, session.ownership == .attached { return false }
         guard !isStoppingLaunch, !isAttachingSession else { return false }
         if isLaunchingSession || isLaunchHookPending { return true }
         guard let session = activeSession, session.ownership == .launched,

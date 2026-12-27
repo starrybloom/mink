@@ -2320,6 +2320,22 @@ struct DebugControllerLifecycleTests {
         #expect(backend.launchCalls.count == 2)
     }
 
+    @Test("Attached active session retains Detach while a launch build is pending")
+    func attachedPendingLaunchStopPolicy() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(ownership: .attached))
+        controller.selectSession(sessionID: 1)
+        controller.onRequestBuildForLaunch = { _, _, _, _ in }
+        #expect(controller.startDebugging(request: DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")))
+        #expect(controller.canStopDebugging == false)
+        controller.stopActiveSession()
+        controller.detachActiveSession()
+        #expect(backend.stopCalls.isEmpty)
+        #expect(backend.detachCalls == [1])
+    }
+
     @Test("Stop cancels a pre-session build and invalidates its late completion")
     func stopPendingLaunchBuild() {
         let backend = MockDebugBackend()
