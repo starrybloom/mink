@@ -1962,6 +1962,7 @@ fn collector_loop(
     let mut previous_cpu = None;
     let mut last_sample = Instant::now();
     let mut buffer = [0; 8192];
+    let mut interrupted = false;
 
     while !stop.load(Ordering::Relaxed) {
         let flags = {
@@ -1982,6 +1983,7 @@ fn collector_loop(
 
         if stream.is_none() && pending.is_none() && Instant::now() >= retry_at {
             if process_identity(pid) != Some(identity) {
+                interrupted = true;
                 break;
             }
             pending = find_diagnostic_socket(pid)
@@ -2001,7 +2003,11 @@ fn collector_loop(
                         });
                         // Every connection starts a distinct FastSerialization stream.
                         parser = NettraceStreamParser::new();
-                        if process_identity(pid) != Some(identity) || stop.load(Ordering::Relaxed) {
+                        if process_identity(pid) != Some(identity) {
+                            interrupted = true;
+                            break;
+                        }
+                        if stop.load(Ordering::Relaxed) {
                             break;
                         }
                         stream = Some(connected.stream);
@@ -2026,6 +2032,7 @@ fn collector_loop(
                             .header()
                             .is_some_and(|header| header.process_id != pid)
                         {
+                            interrupted = true;
                             break;
                         }
                         for event in events {
@@ -2084,22 +2091,7 @@ fn collector_loop(
         if last_sample.elapsed() >= inner.interval {
             last_sample = Instant::now();
             if process_identity(pid) != Some(identity) {
-                let gap = {
-                    let mut state = inner.state.lock().unwrap();
-                    if !stop.load(Ordering::Relaxed)
-                        && state
-                            .active
-                            .get(&session_id)
-                            .is_some_and(|active| Arc::ptr_eq(&active.stop, &stop))
-                    {
-                        Some(inner.push_gap_locked(&mut state, session_id))
-                    } else {
-                        None
-                    }
-                };
-                if let Some(gap) = gap {
-                    crate::events::dispatch(gap);
-                }
+                interrupted = true;
                 break;
             }
             let os_sample = sample_os_process(pid, &mut previous_cpu);
@@ -2151,6 +2143,24 @@ fn collector_loop(
         }
         // Bound both stream polling and cancellation latency without another thread.
         thread::park_timeout(Duration::from_millis(50));
+    }
+    if interrupted {
+        let gap = {
+            let mut state = inner.state.lock().unwrap();
+            if !stop.load(Ordering::Relaxed)
+                && state
+                    .active
+                    .get(&session_id)
+                    .is_some_and(|active| Arc::ptr_eq(&active.stop, &stop))
+            {
+                Some(inner.push_gap_locked(&mut state, session_id))
+            } else {
+                None
+            }
+        };
+        if let Some(gap) = gap {
+            crate::events::dispatch(gap);
+        }
     }
     // Capture an already available handshake reply before cancellation closes it.
     if let Some(mut handshake) = pending
@@ -2316,7 +2326,43 @@ mod telemetry_tests {
         collector_loop(Arc::clone(&inner), 1, std::process::id(), u64::MAX, stop);
         let state = inner.state.lock().unwrap();
         assert!(state.active.is_empty());
-        assert!(state.samples.is_empty());
+        let samples = &state.samples[&1].samples;
+        assert_eq!(samples.len(), 1);
+        assert!(samples[0].is_gap);
+    }
+
+    #[test]
+    fn cancelled_or_replaced_collector_does_not_record_or_dispatch_a_gap() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let subscription = crate::events::subscribe(move |event| {
+            if let crate::events::Event::DebugTelemetrySampled(sample) = event
+                && sample.session_id == 8904
+            {
+                let _ = sender.send(sample.clone());
+            }
+        });
+        for cancelled in [false, true] {
+            let inner = Arc::new(CollectorInner::new(DEFAULT_TELEMETRY_INTERVAL, 100));
+            let stop = Arc::new(AtomicBool::new(cancelled));
+            let current = Arc::new(AtomicBool::new(false));
+            inner.state.lock().unwrap().active.insert(
+                8904,
+                ActiveCollector {
+                    stop: if cancelled {
+                        Arc::clone(&stop)
+                    } else {
+                        Arc::clone(&current)
+                    },
+                    thread: None,
+                },
+            );
+            collector_loop(Arc::clone(&inner), 8904, std::process::id(), u64::MAX, stop);
+            let state = inner.state.lock().unwrap();
+            assert!(state.samples.is_empty());
+            assert_eq!(state.active.len(), usize::from(!cancelled));
+        }
+        assert!(receiver.try_recv().is_err());
+        crate::events::unsubscribe(subscription);
     }
 
     #[test]

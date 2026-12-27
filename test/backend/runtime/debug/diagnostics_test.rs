@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -650,6 +650,97 @@ fn wait_for_telemetry(
     }
 }
 
+fn telemetry_events(session: u64) -> (mpsc::Receiver<DiagnosticTelemetrySample>, u64) {
+    let (sender, receiver) = mpsc::channel();
+    let subscription = mink_runtime::events::subscribe(move |event| {
+        if let mink_runtime::events::Event::DebugTelemetrySampled(sample) = event
+            && sample.session_id == session
+        {
+            let _ = sender.send(sample.clone());
+        }
+    });
+    (receiver, subscription)
+}
+
+fn wait_for_collector_exit(collector: &TelemetryCollector, session: u64) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while collector.is_collecting(session) {
+        assert!(Instant::now() < deadline, "collector did not stop");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn telemetry_exit_during_discovery_backoff_records_and_dispatches_one_gap_before_first_tick() {
+    let mut fixture = TelemetrySocketFixture::new();
+    fixture.publish();
+    let (events, subscription) = telemetry_events(8901);
+    let collector = TelemetryCollector::with_interval(Duration::from_secs(60), 100);
+    collector.start_collector(8901, fixture.child.id()).unwrap();
+    let (mut stream, _) = fixture.accept(EVENTPIPE_COLLECT_TRACING2);
+    stream
+        .write_all(&build_ipc_header(0xff, 0xff, 0).unwrap())
+        .unwrap();
+    // EOF confirms the rejected handshake was dropped and discovery entered backoff.
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    fixture.child.kill().unwrap();
+    fixture.child.wait().unwrap();
+    let gap = events.recv_timeout(Duration::from_secs(5)).unwrap();
+    wait_for_collector_exit(&collector, 8901);
+    assert!(gap.is_gap);
+    assert_eq!(collector.samples_in_range(8901, 0, u64::MAX), vec![gap]);
+    assert!(events.try_recv().is_err());
+    fixture.assert_no_connection();
+    mink_runtime::events::unsubscribe(subscription);
+}
+
+#[test]
+fn telemetry_exit_after_handshake_records_and_dispatches_one_gap_before_first_tick() {
+    let mut fixture = TelemetrySocketFixture::new();
+    fixture.publish();
+    let (events, subscription) = telemetry_events(8902);
+    let collector = TelemetryCollector::with_interval(Duration::from_secs(60), 100);
+    collector.start_collector(8902, fixture.child.id()).unwrap();
+    let (mut stream, _) = fixture.accept(EVENTPIPE_COLLECT_TRACING2);
+    fixture.child.kill().unwrap();
+    fixture.child.wait().unwrap();
+    let mut reply = build_ipc_header(0xff, 0, 8).unwrap().to_vec();
+    reply.extend_from_slice(&8902u64.to_le_bytes());
+    stream.write_all(&reply).unwrap();
+    let gap = events.recv_timeout(Duration::from_secs(5)).unwrap();
+    wait_for_collector_exit(&collector, 8902);
+    assert!(gap.is_gap);
+    assert_eq!(collector.samples_in_range(8902, 0, u64::MAX), vec![gap]);
+    assert!(events.try_recv().is_err());
+    fixture.assert_no_connection();
+    mink_runtime::events::unsubscribe(subscription);
+}
+
+#[test]
+fn telemetry_trace_pid_mismatch_records_one_gap_and_cleans_trace_once() {
+    let mut fixture = TelemetrySocketFixture::new();
+    fixture.publish();
+    let (events, subscription) = telemetry_events(8903);
+    let collector = TelemetryCollector::with_interval(Duration::from_secs(60), 100);
+    collector.start_collector(8903, fixture.child.id()).unwrap();
+    let mut stream = fixture.attach(8903);
+    let mut bytes = fixture.trace_bytes();
+    let offset = bytes
+        .windows(4)
+        .position(|value| value == fixture.child.id().to_le_bytes())
+        .unwrap();
+    bytes[offset..offset + 4].copy_from_slice(&0u32.to_le_bytes());
+    stream.write_all(&bytes).unwrap();
+    let gap = events.recv_timeout(Duration::from_secs(5)).unwrap();
+    wait_for_collector_exit(&collector, 8903);
+    assert!(gap.is_gap);
+    assert_eq!(collector.samples_in_range(8903, 0, u64::MAX), vec![gap]);
+    assert!(events.try_recv().is_err());
+    fixture.assert_stop(8903);
+    fixture.assert_no_connection();
+    mink_runtime::events::unsubscribe(subscription);
+}
+
 #[test]
 fn telemetry_late_clr_consumes_gc_once_then_reconnects_with_fresh_parser_and_cleanup() {
     let mut fixture = TelemetrySocketFixture::new();
@@ -757,6 +848,10 @@ fn telemetry_stop_and_drop_cancel_backoff_and_handshake_without_waiting_for_runt
             drop(collector);
         } else {
             collector.stop_collector(1);
+            assert!(collector
+                .samples_in_range(1, 0, u64::MAX)
+                .iter()
+                .all(|sample| !sample.is_gap));
         }
         assert!(
             before.elapsed() < Duration::from_millis(500),
@@ -782,6 +877,10 @@ fn telemetry_replacing_session_cleans_old_trace_before_attaching_the_new_pid() {
     // Wait until the trace id is accepted, then replace the session before a GC is emitted.
     wait_for_telemetry(&collector, 1, |samples| !samples.is_empty());
     collector.start_collector(1, new.child.id()).unwrap();
+    assert!(collector
+        .samples_in_range(1, 0, u64::MAX)
+        .iter()
+        .all(|sample| !sample.is_gap));
     old.assert_stop(111);
     old.assert_no_connection();
     let mut new_stream = new.attach(112);
@@ -804,6 +903,7 @@ fn telemetry_cancellation_consumes_available_handshake_id_and_stops_trace_once()
     let _stream = fixture.attach(113);
     collector.stop_collector(1);
     fixture.assert_stop(113);
+    assert!(collector.samples_in_range(1, 0, u64::MAX).is_empty());
     collector.stop_collector(1);
     fixture.assert_no_connection();
 }
