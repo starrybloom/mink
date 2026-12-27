@@ -12,7 +12,7 @@ use mink_runtime::debug::diagnostics_ipc::{
     DecodedCounterSample, DecodedGcEvent, EVENTPIPE_COLLECT_TRACING2, EVENTPIPE_COMMAND_SET,
     EVENTPIPE_STOP_TRACING, EventPipeProviderConfig, GcEventKind, IpcResponse,
     NETTRACE_FORMAT, NettraceStreamParser, TelemetryCollector, build_collect_tracing2_payload,
-    build_ipc_header, build_stop_tracing_payload, decode_event_counters, decode_gc_events,
+    build_ipc_header, build_stop_tracing_payload, decode_event_counter_payload, decode_event_counters, decode_gc_events,
     find_diagnostic_socket, find_diagnostic_socket_in, parse_nettrace, read_ipc_response,
 };
 use mink_runtime::debug::events_timeline::{EventsTimelineStore, TimelineQueryResult};
@@ -407,6 +407,34 @@ fn event_counters_increment_payload(
     payload
 }
 
+#[test]
+fn event_counter_layouts_do_not_depend_on_dynamic_event_ids() {
+    let parsed = parse_nettrace(&build_synthetic_nettrace()).unwrap();
+    let mut metadata = parsed.metadata[&1].clone();
+    for id in [155, 156, 701, 702] {
+        metadata.event_id = id;
+        for payload in [
+            event_counters_mean_payload("gc-heap-size", "GC Heap Size", 16.25, 1.0),
+            event_counters_increment_payload("alloc-rate", "Allocation Rate", 16.25, 1.0),
+        ] {
+            let counter = decode_event_counter_payload(&metadata, &payload).unwrap();
+            assert_eq!(counter.value, 16.25);
+            assert_eq!(counter.interval_sec, 1.0);
+            for length in 0..payload.len() {
+                assert!(decode_event_counter_payload(&metadata, &payload[..length]).is_none());
+            }
+            let mut invalid = payload;
+            invalid.extend_from_slice(&[0, 0]);
+            assert!(decode_event_counter_payload(&metadata, &invalid).is_none());
+        }
+    }
+    metadata.provider = "Other.Runtime".into();
+    assert!(decode_event_counter_payload(
+        &metadata,
+        &event_counters_mean_payload("gc-heap-size", "GC Heap Size", 16.25, 1.0),
+    ).is_none());
+}
+
 fn build_synthetic_nettrace() -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"Nettrace");
@@ -422,8 +450,8 @@ fn build_synthetic_nettrace() -> Vec<u8> {
     metadata_block.extend_from_slice(&[0u8; 16]);
     let mut metadata_ts = 0u64;
     for payload in [
-        metadata_payload(1, "System.Runtime", 155, "EventCounters", 0, 0, 0),
-        metadata_payload(2, "System.Runtime", 156, "EventCounters", 0, 0, 0),
+        metadata_payload(1, "System.Runtime", 701, "EventCounters", 0, 0, 0),
+        metadata_payload(2, "System.Runtime", 702, "EventCounters", 0, 0, 0),
         metadata_payload(3, "Microsoft-Windows-DotNETRuntime", 1, "", 1, 2, 5),
         metadata_payload(4, "Microsoft-Windows-DotNETRuntime", 2, "", 1, 2, 5),
     ] {
@@ -1474,6 +1502,10 @@ struct DotnetFixture {
 
 impl DotnetFixture {
     fn build_and_start(label: &str) -> Self {
+        Self::build_and_start_mode(label, false, "net9.0")
+    }
+
+    fn build_and_start_mode(label: &str, late: bool, framework: &str) -> Self {
         let temp = TempDir::new(label);
         fs::write(
             temp.path().join("App.csproj"),
@@ -1485,7 +1517,7 @@ impl DotnetFixture {
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 </Project>
-"#,
+"#.replace("net9.0", framework),
         )
         .unwrap();
         fs::write(
@@ -1497,7 +1529,18 @@ impl DotnetFixture {
             temp.path().join("Program.cs"),
             r#"using System;
 using System.Collections.Generic;
+using System.Diagnostics.Tracing;
+using System.IO;
 using System.Threading;
+[EventSource(Name = "HeapProbe")]
+class ProbeSource : EventSource {
+    [Event(700)] public void Reserve() { WriteEvent(700); }
+}
+class ProbeListener : EventListener {
+    protected override void OnEventSourceCreated(EventSource source) {
+        if (source.Name == "HeapProbe") EnableEvents(source, EventLevel.Verbose);
+    }
+}
 class LeakyNode {
     public string Name;
     public LeakyNode Next;
@@ -1510,6 +1553,11 @@ class Program {
         return acc;
     }
     static void Main() {
+        using var listener = new ProbeListener();
+        using var source = new ProbeSource();
+        source.Reserve();
+        var retained = new List<byte[]>();
+        for (int i = 0; i < 16; i++) retained.Add(new byte[1024 * 1024]);
         var keep = new List<LeakyNode>();
         for (int i = 0; i < 200; i++) {
             var node = new LeakyNode("node-" + i);
@@ -1520,8 +1568,16 @@ class Program {
         Console.Out.Flush();
         int x = 1;
         while (true) {
+            if (File.Exists("collect")) {
+                File.Delete("collect");
+                GC.Collect(2, GCCollectionMode.Forced, true, true);
+                Console.WriteLine("COLLECTED " + GC.GetTotalMemory(false));
+                Console.Out.Flush();
+            }
             for (int j = 0; j < 10; j++) x = HotPath(x + j);
             Thread.Sleep(40);
+            GC.KeepAlive(retained);
+            GC.KeepAlive(keep);
         }
     }
 }
@@ -1542,10 +1598,17 @@ class Program {
             String::from_utf8_lossy(&build.stdout),
             String::from_utf8_lossy(&build.stderr)
         );
-        let app_dll = temp.path().join("bin/Release/net9.0/App.dll");
+        let app_dll = temp.path().join(format!("bin/Release/{framework}/App.dll"));
         assert!(app_dll.is_file(), "missing built app at {}", app_dll.display());
-        let mut child = Command::new("dotnet")
-            .arg(&app_dll)
+        let mut command = if late {
+            let mut command = Command::new("sh");
+            command.args(["-c", "while [ ! -f start ]; do sleep 0.05; done; exec dotnet \"$1\"", "heap-probe"]);
+            command
+        } else {
+            Command::new("dotnet")
+        };
+        let mut child = command.arg(&app_dll)
+            .current_dir(temp.path())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1562,27 +1625,34 @@ class Program {
                 }
             }
         });
+        let mut fixture = Self {
+            temp,
+            app_dll,
+            child: Some(child),
+            stdout_rx: Some(rx),
+        };
+        if !late {
+            fixture.wait_ready();
+        }
+        fixture
+    }
+
+    fn wait_ready(&mut self) {
         let started = Instant::now();
         let mut ready = false;
         while started.elapsed() < Duration::from_secs(10) {
-            if let Ok(line) = rx.try_recv() {
+            if let Ok(line) = self.stdout_rx.as_ref().unwrap().try_recv() {
                 if line.contains("READY") {
                     ready = true;
                     break;
                 }
             }
-            if child.try_wait().ok().flatten().is_some() {
+            if !self.is_alive() {
                 break;
             }
             thread::sleep(Duration::from_millis(20));
         }
         assert!(ready, ".NET probe app did not print READY");
-        Self {
-            temp,
-            app_dll,
-            child: Some(child),
-            stdout_rx: Some(rx),
-        }
     }
 
     fn pid(&self) -> u32 {
@@ -1623,6 +1693,53 @@ fn wait_for_socket(pid: u32, timeout: Duration) -> PathBuf {
         thread::sleep(Duration::from_millis(50));
     }
     panic!("diagnostic socket for pid {pid} did not appear within {timeout:?}");
+}
+
+fn assert_live_retained_heap(late: bool) {
+    for framework in ["net9.0", "net10.0"] {
+        let mut fixture = DotnetFixture::build_and_start_mode("heap", late, framework);
+        let pid = fixture.pid();
+        let collector = TelemetryCollector::new();
+        collector.start_collector(891, pid).unwrap();
+        if late {
+            let samples = wait_for_telemetry(&collector, 891, |samples| samples.len() >= 2);
+            assert!(samples.iter().all(|sample| sample.gc_heap_bytes == 0));
+            fs::write(fixture.temp.path().join("start"), b"").unwrap();
+            fixture.wait_ready();
+            assert_eq!(fixture.pid(), pid, "shell exec must retain the PID");
+        }
+        let samples = wait_for_telemetry(&collector, 891, |samples| {
+            samples.iter().any(|sample| sample.gc_heap_bytes >= 16 * 1024 * 1024)
+        });
+        let before_gc = samples.last().unwrap().relative_ms;
+        fs::write(fixture.temp.path().join("collect"), b"").unwrap();
+        let reported = fixture.stdout_rx.as_ref().unwrap()
+            .recv_timeout(Duration::from_secs(5)).expect("forced GC acknowledgement");
+        let heap: u64 = reported.strip_prefix("COLLECTED ").unwrap().parse().unwrap();
+        assert!(heap >= 16 * 1024 * 1024);
+        let samples = wait_for_telemetry(&collector, 891, |samples| {
+            samples.iter().any(|sample| sample.relative_ms > before_gc
+                && sample.gc_generation == Some(2))
+        });
+        assert!(samples.iter().all(|sample| !sample.is_gap), "{samples:?}");
+        let samples = wait_for_telemetry(&collector, 891, |samples| {
+            samples.iter().any(|sample| sample.relative_ms >= before_gc + 2_000
+                && sample.gc_heap_bytes.abs_diff(heap) < 1024 * 1024)
+        });
+        assert!(samples.last().unwrap().gc_heap_bytes < heap + 1024 * 1024, "{samples:?}");
+        collector.stop_collector(891);
+        assert!(fixture.is_alive());
+    }
+}
+
+#[test]
+fn live_dotnet_active_clr_reports_retained_heap_bytes_and_forced_gc() {
+    assert_live_retained_heap(false);
+}
+
+#[test]
+fn live_dotnet_same_pid_late_clr_reports_retained_heap_bytes_and_forced_gc() {
+    assert_live_retained_heap(true);
 }
 
 #[test]

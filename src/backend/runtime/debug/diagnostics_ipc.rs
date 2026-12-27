@@ -1177,32 +1177,46 @@ pub fn decode_event_counter_payload(
     if metadata.name != "EventCounters" || metadata.provider != "System.Runtime" {
         return None;
     }
-    let mut cursor = Cursor::new(payload);
-    let name = cursor.read_utf16z()?;
-    let display_name = cursor.read_utf16z()?;
-    if metadata.event_id == 156 {
-        let _display_rate_scale = cursor.read_utf16z()?;
-        let value = cursor.read_f64()?;
-        let interval_sec = cursor.read_f32().unwrap_or(1.0);
-        Some(DecodedCounterPayload {
-            name,
-            display_name,
-            value,
-            interval_sec,
-        })
-    } else if metadata.event_id == 155 {
-        let value = cursor.read_f64()?;
-        cursor.skip(8 + 4 + 8 + 8)?;
-        let interval_sec = cursor.read_f32().unwrap_or(1.0);
-        Some(DecodedCounterPayload {
-            name,
-            display_name,
-            value,
-            interval_sec,
-        })
-    } else {
-        None
+    // TraceLogging allocates event IDs dynamically; the payload identifies its layout.
+    for counter_type in ["Mean", "Sum"] {
+        let decode = || {
+            let mut cursor = Cursor::new(payload);
+            let name = cursor.read_utf16z()?;
+            let display_name = cursor.read_utf16z()?;
+            if counter_type == "Sum" {
+                cursor.read_utf16z()?; // DisplayRateTimeScale
+            }
+            let value = cursor.read_f64()?;
+            if counter_type == "Mean" {
+                cursor.skip(8 + 4 + 8 + 8)?;
+            }
+            let interval_sec = cursor.read_f32()?;
+            if counter_type == "Sum" {
+                cursor.read_utf16z()?; // Metadata
+            }
+            cursor.read_utf16z()?; // Series
+            if cursor.read_utf16z()? != counter_type {
+                return None;
+            }
+            if counter_type == "Mean" {
+                cursor.read_utf16z()?; // Metadata
+            }
+            cursor.read_utf16z()?; // DisplayUnits
+            if cursor.remaining() != 0 {
+                return None;
+            }
+            Some(DecodedCounterPayload {
+                name,
+                display_name,
+                value,
+                interval_sec,
+            })
+        };
+        if let Some(counter) = decode() {
+            return Some(counter);
+        }
     }
+    None
 }
 
 pub fn decode_event_counters(parsed: &ParsedNettrace) -> Vec<DecodedCounterSample> {
