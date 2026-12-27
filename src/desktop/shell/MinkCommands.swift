@@ -363,9 +363,9 @@ public struct MinkCommands: Commands {
                     $0.requestedLine == caretLine || $0.boundLine == caretLine
                 }
             }()
-            let canStartOrContinue = !hasActiveSession || isPaused
+            let canStartOrContinue = !hasActiveSession || debug?.canContinueDebugging == true
             let canStop = debug?.canStopDebugging == true
-            let canRestart = hasActiveSession && !isAttached && !isTransitioning
+            let canRestart = debug?.canRestartDebugging == true
             let canStep = isPaused && !isTransitioning
             let canRunToCursor = activeDocPath != nil
                 && (isPaused || !hasActiveSession)

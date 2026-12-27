@@ -2373,6 +2373,25 @@ struct DebugControllerLifecycleTests {
         #expect(backend.detachCalls == [1])
     }
 
+    @Test("Pending launch disables Continue and Restart through the shared command policy")
+    func pendingLaunchExecutionPolicy() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot())
+        controller.selectSession(sessionID: 1)
+        #expect(controller.canContinueDebugging)
+        #expect(controller.canRestartDebugging)
+        controller.onRequestBuildForLaunch = { _, _, _, _ in }
+        #expect(controller.startDebugging(request: DebugLaunchRequest(projectPath: "/work/App.csproj", targetPath: "/work/App.csproj", programPath: "/work/App.dll", workingDir: "/work")))
+        #expect(controller.canContinueDebugging == false)
+        #expect(controller.canRestartDebugging == false)
+        controller.continueExecution()
+        controller.restartActiveSession()
+        #expect(backend.continueCalls.isEmpty)
+        #expect(backend.restartCalls.isEmpty)
+    }
+
     @Test("Stop cancels a pre-session build and invalidates its late completion")
     func stopPendingLaunchBuild() {
         let backend = MockDebugBackend()

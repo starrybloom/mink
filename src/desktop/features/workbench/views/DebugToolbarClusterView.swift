@@ -64,11 +64,7 @@ public struct DebugToolbarClusterView: View {
         return session.stage == .running || displayState == .running || displayState == .attached
     }
 
-    private var canContinue: Bool {
-        guard !isTransitionInFlight, !controller.isHistoricalMode else { return false }
-        guard let session = activeSession else { return false }
-        return session.stage == .paused && displayState.allowsContinue
-    }
+    private var canContinue: Bool { controller.canContinueDebugging }
 
     private var canPause: Bool {
         guard !isTransitionInFlight, !controller.isHistoricalMode else { return false }
@@ -82,11 +78,7 @@ public struct DebugToolbarClusterView: View {
         return controller.canDetachSession(sessionID: session.sessionId)
     }
 
-    private var canRestart: Bool {
-        guard let session = activeSession, !session.stage.isTerminal else { return false }
-        guard !isAttachedSession else { return false }
-        return !isTransitionInFlight && displayState != .unavailable
-    }
+    private var canRestart: Bool { controller.canRestartDebugging }
 
     private var canStepExecution: Bool {
         guard !isTransitionInFlight, !controller.isHistoricalMode else { return false }

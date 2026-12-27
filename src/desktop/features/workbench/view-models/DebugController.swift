@@ -112,6 +112,17 @@ public final class DebugController {
         return !isStoppingLaunch && !isAttachingSession && (isLaunchingSession || isLaunchHookPending)
     }
 
+    public var canRestartDebugging: Bool {
+        guard !isLaunchingSession, !isLaunchHookPending, !isStoppingLaunch,
+              let session = activeSession, session.ownership == .launched, !session.stage.isTerminal else { return false }
+        return toolbarDisplayState != .starting && toolbarDisplayState != .stepping && toolbarDisplayState != .stopping
+    }
+
+    public var canContinueDebugging: Bool {
+        !isLaunchingSession && !isLaunchHookPending && !isStoppingLaunch
+            && !isHistoricalMode && activeSession?.stage == .paused && toolbarDisplayState == .paused
+    }
+
     public var toolbarDisplayState: DebugToolbarDisplayState {
         if isStoppingLaunch { return .stopping }
         if let session = activeSession, !session.stage.isTerminal,
@@ -1155,7 +1166,7 @@ public final class DebugController {
     }
 
     public func restartActiveSession() {
-        guard !isLaunchingSession, !isStoppingLaunch else { return }
+        guard !isLaunchingSession, !isLaunchHookPending, !isStoppingLaunch else { return }
         guard let session = activeSession, !session.stage.isTerminal, session.stage != .stopping,
               !stopRequestedSessionIDs.contains(session.sessionId) else {
             lastErrorMessage = "There is no active debug session to restart."
@@ -1165,6 +1176,7 @@ public final class DebugController {
             lastErrorMessage = "Restart is disabled for attached debug sessions. Detach and attach again instead."
             return
         }
+        guard canRestartDebugging else { return }
         guard let backend else {
             lastErrorMessage = "The debugger is unavailable."
             return
@@ -1383,6 +1395,8 @@ public final class DebugController {
     // MARK: - Execution control
 
     public func continueExecution() {
+        guard !isLaunchingSession, !isLaunchHookPending, !isStoppingLaunch,
+              toolbarDisplayState != .stopping else { return }
         guard let session = activeSession, session.stage == .paused else { return }
         if isHistoricalMode { exitHistoricalModeForExecution() }
         guard let current = activeSession, current.stage == .paused else { return }
