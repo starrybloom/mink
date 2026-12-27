@@ -75,6 +75,7 @@ public final class DebugController {
     private var isStoppingLaunch = false
     private var isAttachingSession = false
     private var stopRequestedSessionIDs: Set<UInt64> = []
+    private var detachRequestedSessionIDs: Set<UInt64> = []
     @ObservationIgnored private var launchGeneration: UInt64 = 0
     @ObservationIgnored private var launchExistingSessionIDs: Set<UInt64> = []
     /// Explicitly presented debugger-unavailable diagnostic sheet (#116).
@@ -628,6 +629,7 @@ public final class DebugController {
         isAttachingSession = false
         launchGeneration &+= 1
         stopRequestedSessionIDs.removeAll()
+        detachRequestedSessionIDs.removeAll()
         launchExistingSessionIDs.removeAll()
         isLaunchHookPending = false
         lastLaunchRequest = nil
@@ -1271,23 +1273,29 @@ public final class DebugController {
         }
     }
 
+    public func canDetachSession(sessionID: UInt64) -> Bool {
+        guard let session = sessions.first(where: { $0.sessionId == sessionID }),
+              session.ownership == .attached, !session.stage.isTerminal, session.stage != .stopping else { return false }
+        return !detachRequestedSessionIDs.contains(sessionID)
+    }
+
     public func detachActiveSession() {
-        guard let session = activeSession, let backend else { return }
+        guard let id = activeSessionID else { return }
+        detachSession(sessionID: id)
+    }
+
+    public func detachSession(sessionID: UInt64) {
+        guard canDetachSession(sessionID: sessionID), let backend else { return }
+        detachRequestedSessionIDs.insert(sessionID)
         if backend.prefersAsyncBlockingCalls {
-            let sessionID = session.sessionId
-            Task.detached(priority: .userInitiated) {
-                backend.detach(sessionID: sessionID)
-            }
-            return
+            Task.detached(priority: .userInitiated) { backend.detach(sessionID: sessionID) }
+        } else {
+            backend.detach(sessionID: sessionID)
         }
-        backend.detach(sessionID: session.sessionId)
     }
 
     public func detachAllAttachedSessions() {
-        guard let backend else { return }
-        for session in sessions where session.ownership == .attached && !session.stage.isTerminal {
-            backend.detach(sessionID: session.sessionId)
-        }
+        for session in sessions { detachSession(sessionID: session.sessionId) }
     }
 
     public func presentUnavailableDiagnostic() {

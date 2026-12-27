@@ -79,7 +79,7 @@ public struct DebugToolbarClusterView: View {
     private var canDisconnect: Bool {
         if !isAttachedSession { return controller.canStopDebugging }
         guard let session = activeSession, !session.stage.isTerminal else { return false }
-        return displayState != .stopping && displayState != .unavailable
+        return controller.canDetachSession(sessionID: session.sessionId)
     }
 
     private var canRestart: Bool {

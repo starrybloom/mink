@@ -363,8 +363,7 @@ public struct DebugSidebarView: View {
             if !session.stage.isTerminal {
                 Button {
                     if isAttached {
-                        if !isActive { controller.selectSession(sessionID: session.sessionId) }
-                        controller.detachActiveSession()
+                        controller.detachSession(sessionID: session.sessionId)
                     } else {
                         controller.stopSession(sessionID: session.sessionId)
                     }
@@ -383,6 +382,9 @@ public struct DebugSidebarView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(isAttached
+                    ? !controller.canDetachSession(sessionID: session.sessionId)
+                    : !controller.canStopSession(sessionID: session.sessionId))
                 .help(isAttached ? "Detach from \(title) (⌃⇧F5)" : "Stop \(title) (Shift+F5)")
                 .accessibilityLabel(isAttached ? "Detach \(title)" : "Stop \(title)")
                 .accessibilityIdentifier(

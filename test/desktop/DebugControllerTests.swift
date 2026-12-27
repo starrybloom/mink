@@ -2356,6 +2356,23 @@ struct DebugControllerLifecycleTests {
         #expect(cancelled == false)
     }
 
+    @Test("Detach is single-shot and disabled for stopping and terminal sessions")
+    func repeatedDetachGuard() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(ownership: .attached))
+        backend.setSession(makeSnapshot(sessionID: 2, ownership: .attached, stage: .stopping))
+        controller.selectSession(sessionID: 1)
+        controller.detachActiveSession()
+        controller.detachActiveSession()
+        controller.selectSession(sessionID: 2)
+        controller.detachActiveSession()
+        #expect(controller.canDetachSession(sessionID: 1) == false)
+        #expect(controller.canDetachSession(sessionID: 2) == false)
+        #expect(backend.detachCalls == [1])
+    }
+
     @Test("Stop cancels a pre-session build and invalidates its late completion")
     func stopPendingLaunchBuild() {
         let backend = MockDebugBackend()
@@ -2460,7 +2477,7 @@ struct DebugControllerLifecycleTests {
         controller.stopActiveSession()
         #expect(backend.stopCalls == [8])
         controller.detachActiveSession()
-        #expect(backend.detachCalls == [8])
+        #expect(backend.detachCalls.isEmpty)
     }
 
     @Test("attach to process dialog filters, validates failures and attaches with preferences")
