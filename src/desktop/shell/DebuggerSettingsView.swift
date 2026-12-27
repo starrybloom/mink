@@ -69,7 +69,6 @@ public struct DebuggerSettingsView: View {
         }
         .frame(
             width: SettingsMetrics.contentWidth,
-            height: SettingsMetrics.contentHeight,
             alignment: .topLeading
         )
         .background(SettingsTheme.windowBackground.color)
