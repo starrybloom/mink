@@ -437,6 +437,10 @@ final class FakeBuildRunToolsProvider: WorkspaceToolsProviding, @unchecked Senda
         )
     }
 
+    func setTrustHandler(_ handler: @escaping @Sendable () -> Void) {
+        instance.setTrustHandler(handler)
+    }
+
     func makeWorkspaceTools(path: String, storageDir: String) -> any WorkspaceToolsInstance {
         instance
     }
@@ -1759,6 +1763,27 @@ struct BuildRunControllerTests {
             untrustedBackend.restoreCalls.count == 1
         })
         #expect(untrustedBackend.restoreCalls[0].targetPath == solutionTargetID)
+    }
+
+    @Test("Cancelled trust continuation cannot submit the next debug build twice")
+    func cancelledDebugTrustContinuation() async {
+        let backend = makeSampleBackend()
+        let provider = FakeBuildRunToolsProvider(backend: backend)
+        let gate = DispatchSemaphore(value: 0)
+        provider.setTrustHandler { gate.wait(); gate.signal() }
+        let tools = WorkspaceToolsController(workspacePath: "/work", selectedPath: apiTargetID, workspaceName: "Harbor", storageDirectory: "/tmp/mink-debug-trust-test", provider: provider, probesAutomatically: false)
+        let controller = BuildRunController(workspacePath: "/work", backend: backend, workspaceTools: tools)
+        defer { controller.close(); tools.close() }
+        await controller.loadTargets()
+        controller.requestBuildForDebugLaunch(projectPath: apiTargetID, targetPath: apiTargetID, framework: nil) { _, _ in }
+        controller.cancelDebugLaunchBuild()
+        controller.requestBuildForDebugLaunch(projectPath: apiTargetID, targetPath: apiTargetID, framework: nil) { _, _ in }
+        gate.signal()
+        await tools.ensureTrustLoaded()
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(5)) { backend.buildCalls.count >= 1 })
+        for _ in 0..<10 { await Task.yield() }
+        controller.workspaceTrustDidChange()
+        #expect(backend.buildCalls.count == 1)
     }
 
     @Test("Cancel debugger startup cancels its build once and ignores late success")

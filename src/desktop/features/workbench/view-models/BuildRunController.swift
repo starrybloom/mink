@@ -30,6 +30,7 @@ public final class BuildRunController {
     @ObservationIgnored private var solutionRestored = false
 
     private struct PendingDebugBuild {
+        let id = UUID()
         let target: BuildRunTarget
         let configuration: BuildConfiguration
         let framework: String?
@@ -690,9 +691,10 @@ public final class BuildRunController {
             return
         }
         if !tools.hasLoadedTrust {
+            let requestID = pendingDebugBuild?.id
             Task { [weak self] in
                 await tools.ensureTrustLoaded()
-                guard let self, !self.isClosed, self.pendingDebugBuild != nil else { return }
+                guard let self, !self.isClosed, self.pendingDebugBuild?.id == requestID else { return }
                 self.resumeDebugBuildTrustGate()
             }
             return
@@ -720,7 +722,7 @@ public final class BuildRunController {
     }
 
     private func startDebugBuildPhase() {
-        guard !isClosed, let pending = pendingDebugBuild else { return }
+        guard !isClosed, debugBuildOperationID == nil, let pending = pendingDebugBuild else { return }
         let dirty = dirtyDocumentsProvider?() ?? []
         let resolution = backend.resolveUnsavedInputs(dirtyDocuments: dirty)
         lastUnsavedResolution = resolution
