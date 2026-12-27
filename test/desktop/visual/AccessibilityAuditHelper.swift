@@ -21,6 +21,7 @@ struct AccessibleElementSnapshot: Sendable, Hashable {
 final class AccessibilityAuditHelper {
     let window: NSWindow
     let hostingView: NSView
+    private let unmount: () -> Void
 
     init<V: View>(
         rootView: V,
@@ -43,7 +44,7 @@ final class AccessibilityAuditHelper {
             .environment(\.colorScheme, colorScheme)
             .environment(\.controlActiveState, isActiveWindow ? .key : .inactive)
 
-        let hostingView = NSHostingView(rootView: wrapped)
+        let hostingView = NSHostingView(rootView: Optional(wrapped))
         let contentRect = NSRect(origin: .zero, size: size)
         hostingView.frame = contentRect
 
@@ -71,6 +72,10 @@ final class AccessibilityAuditHelper {
 
         self.window = window
         self.hostingView = hostingView
+        self.unmount = {
+            hostingView.rootView = nil
+            hostingView.layoutSubtreeIfNeeded()
+        }
     }
 
     /// Walks the accessibility tree rooted at the hosted view and returns every
@@ -103,6 +108,8 @@ final class AccessibilityAuditHelper {
             isActiveWindow: isActiveWindow
         )
         let elements = helper.snapshotElements()
+        // Closing a window leaves its SwiftUI root alive and able to reattach shared editor sessions.
+        helper.unmount()
         helper.window.orderOut(nil)
         helper.window.close()
         drainMainRunLoopStop()
