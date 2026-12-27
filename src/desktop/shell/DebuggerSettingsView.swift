@@ -8,7 +8,9 @@ import SwiftUI
 public struct DebuggerSettingsView: View {
     public let preferences: DesktopPreferencesStore
     public let adapterResolution: DebugAdapterResolution?
-    public let onRetryAdapterCheck: (() -> Void)?
+    @FocusState private var isRetryFocused: Bool
+    @State private var isCheckingAdapter = false
+    public let onRetryAdapterCheck: (() async -> Void)?
 
     @State private var snapshotLimitDraft: String = ""
     @State private var snapshotLimitError: String?
@@ -24,7 +26,7 @@ public struct DebuggerSettingsView: View {
     public init(
         preferences: DesktopPreferencesStore,
         adapterResolution: DebugAdapterResolution? = nil,
-        onRetryAdapterCheck: (() -> Void)? = nil
+        onRetryAdapterCheck: (() async -> Void)? = nil
     ) {
         self.preferences = preferences
         self.adapterResolution = adapterResolution
@@ -90,7 +92,7 @@ public struct DebuggerSettingsView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("settings.debugger.title")
 
-            Text("Configure .NET stepping, Hot Reload on save, Diagnostic Tools, historical snapshot retention, and inspect bundled netcoredbg status.")
+            Text("Configure .NET stepping, Hot Reload on save, Diagnostic Tools, historical snapshot retention, and inspect netcoredbg status.")
                 .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
                 .foregroundStyle(SettingsTheme.sub.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -286,7 +288,7 @@ public struct DebuggerSettingsView: View {
             : (isAvailable ? SettingsTheme.pass.color : SettingsTheme.warn.color)
         let statusText: String = {
             guard let resolution = adapterResolution else { return "Not checked" }
-            return resolution.available ? "Available" : "Unavailable"
+            return DebugAdapterRecovery.status(resolution)
         }()
         let statusIcon: MinkIconName = adapterResolution == nil
             ? .info
@@ -314,7 +316,7 @@ public struct DebuggerSettingsView: View {
 
                     Text(adapterResolution?.message.isEmpty == false
                         ? adapterResolution!.message
-                        : "Start a debug session or run a check to verify bundled netcoredbg availability.")
+                        : "Start a debug session or run a check to verify netcoredbg availability.")
                         .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
                         .foregroundStyle(SettingsTheme.sub.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -323,12 +325,16 @@ public struct DebuggerSettingsView: View {
 
                     if let onRetryAdapterCheck {
                         Button {
-                            onRetryAdapterCheck()
+                            Task {
+                                isCheckingAdapter = true
+                                defer { isCheckingAdapter = false }
+                                await onRetryAdapterCheck()
+                            }
                         } label: {
                             HStack(spacing: 4) {
                                 MinkIcon(.refreshCw, size: 11.5, appliesBakedRotation: false, tint: SettingsTheme.ink.color)
                                     .accessibilityHidden(true)
-                                Text("Retry Check")
+                                Text(isCheckingAdapter ? "Checking…" : "Retry Check")
                                     .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
                                     .foregroundStyle(SettingsTheme.ink.color)
                             }
@@ -344,15 +350,35 @@ public struct DebuggerSettingsView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Retry debugger check")
+                        .disabled(isCheckingAdapter)
+                        .help(DebugAdapterRecovery.retryHelp)
+                        .accessibilityLabel("Retry Check")
+                        .accessibilityValue(isCheckingAdapter ? "Checking" : statusText)
                         .accessibilityIdentifier("settings.debugger.adapterStatus.retry")
+                        .focused($isRetryFocused)
+                        .minkFocusRing(isFocused: isRetryFocused)
                     }
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
 
+                if adapterResolution?.available != true {
+                    Text(DebugAdapterRecovery.guidance())
+                        .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                        .foregroundStyle(SettingsTheme.sub.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 10)
+                }
+                Text(DebugAdapterRecovery.retryHelp)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                    .foregroundStyle(SettingsTheme.sub.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 14)
+
                 cardDivider
-                detailRow(label: "Source", value: adapterResolution?.source ?? "bundled")
+                detailRow(label: "Source", value: adapterResolution?.source ?? "Not checked")
 
                 cardDivider
                 detailRow(label: "Version", value: adapterResolution?.version ?? "—")
@@ -499,6 +525,8 @@ public struct DebuggerSettingsView: View {
                 .foregroundStyle(SettingsTheme.sub.color)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .help(value)
+                .textSelection(.enabled)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 18)

@@ -612,6 +612,20 @@ public final class DebugController {
         }
     }
 
+    public private(set) var isCheckingAdapter = false
+
+    public func retryAdapterCheck() async {
+        guard !isCheckingAdapter, let backend else { return }
+        isCheckingAdapter = true
+        defer { isCheckingAdapter = false }
+        // The synchronous UniFFI probe may wait for a process timeout.
+        let resolution = await Task.detached {
+            backend.resolveAdapter(bundledDebuggerDir: nil, bundledHotReloadDir: nil)
+        }.value
+        guard self.backend === backend else { return }
+        adapterResolution = resolution
+    }
+
     @discardableResult
     public func resolveAdapter() -> DebugAdapterResolution? {
         guard let backend else {
