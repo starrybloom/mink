@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -99,7 +100,12 @@ fn diagnostic_socket_file_name(pid: u32) -> (String, String) {
 
 /// Scans explicit directories for `dotnet-diagnostic-<pid>-*-socket`.
 pub fn find_diagnostic_socket_in(pid: u32, dirs: &[PathBuf]) -> Option<PathBuf> {
+    diagnostic_sockets_in(pid, dirs).into_iter().next()
+}
+
+fn diagnostic_sockets_in(pid: u32, dirs: &[PathBuf]) -> Vec<PathBuf> {
     let (prefix, suffix) = diagnostic_socket_file_name(pid);
+    let mut sockets = Vec::new();
     let mut seen = Vec::new();
     for dir in dirs {
         if seen.contains(dir) {
@@ -111,6 +117,7 @@ pub fn find_diagnostic_socket_in(pid: u32, dirs: &[PathBuf]) -> Option<PathBuf> 
         };
         let mut candidates: Vec<PathBuf> = entries
             .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_socket()))
             .map(|entry| entry.path())
             .filter(|path| {
                 path.file_name()
@@ -119,22 +126,24 @@ pub fn find_diagnostic_socket_in(pid: u32, dirs: &[PathBuf]) -> Option<PathBuf> 
             })
             .collect();
         candidates.sort();
-        if let Some(path) = candidates.into_iter().next() {
-            return Some(path);
-        }
+        sockets.extend(candidates);
     }
-    None
+    sockets
 }
 
 /// Finds the .NET diagnostic Unix socket for `pid`, checking `$TMPDIR` and
 /// `/tmp` (the runtime places sockets in `$TMPDIR` on macOS).
 pub fn find_diagnostic_socket(pid: u32) -> Option<PathBuf> {
+    diagnostic_sockets(pid).into_iter().next()
+}
+
+fn diagnostic_sockets(pid: u32) -> Vec<PathBuf> {
     let mut dirs = vec![std::env::temp_dir()];
     let tmp = PathBuf::from("/tmp");
     if tmp != std::env::temp_dir() {
         dirs.push(tmp);
     }
-    find_diagnostic_socket_in(pid, &dirs)
+    diagnostic_sockets_in(pid, &dirs)
 }
 
 /// Builds a 20-byte `DOTNET_IPC_V1` message header.
@@ -1968,6 +1977,7 @@ fn collector_loop(
     let mut parser = NettraceStreamParser::new();
     let mut retry_at = Instant::now();
     let mut backoff = Duration::from_millis(100);
+    let mut last_socket = None;
     let mut ep_working_set_bytes = 0;
     let mut ep_gc_heap_bytes = 0;
     let mut ep_cpu_hundredths = None;
@@ -2000,8 +2010,16 @@ fn collector_loop(
                 interrupted = true;
                 break;
             }
-            pending = find_diagnostic_socket(pid)
-                .and_then(|path| PendingTrace::new(path, &providers).ok());
+            let sockets = diagnostic_sockets(pid);
+            if !sockets.is_empty() {
+                // Rotate on every attempt so a stale or unresponsive peer cannot hide a live one.
+                let index = last_socket.as_ref()
+                    .and_then(|last| sockets.iter().position(|path| path == last))
+                    .map_or(0, |index| (index + 1) % sockets.len());
+                let path = sockets[index].clone();
+                last_socket = Some(path.clone());
+                pending = PendingTrace::new(path, &providers).ok();
+            }
             retry_at = Instant::now() + backoff;
             backoff = (backoff * 2).min(Duration::from_secs(2));
         }

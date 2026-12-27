@@ -33,7 +33,8 @@ struct TempDir {
 impl TempDir {
     fn new(label: &str) -> Self {
         let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
+        // Darwin's Unix socket path limit also applies to nested test fixtures.
+        let path = PathBuf::from("/tmp").join(format!(
             "mink-diag-test-{label}-{}-{id}",
             std::process::id()
         ));
@@ -261,7 +262,8 @@ fn ipc_framing_payloads_and_response_parsing() {
     // Socket discovery helper scans candidate directories.
     let temp = TempDir::new("sockets");
     let socket_file = temp.path().join("dotnet-diagnostic-4321-999-socket");
-    fs::write(&socket_file, b"").unwrap();
+    let _listener = UnixListener::bind(&socket_file).unwrap();
+    fs::write(temp.path().join("dotnet-diagnostic-4321-000-socket"), b"").unwrap();
     assert_eq!(
         find_diagnostic_socket_in(4321, &[temp.path().join("missing"), temp.path().to_path_buf()]),
         Some(socket_file)
@@ -553,6 +555,7 @@ struct TelemetrySocketFixture {
     child: Child,
     path: PathBuf,
     listener: Option<UnixListener>,
+    extra_paths: Vec<PathBuf>,
 }
 
 impl TelemetrySocketFixture {
@@ -564,6 +567,7 @@ impl TelemetrySocketFixture {
             child,
             path,
             listener: None,
+            extra_paths: Vec::new(),
         }
     }
 
@@ -659,6 +663,9 @@ impl Drop for TelemetrySocketFixture {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = fs::remove_file(&self.path);
+        for path in &self.extra_paths {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -819,6 +826,70 @@ fn telemetry_late_clr_consumes_gc_once_then_reconnects_with_fresh_parser_and_cle
     collector.stop_collector(830);
     drop(collector);
     fixture.assert_no_connection();
+}
+
+#[test]
+fn telemetry_skips_stale_first_socket_without_removing_any_candidates() {
+    let mut fixture = TelemetrySocketFixture::new();
+    let stale = fixture.path.with_file_name(format!(
+        "dotnet-diagnostic-{}-0000000000-socket", fixture.child.id()
+    ));
+    let stale_listener = UnixListener::bind(&stale).unwrap();
+    drop(stale_listener);
+    fixture.extra_paths.push(stale.clone());
+    let collector = TelemetryCollector::with_interval(Duration::from_millis(50), 100);
+    collector.start_collector(892, fixture.child.id()).unwrap();
+    wait_for_telemetry(&collector, 892, |samples| samples.len() >= 2);
+    fixture.publish();
+    let mut stream = fixture.attach(892);
+    stream.write_all(&fixture.trace_bytes()).unwrap();
+    let samples = wait_for_telemetry(&collector, 892, |samples| {
+        samples.iter().any(|sample| sample.gc_heap_bytes == 1_250_000
+            && sample.gc_generation == Some(2))
+    });
+    assert!(samples.iter().all(|sample| !sample.is_gap));
+    collector.stop_collector(892);
+    fixture.assert_stop(892);
+    fixture.assert_no_connection();
+    assert!(stale.exists(), "collector must leave stale sockets alone");
+    assert!(fixture.path.exists(), "collector must leave live sockets alone");
+}
+
+#[test]
+fn telemetry_advances_past_an_unresponsive_handshake_to_the_live_socket() {
+    let mut fixture = TelemetrySocketFixture::new();
+    let path = fixture.path.with_file_name(format!(
+        "dotnet-diagnostic-{}-0000000000-socket", fixture.child.id()
+    ));
+    let listener = UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    fixture.extra_paths.push(path.clone());
+    let collector = TelemetryCollector::with_interval(Duration::from_millis(50), 100);
+    collector.start_collector(8921, fixture.child.id()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let _stalled = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("accept: {error}"),
+        }
+    };
+    fixture.publish();
+    let mut stream = fixture.attach(8921);
+    stream.write_all(&fixture.trace_bytes()).unwrap();
+    let samples = wait_for_telemetry(&collector, 8921, |samples| {
+        samples.iter().any(|sample| sample.gc_generation == Some(2))
+    });
+    assert!(samples.iter().filter(|sample| sample.gc_heap_bytes == 0).count() >= 10,
+        "OS sampling must continue through the handshake timeout: {samples:?}");
+    collector.stop_collector(8921);
+    fixture.assert_stop(8921);
+    fixture.assert_no_connection();
+    assert!(path.exists());
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
 }
 
 #[test]
@@ -1498,6 +1569,7 @@ struct DotnetFixture {
     app_dll: PathBuf,
     child: Option<Child>,
     stdout_rx: Option<mpsc::Receiver<String>>,
+    stale_path: Option<PathBuf>,
 }
 
 impl DotnetFixture {
@@ -1630,6 +1702,7 @@ class Program {
             app_dll,
             child: Some(child),
             stdout_rx: Some(rx),
+            stale_path: None,
         };
         if !late {
             fixture.wait_ready();
@@ -1678,6 +1751,9 @@ class Program {
 impl Drop for DotnetFixture {
     fn drop(&mut self) {
         self.stop();
+        if let Some(path) = &self.stale_path {
+            let _ = fs::remove_file(path);
+        }
         let _ = &self.temp;
         let _ = &self.app_dll;
         let _ = self.stdout_rx.take();
@@ -1695,10 +1771,18 @@ fn wait_for_socket(pid: u32, timeout: Duration) -> PathBuf {
     panic!("diagnostic socket for pid {pid} did not appear within {timeout:?}");
 }
 
-fn assert_live_retained_heap(late: bool) {
+fn assert_live_retained_heap(late: bool, stale: bool) {
     for framework in ["net9.0", "net10.0"] {
         let mut fixture = DotnetFixture::build_and_start_mode("heap", late, framework);
         let pid = fixture.pid();
+        if stale {
+            let path = std::env::temp_dir().join(format!(
+                "dotnet-diagnostic-{pid}-0000000000-socket"
+            ));
+            let listener = UnixListener::bind(&path).unwrap();
+            drop(listener);
+            fixture.stale_path = Some(path);
+        }
         let collector = TelemetryCollector::new();
         collector.start_collector(891, pid).unwrap();
         if late {
@@ -1727,19 +1811,30 @@ fn assert_live_retained_heap(late: bool) {
                 && sample.gc_heap_bytes.abs_diff(heap) < 1024 * 1024)
         });
         assert!(samples.last().unwrap().gc_heap_bytes < heap + 1024 * 1024, "{samples:?}");
+        eprintln!("{framework} late={late} stale={stale} pid={pid} retained={} runtime_heap={heap} sampled_heap={} GC2_markers={} samples={}",
+            16 * 1024 * 1024, samples.last().unwrap().gc_heap_bytes,
+            samples.iter().filter(|sample| sample.gc_generation == Some(2)).count(), samples.len());
         collector.stop_collector(891);
         assert!(fixture.is_alive());
+        if let Some(path) = &fixture.stale_path {
+            assert!(path.exists(), "collector must not unlink a stale endpoint");
+        }
     }
 }
 
 #[test]
 fn live_dotnet_active_clr_reports_retained_heap_bytes_and_forced_gc() {
-    assert_live_retained_heap(false);
+    assert_live_retained_heap(false, false);
 }
 
 #[test]
 fn live_dotnet_same_pid_late_clr_reports_retained_heap_bytes_and_forced_gc() {
-    assert_live_retained_heap(true);
+    assert_live_retained_heap(true, false);
+}
+
+#[test]
+fn live_dotnet_same_pid_late_clr_skips_stale_first_socket_and_reports_heap_and_gc() {
+    assert_live_retained_heap(true, true);
 }
 
 #[test]
