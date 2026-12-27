@@ -1954,7 +1954,8 @@ private func settleMainActor() async {
 
 // MARK: - Lifecycle, toolbar, sessions & isolation
 
-// Each case holds a synchronous backend call; avoid exhausting the cooperative executor.
+extension DesktopAppKitTestSuite {
+// Keep timed MainActor handshakes separate from shared AppKit run-loop drains.
 @Suite(.serialized)
 @MainActor
 struct DebugAutosBufferTests {
@@ -1971,12 +1972,11 @@ struct DebugAutosBufferTests {
         await settleMainActor()
         try #require(controller.selectedFrameID == 100)
 
-        var buffer = "old buffer"
         var requestedFiles: [String] = []
         controller.sourceTextForFile = { path in
             MainActor.assertIsolated()
             requestedFiles.append(path)
-            return buffer
+            return "old buffer"
         }
         let started = AsyncStream<Void>.makeStream()
         let returned = AsyncStream<Void>.makeStream()
@@ -2002,7 +2002,7 @@ struct DebugAutosBufferTests {
         try #require(await startIterator.next() != nil)
         #expect(requestedFiles == ["/work/OrderService.cs"])
         #expect(backend.getVariablesCalls.last?.sourceText == "old buffer")
-        buffer = "new buffer"
+        controller.sourceTextForFile = { _ in "new buffer" }
 
         switch change {
         case "session":
@@ -2035,6 +2035,8 @@ struct DebugAutosBufferTests {
         #expect(controller.autos.map(\.name) == ["fresh"])
         #expect(controller.locals.map(\.name) == ["fresh"])
     }
+}
+
 }
 
 @Suite("Debug controller lifecycle, toolbar and sessions (#116, #117, #126)")
