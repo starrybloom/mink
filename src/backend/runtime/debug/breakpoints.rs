@@ -233,6 +233,7 @@ pub struct BreakpointStore {
     next_id: u64,
     transient: Option<TransientStopRequest>,
     adapter_ids: HashMap<(u64, i64), String>,
+    client_hit_counts: HashMap<(u64, String), u32>,
 }
 
 impl BreakpointStore {
@@ -244,6 +245,7 @@ impl BreakpointStore {
             next_id: 1,
             transient: None,
             adapter_ids: HashMap::new(),
+            client_hit_counts: HashMap::new(),
         };
         if let Ok(text) = fs::read_to_string(breakpoint_file(&storage_dir))
             && let Ok(root) = serde_json::from_str::<Value>(&text)
@@ -374,6 +376,8 @@ impl BreakpointStore {
         if let Some(id) = existing {
             let removed = self.records.remove(&id).expect("existing breakpoint");
             self.adapter_ids.retain(|_, record_id| record_id != &id);
+            self.client_hit_counts
+                .retain(|(_, record_id), _| record_id != &id);
             self.persist();
             return BreakpointToggleResult::Removed(removed);
         }
@@ -452,6 +456,8 @@ impl BreakpointStore {
                 BreakpointVerificationState::Disabled
             };
         }
+        self.client_hit_counts
+            .retain(|(_, record_id), _| record_id != &id);
         self.records.insert(id, record.clone());
         self.persist();
         record
@@ -534,6 +540,8 @@ impl BreakpointStore {
 
     pub fn set_breakpoint_enabled(&mut self, id: &str, enabled: bool) -> Option<BreakpointRecord> {
         let record = self.records.get_mut(id)?;
+        self.client_hit_counts
+            .retain(|(_, record_id), _| record_id != id);
         record.enabled = enabled;
         if record.kind == BreakpointKind::Source {
             if !enabled {
@@ -559,6 +567,7 @@ impl BreakpointStore {
     }
 
     pub fn set_all_enabled(&mut self, enabled: bool) -> Vec<BreakpointRecord> {
+        self.client_hit_counts.clear();
         let ids: Vec<String> = self.records.keys().cloned().collect();
         for id in &ids {
             if let Some(record) = self.records.get_mut(id) {
@@ -591,6 +600,8 @@ impl BreakpointStore {
         let removed = self.records.remove(id).is_some();
         if removed {
             self.adapter_ids.retain(|_, record_id| record_id != id);
+            self.client_hit_counts
+                .retain(|(_, record_id), _| record_id != id);
             self.persist();
         }
         removed
@@ -600,6 +611,7 @@ impl BreakpointStore {
         let count = self.records.len();
         self.records.clear();
         self.adapter_ids.clear();
+        self.client_hit_counts.clear();
         if count > 0 {
             self.persist();
         }
@@ -660,7 +672,16 @@ impl BreakpointStore {
             .source_breakpoints_for_path(&canonical)
             .into_iter()
             .filter(|record| {
-                record.enabled && record.verification_state != BreakpointVerificationState::Rejected
+                record.enabled
+                    && record.verification_state != BreakpointVerificationState::Rejected
+                    && !session_id.is_some_and(|session_id| {
+                        record.hit_count_operator == Some(HitCountOperator::Equal)
+                            && record.hit_count_value.is_some_and(|target| {
+                                self.client_hit_counts
+                                    .get(&(session_id, record.id.clone()))
+                                    .is_some_and(|count| *count >= target)
+                            })
+                    })
             })
             .filter_map(|record| {
                 let line = record.requested_line?;
@@ -784,6 +805,26 @@ impl BreakpointStore {
             .cloned()
     }
 
+    pub fn breakpoint_for_adapter_id(
+        &self,
+        session_id: u64,
+        adapter_id: i64,
+    ) -> Option<BreakpointRecord> {
+        self.adapter_ids
+            .get(&(session_id, adapter_id))
+            .and_then(|id| self.records.get(id))
+            .cloned()
+    }
+
+    pub fn record_client_hit(&mut self, session_id: u64, record_id: &str) -> u32 {
+        let count = self
+            .client_hit_counts
+            .entry((session_id, record_id.to_string()))
+            .or_default();
+        *count = count.saturating_add(1);
+        *count
+    }
+
     pub fn apply_adapter_source_response(
         &mut self,
         session_id: u64,
@@ -792,6 +833,13 @@ impl BreakpointStore {
     ) -> Vec<BreakpointRecord> {
         let canonical = canonicalize_or_normalize(canonical_path);
         let payload = self.build_source_payload_for_session(session_id, &canonical);
+        self.adapter_ids.retain(|(session, _), id| {
+            *session != session_id
+                || self.records.get(id).is_none_or(|record| {
+                    record.kind != BreakpointKind::Source
+                        || record.canonical_path.as_deref() != Some(canonical.as_str())
+                })
+        });
         for (index, entry) in payload.entries.iter().enumerate() {
             let Some(record_id) = entry.record_id.as_deref() else {
                 continue;
