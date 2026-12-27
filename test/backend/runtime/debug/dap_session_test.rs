@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1522,6 +1522,7 @@ fn set_attach_queue(manager: &Arc<DebugSessionManager>, clients: Vec<DapClient>)
 
 struct EventCapture {
     snapshots: Arc<Mutex<Vec<DebugSessionSnapshot>>>,
+    snapshots_changed: Arc<Condvar>,
     breakpoint_events: Arc<Mutex<Vec<BreakpointUpdateEvent>>>,
     subscription_id: u64,
 }
@@ -1529,13 +1530,16 @@ struct EventCapture {
 impl EventCapture {
     fn new(workspace_path: &str) -> Self {
         let snapshots = Arc::new(Mutex::new(Vec::<DebugSessionSnapshot>::new()));
+        let snapshots_changed = Arc::new(Condvar::new());
         let breakpoint_events = Arc::new(Mutex::new(Vec::<BreakpointUpdateEvent>::new()));
         let snapshots_cb = snapshots.clone();
+        let snapshots_changed_cb = snapshots_changed.clone();
         let breakpoint_cb = breakpoint_events.clone();
         let workspace = workspace_path.to_string();
         let subscription_id = subscribe(move |event| match event {
             Event::DebugSessionUpdated(snapshot) if snapshot.workspace_path == workspace => {
                 snapshots_cb.lock().unwrap().push(snapshot.clone());
+                snapshots_changed_cb.notify_all();
             }
             Event::DebugBreakpointsUpdated(update) if update.workspace_path == workspace => {
                 breakpoint_cb.lock().unwrap().push(update.clone());
@@ -1544,6 +1548,7 @@ impl EventCapture {
         });
         Self {
             snapshots,
+            snapshots_changed,
             breakpoint_events,
             subscription_id,
         }
@@ -1576,6 +1581,28 @@ impl EventCapture {
                 )
             })
             .count()
+    }
+
+    fn assert_one_terminal_event(&self, session_id: u64) {
+        // Exited state is visible before the event listener records its snapshot.
+        let (snapshots, _) = self
+            .snapshots_changed
+            .wait_timeout_while(
+                self.snapshots.lock().unwrap(),
+                Duration::from_secs(3),
+                |snapshots| {
+                    !snapshots.iter().any(|snapshot| {
+                        snapshot.session_id == session_id
+                            && matches!(
+                                snapshot.stage,
+                                DebugSessionStage::Exited | DebugSessionStage::Failed
+                            )
+                    })
+                },
+            )
+            .unwrap();
+        drop(snapshots);
+        assert_eq!(self.terminal_count(session_id), 1, "session {session_id}");
     }
 }
 
@@ -1809,7 +1836,7 @@ fn session_mock_lifecycle_running_paused_exited_single_terminal() {
     assert!(exited.stop_generation >= 3);
     assert_eq!(exited.current_line, None);
     assert!(exited.summary_message.to_lowercase().contains("exit"));
-    assert_eq!(capture.terminal_count(session_id), 1);
+    capture.assert_one_terminal_event(session_id);
 
     // A duplicate terminated event must not emit a second terminal event.
     endpoint.emit("terminated", json!({}));
@@ -1818,6 +1845,53 @@ fn session_mock_lifecycle_running_paused_exited_single_terminal() {
     assert_eq!(endpoint.count("disconnect"), 1);
     let disconnect = &endpoint.requests_of("disconnect")[0]["arguments"];
     assert_eq!(disconnect["terminateDebuggee"], true);
+    endpoint.join();
+}
+
+#[test]
+fn session_terminal_capture_waits_for_delivery_after_exited_is_visible() {
+    let temp = TempDir::new("terminal-delivery");
+    let manager = Arc::new(DebugSessionManager::new(
+        temp.path().to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let capture = EventCapture::new(manager.workspace_path());
+    let (client, endpoint, _) = spawn_mock_bundle();
+    set_launch_queue(&manager, vec![client]);
+    let result = manager.launch_session(sample_launch_request(temp.path()));
+    assert!(result.started, "launch failed: {}", result.message);
+    let session_id = result.session_id.unwrap();
+
+    let (snapshots, _) = capture
+        .snapshots_changed
+        .wait_timeout_while(
+            capture.snapshots.lock().unwrap(),
+            Duration::from_secs(3),
+            |snapshots| {
+                !snapshots.iter().any(|snapshot| {
+                    snapshot.session_id == session_id
+                        && snapshot.stage == DebugSessionStage::Running
+                })
+            },
+        )
+        .unwrap();
+    assert!(snapshots.iter().any(|snapshot| {
+        snapshot.session_id == session_id && snapshot.stage == DebugSessionStage::Running
+    }));
+
+    // Hold recording behind the state update to force the original race without a sleep.
+    endpoint.emit("exited", json!({"exitCode": 0}));
+    wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Exited,
+        Duration::from_secs(3),
+    );
+    assert!(!snapshots.iter().any(|snapshot| {
+        snapshot.session_id == session_id && snapshot.stage == DebugSessionStage::Exited
+    }));
+    drop(snapshots);
+    capture.assert_one_terminal_event(session_id);
     endpoint.join();
 }
 
@@ -2015,7 +2089,7 @@ fn session_restart_preserves_breakpoints_and_exception_settings() {
     assert_eq!(old_snapshot.current_line, None);
     assert_eq!(old_snapshot.active_frame_id, None);
     assert!(old_snapshot.stop_generation > old_generation);
-    assert_eq!(capture.terminal_count(old_id), 1);
+    capture.assert_one_terminal_event(old_id);
 
     // Breakpoints and exception settings survive and are re-applied to the new adapter.
     let new_requests = endpoint_two.requests();
@@ -2140,7 +2214,7 @@ fn session_attach_rejects_restart_detach_leaves_target_alive_and_shutdown_all_de
         pid_alive(target_pid as i32),
         "detach must leave attached target running"
     );
-    assert_eq!(capture.terminal_count(session_id), 1);
+    capture.assert_one_terminal_event(session_id);
     let disconnect = &endpoint_one.requests_of("disconnect")[0]["arguments"];
     assert_eq!(disconnect["terminateDebuggee"], false);
     assert!(!manager.detach_session(session_id).unwrap());
@@ -2207,7 +2281,7 @@ fn session_attach_rejects_restart_detach_leaves_target_alive_and_shutdown_all_de
     );
     assert!(pid_alive(target_pid as i32));
     assert!(pid_alive(target_two_pid as i32));
-    assert_eq!(capture.terminal_count(second_id), 1);
+    capture.assert_one_terminal_event(second_id);
     endpoint_one.join();
     endpoint_two.join();
 
@@ -2412,7 +2486,7 @@ fn session_multi_session_isolation_and_background_badge() {
     let after_late_events = manager.get_session(id_b).unwrap().snapshot();
     assert_eq!(after_late_events.stage, DebugSessionStage::Exited);
     assert_eq!(after_late_events.stop_generation, b_generation);
-    assert_eq!(capture.terminal_count(id_b), 1);
+    capture.assert_one_terminal_event(id_b);
 
     let intact_a = manager.get_session(id_a).unwrap().snapshot();
     assert_eq!(intact_a.stage, DebugSessionStage::Paused);
@@ -2430,7 +2504,7 @@ fn session_multi_session_isolation_and_background_badge() {
         Duration::from_secs(3),
     );
     endpoint_a.join();
-    assert_eq!(capture.terminal_count(id_a), 1);
+    capture.assert_one_terminal_event(id_a);
 }
 
 #[test]
@@ -2794,7 +2868,7 @@ fn session_stop_during_starting_reports_single_terminal() {
     assert_eq!(result.error_state.as_deref(), Some("stopped"));
     let final_snapshot = manager.get_session(session_id).unwrap().snapshot();
     assert_eq!(final_snapshot.stage, DebugSessionStage::Exited);
-    assert_eq!(capture.terminal_count(session_id), 1);
+    capture.assert_one_terminal_event(session_id);
     assert_eq!(
         capture.count_stage(session_id, DebugSessionStage::Failed),
         0
@@ -3028,7 +3102,7 @@ Console.WriteLine("done");
         Duration::from_secs(15),
     );
     assert!(exited.stop_generation > stepped.stop_generation);
-    assert_eq!(capture.terminal_count(session_id), 1);
+    capture.assert_one_terminal_event(session_id);
     assert!(
         wait_until(
             || !pid_alive(adapter_pid) && !pid_alive(debuggee_pid as i32),
@@ -3065,7 +3139,7 @@ Console.WriteLine("done");
     assert!(manager.stop_session(second_id).unwrap());
     let stopped = manager.get_session(second_id).unwrap().snapshot();
     assert_eq!(stopped.stage, DebugSessionStage::Exited);
-    assert_eq!(capture.terminal_count(second_id), 1);
+    capture.assert_one_terminal_event(second_id);
     assert!(
         wait_until(
             || !pid_alive(second_adapter) && !pid_alive(second_debuggee as i32),
