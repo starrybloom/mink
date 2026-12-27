@@ -379,6 +379,15 @@ public final class WorkbenchViewModel {
             guard let self else { return }
             self.codeLensController.syncInlineTestLenses(in: self)
         }
+        debugController.sourceTextForFile = { [weak self] path in
+            guard let self else { return nil }
+            let path = DiagnosticTargetIdentity.standardizedPath(path)
+            guard let id = self.openDocumentIds.first(where: { id in
+                guard let url = self.documents[id]?.fileURL else { return false }
+                return url.standardizedFileURL.path == path
+            }) else { return nil }
+            return self.documents[id]?.editableText
+        }
         debugController.onOpenLocation = { [weak self] path, line, column in
             guard let self else { return }
             let url = URL(fileURLWithPath: path)

@@ -55,7 +55,8 @@ public protocol DebugBackend: AnyObject, Sendable {
         stopGeneration: UInt64,
         frameID: Int64,
         sourceFile: String?,
-        pausedLine: UInt32?
+        pausedLine: UInt32?,
+        sourceText: String?
     ) -> DebugVariablesSnapshot?
     func expandVariable(
         sessionID: UInt64,
@@ -478,14 +479,16 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         stopGeneration: UInt64,
         frameID: Int64,
         sourceFile: String?,
-        pausedLine: UInt32?
+        pausedLine: UInt32?,
+        sourceText: String?
     ) -> DebugVariablesSnapshot? {
         tools.debugGetVariables(
             sessionId: sessionID,
             stopGeneration: stopGeneration,
             frameId: frameID,
             sourceFile: sourceFile,
-            pausedLine: pausedLine
+            pausedLine: pausedLine,
+            sourceText: sourceText
         ).map(Self.convert(variables:))
     }
 

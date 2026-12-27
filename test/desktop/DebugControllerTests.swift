@@ -29,6 +29,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         let frameID: Int64
         let sourceFile: String?
         let pausedLine: UInt32?
+        let sourceText: String?
     }
 
     struct ExpandCall: Equatable {
@@ -740,6 +741,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     private var callStackResultStorage: [DebugStackFrame] = []
     private var variablesByFrameStorage: [Int64: DebugVariablesSnapshot] = [:]
     private var variablesResultStorage: DebugVariablesSnapshot?
+    private var variablesHandlerStorage: (@Sendable (VariablesCall) -> DebugVariablesSnapshot?)?
     private var expandResultsStorage: [UInt64: [DebugVariableNode]] = [:]
     private var setVariableHandlerStorage: ((UInt64, UInt64, UInt64, String, String) -> DebugVariableNode)?
     private var exceptionHelperResultStorage: ExceptionHelperInfo?
@@ -777,6 +779,10 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 variablesResultStorage = nil
             }
         }
+    }
+
+    func setVariablesHandler(_ handler: @escaping @Sendable (VariablesCall) -> DebugVariablesSnapshot?) {
+        locked { variablesHandlerStorage = handler }
     }
 
     func setExpandResult(_ nodes: [DebugVariableNode], forReference reference: UInt64) {
@@ -826,20 +832,17 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         stopGeneration: UInt64,
         frameID: Int64,
         sourceFile: String?,
-        pausedLine: UInt32?
+        pausedLine: UInt32?,
+        sourceText: String?
     ) -> DebugVariablesSnapshot? {
-        locked {
-            getVariablesCallsStorage.append(
-                VariablesCall(
-                    sessionID: sessionID,
-                    stopGeneration: stopGeneration,
-                    frameID: frameID,
-                    sourceFile: sourceFile,
-                    pausedLine: pausedLine
-                )
-            )
-            return variablesByFrameStorage[frameID] ?? variablesResultStorage
+        let call = VariablesCall(sessionID: sessionID, stopGeneration: stopGeneration, frameID: frameID,
+                                 sourceFile: sourceFile, pausedLine: pausedLine, sourceText: sourceText)
+        let (handler, result) = locked {
+            getVariablesCallsStorage.append(call)
+            return (variablesHandlerStorage, variablesByFrameStorage[frameID] ?? variablesResultStorage)
         }
+        if let handler { return handler(call) }
+        return result
     }
 
     private var expandCallsStorage: [ExpandCall] = []
@@ -1950,6 +1953,87 @@ private func settleMainActor() async {
 }
 
 // MARK: - Lifecycle, toolbar, sessions & isolation
+
+@MainActor
+struct DebugAutosBufferTests {
+    @Test("Delayed Autos replies cannot replace a newer session, stop, frame or frame revision",
+          .bug("https://github.com/starrybloom/mink/issues/838"), .timeLimit(.minutes(1)),
+          arguments: ["session", "stop", "frame", "frameRevision", "attachment"])
+    func delayedAutosReply(change: String) async throws {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        backend.setCallStack([makeFrame(), makeFrame(frameID: 101, sourceFile: "/work/Caller.cs")])
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        defer { controller.detachBackend() }
+        backend.emit(.sessionUpdated(makeSnapshot()))
+        await settleMainActor()
+        try #require(controller.selectedFrameID == 100)
+
+        var buffer = "old buffer"
+        var requestedFiles: [String] = []
+        controller.sourceTextForFile = { path in
+            MainActor.assertIsolated()
+            requestedFiles.append(path)
+            return buffer
+        }
+        let started = AsyncStream<Void>.makeStream()
+        let returned = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        backend.setVariablesHandler { call in
+            #expect(Thread.isMainThread == false)
+            let delayed = call.sourceText == "old buffer"
+            if delayed {
+                started.continuation.yield(())
+                #expect(release.wait(timeout: .now() + 10) == .success)
+                returned.continuation.yield(())
+            }
+            return DebugVariablesSnapshot(
+                sessionID: call.sessionID, stopGeneration: call.stopGeneration, frameID: call.frameID,
+                locals: [DebugVariableNode(id: "local", name: delayed ? "stale" : "fresh", value: "1")],
+                autos: [DebugVariableNode(id: "auto", name: delayed ? "stale" : "fresh", value: "1")]
+            )
+        }
+        backend.setPrefersAsyncBlockingCalls(true)
+        controller.selectFrame(100, navigateToSource: false)
+        var startIterator = started.stream.makeAsyncIterator()
+        try #require(await startIterator.next() != nil)
+        #expect(requestedFiles == ["/work/OrderService.cs"])
+        #expect(backend.getVariablesCalls.last?.sourceText == "old buffer")
+        buffer = "new buffer"
+
+        switch change {
+        case "session":
+            backend.setSession(makeSnapshot(sessionID: 2))
+            controller.selectSession(sessionID: 2)
+        case "stop":
+            backend.setCallStack([makeFrame(stopGeneration: 2)])
+            backend.emit(.sessionUpdated(makeSnapshot(stopGeneration: 2)))
+        case "frame":
+            controller.selectFrame(101, navigateToSource: false)
+        case "frameRevision":
+            controller.selectFrame(101, navigateToSource: false)
+            controller.selectFrame(100, navigateToSource: false)
+        default:
+            controller.detachBackend()
+            controller.attachBackend(backend, workspaceRoot: "/work")
+            backend.emit(.sessionUpdated(makeSnapshot()))
+        }
+        for _ in 0..<200 {
+            if controller.autos.map(\.name) == ["fresh"] { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(controller.autos.map(\.name) == ["fresh"])
+        #expect(backend.getVariablesCalls.last?.sourceText == "new buffer")
+        release.signal()
+        var returnIterator = returned.stream.makeAsyncIterator()
+        try #require(await returnIterator.next() != nil)
+        try await Task.sleep(for: .milliseconds(30))
+        await settleMainActor()
+        #expect(controller.autos.map(\.name) == ["fresh"])
+        #expect(controller.locals.map(\.name) == ["fresh"])
+    }
+}
 
 @Suite("Debug controller lifecycle, toolbar and sessions (#116, #117, #126)")
 @MainActor
