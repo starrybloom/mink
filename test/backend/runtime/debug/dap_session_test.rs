@@ -1250,6 +1250,8 @@ struct MockBehavior {
     emit_entry_stop: bool,
     verified_set_breakpoints: bool,
     set_breakpoint_message: Option<String>,
+    loop_remaining: Option<u32>,
+    active_source_lines: Vec<u64>,
 }
 
 impl Default for MockBehavior {
@@ -1263,6 +1265,8 @@ impl Default for MockBehavior {
             emit_entry_stop: false,
             verified_set_breakpoints: true,
             set_breakpoint_message: None,
+            loop_remaining: None,
+            active_source_lines: Vec::new(),
         }
     }
 }
@@ -1414,6 +1418,10 @@ fn spawn_mock_bundle() -> (DapClient, MockEndpoint, Arc<Mutex<MockBehavior>>) {
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
+                behavior_handler.lock().unwrap().active_source_lines = items
+                    .iter()
+                    .filter_map(|item| item["line"].as_u64())
+                    .collect();
                 let bps: Vec<Value> = items
                     .iter()
                     .enumerate()
@@ -1462,7 +1470,25 @@ fn spawn_mock_bundle() -> (DapClient, MockEndpoint, Arc<Mutex<MockBehavior>>) {
                     );
                 }
             }
-            "continue" => responder.respond(request, json!({"allThreadsContinued": true})),
+            "continue" => {
+                responder.respond(request, json!({"allThreadsContinued": true}));
+                let mut guard = behavior_handler.lock().unwrap();
+                if let Some(remaining) = guard.loop_remaining {
+                    if remaining > 0
+                        && guard
+                            .active_source_lines
+                            .contains(&(guard.stack_line as u64))
+                    {
+                        guard.loop_remaining = Some(remaining - 1);
+                        responder.emit(
+                            "stopped",
+                            json!({"reason": "breakpoint", "threadId": 1, "hitBreakpointIds": [1]}),
+                        );
+                    } else {
+                        responder.emit("exited", json!({"exitCode": 0}));
+                    }
+                }
+            }
             "threads" => responder.respond(
                 request,
                 json!({"threads": [{"id": 1, "name": "Main Thread"}]}),
@@ -3156,4 +3182,210 @@ fn fast_exiting_launch_reports_started_and_natural_exit_reassigns_active_session
         |snapshot| snapshot.stage == DebugSessionStage::Exited,
         Duration::from_secs(5),
     );
+}
+
+#[test]
+fn exhausted_equal_breakpoints_stop_adapter_loop_and_preserve_other_breakpoints() {
+    for (hit_ids, thread_id) in [
+        (json!([1]), Some(1)),
+        (json!([]), Some(1)),
+        (json!([999]), Some(1)),
+        (json!([1]), None),
+    ] {
+        let temp = TempDir::new("equal-tight-loop");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let source = workspace.join("Program.cs");
+        std::fs::write(&source, "class Program {}\n").unwrap();
+        let manager = Arc::new(DebugSessionManager::new(
+            workspace.to_string_lossy().into_owned(),
+            temp.path().join("storage"),
+        ));
+        let (client, endpoint, behavior) = spawn_mock_bundle();
+        {
+            let mut state = behavior.lock().unwrap();
+            state.stack_file = source.to_string_lossy().into_owned();
+            state.loop_remaining = Some(99_999);
+        }
+        set_launch_queue(&manager, vec![client]);
+        let mut spec = sample_source_spec(&source, 10);
+        spec.hit_count_operator = Some(HitCountOperator::Equal);
+        spec.hit_count_value = Some(2);
+        let record = manager.upsert_source_breakpoint(spec);
+        let other = manager.upsert_source_breakpoint(sample_source_spec(&source, 20));
+        let id = manager
+            .launch_session(sample_launch_request(&workspace))
+            .session_id
+            .unwrap();
+        wait_for_session(
+            &manager,
+            id,
+            |s| s.stage == DebugSessionStage::Running,
+            Duration::from_secs(3),
+        );
+        endpoint.emit(
+            "stopped",
+            json!({"reason": "breakpoint", "threadId": thread_id, "hitBreakpointIds": hit_ids}),
+        );
+        let paused = wait_for_session(
+            &manager,
+            id,
+            |s| s.stage == DebugSessionStage::Paused,
+            Duration::from_secs(3),
+        );
+        assert_eq!(
+            paused.current_file.as_deref(),
+            Some(source.to_str().unwrap())
+        );
+        assert_eq!(paused.current_line, Some(10));
+        assert_eq!(paused.current_column, Some(1));
+        assert_eq!(paused.active_frame_id, Some(100));
+        assert_eq!(
+            endpoint.count("stackTrace"),
+            if hit_ids == json!([1]) { 1 } else { 2 }
+        );
+        assert_eq!(endpoint.count("threads"), usize::from(thread_id.is_none()));
+        assert_eq!(endpoint.count("continue"), 1);
+        assert_eq!(behavior.lock().unwrap().active_source_lines, vec![20]);
+        assert!(
+            manager
+                .list_breakpoints()
+                .iter()
+                .find(|r| r.id == record.id)
+                .unwrap()
+                .enabled
+        );
+        // Unrelated edits must keep the exhausted breakpoint suppressed.
+        manager.upsert_source_breakpoint(sample_source_spec(&source, 30));
+        let updated_other = manager
+            .list_breakpoints()
+            .into_iter()
+            .find(|r| r.id == other.id)
+            .unwrap();
+        assert_eq!(updated_other.bound_line, Some(20));
+        assert_eq!(behavior.lock().unwrap().active_source_lines, vec![20, 30]);
+        assert!(manager.continue_session(id).unwrap());
+        wait_for_session(
+            &manager,
+            id,
+            |s| s.stage == DebugSessionStage::Exited,
+            Duration::from_secs(3),
+        );
+        assert_eq!(endpoint.count("continue"), 2);
+        assert_eq!(endpoint.count("setBreakpoints"), 3);
+        assert_eq!(behavior.lock().unwrap().loop_remaining, Some(99_998));
+        endpoint.join();
+    }
+}
+
+#[test]
+fn equal_exhaustion_resets_on_reenable_edit_and_restart_and_leaves_native_support_unchanged() {
+    for native in [false, true] {
+        let temp = TempDir::new("equal-lifecycle");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let source = workspace.join("Program.cs");
+        std::fs::write(&source, "class Program {}\n").unwrap();
+        let manager = Arc::new(DebugSessionManager::new(
+            workspace.to_string_lossy().into_owned(),
+            temp.path().join("storage"),
+        ));
+        let (client, endpoint, behavior) = spawn_mock_bundle();
+        let (client_two, endpoint_two, behavior_two) = spawn_mock_bundle();
+        for behavior in [&behavior, &behavior_two] {
+            let mut state = behavior.lock().unwrap();
+            state.stack_file = source.to_string_lossy().into_owned();
+            state.caps["supportsHitConditionalBreakpoints"] = json!(native);
+        }
+        set_launch_queue(&manager, vec![client, client_two]);
+        let mut spec = sample_source_spec(&source, 10);
+        spec.hit_count_operator = Some(HitCountOperator::Equal);
+        spec.hit_count_value = Some(1);
+        let record = manager.upsert_source_breakpoint(spec.clone());
+        spec.id = Some(record.id.clone());
+        let id = manager
+            .launch_session(sample_launch_request(&workspace))
+            .session_id
+            .unwrap();
+        wait_for_session(
+            &manager,
+            id,
+            |s| s.stage == DebugSessionStage::Running,
+            Duration::from_secs(3),
+        );
+        for reset in 0..3 {
+            endpoint.emit(
+                "stopped",
+                json!({"reason": "breakpoint", "threadId": 1, "hitBreakpointIds": [1]}),
+            );
+            wait_for_session(
+                &manager,
+                id,
+                |s| s.stage == DebugSessionStage::Paused,
+                Duration::from_secs(3),
+            );
+            assert_eq!(
+                behavior.lock().unwrap().active_source_lines,
+                if native { vec![10] } else { vec![] }
+            );
+            if reset == 0 {
+                manager.set_breakpoint_enabled(&record.id, false);
+                manager.set_breakpoint_enabled(&record.id, true);
+            } else if reset == 1 {
+                spec.condition = Some("x > 0".to_string());
+                manager.upsert_source_breakpoint(spec.clone());
+            } else {
+                break;
+            }
+            assert_eq!(behavior.lock().unwrap().active_source_lines, vec![10]);
+            assert!(manager.continue_session(id).unwrap());
+        }
+        if !native {
+            // Run-to-cursor on an exhausted user breakpoint remains a real stop.
+            assert!(
+                manager
+                    .run_to_location(id, source.to_str().unwrap(), 10)
+                    .unwrap()
+            );
+            assert_eq!(behavior.lock().unwrap().active_source_lines, vec![10]);
+            emit_stopped(&endpoint, &behavior, "breakpoint", 10);
+            let paused = wait_for_session(
+                &manager,
+                id,
+                |s| s.stage == DebugSessionStage::Paused,
+                Duration::from_secs(3),
+            );
+            assert_eq!(paused.stop_reason, Some(DebugStopReason::RunToCursor));
+            assert!(behavior.lock().unwrap().active_source_lines.is_empty());
+        }
+        let restarted = manager.restart_session(id).unwrap().session_id.unwrap();
+        wait_for_session(
+            &manager,
+            restarted,
+            |s| s.stage == DebugSessionStage::Running,
+            Duration::from_secs(3),
+        );
+        assert_eq!(behavior_two.lock().unwrap().active_source_lines, vec![10]);
+        endpoint_two.emit(
+            "stopped",
+            json!({"reason": "breakpoint", "threadId": 1, "hitBreakpointIds": [1]}),
+        );
+        wait_for_session(
+            &manager,
+            restarted,
+            |s| s.stage == DebugSessionStage::Paused,
+            Duration::from_secs(3),
+        );
+        assert_eq!(
+            behavior_two.lock().unwrap().active_source_lines,
+            if native { vec![10] } else { vec![] }
+        );
+        assert_eq!(
+            endpoint_two.count("setBreakpoints"),
+            if native { 1 } else { 2 }
+        );
+        assert!(manager.stop_session(restarted).unwrap());
+        endpoint.join();
+        endpoint_two.join();
+    }
 }

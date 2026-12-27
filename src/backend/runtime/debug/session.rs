@@ -2,7 +2,7 @@
 //! gating, and transient run-to-cursor support (#116, #117, #122, #126,
 //! #821, #822).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
@@ -109,7 +109,6 @@ struct SessionState {
     configuration_done_completed: bool,
     stop_requested: bool,
     synced_paths: BTreeSet<String>,
-    hit_counts: HashMap<String, u32>,
     exit_code: Option<i32>,
     last_background_stop_generation: u64,
 }
@@ -191,7 +190,6 @@ impl DebugSession {
                 configuration_done_completed: false,
                 stop_requested: false,
                 synced_paths: BTreeSet::new(),
-                hit_counts: HashMap::new(),
                 exit_code: None,
                 last_background_stop_generation: 0,
             }),
@@ -970,48 +968,96 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
     if session.is_stopping_or_terminal() || session.terminal_claimed.load(Ordering::SeqCst) {
         return;
     }
-    let (thread_id, frame_id, current_file, current_line, current_column) =
-        fetch_top_frame(session, stopped.thread_id);
     let capabilities = session.capabilities();
     let mapped_reason = map_stop_reason(&stopped.reason);
+    let mut top_frame = None;
 
-    // Client-side hit-count emulation for adapters that ignore DAP hitCondition.
-    // shortcut: only source breakpoints are emulated in the debugger session when the adapter lacks supportsHitConditionalBreakpoints; upgrade if adapters gain native hitCondition support.
+    // Client-side hit counts stay session-local; only confirmed stops need frame details.
     if !capabilities.supports_hit_conditional_breakpoints
         && mapped_reason == DebugStopReason::Breakpoint
-        && let Some(file) = current_file.as_deref()
-        && let Some(line) = current_line
     {
-        let matching = {
+        let identified = {
             let store = lock(&session.breakpoints);
-            store
-                .source_breakpoints_for_path(file)
-                .into_iter()
-                .find(|record| {
-                    record.enabled
-                        && record.hit_count_operator.is_some()
-                        && record.hit_count_value.is_some()
-                        && (record.bound_line == Some(line) || record.requested_line == Some(line))
-                })
+            if stopped.hit_breakpoint_ids.is_empty()
+                || store
+                    .transient_stop_for_session(session.session_id)
+                    .is_some()
+            {
+                None
+            } else {
+                stopped
+                    .hit_breakpoint_ids
+                    .iter()
+                    .map(|id| store.breakpoint_for_adapter_id(session.session_id, *id))
+                    .collect::<Option<Vec<_>>>()
+            }
         };
-        if let Some(record) = matching
-            && let (Some(operator), Some(value)) =
-                (record.hit_count_operator, record.hit_count_value)
-        {
-            let key = format!("{}:{:?}:{}", record.id, operator, value);
-            let count = session.mutate(|state| {
-                let entry = state.hit_counts.entry(key).or_insert(0);
-                *entry += 1;
-                *entry
-            });
-            if !hit_count_matches(operator, value, count) {
-                if let Some(thread_id) = thread_id {
-                    let _ = session.client.continue_execution(thread_id);
+        let matching = identified.unwrap_or_else(|| {
+            let frame = fetch_top_frame(session, stopped.thread_id);
+            let matching = {
+                let store = lock(&session.breakpoints);
+                match (frame.2.as_deref(), frame.3) {
+                    (Some(file), Some(line)) => store
+                        .source_breakpoints_for_path(file)
+                        .into_iter()
+                        .filter(|record| {
+                            record.bound_line == Some(line) || record.requested_line == Some(line)
+                        })
+                        .collect(),
+                    _ => Vec::new(),
                 }
+            };
+            top_frame = Some(frame);
+            matching
+        });
+        let mut should_stop = !matching.iter().any(|record| record.enabled);
+        let mut exhausted_paths = BTreeSet::new();
+        {
+            let mut store = lock(&session.breakpoints);
+            for record in matching.iter().filter(|record| record.enabled) {
+                if record.kind != BreakpointKind::Source {
+                    should_stop = true;
+                    continue;
+                }
+                if let (Some(operator), Some(value)) =
+                    (record.hit_count_operator, record.hit_count_value)
+                {
+                    let count = store.record_client_hit(session.session_id, &record.id);
+                    should_stop |= hit_count_matches(operator, value, count);
+                    if operator == crate::debug::model::HitCountOperator::Equal
+                        && count == value
+                        && let Some(path) = &record.canonical_path
+                    {
+                        exhausted_paths.insert(path.clone());
+                    }
+                } else {
+                    should_stop = true;
+                }
+            }
+            if let Some(transient) = store.transient_stop_for_session(session.session_id)
+                && let Some(frame) = &top_frame
+                && frame.2.as_deref() == Some(transient.canonical_path.as_str())
+                && frame.3 == Some(transient.line)
+            {
+                should_stop = true;
+            }
+        }
+        for path in exhausted_paths {
+            sync_source_file(session, &path);
+        }
+        if !should_stop {
+            let thread_id = top_frame
+                .as_ref()
+                .and_then(|frame| frame.0)
+                .or(stopped.thread_id);
+            if let Ok(thread_id) = resolve_thread_id(session, thread_id) {
+                let _ = session.client.continue_execution(thread_id);
                 return;
             }
         }
     }
+    let (thread_id, frame_id, current_file, current_line, current_column) =
+        top_frame.unwrap_or_else(|| fetch_top_frame(session, stopped.thread_id));
 
     // Skip stops caused by a rejected conditional breakpoint so invalid
     // conditions never silently behave as unconditional breakpoints.

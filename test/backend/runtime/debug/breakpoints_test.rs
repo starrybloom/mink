@@ -1095,3 +1095,102 @@ fn exception_capabilities_and_filters_reflect_adapter_support_honestly() {
     // Filter options use the structured DAP type directly.
     let _: &[DapExceptionFilterOption] = &filters.filter_options;
 }
+
+#[test]
+fn client_equal_exhaustion_is_transient_per_session_and_resets_on_edits() {
+    let temp = TempDir::new("equal-exhaustion");
+    let source = temp.file("Program.cs", "class Program {}\n");
+    let path = source.to_str().unwrap();
+    let mut store = BreakpointStore::new(temp.storage());
+    let mut spec = source_spec(&source, 10);
+    spec.hit_count_operator = Some(HitCountOperator::Equal);
+    spec.hit_count_value = Some(2);
+    let record = store.upsert_source_breakpoint(spec.clone());
+    spec.id = Some(record.id.clone());
+    let other = store.upsert_source_breakpoint(source_spec(&source, 20));
+    assert_eq!(store.record_client_hit(1, &record.id), 1);
+    assert_eq!(
+        store.build_source_payload_for_session(1, path).lines(),
+        vec![10, 20]
+    );
+    assert_eq!(store.record_client_hit(1, &record.id), 2);
+    assert_eq!(
+        store.build_source_payload_for_session(1, path).lines(),
+        vec![20]
+    );
+    assert_eq!(
+        store.build_source_payload_for_session(2, path).lines(),
+        vec![10, 20]
+    );
+    assert_eq!(store.build_source_payload(path).lines(), vec![10, 20]);
+    assert_eq!(
+        BreakpointStore::new(temp.storage())
+            .build_source_payload_for_session(1, path)
+            .lines(),
+        vec![10, 20]
+    );
+    let stored = store.get_breakpoint(&record.id).unwrap();
+    assert!(stored.enabled);
+    assert_eq!(stored.hit_count_value, Some(2));
+    // The filtered response still belongs to the surviving record.
+    let mut response = dap_bp(true, Some(21), None);
+    response.id = Some(42);
+    store.apply_adapter_source_response(1, path, &[response]);
+    assert_eq!(store.breakpoint_for_adapter_id(1, 42).unwrap().id, other.id);
+    assert_eq!(
+        store.get_breakpoint(&other.id).unwrap().bound_line,
+        Some(21)
+    );
+    store.set_transient_stop(1, path, 10);
+    let payload = store.build_source_payload_for_session(1, path);
+    assert!(payload.entries[0].is_transient);
+    assert_eq!(payload.lines(), vec![10, 20]);
+    store.clear_transient_stop(1);
+    assert_eq!(
+        store.build_source_payload_for_session(1, path).lines(),
+        vec![20]
+    );
+    store.upsert_source_breakpoint(spec.clone());
+    assert_eq!(store.record_client_hit(1, &record.id), 1);
+    store.record_client_hit(1, &record.id);
+    store.set_breakpoint_enabled(&record.id, false);
+    store.set_breakpoint_enabled(&record.id, true);
+    assert_eq!(store.record_client_hit(1, &record.id), 1);
+    store.record_client_hit(1, &record.id);
+    store.set_all_enabled(false);
+    store.set_all_enabled(true);
+    assert_eq!(store.record_client_hit(1, &record.id), 1);
+    store.record_client_hit(1, &record.id);
+    assert!(store.delete_breakpoint(&record.id));
+    store.upsert_source_breakpoint(spec);
+    assert_eq!(store.record_client_hit(1, &record.id), 1);
+    assert_eq!(
+        store.build_source_payload_for_session(1, path).lines(),
+        vec![10, 20]
+    );
+}
+
+#[test]
+fn recurring_client_hit_operators_are_never_suppressed() {
+    let temp = TempDir::new("recurring-hit-count");
+    let source = temp.file("Program.cs", "class Program {}\n");
+    for operator in [
+        HitCountOperator::GreaterOrEqual,
+        HitCountOperator::MultipleOf,
+    ] {
+        let mut store = BreakpointStore::new(temp.storage());
+        let mut spec = source_spec(&source, 10);
+        spec.hit_count_operator = Some(operator);
+        spec.hit_count_value = Some(2);
+        let record = store.upsert_source_breakpoint(spec);
+        for _ in 0..5 {
+            store.record_client_hit(1, &record.id);
+        }
+        assert_eq!(
+            store
+                .build_source_payload_for_session(1, source.to_str().unwrap())
+                .lines(),
+            vec![10]
+        );
+    }
+}
