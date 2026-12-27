@@ -1954,6 +1954,8 @@ private func settleMainActor() async {
 
 // MARK: - Lifecycle, toolbar, sessions & isolation
 
+// Each case holds a synchronous backend call; avoid exhausting the cooperative executor.
+@Suite(.serialized)
 @MainActor
 struct DebugAutosBufferTests {
     @Test("Delayed Autos replies cannot replace a newer session, stop, frame or frame revision",
