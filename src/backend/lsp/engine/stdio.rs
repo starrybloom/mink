@@ -39,7 +39,7 @@ use crate::csharp::code_actions::{
     classify_resolved_action, code_action_resolve_params, parse_code_actions, position_in_range,
 };
 use crate::csharp::completion::{
-    CompletionItem, CompletionResult, CompletionReason, completion_params, parse_completion,
+    CompletionItem, CompletionReason, CompletionResult, completion_params, parse_completion,
 };
 use crate::csharp::edits::{
     DocumentProposal, DocumentSnapshots, EditProposal, LineIndex, ProposalError, RawDocumentEdit,
@@ -69,6 +69,8 @@ use crate::sql::{self, SqlBackendChoice};
 
 use super::backend::LanguageBackend;
 use super::resolver::ToolResolver;
+use super::typescript_routing::DocumentAuthorization;
+use super::typescript_policy::{LaunchApproval, is_typescript};
 
 /// Default deadline for a single language-server request.
 pub const DEFAULT_STDIO_TIMEOUT: Duration = DEFAULT_REQUEST_TIMEOUT;
@@ -138,6 +140,9 @@ fn resolve_launch(
     file_path: Option<&Path>,
     tools_dir: Option<&Path>,
 ) -> Result<StdioLaunch, String> {
+    if is_typescript(language) {
+        return Err("TypeScript requires a current TypeScriptLaunchPolicy selection".to_owned());
+    }
     let trimmed = language.trim().to_ascii_lowercase();
     let resolver = ToolResolver::new();
     let tools_hint = tools_dir.map_or_else(
@@ -145,11 +150,8 @@ fn resolve_launch(
         |dir| dir.display().to_string(),
     );
     if sql::is_sql_language(&trimmed) {
-        let has_postgres = resolver.available(
-            sql::POSTGRES_COMMAND,
-            sql::POSTGRES_COMMAND,
-            tools_dir,
-        );
+        let has_postgres =
+            resolver.available(sql::POSTGRES_COMMAND, sql::POSTGRES_COMMAND, tools_dir);
         let has_sqls = resolver.available(sql::SQLS_COMMAND, sql::SQLS_COMMAND, tools_dir);
         let choice = sql::select_sql_backend_for_process(
             file_path,
@@ -193,9 +195,9 @@ fn resolve_launch(
     let spec: ServerSpec = crate::server_spec(&normalized)
         .ok_or_else(|| format!("No language server is configured for language `{normalized}`"))?;
     let tool = spec.command;
-    let program = resolver
-        .resolve(tool, tool, tools_dir)
-        .ok_or_else(|| format!("`{tool}` is not installed or not on PATH; provision it in {tools_hint}"))?;
+    let program = resolver.resolve(tool, tool, tools_dir).ok_or_else(|| {
+        format!("`{tool}` is not installed or not on PATH; provision it in {tools_hint}")
+    })?;
     Ok(StdioLaunch {
         program,
         args: spec.args.iter().map(|arg| (*arg).to_string()).collect(),
@@ -203,6 +205,7 @@ fn resolve_launch(
 }
 
 struct PendingRequest {
+    authorization: Option<Arc<DocumentAuthorization>>,
     sender: mpsc::Sender<Result<Value, String>>,
     cancel_key: Option<String>,
 }
@@ -217,12 +220,14 @@ struct Transport {
 
 #[derive(Clone)]
 struct OpenDocument {
+    authorizations: Vec<Arc<DocumentAuthorization>>,
+    wire_version: i64,
     text: Arc<String>,
     version: i64,
 }
 
 struct PullQueue {
-    pending: HashMap<PathBuf, i64>,
+    pending: HashMap<PathBuf, (i64, Vec<Arc<DocumentAuthorization>>)>,
     order: VecDeque<PathBuf>,
     shutdown: bool,
 }
@@ -237,7 +242,8 @@ impl PullQueue {
     }
 }
 
-struct StdioInner {
+pub(super) struct StdioInner {
+    approval: Option<Arc<LaunchApproval>>,
     language_id: String,
     lsp_language_id: String,
     source_name: String,
@@ -261,6 +267,12 @@ struct StdioInner {
 }
 
 impl StdioInner {
+    fn revoked(&self) -> bool {
+        self.approval
+            .as_ref()
+            .is_some_and(|approval| approval.cancelled.load(Ordering::Acquire))
+    }
+
     fn lock_pull_queue(&self) -> MutexGuard<'_, PullQueue> {
         self.pull_queue
             .lock()
@@ -313,6 +325,8 @@ impl StdioInner {
         if !self.supports_pull_diagnostics() {
             return;
         }
+        let authorizations = self.lock_documents().get(path).map(|document| document.authorizations.clone()).unwrap_or_default();
+        if self.approval.is_some() && authorizations.is_empty() { return; }
         {
             let mut queue = self.lock_pull_queue();
             if queue.shutdown {
@@ -321,7 +335,7 @@ impl StdioInner {
             if !queue.pending.contains_key(path) {
                 queue.order.push_back(path.to_path_buf());
             }
-            queue.pending.insert(path.to_path_buf(), version);
+            queue.pending.insert(path.to_path_buf(), (version, authorizations));
         }
         self.pull_notify.notify_one();
     }
@@ -332,7 +346,7 @@ impl StdioInner {
             queue.pending.remove(path);
             queue.order.retain(|item| item != path);
         }
-        if self.supports_pull_diagnostics() {
+        if self.supports_pull_diagnostics() && self.approval.is_none() {
             let path_str = path.to_string_lossy().into_owned();
             self.events.diagnostics(path_str, 0, Vec::new());
         }
@@ -395,9 +409,7 @@ impl StdioInner {
     fn open_documents_snapshot(&self) -> HashMap<PathBuf, (Arc<String>, i64)> {
         self.lock_documents()
             .iter()
-            .map(|(path, document)| {
-                (path.clone(), (Arc::clone(&document.text), document.version))
-            })
+            .map(|(path, document)| (path.clone(), (Arc::clone(&document.text), document.version)))
             .collect()
     }
 
@@ -436,6 +448,13 @@ impl StdioInner {
     }
 
     fn write_message(&self, message: &Message) -> Result<(), String> {
+        self.write_authorized(message, None)
+    }
+
+    fn write_authorized(&self, message: &Message, authorization: Option<&Arc<DocumentAuthorization>>) -> Result<(), String> {
+        if self.revoked() {
+            return Err("language server approval was revoked".to_owned());
+        }
         let mut transport = self.lock_transport();
         if transport.closed {
             return Err("language server is closed".to_string());
@@ -443,6 +462,9 @@ impl StdioInner {
         let Some(writer) = transport.writer.as_mut() else {
             return Err("language server is closed".to_string());
         };
+        if authorization.is_some_and(|authorization| !authorization.admit()) {
+            return Err("TypeScript document authorization was revoked".to_owned());
+        }
         write_message(writer, message).map_err(|error| format!("language server write failed: {error}"))
     }
 
@@ -460,6 +482,18 @@ impl StdioInner {
         cancel_key: Option<String>,
         timeout: Duration,
     ) -> Result<Value, String> {
+        self.send_request_authorized(method, params, cancel_key, timeout, None)
+    }
+
+    fn send_request_authorized(&self, method: &str, params: Value, cancel_key: Option<String>,
+        timeout: Duration, authorization: Option<&Arc<DocumentAuthorization>>) -> Result<Value, String>
+    {
+        if authorization.is_some_and(|authorization| !authorization.current()) {
+            return Err("TypeScript document authorization was revoked".to_owned());
+        }
+        if self.revoked() {
+            return Err("language server approval was revoked".to_owned());
+        }
         let (sender, receiver) = mpsc::channel();
         let id;
         let mut superseded: Option<(i64, PendingRequest)> = None;
@@ -479,6 +513,7 @@ impl StdioInner {
             transport.pending.insert(
                 id,
                 PendingRequest {
+                    authorization: authorization.cloned(),
                     sender,
                     cancel_key: cancel_key.clone(),
                 },
@@ -488,7 +523,9 @@ impl StdioInner {
                 method: method.to_string(),
                 params,
             };
+            let admitted = authorization.is_none_or(|authorization| authorization.admit());
             let write_result = match transport.writer.as_mut() {
+                _ if !admitted => Err("TypeScript document authorization was revoked".to_owned()),
                 None => Err("language server is closed".to_string()),
                 Some(writer) => {
                     let cancel_result = match &superseded {
@@ -499,9 +536,7 @@ impl StdioInner {
                                 params: json!({ "id": old_id }),
                             },
                         )
-                        .map_err(|error| {
-                            format!("failed to cancel superseded {method}: {error}")
-                        }),
+                        .map_err(|error| format!("failed to cancel superseded {method}: {error}")),
                         None => Ok(()),
                     };
                     cancel_result.and_then(|()| {
@@ -532,6 +567,8 @@ impl StdioInner {
                 .send(Err(format!("{method} request was superseded by a newer request")));
         }
         match receiver.recv_timeout(timeout) {
+            Ok(_) if authorization.is_some_and(|authorization| !authorization.current()) => Err("Stale TypeScript response".to_owned()),
+            Ok(_) if self.revoked() => Err("language server approval was revoked".to_owned()),
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => {
                 let message =
@@ -539,9 +576,7 @@ impl StdioInner {
                 self.cancel_pending(id, &message);
                 Err(message)
             }
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(format!("{method} request was cancelled"))
-            }
+            Err(RecvTimeoutError::Disconnected) => Err(format!("{method} request was cancelled")),
         }
     }
 
@@ -555,7 +590,7 @@ impl StdioInner {
             {
                 transport.cancel_keys.remove(&key);
             }
-            if removed.is_some()
+            if removed.as_ref().is_some_and(|pending| pending.authorization.as_ref().is_none_or(|authorization| authorization.admit()))
                 && let Some(writer) = transport.writer.as_mut()
             {
                 let _ = write_message(
@@ -606,20 +641,58 @@ impl StdioInner {
         }
     }
 
-    fn abort(&self) {
+    pub(super) fn abort(&self) {
+        if self.shutdown_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
         self.shutdown_requested.store(true, Ordering::Release);
         self.stop_pull_queue();
         self.mark_closed("language server stopped");
-        let child = self.child.lock().ok().and_then(|mut guard| guard.take());
-        if let Some(mut child) = child {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        if !self.reap_child(true) { return; }
         if let Some(handle) = self.reader.lock().ok().and_then(|mut guard| guard.take()) {
             let _ = handle.join();
         }
         self.join_pull_worker();
         self.events.deactivate();
+        if let Some(approval) = &self.approval { approval.mark_reaped(); }
+    }
+
+    fn reap_child(&self, force: bool) -> bool {
+        #[cfg(test)]
+        if let Some(approval) = &self.approval {
+            super::typescript_policy::SpawnHooks::run(&approval.spawn_hooks.before_reap);
+            if approval.spawn_hooks.fail_reap.load(Ordering::Acquire) {
+                approval.record_error("controlled reap failure".to_owned());
+                self.shutdown_started.store(false, Ordering::Release);
+                approval.cancelled.store(true, Ordering::Release);
+                approval.schedule_cleanup();
+                return false;
+            }
+        }
+        let child = self.child.lock().unwrap_or_else(|error| error.into_inner()).take();
+        if let Some(mut child) = child {
+            let result = if force { reap_revoked_child(&mut child) } else {
+                let deadline = Instant::now() + SHUTDOWN_GRACE;
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => break Ok(()),
+                        Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                        _ => break reap_revoked_child(&mut child),
+                    }
+                }
+            };
+            if let Err(error) = result {
+                *self.child.lock().unwrap_or_else(|error| error.into_inner()) = Some(child);
+                if let Some(approval) = &self.approval {
+                    approval.record_error(error);
+                    approval.cancelled.store(true, Ordering::Release);
+                    approval.schedule_cleanup();
+                }
+                self.shutdown_started.store(false, Ordering::Release);
+                return false;
+            }
+        }
+        true
     }
 
     fn shutdown_now(&self) {
@@ -637,28 +710,7 @@ impl StdioInner {
             let _ = self.send_notification("exit", Value::Null);
         }
         self.mark_closed("language server closed");
-        let child = self.child.lock().ok().and_then(|mut guard| guard.take());
-        if let Some(mut child) = child {
-            let deadline = Instant::now() + SHUTDOWN_GRACE;
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) => {
-                        if Instant::now() >= deadline {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            break;
-                        }
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    }
-                }
-            }
-        }
+        if !self.reap_child(false) { return; }
         if let Some(handle) = self.reader.lock().ok().and_then(|mut guard| guard.take()) {
             let _ = handle.join();
         }
@@ -667,20 +719,15 @@ impl StdioInner {
             self.events.status(STATE_CLOSED, "language server closed", 0, 0);
         }
         self.events.deactivate();
+        if let Some(approval) = &self.approval { approval.mark_reaped(); }
     }
 
     fn handle_message(&self, message: Message) {
         match message {
             Message::Response { id, result } => self.complete_pending(id, Ok(result)),
             Message::Error {
-                id,
-                code,
-                message,
-                ..
-            } => self.complete_pending(
-                id,
-                Err(format!("language server error {code}: {message}")),
-            ),
+                id, code, message, ..
+            } => self.complete_pending(id, Err(format!("language server error {code}: {message}"))),
             Message::Notification { method, params } => {
                 if method == crate::csharp::capabilities::LSP_METHOD_PUBLISH_DIAGNOSTICS {
                     self.handle_publish_diagnostics(&params);
@@ -727,11 +774,25 @@ impl StdioInner {
             .get("version")
             .and_then(Value::as_i64)
             .or_else(|| {
-                path_buf.as_ref().and_then(|path| {
-                    self.lock_documents().get(path).map(|doc| doc.version)
-                })
+                path_buf
+                    .as_ref()
+                    .and_then(|path| self.lock_documents().get(path).map(|doc| doc.version))
             })
             .unwrap_or(0);
+        if self.approval.is_some() {
+            let Some(path_buf) = path_buf.as_ref() else { return; };
+            let document = self.lock_documents().get(path_buf).cloned();
+            let Some(document) = document else { return; };
+            if params.get("version").and_then(Value::as_i64) != Some(document.wire_version) { return; }
+            let items: Vec<LanguageDiagnostic> = params.get("diagnostics").and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(parse_language_diagnostic).collect()).unwrap_or_default();
+            for authorization in &document.authorizations {
+                if authorization.current() {
+                    authorization.listener.diagnostics(authorization.permit.binding_id(), path.clone(), document.version, items.clone());
+                }
+            }
+            return;
+        }
         let raw_items = params
             .get("diagnostics")
             .and_then(Value::as_array)
@@ -873,15 +934,14 @@ fn run_pull_diagnostics(inner: Arc<StdioInner>) {
             };
             (path, version)
         };
-        let (path, version) = next;
+        let (path, (version, authorizations)) = next;
+        let authorization = authorizations.iter().find(|authorization| authorization.current());
+        if inner.approval.is_some() && authorization.is_none() { continue; }
         let uri = file_uri(&path);
         let params = json!({ "textDocument": { "uri": uri } });
         let cancel_key = default_cancel_key("diagnostic", &path);
-        let Ok(result) = inner.send_request(
-            LSP_METHOD_DIAGNOSTIC,
-            params,
-            Some(cancel_key),
-            inner.timeout,
+        let Ok(result) = inner.send_request_authorized(
+            LSP_METHOD_DIAGNOSTIC, params, Some(cancel_key), inner.timeout, authorization,
         ) else {
             continue;
         };
@@ -902,7 +962,24 @@ fn run_pull_diagnostics(inner: Arc<StdioInner>) {
             .filter_map(parse_language_diagnostic)
             .collect();
         let path_str = path.to_string_lossy().into_owned();
-        inner.events.diagnostics(path_str, version, items);
+        if inner.approval.is_some() {
+            for authorization in &authorizations {
+                if authorization.current() { authorization.listener.diagnostics(authorization.permit.binding_id(), path_str.clone(), version, items.clone()); }
+            }
+        } else { inner.events.diagnostics(path_str, version, items); }
+    }
+}
+
+pub(super) fn reap_revoked_child(child: &mut Child) -> Result<(), String> {
+    let _ = child.kill();
+    let deadline = Instant::now() + SHUTDOWN_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => return Err("child remains alive after kill; cleanup incomplete".to_owned()),
+            Err(error) => return Err(format!("child reap failed: {error}")),
+        }
     }
 }
 
@@ -912,7 +989,15 @@ fn start_inner(
     launch: StdioLaunch,
     timeout: Duration,
     listener: Arc<dyn LanguageListener>,
+    approval: Option<(Arc<LaunchApproval>, &dyn Fn() -> bool)>,
 ) -> Result<Arc<StdioInner>, LspError> {
+    if approval.as_ref().is_some_and(|(approval, validate)| {
+        approval.cancelled.load(Ordering::Acquire) || !validate()
+    }) {
+        return Err(LspError::Unavailable {
+            message: "TypeScript approval is no longer current".to_owned(),
+        });
+    }
     let (language_id, lsp_language_id) = normalize_language_ids(language);
     let source = source_name(&language_id);
     let events = Arc::new(LanguageEvents::new(Some(listener)));
@@ -929,6 +1014,36 @@ fn start_inner(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(test)]
+    if let Some((approval, _)) = &approval {
+        super::typescript_policy::SpawnHooks::run(&approval.spawn_hooks.before_authorize);
+    }
+    if approval.as_ref().is_some_and(|(approval, validate)| {
+        !validate() || !approval.authorize_spawn()
+    }) {
+        events.deactivate();
+        return Err(LspError::Unavailable {
+            message: "TypeScript approval was revoked before spawn".to_owned(),
+        });
+    }
+    #[cfg(test)]
+    if let Some((approval, _)) = &approval {
+        super::typescript_policy::SpawnHooks::run(&approval.spawn_hooks.after_authorize);
+    }
+    // Authorization may win first, yet a now-visible revocation must still prevent the OS call.
+    if approval.as_ref().is_some_and(|(approval, _)| !approval.current()) {
+        events.deactivate();
+        return Err(LspError::Unavailable { message: "TypeScript approval revoked before OS spawn".to_owned() });
+    }
+    #[cfg(test)]
+    if let Some((approval, _)) = &approval {
+        approval.spawn_hooks.attempts.fetch_add(1, Ordering::Relaxed);
+    }
+    #[cfg(test)]
+    if let Some((approval, _)) = &approval {
+        if let Some(cwd) = approval.spawn_hooks.spawn_cwd.lock().unwrap().take() { command.current_dir(cwd); }
+    }
+    // shortcut: path verification races OS spawn; use descriptor execution for atomic replacement protection.
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -941,21 +1056,32 @@ fn start_inner(
             return Err(LspError::Unavailable { message });
         }
     };
+    if let Some((approval, _)) = &approval {
+        approval.child_created.store(true, Ordering::Release);
+    }
+    #[cfg(test)]
+    if let Some((approval, _)) = &approval {
+        approval.spawn_hooks.children.fetch_add(1, Ordering::Relaxed);
+        super::typescript_policy::SpawnHooks::run(&approval.spawn_hooks.after_spawn);
+    }
     let Some(stdin) = child.stdin.take() else {
         let message = format!("{source} language server stdin is unavailable");
         events.status(STATE_FAILED, &message, 0, 0);
-        let _ = child.kill();
-        let _ = child.wait();
+        if let Some((approval, _)) = &approval {
+            approval.retain_orphan(child);
+        } else { let _ = child.kill(); let _ = child.wait(); }
         return Err(LspError::Unavailable { message });
     };
     let Some(stdout) = child.stdout.take() else {
         let message = format!("{source} language server stdout is unavailable");
         events.status(STATE_FAILED, &message, 0, 0);
-        let _ = child.kill();
-        let _ = child.wait();
+        if let Some((approval, _)) = &approval {
+            approval.retain_orphan(child);
+        } else { let _ = child.kill(); let _ = child.wait(); }
         return Err(LspError::Unavailable { message });
     };
     let inner = Arc::new(StdioInner {
+        approval: approval.as_ref().map(|(approval, _)| Arc::clone(approval)),
         language_id: language_id.clone(),
         lsp_language_id,
         source_name: source.clone(),
@@ -983,6 +1109,14 @@ fn start_inner(
         failed_reported: AtomicBool::new(false),
         closed_reported: AtomicBool::new(false),
     });
+    if let Some((approval, _)) = approval
+        && !approval.attach(&inner)
+    {
+        inner.abort();
+        return Err(LspError::Unavailable {
+            message: "TypeScript approval was revoked during spawn".to_owned(),
+        });
+    }
     let reader_inner = Arc::clone(&inner);
     match thread::Builder::new()
         .name(format!("mink-lsp-{language_id}-reader"))
@@ -1049,9 +1183,9 @@ fn start_inner(
             *guard = Some(handle);
         }
     }
-    inner
-        .events
-        .status(STATE_READY, &format!("{source} language server ready"), 0, 0);
+    if inner.approval.is_none() {
+        inner.events.status(STATE_READY, &format!("{source} language server ready"), 0, 0);
+    }
     Ok(inner)
 }
 
@@ -1090,11 +1224,8 @@ where
             if let Some(path) = &location.path {
                 let line = location.selection_range.start.line;
                 let preview = cache.preview_at(path, line);
-                let containing = cache.containing_type_at(
-                    path,
-                    line,
-                    location.selection_range.end.character,
-                );
+                let containing =
+                    cache.containing_type_at(path, line, location.selection_range.end.character);
                 let (project, project_path) = cache.project_for(path, Some(workspace_root));
                 let (version, open) = cache
                     .document(path)
@@ -1208,16 +1339,11 @@ struct ProposalStore {
 }
 
 impl ProposalStore {
-    fn from_open(
-        open: HashMap<PathBuf, (Arc<String>, i64)>,
-        workspace_root: PathBuf,
-    ) -> Self {
+    fn from_open(open: HashMap<PathBuf, (Arc<String>, i64)>, workspace_root: PathBuf) -> Self {
         Self {
             documents: open
                 .into_iter()
-                .map(|(path, (text, version))| {
-                    (path, ProposalSnapshot { text, version })
-                })
+                .map(|(path, (text, version))| (path, ProposalSnapshot { text, version }))
                 .collect(),
             workspace_root,
         }
@@ -1235,7 +1361,9 @@ impl ProposalStore {
         let workspace = self.workspace_root.canonicalize().ok();
         let mut destinations: HashMap<PathBuf, String> = HashMap::new();
         for uri in uris {
-            let unavailable = || ProposalError::DocumentNotSynced { uri: uri.to_string() };
+            let unavailable = || ProposalError::DocumentNotSynced {
+                uri: uri.to_string(),
+            };
             let path = uri_path(uri).ok_or_else(unavailable)?;
             let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
             if let Some(previous) = destinations.insert(canonical.clone(), uri.to_string())
@@ -1307,9 +1435,35 @@ fn review_changes(proposal: EditProposal) -> Vec<ReviewChange> {
 /// Generic stdio language-server backend.
 pub struct StdioLspBackend {
     inner: Arc<StdioInner>,
+    authorization: Option<Arc<DocumentAuthorization>>,
+    owns_process: bool,
 }
 
 impl StdioLspBackend {
+    pub(super) fn publish_ready(&self) {
+        self.inner.events.status(STATE_READY, "TypeScript language server ready", 0, 0);
+    }
+    pub(super) fn open_approved(
+        language: &str,
+        workspace_root: &Path,
+        program: PathBuf,
+        approval: Arc<LaunchApproval>,
+        validate: impl Fn() -> bool,
+    ) -> Result<Arc<Self>, LspError> {
+        let listener: Arc<dyn LanguageListener> = approval.clone();
+        let inner = start_inner(
+            language,
+            workspace_root.to_path_buf(),
+            StdioLaunch {
+                program,
+                args: vec!["--lsp".to_owned(), "--stdio".to_owned()],
+            },
+            DEFAULT_STDIO_TIMEOUT,
+            listener,
+            Some((approval, &validate)),
+        )?;
+        Ok(Arc::new(Self { inner, authorization: None, owns_process: true }))
+    }
     /// Open a session using the process environment for tool lookup.
     pub fn open(
         language: &str,
@@ -1371,6 +1525,9 @@ impl StdioLspBackend {
         let launch = match resolve_launch(language, workspace_root, file_path, tools_dir) {
             Ok(launch) => launch,
             Err(message) => {
+                if is_typescript(language) {
+                    return Err(LspError::Unavailable { message });
+                }
                 let source = source_name(language);
                 listener.status(
                     STATE_LOADING.to_string(),
@@ -1388,8 +1545,9 @@ impl StdioLspBackend {
             launch,
             timeout,
             listener,
+            None,
         )?;
-        Ok(Arc::new(Self { inner }))
+        Ok(Arc::new(Self { inner, authorization: None, owns_process: true }))
     }
 
     /// Open a session from an explicit launch description.
@@ -1400,14 +1558,18 @@ impl StdioLspBackend {
         timeout: Duration,
         listener: Arc<dyn LanguageListener>,
     ) -> Result<Arc<Self>, LspError> {
+        if is_typescript(language) {
+            return Err(LspError::Unavailable { message: "TypeScript explicit launches require an approved document selection".to_owned() });
+        }
         let inner = start_inner(
             language,
             workspace_root.to_path_buf(),
             launch,
             timeout,
             listener,
+            None,
         )?;
-        Ok(Arc::new(Self { inner }))
+        Ok(Arc::new(Self { inner, authorization: None, owns_process: true }))
     }
 
     fn request(
@@ -1417,8 +1579,10 @@ impl StdioLspBackend {
         cancel_key: Option<String>,
         timeout: Duration,
     ) -> Result<Value, LspError> {
+        let cancel_key = cancel_key.map(|key| self.authorization.as_ref().map_or_else(|| key.clone(),
+            |authorization| format!("{}:{key}", authorization.permit.binding_id())));
         self.inner
-            .send_request(method, params, cancel_key, timeout)
+            .send_request_authorized(method, params, cancel_key, timeout, self.authorization.as_ref())
             .map_err(request_failed)
     }
 
@@ -1582,33 +1746,45 @@ impl StdioLspBackend {
 
 impl Drop for StdioLspBackend {
     fn drop(&mut self) {
-        self.inner.shutdown_now();
+        if self.owns_process { self.inner.shutdown_now(); }
     }
 }
 
 impl LanguageBackend for StdioLspBackend {
+    fn bind_typescript(&self, authorization: Arc<DocumentAuthorization>) -> Option<Arc<dyn LanguageBackend>> {
+        if self.inner.shutdown_requested.load(Ordering::Acquire) || !authorization.current() { return None; }
+        Some(Arc::new(Self { inner: Arc::clone(&self.inner), authorization: Some(authorization), owns_process: false }))
+    }
+
     fn language_id(&self) -> &str {
         &self.inner.language_id
     }
 
     fn sync_document(&self, path: &Path, text: &str, version: i64) -> Result<(), LspError> {
+        let wire_version = self.authorization.as_ref().map_or(version, |authorization| authorization.permit.revision as i64);
         let uri = file_uri(path);
         let incremental = self
             .inner
             .capabilities_snapshot()
             .is_some_and(|capabilities| capabilities.incremental_sync);
         let mut documents = self.inner.lock_documents();
+        if let (Some(authorization), Some(document)) = (&self.authorization, documents.get(path)) {
+            if document.text.as_str() != text && document.authorizations.iter()
+                .any(|existing| !Arc::ptr_eq(existing, authorization) && existing.current()) {
+                return Err(LspError::Unavailable { message: "Conflicting live views require reconciled document revisions".to_owned() });
+            }
+        }
         let message = match documents.get(path) {
             Some(document) => {
                 let params = if incremental {
                     match compute_incremental_change(document.text.as_str(), text) {
                         Some((range, replacement)) => {
-                            did_change_incremental_params(&uri, version, range, replacement)
+                            did_change_incremental_params(&uri, wire_version, range, replacement)
                         }
-                        None => did_change_params(&uri, version, text),
+                        None => did_change_params(&uri, wire_version, text),
                     }
                 } else {
-                    did_change_params(&uri, version, text)
+                    did_change_params(&uri, wire_version, text)
                 };
                 Message::Notification {
                     method: LSP_METHOD_DID_CHANGE.to_string(),
@@ -1623,7 +1799,7 @@ impl LanguageBackend for StdioLspBackend {
                         "textDocument": {
                             "uri": uri,
                             "languageId": language_id,
-                            "version": version,
+                            "version": wire_version,
                             "text": text
                         }
                     }),
@@ -1631,11 +1807,17 @@ impl LanguageBackend for StdioLspBackend {
             }
         };
         self.inner
-            .write_message(&message)
+            .write_authorized(&message, self.authorization.as_ref())
             .map_err(request_failed)?;
+        let mut authorizations = documents.get(path).map(|document| document.authorizations.clone()).unwrap_or_default();
+        authorizations.retain(|authorization| authorization.current());
+        if let Some(authorization) = &self.authorization {
+            if !authorizations.iter().any(|existing| Arc::ptr_eq(existing, authorization)) { authorizations.push(Arc::clone(authorization)); }
+        }
         documents.insert(
             path.to_path_buf(),
             OpenDocument {
+                authorizations, wire_version,
                 text: Arc::new(text.to_string()),
                 version,
             },
@@ -1650,6 +1832,14 @@ impl LanguageBackend for StdioLspBackend {
         let Some(_) = documents.get(path) else {
             return Ok(());
         };
+        if let Some(authorization) = &self.authorization {
+            if let Some(document) = documents.get_mut(path) {
+                // A captured handle may only retire its own installed slot, never a later rebind.
+                if !document.authorizations.iter().any(|candidate| Arc::ptr_eq(candidate, authorization)) { return Ok(()); }
+                document.authorizations.retain(|candidate| !Arc::ptr_eq(candidate, authorization) && candidate.current());
+                if !document.authorizations.is_empty() { return Ok(()); }
+            }
+        }
         let uri = file_uri(path);
         let message = Message::Notification {
             method: LSP_METHOD_DID_CLOSE.to_string(),
@@ -2069,9 +2259,8 @@ impl LanguageBackend for StdioLspBackend {
                 self.inner.source_name
             )));
         }
-        let action: Value = serde_json::from_str(payload).map_err(|error| {
-            request_failed(format!("Invalid code action payload: {error}"))
-        })?;
+        let action: Value = serde_json::from_str(payload)
+            .map_err(|error| request_failed(format!("Invalid code action payload: {error}")))?;
         if !action.is_object() {
             return Err(request_failed(
                 "Invalid code action payload: expected an object".to_string(),

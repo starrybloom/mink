@@ -21,6 +21,8 @@ use crate::csharp::signature::SignatureHelp;
 /// capabilities that a server does not advertise degrade to unsupported or
 /// empty results rather than panicking.
 pub trait LanguageBackend: Send + Sync {
+    fn bind_typescript(&self, _authorization: std::sync::Arc<super::typescript_routing::DocumentAuthorization>)
+        -> Option<std::sync::Arc<dyn LanguageBackend>> { None }
     /// Normalized language identifier (for example `typescript`, `css`, `sql`).
     fn language_id(&self) -> &str;
 
