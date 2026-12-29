@@ -5,6 +5,97 @@ use std::time::{Duration, Instant};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+#[test]
+fn post_authorization_identity_replacement_denies_spawn_and_rechecks_restart() {
+    for source in 0..3 {
+        for mutation in 0..3 {
+            let f = Fixture::new(source != 0);
+            let path = match source {
+                0 => &f.bundle,
+                1 => &f.home,
+                _ => &f.path,
+            };
+            f.install(path);
+            let selection = f.resolve().unwrap();
+            let hooks = Arc::clone(&f.policy.spawn_hooks);
+            let (reached, wait_reached) = std::sync::mpsc::sync_channel(0);
+            let (release, wait_release) = std::sync::mpsc::sync_channel(0);
+            *hooks.after_authorize.lock().unwrap() = Some(Box::new(move || {
+                reached.send(()).unwrap();
+                wait_release.recv_timeout(Duration::from_secs(10)).unwrap();
+            }));
+            let opening = std::thread::spawn(move || {
+                selection.open("typescript".to_owned(), Arc::new(Recorder::default()))
+            });
+            wait_reached.recv_timeout(Duration::from_secs(10)).unwrap();
+            match mutation {
+                0 => {
+                    let replacement = path.with_extension("replacement");
+                    f.install(&replacement);
+                    fs::rename(replacement, path).unwrap();
+                }
+                1 => fs::remove_file(path).unwrap(),
+                _ => fs::write(path, "#!/bin/sh\nexit 0\n").unwrap(),
+            }
+            release.send(()).unwrap();
+            assert!(opening.join().unwrap().is_err());
+            assert_eq!(hooks.attempts.load(Ordering::Acquire), 0);
+            assert_eq!(hooks.children.load(Ordering::Acquire), 0);
+            assert_eq!(spawns(path), 0);
+            assert!(f.policy.scope.state.lock().unwrap().launches.is_empty());
+            drain(f.policy.invalidate());
+            if source != 0 {
+                assert!(f.policy.set_trusted(true).is_none());
+            }
+            f.install(path);
+            let valid = f.open();
+            valid.shutdown();
+            assert_eq!(hooks.attempts.load(Ordering::Acquire), 1);
+            assert_eq!(hooks.children.load(Ordering::Acquire), 1);
+            let restart = f.resolve().unwrap();
+            let target = path.clone();
+            let replacement = path.with_extension("restart");
+            f.install(&replacement);
+            *hooks.after_authorize.lock().unwrap() =
+                Some(Box::new(move || fs::rename(replacement, target).unwrap()));
+            assert!(
+                restart
+                    .open("typescript".to_owned(), Arc::new(Recorder::default()))
+                    .is_err()
+            );
+            assert_eq!(hooks.attempts.load(Ordering::Acquire), 1);
+            assert_eq!(hooks.children.load(Ordering::Acquire), 1);
+            drain(f.policy.invalidate());
+            assert!(f.policy.scope.state.lock().unwrap().launches.is_empty());
+        }
+    }
+}
+
+#[test]
+fn post_authorization_bundle_provenance_change_denies_spawn() {
+    let f = Fixture::new(false);
+    f.install(&f.bundle);
+    let plist = f.app.join("Contents/Info.plist");
+    let original = fs::read(&plist).unwrap();
+    *f.policy.spawn_hooks.after_authorize.lock().unwrap() = Some(Box::new(move || {
+        fs::write(plist, "<plist><dict/></plist>").unwrap();
+    }));
+    assert!(
+        f.resolve()
+            .unwrap()
+            .open("typescript".to_owned(), Arc::new(Recorder::default()))
+            .is_err()
+    );
+    assert_eq!(f.policy.spawn_hooks.attempts.load(Ordering::Acquire), 0);
+    assert_eq!(f.policy.spawn_hooks.children.load(Ordering::Acquire), 0);
+    drain(f.policy.invalidate());
+    assert!(f.policy.scope.state.lock().unwrap().launches.is_empty());
+    fs::write(f.app.join("Contents/Info.plist"), original).unwrap();
+    let fresh = f.open();
+    fresh.shutdown();
+    assert_eq!(f.policy.spawn_hooks.attempts.load(Ordering::Acquire), 1);
+}
+
 struct Tree(PathBuf);
 impl Tree {
     fn new() -> Self {
@@ -1234,27 +1325,74 @@ fn failed_switch_reconfirms_prior_owner_and_only_proven_aliases_deduplicate() {
     f.install(&f.bundle);
     let process = f.open();
     let main = f.tree.0.join("main.ts");
-    let old = process.bind_document(Arc::clone(&f.document), Arc::new(BoundRecorder::default())).unwrap();
+    let old = process
+        .bind_document(Arc::clone(&f.document), Arc::new(BoundRecorder::default()))
+        .unwrap();
     let alias = f.tree.0.with_extension("workspace-alias");
     symlink(&f.tree.0, &alias).unwrap();
     let pending = f.authority.begin_roster_change();
     let restored = f.authority.begin_roster_change();
     assert!(!f.authority.publish_workspaces(pending, vec![], true));
-    assert!(f.authority.publish_workspaces(restored, vec![
-        Owner { incarnation: "fixture-owner".to_owned(), root: Some(f.tree.0.to_string_lossy().into_owned()) },
-        Owner { incarnation: "fixture-owner".to_owned(), root: Some(alias.to_string_lossy().into_owned()) },
-        Owner { incarnation: "accounted-home-scene".to_owned(), root: None },
-    ], true));
-    let revision = f.authority.begin_document_change("fixture-view".to_owned(), "restored-visit".to_owned());
-    let restored = publish_at(&f, restored, revision, "fixture-view", "restored-visit", Some("fixture-owner"), Some(&main), true, true).unwrap();
-    let restored = process.bind_document(restored, Arc::new(BoundRecorder::default())).unwrap();
-    assert!(old.sync_document(main.to_string_lossy().into_owned(), "stale".to_owned(), 1).is_err());
-    restored.sync_document(main.to_string_lossy().into_owned(), "restored".to_owned(), 1).unwrap();
+    assert!(f.authority.publish_workspaces(
+        restored,
+        vec![
+            Owner {
+                incarnation: "fixture-owner".to_owned(),
+                root: Some(f.tree.0.to_string_lossy().into_owned())
+            },
+            Owner {
+                incarnation: "fixture-owner".to_owned(),
+                root: Some(alias.to_string_lossy().into_owned())
+            },
+            Owner {
+                incarnation: "accounted-home-scene".to_owned(),
+                root: None
+            },
+        ],
+        true
+    ));
+    let revision = f
+        .authority
+        .begin_document_change("fixture-view".to_owned(), "restored-visit".to_owned());
+    let restored = publish_at(
+        &f,
+        restored,
+        revision,
+        "fixture-view",
+        "restored-visit",
+        Some("fixture-owner"),
+        Some(&main),
+        true,
+        true,
+    )
+    .unwrap();
+    let restored = process
+        .bind_document(restored, Arc::new(BoundRecorder::default()))
+        .unwrap();
+    assert!(
+        old.sync_document(main.to_string_lossy().into_owned(), "stale".to_owned(), 1)
+            .is_err()
+    );
+    restored
+        .sync_document(
+            main.to_string_lossy().into_owned(),
+            "restored".to_owned(),
+            1,
+        )
+        .unwrap();
     wait_until(|| sync_packets(&f.bundle) == 1);
     let outside = Tree::new();
     fs::remove_file(&alias).unwrap();
     symlink(&outside.0, &alias).unwrap();
-    assert!(restored.sync_document(main.to_string_lossy().into_owned(), "redirected".to_owned(), 1).is_err());
+    assert!(
+        restored
+            .sync_document(
+                main.to_string_lossy().into_owned(),
+                "redirected".to_owned(),
+                1
+            )
+            .is_err()
+    );
     process.shutdown();
     fs::remove_file(alias).unwrap();
     assert_eq!(sync_packets(&f.bundle), 1);

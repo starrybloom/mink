@@ -1030,10 +1030,10 @@ fn start_inner(
     if let Some((approval, _)) = &approval {
         super::typescript_policy::SpawnHooks::run(&approval.spawn_hooks.after_authorize);
     }
-    // Authorization may win first, yet a now-visible revocation must still prevent the OS call.
-    if approval.as_ref().is_some_and(|(approval, _)| !approval.current()) {
+    // Filesystem verification stays outside the gate; check cancellation again after it.
+    if approval.as_ref().is_some_and(|(approval, validate)| !validate() || !approval.current()) {
         events.deactivate();
-        return Err(LspError::Unavailable { message: "TypeScript approval revoked before OS spawn".to_owned() });
+        return Err(LspError::Unavailable { message: "TypeScript executable or approval changed before OS spawn".to_owned() });
     }
     #[cfg(test)]
     if let Some((approval, _)) = &approval {
