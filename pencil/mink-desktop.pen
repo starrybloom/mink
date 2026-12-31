@@ -1142469,6 +1142469,584 @@
               ]
             }
           ]
+        },
+        {
+          "type": "frame",
+          "id": "mb1wi",
+          "x": 0,
+          "y": 85900,
+          "name": "Mink — Debugger unavailable · compact, 720 × 480 at 200% (drawn 360 × 240) (Dark)",
+          "theme": {
+            "mode": "dark"
+          },
+          "width": 360,
+          "height": 240,
+          "fill": "#00000080",
+          "layout": "vertical",
+          "padding": 8,
+          "clip": true,
+          "children": [
+            {
+              "type": "frame",
+              "id": "S37Fd",
+              "name": "Dialog card",
+              "width": "fill_container",
+              "height": "fill_container",
+              "stroke": "$outline",
+              "strokeWidth": 1,
+              "fill": "$surface-popover",
+              "cornerRadius": 8,
+              "layout": "vertical",
+              "clip": true,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "scCUp",
+                  "name": "Header · pinned",
+                  "width": "fill_container",
+                  "stroke": "$separator",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "gap": 8,
+                  "padding": [
+                    8,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "B7DpdZ",
+                      "name": "circle-x",
+                      "width": 16,
+                      "height": 16,
+                      "library": "lucide",
+                      "icon": "circle-x",
+                      "fill": "$mink-fail"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "xUZ2x",
+                      "name": "Title block",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "mUt8X",
+                          "name": "Managed debugger is unavailabl",
+                          "fill": "$mink-ink",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 13,
+                          "fontWeight": "600",
+                          "content": "Managed debugger is unavailable"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "c4L57",
+                          "name": "Missing badge",
+                          "height": 18,
+                          "fill": "#F59A9929",
+                          "cornerRadius": 9,
+                          "gap": 4,
+                          "padding": [
+                            0,
+                            7
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "lQGcy",
+                              "name": "triangle-alert",
+                              "width": 10,
+                              "height": 10,
+                              "library": "lucide",
+                              "icon": "triangle-alert",
+                              "fill": "$mink-fail"
+                            },
+                            {
+                              "type": "text",
+                              "id": "ANs1t",
+                              "name": "Missing",
+                              "fill": "$mink-ink",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 10.5,
+                              "fontWeight": "600",
+                              "content": "Missing"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "rOJp1",
+                      "name": "x",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "x",
+                      "fill": "$mink-sub"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "uU9Rr",
+                  "name": "Body · vertical scroll only",
+                  "width": "fill_container",
+                  "height": "fill_container",
+                  "gap": 4,
+                  "clip": true,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "JMqCE",
+                      "name": "Scrolled content",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 6,
+                      "padding": [
+                        8,
+                        10
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "cBVxL",
+                          "name": "Mink could not locate a runnab",
+                          "width": "fill_container",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 12,
+                          "fontWeight": "normal",
+                          "content": "Mink could not locate a runnable netcoredbg executable.",
+                          "textGrowth": "fixed-width"
+                        },
+                        {
+                          "type": "text",
+                          "id": "sq6HS",
+                          "name": "Recovery steps",
+                          "fill": "$mink-ink",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 12,
+                          "fontWeight": "600",
+                          "content": "Recovery steps"
+                        },
+                        {
+                          "type": "text",
+                          "id": "DmeDV",
+                          "name": "1. Set NETCOREDBG_PATH to the ",
+                          "width": "fill_container",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 12,
+                          "fontWeight": "normal",
+                          "content": "1. Set NETCOREDBG_PATH to the executable, or place it on PATH.",
+                          "textGrowth": "fixed-width"
+                        },
+                        {
+                          "type": "text",
+                          "id": "i5Lxf",
+                          "name": "2. Choose Retry Check. Run Wit",
+                          "width": "fill_container",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 12,
+                          "fontWeight": "normal",
+                          "content": "2. Choose Retry Check. Run Without Debugger remains available.",
+                          "textGrowth": "fixed-width"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DDIC3",
+                      "name": "Scroll thumb",
+                      "width": 4,
+                      "height": 40,
+                      "fill": "$mink-sub",
+                      "cornerRadius": 2
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "c0Kq3",
+                  "name": "Footer · pinned",
+                  "width": "fill_container",
+                  "height": 44,
+                  "stroke": "$separator",
+                  "strokeWidth": {
+                    "top": 1
+                  },
+                  "gap": 8,
+                  "padding": [
+                    0,
+                    10
+                  ],
+                  "justifyContent": "end",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "GRDzR",
+                      "name": "Run Without Debugger",
+                      "height": 28,
+                      "stroke": "$outline",
+                      "strokeWidth": 1,
+                      "fill": "$surface-control",
+                      "cornerRadius": 6,
+                      "padding": [
+                        0,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "oZoCa",
+                          "name": "Run Without Debugger",
+                          "fill": "$mink-ink",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 12.5,
+                          "fontWeight": "normal",
+                          "content": "Run Without Debugger"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "sjYIg",
+                      "name": "Focus ring · initial focus",
+                      "stroke": "$mink-link",
+                      "strokeWidth": 2,
+                      "cornerRadius": 8,
+                      "padding": 2,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "WdZvp",
+                          "name": "Retry Check",
+                          "height": 28,
+                          "fill": "$accent",
+                          "cornerRadius": 6,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "X95W1C",
+                              "name": "Retry Check",
+                              "fill": "#FFFFFF",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12.5,
+                              "fontWeight": "500",
+                              "content": "Retry Check"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "mKbJo",
+          "x": 400,
+          "y": 85900,
+          "name": "Mink — Debugger unavailable · compact, 720 × 480 at 200% (drawn 360 × 240) (Light)",
+          "theme": {
+            "mode": "light"
+          },
+          "width": 360,
+          "height": 240,
+          "fill": "#00000080",
+          "layout": "vertical",
+          "padding": 8,
+          "clip": true,
+          "children": [
+            {
+              "type": "frame",
+              "id": "gpwYy",
+              "name": "Dialog card",
+              "width": "fill_container",
+              "height": "fill_container",
+              "stroke": "$outline",
+              "strokeWidth": 1,
+              "fill": "$surface-popover",
+              "cornerRadius": 8,
+              "layout": "vertical",
+              "clip": true,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "KKkKR",
+                  "name": "Header · pinned",
+                  "width": "fill_container",
+                  "stroke": "$separator",
+                  "strokeWidth": {
+                    "bottom": 1
+                  },
+                  "gap": 8,
+                  "padding": [
+                    8,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "hyLQ6",
+                      "name": "circle-x",
+                      "width": 16,
+                      "height": 16,
+                      "library": "lucide",
+                      "icon": "circle-x",
+                      "fill": "$mink-fail"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "d6977",
+                      "name": "Title block",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "BKlWZ",
+                          "name": "Managed debugger is unavailabl",
+                          "fill": "$mink-ink",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 13,
+                          "fontWeight": "600",
+                          "content": "Managed debugger is unavailable"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "cEB3G",
+                          "name": "Missing badge",
+                          "height": 18,
+                          "fill": "#F59A9929",
+                          "cornerRadius": 9,
+                          "gap": 4,
+                          "padding": [
+                            0,
+                            7
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "t1BYH",
+                              "name": "triangle-alert",
+                              "width": 10,
+                              "height": 10,
+                              "library": "lucide",
+                              "icon": "triangle-alert",
+                              "fill": "$mink-fail"
+                            },
+                            {
+                              "type": "text",
+                              "id": "CXaCX",
+                              "name": "Missing",
+                              "fill": "$mink-ink",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 10.5,
+                              "fontWeight": "600",
+                              "content": "Missing"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "id": "pC2DM",
+                      "name": "x",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "x",
+                      "fill": "$mink-sub"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "F8sQao",
+                  "name": "Body · vertical scroll only",
+                  "width": "fill_container",
+                  "height": "fill_container",
+                  "gap": 4,
+                  "clip": true,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "N6hSK9",
+                      "name": "Scrolled content",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 6,
+                      "padding": [
+                        8,
+                        10
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "TD3r0",
+                          "name": "Mink could not locate a runnab",
+                          "width": "fill_container",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 12,
+                          "fontWeight": "normal",
+                          "content": "Mink could not locate a runnable netcoredbg executable.",
+                          "textGrowth": "fixed-width"
+                        },
+                        {
+                          "type": "text",
+                          "id": "J7eiO",
+                          "name": "Recovery steps",
+                          "fill": "$mink-ink",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 12,
+                          "fontWeight": "600",
+                          "content": "Recovery steps"
+                        },
+                        {
+                          "type": "text",
+                          "id": "prWnn",
+                          "name": "1. Set NETCOREDBG_PATH to the ",
+                          "width": "fill_container",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 12,
+                          "fontWeight": "normal",
+                          "content": "1. Set NETCOREDBG_PATH to the executable, or place it on PATH.",
+                          "textGrowth": "fixed-width"
+                        },
+                        {
+                          "type": "text",
+                          "id": "guKcR",
+                          "name": "2. Choose Retry Check. Run Wit",
+                          "width": "fill_container",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 12,
+                          "fontWeight": "normal",
+                          "content": "2. Choose Retry Check. Run Without Debugger remains available.",
+                          "textGrowth": "fixed-width"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "E6ln0E",
+                      "name": "Scroll thumb",
+                      "width": 4,
+                      "height": 40,
+                      "fill": "$mink-sub",
+                      "cornerRadius": 2
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "B2vJEo",
+                  "name": "Footer · pinned",
+                  "width": "fill_container",
+                  "height": 44,
+                  "stroke": "$separator",
+                  "strokeWidth": {
+                    "top": 1
+                  },
+                  "gap": 8,
+                  "padding": [
+                    0,
+                    10
+                  ],
+                  "justifyContent": "end",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "bAe2z",
+                      "name": "Run Without Debugger",
+                      "height": 28,
+                      "stroke": "$outline",
+                      "strokeWidth": 1,
+                      "fill": "$surface-control",
+                      "cornerRadius": 6,
+                      "padding": [
+                        0,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "pLHeO",
+                          "name": "Run Without Debugger",
+                          "fill": "$mink-ink",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 12.5,
+                          "fontWeight": "normal",
+                          "content": "Run Without Debugger"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Yw2or",
+                      "name": "Focus ring · initial focus",
+                      "stroke": "$mink-link",
+                      "strokeWidth": 2,
+                      "cornerRadius": 8,
+                      "padding": 2,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "prNTy",
+                          "name": "Retry Check",
+                          "height": 28,
+                          "fill": "$accent",
+                          "cornerRadius": 6,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "Q1ycc",
+                              "name": "Retry Check",
+                              "fill": "#FFFFFF",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12.5,
+                              "fontWeight": "500",
+                              "content": "Retry Check"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
         }
       ]
     },

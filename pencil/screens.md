@@ -292,10 +292,13 @@ Extends the [Tests / Explorer](./mink-desktop.pen#EXoCS) baseline across multi-t
 | Narrow · Exception Helper capped, stack trace scrolls, actions pinned (900 × 600) | #868, #819 | [Dark](./mink-desktop.pen#dlKbo) | [Light](./mink-desktop.pen#QyvEZ) |
 | Narrow · Breakpoint settings flips above the line (900 × 600) | #868, #119 | [Dark](./mink-desktop.pen#baDkN) | [Light](./mink-desktop.pen#rGYBp) |
 | States · Evaluation pending, process scan, omitted output, ended session kept | #857, #858, #860 | [Dark](./mink-desktop.pen#ZcFZw) | [Light](./mink-desktop.pen#YpZkP) |
+| Debugger unavailable · compact dialog, 720 × 480 at 200% (drawn 360 × 240) | #911, #912, #913 | [Dark](./mink-desktop.pen#mb1wi) | [Light](./mink-desktop.pen#mKbJo) |
 
 **Narrow layout rules (#868):** the toolbar keeps Continue, Stop, stepping and the status label; Restart, Hot Reload and, where there is no room, the thread selector move to the overflow menu, and the thread selector shortens to `#12`. The historical banner uses [Debug / Historical banner · Compact](./mink-desktop.pen#VovWB). Exception Helper caps to the visible editor and scrolls only its stack trace. Breakpoint settings flips above the line when there is no room below.
 
 **Break All while stepping (#840):** once the adapter accepts a step or Run to Cursor, the [Stepping toolbar](./mink-desktop.pen#VK9Ev) keeps Break All enabled. Pause and the step commands stay locked only while a request is pending. A pause in a frame with no source shows no current line; the [Call Stack](./mink-desktop.pen#HiugO) stays usable.
+
+**Debugger unavailable dialog (#911–#913):** focus starts on Retry Check and stays inside the dialog (Run Without Debugger, Retry Check, Close, and any focusable content); Esc closes and returns focus to where it was. The card never exceeds the window: header and actions stay pinned, the body alone scrolls vertically and wraps. The state badge text uses primary ink; only its icon and wash use the failure color.
 
 **Editor and Explorer:** C# code starts at 80 pt. Explorer headers read Reveal in Explorer, New, Collapse All.
 
