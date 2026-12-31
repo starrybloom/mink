@@ -42,22 +42,11 @@ test/                   All tests, grouped by platform/domain/feature
 Requires Rust (edition 2024), Swift 6.1+ (macOS 14+), and [just](https://github.com/casey/just).
 
 The bundled .NET debugger is netcoredbg **3.2.0-1092**, SHA256-pinned in
-`tools/bundled-tools.lock.json`. Samsung supplies only an **arm64 macOS** artifact
-for this release. `scripts/provision-netcoredbg.sh` and `scripts/bundle-app.sh`
-bundle it on Apple Silicon and omit it on Intel macOS, including stale resource
-copies. Apple Silicon packaging retains architecture, `otool -L`, and signing
-checks. Downloads happen only when provisioning explicitly uses `--fetch`, never
-at app startup.
-
-On Intel macOS (`x86_64`), supply a compatible macOS x64 debugger by setting
-`NETCOREDBG_PATH` to the executable or its containing directory, or placing
-`netcoredbg` on `PATH`. Mink checks these in that order, skips incompatible Mach-O
-architectures without executing them, and reports setup guidance through the
-existing Debugger Unavailable state (#29). Choose **Retry Check** to rescan after
-setup; environment changes must be visible to the Mink process (relaunch when
-changing its inherited environment). **Run Without Debugger** remains available
-and normal Run has no debugger dependency. Intel resolution ignores bundled and
-cached adapters because this release's bundled macOS adapter cannot run there.
+`tools/bundled-tools.lock.json`. The supported Mac debugger target is
+**macos-arm64** (Apple Silicon M1 or newer). `scripts/provision-netcoredbg.sh`
+and `scripts/bundle-app.sh` bundle it and check its architecture, linkage and
+signature. Downloads happen only when provisioning explicitly uses `--fetch`,
+never at app startup.
 
 ```sh
 just bindings     # build Rust workspace (build.rs regenerates UniFFI bindings)

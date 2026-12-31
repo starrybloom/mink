@@ -98,15 +98,6 @@ class NetcoredbgPackagingTests(unittest.TestCase):
         self.assertEqual(tool["assets"]["macos-arm64"]["sha256"],
                          "f4fa33b3ff874910cc184b4bb3b9c56d0abdf5c6521cee0b144d7c6e4a6e59ea")
 
-    def test_intel_provisioning_skips_fetch_and_preserves_dest(self):
-        args = self.fetch_fixture(digest="0" * 64)
-        sentinel = self.write("dest/sentinel")
-        self.env["CHECK_ARCH"] = "x86_64"
-        output = self.run_script("provision-netcoredbg.sh", *args)
-        self.assertIn("arm64-only", output)
-        self.assertTrue(sentinel.exists())
-        self.assertFalse((self.root / "cache").exists())
-
     def test_arm64_fetch_verifies_digest_and_rejects_mismatch(self):
         args = self.fetch_fixture(digest="0" * 64)
         sentinel = self.write("dest/sentinel")
@@ -126,23 +117,15 @@ class NetcoredbgPackagingTests(unittest.TestCase):
         self.env["CHECK_DYLIB"] = "/opt/homebrew/lib/libinvalid.dylib"
         self.assertIn("non-system", self.run_script("provision-netcoredbg.sh", *args, succeeds=False))
 
-    def test_bundle_omits_all_intel_copies_and_retains_arm64_signing(self):
+    def test_bundle_verifies_and_signs_the_arm64_adapter(self):
         self.bundle_fixtures()
-        for arch in ["arm64", "x86_64"]:
-            with self.subTest(arch=arch):
-                self.env["CHECK_ARCH"] = arch
-                self.log.write_text("")
-                self.run_script("bundle-app.sh", "--skip-provision")
-                app = self.root / "dist/Mink.app"
-                debugger = app / "Contents/Resources/netcoredbg/netcoredbg"
-                self.assertEqual(debugger.exists(), arch == "arm64")
-                self.assertEqual(len(list(app.rglob("netcoredbg"))), 2 if arch == "arm64" else 0)
-                log = self.log.read_text()
-                self.assertIn("codesign --verify --deep --strict", log)
-                self.assertEqual("netcoredbg/libdbgshim.dylib" in log, arch == "arm64")
-                if arch == "arm64":
-                    self.assertIn("-verify_arch arm64", log)
-                    self.assertIn(f"codesign --force --sign - {debugger}", log)
+        self.run_script("bundle-app.sh", "--skip-provision")
+        debugger = self.root / "dist/Mink.app/Contents/Resources/netcoredbg/netcoredbg"
+        self.assertTrue(debugger.exists())
+        log = self.log.read_text()
+        self.assertIn("-verify_arch arm64", log)
+        self.assertIn(f"codesign --force --sign - {debugger}", log)
+        self.assertIn("codesign --verify --deep --strict", log)
 
     def test_arm64_bundle_rejects_wrong_architecture_and_signing_failure(self):
         self.bundle_fixtures()

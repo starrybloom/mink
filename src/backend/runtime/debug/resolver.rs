@@ -8,8 +8,6 @@
 //!   3. `NETCOREDBG_PATH` (file or directory)
 //!   4. `PATH`
 //!   5. `~/.mink/tools/netcoredbg/netcoredbg`
-//! Intel macOS uses only compatible `NETCOREDBG_PATH`, then `PATH` entries:
-//! the pinned macOS debugger is arm64-only (#827).
 //!
 //! Hot Reload helpers use the same bundled-first order and require both
 //! `MinkHotReloadHook.dll` and `MinkHotReloadDelta.dll`.
@@ -44,7 +42,6 @@ const SOURCE_NONE: &str = "none";
 
 const RECOVERY_HINT: &str =
     "Bundle the debugger with ./scripts/provision-netcoredbg.sh or set NETCOREDBG_PATH.";
-const INTEL_MACOS_RECOVERY: &str = "Host: macOS x86_64 (Intel). Mink bundles netcoredbg 3.2.0-1092 only on Apple Silicon (arm64). Set NETCOREDBG_PATH to a compatible macOS x64 netcoredbg executable or its containing directory, or put it on PATH, then choose Retry Check. Run Without Debugger remains available.";
 
 /// Filesystem and environment inputs used for debugger resolution.
 /// [`resolve_debugger`] fills these from the real process environment; tests
@@ -75,9 +72,6 @@ pub fn resolve_debugger_in(
     paths: &ResolverPaths,
     probe_timeout: Duration,
 ) -> DebugAdapterResolution {
-    if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        return resolve_intel_macos(paths, probe_timeout, run_version_probe);
-    }
     let hot_reload_dir = resolve_hot_reload_dir_in(paths)
         .map(|dir| dir.to_string_lossy().into_owned());
     let Some((program_path, source)) = first_existing_debugger(paths) else {
@@ -92,80 +86,7 @@ pub fn resolve_debugger_in(
         };
     };
     let outcome = run_version_probe(&program_path, probe_timeout);
-    classify_probe(&program_path, source, outcome, hot_reload_dir, RECOVERY_HINT)
-}
-
-fn resolve_intel_macos(
-    paths: &ResolverPaths,
-    probe_timeout: Duration,
-    probe: impl Fn(&Path, Duration) -> ProbeOutcome,
-) -> DebugAdapterResolution {
-    let hot_reload_dir =
-        resolve_hot_reload_dir_in(paths).map(|dir| dir.to_string_lossy().into_owned());
-    let mut failure = None;
-    let candidates = paths
-        .env_debugger_path
-        .iter()
-        .map(|path| (path, SOURCE_ENV))
-        .chain(paths.path_dirs.iter().map(|path| (path, SOURCE_PATH)));
-    for (candidate, source) in candidates {
-        let Some(program) = find_in_dir(candidate, "netcoredbg") else {
-            continue;
-        };
-        // Inspect Mach-O slices without executing an incompatible adapter (#827).
-        let compatible = Command::new("/usr/bin/file")
-            .arg("-b")
-            .arg(&program)
-            .stderr(Stdio::null())
-            .output()
-            .is_ok_and(|output| {
-                let info = String::from_utf8_lossy(&output.stdout);
-                output.status.success()
-                    && info.contains("Mach-O")
-                    && info.contains("executable")
-                    && info.split_whitespace().any(|arch| arch == "x86_64")
-            });
-        let mut resolution = if compatible {
-            classify_probe(
-                &program,
-                source,
-                probe(&program, probe_timeout),
-                hot_reload_dir.clone(),
-                INTEL_MACOS_RECOVERY,
-            )
-        } else {
-            DebugAdapterResolution {
-                available: false,
-                program_path: Some(program.to_string_lossy().into_owned()),
-                source: source.to_string(),
-                version: None,
-                hot_reload_dir: hot_reload_dir.clone(),
-                state: STATE_INCOMPATIBLE.to_string(),
-                message: format!(
-                    "{} is not a compatible macOS x64 Mach-O debugger.",
-                    program.display()
-                ),
-            }
-        };
-        if resolution.available {
-            return resolution;
-        }
-        if !compatible {
-            resolution
-                .message
-                .push_str(&format!(" {INTEL_MACOS_RECOVERY}"));
-        }
-        failure.get_or_insert(resolution);
-    }
-    failure.unwrap_or_else(|| DebugAdapterResolution {
-        available: false,
-        program_path: None,
-        source: SOURCE_NONE.to_string(),
-        version: None,
-        hot_reload_dir,
-        state: STATE_MISSING.to_string(),
-        message: format!("Debugger unavailable. {INTEL_MACOS_RECOVERY}"),
-    })
+    classify_probe(&program_path, source, outcome, hot_reload_dir)
 }
 
 /// Resolves the Hot Reload helper directory from the current process
@@ -444,7 +365,6 @@ fn classify_probe(
     source: &str,
     outcome: ProbeOutcome,
     hot_reload_dir: Option<String>,
-    recovery_hint: &str,
 ) -> DebugAdapterResolution {
     let program_string = program.to_string_lossy().into_owned();
     let failed = |message: String| DebugAdapterResolution {
@@ -464,14 +384,14 @@ fn classify_probe(
             version: None,
             hot_reload_dir,
             state: STATE_MISSING.to_string(),
-            message: format!("netcoredbg was not found. {recovery_hint}"),
+            message: format!("netcoredbg was not found. {RECOVERY_HINT}"),
         },
         ProbeOutcome::TimedOut => failed(format!(
-            "The netcoredbg version check timed out for {}. {recovery_hint}",
+            "The netcoredbg version check timed out for {}. Verify the bundled debugger runs on this machine and re-run ./scripts/provision-netcoredbg.sh.",
             program.display()
         )),
         ProbeOutcome::IoError(detail) => failed(format!(
-            "Could not run the debugger at {} ({detail}). Verify it is executable. {recovery_hint}",
+            "Could not run the debugger at {} ({detail}). Verify it is executable or re-run ./scripts/provision-netcoredbg.sh.",
             program.display()
         )),
         ProbeOutcome::Exited {
@@ -505,7 +425,7 @@ fn classify_probe(
                     hot_reload_dir,
                     state: STATE_INCOMPATIBLE.to_string(),
                     message: format!(
-                        "netcoredbg {version} at {} is too old; Mink requires netcoredbg 3.x. {recovery_hint}",
+                        "netcoredbg {version} at {} is too old; Mink requires netcoredbg 3.x. Bundle 3.2.0-1092 with ./scripts/provision-netcoredbg.sh.",
                         program.display()
                     ),
                 };
@@ -519,7 +439,7 @@ fn classify_probe(
                 hot_reload_dir,
                 state: STATE_INCOMPATIBLE.to_string(),
                 message: format!(
-                    "The debugger at {} reported an unrecognized version ({detail}). {recovery_hint}",
+                    "The debugger at {} reported an unrecognized version ({detail}). Replace it with netcoredbg 3.2.0-1092 via ./scripts/provision-netcoredbg.sh.",
                     program.display()
                 ),
             }
@@ -533,7 +453,7 @@ fn classify_probe(
                 .or_else(|| first_line(&stdout))
                 .unwrap_or_else(|| code.map_or_else(|| "no output".to_string(), |c| format!("exit {c}")));
             failed(format!(
-                "netcoredbg --version failed at {} ({detail}). {recovery_hint}",
+                "netcoredbg --version failed at {} ({detail}). Re-run ./scripts/provision-netcoredbg.sh to restore the bundled debugger.",
                 program.display()
             ))
         }
@@ -547,175 +467,6 @@ fn parse_version_token(line: &str) -> Option<&str> {
         None
     } else {
         Some(token)
-    }
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod intel_macos_tests {
-    use super::*;
-    use std::cell::RefCell;
-
-    struct Fixture(PathBuf);
-
-    impl Fixture {
-        fn new() -> Self {
-            let (files, _, _) = OutputFiles::create().expect("unique fixture path");
-            let root = files.stdout_path.with_extension("dir");
-            std::fs::create_dir(&root).expect("fixture dir");
-            Self(root)
-        }
-
-        fn macho(&self, name: &str, cpu: u32) -> PathBuf {
-            let dir = self.0.join(name);
-            std::fs::create_dir_all(&dir).expect("candidate dir");
-            let path = dir.join("netcoredbg");
-            // Header-only fixtures are inspected by real file; probes are simulated.
-            let header: Vec<u8> = [0xfeedfacf, cpu, 3, 2, 0, 0, 0, 0]
-                .into_iter()
-                .flat_map(u32::to_le_bytes)
-                .collect();
-            std::fs::write(&path, header).expect("Mach-O header");
-            path
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn version_probe(_: &Path, _: Duration) -> ProbeOutcome {
-        ProbeOutcome::Exited {
-            code: Some(0),
-            stdout: "NET Core debugger 3.2.0-1092".into(),
-            stderr: String::new(),
-        }
-    }
-
-    #[test]
-    fn absent_ignores_bundled_and_cache_and_guides_retry() {
-        let fixture = Fixture::new();
-        let bundled = fixture.macho("bundled", 0x0100000c);
-        fixture.macho("home/.mink/tools/netcoredbg", 0x01000007);
-        let paths = ResolverPaths {
-            bundled_debugger_dir: Some(bundled),
-            executable_dir: Some(fixture.0.join("Contents/MacOS")),
-            home_dir: Some(fixture.0.join("home")),
-            ..Default::default()
-        };
-        fixture.macho("Contents/Resources/netcoredbg", 0x0100000c);
-        let result = resolve_intel_macos(&paths, PROBE_TIMEOUT, |_, _| panic!("must not probe"));
-        assert_eq!(result.state, STATE_MISSING);
-        for guidance in [
-            "x86_64",
-            "arm64",
-            "NETCOREDBG_PATH",
-            "executable",
-            "directory",
-            "PATH",
-            "Retry Check",
-            "Run Without Debugger",
-        ] {
-            assert!(result.message.contains(guidance), "{}", result.message);
-        }
-        assert!(result.program_path.is_none());
-    }
-
-    #[test]
-    fn compatible_override_accepts_file_or_directory_before_path() {
-        let fixture = Fixture::new();
-        let env = fixture.macho("env", 0x01000007);
-        let fallback = fixture.macho("path", 0x01000007);
-        for override_path in [env.clone(), env.parent().unwrap().to_path_buf()] {
-            let paths = ResolverPaths {
-                env_debugger_path: Some(override_path),
-                path_dirs: vec![fallback.parent().unwrap().to_path_buf()],
-                ..Default::default()
-            };
-            let result = resolve_intel_macos(&paths, PROBE_TIMEOUT, |path, timeout| {
-                assert_eq!(path, env);
-                version_probe(path, timeout)
-            });
-            assert!(result.available);
-            assert_eq!(result.source, SOURCE_ENV);
-        }
-    }
-
-    #[test]
-    fn wrong_architecture_is_never_probed_and_retry_finds_replacement() {
-        let fixture = Fixture::new();
-        let env = fixture.macho("env", 0x0100000c);
-        let paths = ResolverPaths {
-            env_debugger_path: Some(env),
-            ..Default::default()
-        };
-        let result = resolve_intel_macos(&paths, PROBE_TIMEOUT, |_, _| {
-            panic!("arm64 must not execute")
-        });
-        assert_eq!(result.state, STATE_INCOMPATIBLE);
-        assert_eq!(result.source, SOURCE_ENV);
-        assert!(result.message.contains("Retry Check"));
-        fixture.macho("env", 0x01000007);
-        assert!(resolve_intel_macos(&paths, PROBE_TIMEOUT, version_probe).available);
-    }
-
-    #[test]
-    fn missing_wrong_architecture_and_failed_overrides_fall_back_to_path() {
-        let fixture = Fixture::new();
-        let fallback = fixture.macho("path", 0x01000007);
-        for override_path in [
-            fixture.0.join("absent"),
-            fixture.macho("arm", 0x0100000c),
-            fixture.macho("failed", 0x01000007),
-        ] {
-            let paths = ResolverPaths {
-                env_debugger_path: Some(override_path),
-                path_dirs: vec![
-                    fixture
-                        .macho("arm-path", 0x0100000c)
-                        .parent()
-                        .unwrap()
-                        .to_path_buf(),
-                    fallback.parent().unwrap().to_path_buf(),
-                ],
-                ..Default::default()
-            };
-            let probes = RefCell::new(Vec::new());
-            let result = resolve_intel_macos(&paths, PROBE_TIMEOUT, |path, timeout| {
-                probes.borrow_mut().push(path.to_path_buf());
-                if path == fallback {
-                    version_probe(path, timeout)
-                } else {
-                    ProbeOutcome::IoError("permission denied".into())
-                }
-            });
-            assert!(result.available);
-            assert_eq!(result.source, SOURCE_PATH);
-            assert!(
-                !probes
-                    .borrow()
-                    .iter()
-                    .any(|path| path.parent().unwrap().ends_with("arm")
-                        || path.parent().unwrap().ends_with("arm-path"))
-            );
-        }
-    }
-
-    #[test]
-    fn failed_compatible_probe_preserves_detail_and_intel_guidance() {
-        let fixture = Fixture::new();
-        let paths = ResolverPaths {
-            env_debugger_path: Some(fixture.macho("env", 0x01000007)),
-            ..Default::default()
-        };
-        let result = resolve_intel_macos(&paths, PROBE_TIMEOUT, |_, _| {
-            ProbeOutcome::IoError("permission denied".into())
-        });
-        assert_eq!(result.state, STATE_FAILED);
-        assert!(result.message.contains("permission denied"));
-        assert!(result.message.contains("x86_64"));
-        assert!(!result.message.contains("provision-netcoredbg"));
     }
 }
 

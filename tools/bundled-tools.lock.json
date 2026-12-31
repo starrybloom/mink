@@ -148,7 +148,7 @@
     {
       "name": "netcoredbg",
       "version": "3.2.0-1092",
-      "macos_bundling_policy": "arm64-only; macos-x64 uses a compatible NETCOREDBG_PATH executable or directory, then PATH; no startup downloads",
+      "macos_bundling_policy": "arm64-only; no startup downloads",
       "release": "https://github.com/Samsung/netcoredbg/releases/tag/3.2.0-1092",
       "archive_layout": "directory-bundle",
       "assets": {
