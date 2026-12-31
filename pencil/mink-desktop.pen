@@ -900915,7 +900915,7 @@
                                   "fontFamily": "$font-ui",
                                   "fontSize": 13,
                                   "fontWeight": "600",
-                                  "content": "4. In-Flight"
+                                  "content": "4. Stepping"
                                 },
                                 {
                                   "type": "text",
@@ -900925,7 +900925,7 @@
                                   "fontFamily": "$font-ui",
                                   "fontSize": 11,
                                   "fontWeight": "normal",
-                                  "content": "Pending ack · duplicates locked"
+                                  "content": "Step running · Break All enabled"
                                 }
                               ]
                             },
@@ -1289327,7 +1289327,7 @@
                           "name": "Break All",
                           "width": 16,
                           "height": 16,
-                          "fill": "$text-disabled",
+                          "fill": "$mink-link",
                           "geometry": "M3 2h4v14h-4z m8 0h4v14h-4z",
                           "viewBox": [
                             0,

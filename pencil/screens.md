@@ -295,6 +295,8 @@ Extends the [Tests / Explorer](./mink-desktop.pen#EXoCS) baseline across multi-t
 
 **Narrow layout rules (#868):** the toolbar keeps Continue, Stop, stepping and the status label; Restart, Hot Reload and, where there is no room, the thread selector move to the overflow menu, and the thread selector shortens to `#12`. The historical banner uses [Debug / Historical banner · Compact](./mink-desktop.pen#VovWB). Exception Helper caps to the visible editor and scrolls only its stack trace. Breakpoint settings flips above the line when there is no room below.
 
+**Break All while stepping (#840):** once the adapter accepts a step or Run to Cursor, the [Stepping toolbar](./mink-desktop.pen#VK9Ev) keeps Break All enabled. Pause and the step commands stay locked only while a request is pending. A pause in a frame with no source shows no current line; the [Call Stack](./mink-desktop.pen#HiugO) stays usable.
+
 **Editor and Explorer:** C# code starts at 80 pt. Explorer headers read Reveal in Explorer, New, Collapse All.
 
 The paired debugger screens reuse the shared [Debug / Unified toolbar](./mink-desktop.pen#e0QWm) variants component (8 states), native [Paused source](./mink-desktop.pen#uYAY7) / [Light](./mink-desktop.pen#WASd4) where paused, [macOS / Menu bar · Dark](./mink-desktop.pen#ohW8K) / [Light](./mink-desktop.pen#lJph6) where a menu is shown, and [Shell / Desktop](./mink-desktop.pen#g2I9B). Settings → Debugger lives on **08 Settings** alongside [Settings · Editor](./mink-desktop.pen#W5BvR) / [Light](./mink-desktop.pen#CJFee).
