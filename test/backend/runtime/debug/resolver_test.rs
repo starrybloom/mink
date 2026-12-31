@@ -10,8 +10,6 @@ use mink_runtime::debug::resolver::{
     resolve_debugger_in, resolve_hot_reload_dir_in, ResolverPaths,
 };
 
-// Bundled-first shell fixtures apply off Intel macOS; Intel Mach-O policy is
-// covered by the resolver unit tests, including architecture checks and retry.
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 struct TempDir {
@@ -70,7 +68,6 @@ fn make_hot_reload_dir(dir: &Path, hook: bool, delta: bool) {
 }
 
 #[test]
-#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn bundled_precedes_executable_env_path_and_cache() {
     let temp = TempDir::new("precedence");
     let bundled = version_script(&temp.path().join("bundled"), "NET Core debugger 3.2.0-1 (bundled, Release)");
@@ -121,7 +118,6 @@ fn bundled_precedes_executable_env_path_and_cache() {
 }
 
 #[test]
-#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn env_then_path_then_cache_fallbacks() {
     let temp = TempDir::new("fallbacks");
     let env = version_script(&temp.path().join("env"), "NET Core debugger 3.2.0-1 (env, Release)");
@@ -182,17 +178,11 @@ fn missing_executable_reports_missing_with_recovery() {
     assert_eq!(resolution.source, "none");
     assert_eq!(resolution.program_path, None);
     assert_eq!(resolution.version, None);
-    let recovery = if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        "x86_64"
-    } else {
-        "provision-netcoredbg.sh"
-    };
-    assert!(resolution.message.contains(recovery));
+    assert!(resolution.message.contains("provision-netcoredbg.sh"));
     assert!(resolution.message.contains("NETCOREDBG_PATH"));
 }
 
 #[test]
-#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn failing_version_output_reports_failed() {
     let temp = TempDir::new("failing");
     let script = write_script(&temp.path().join("bundled"), "echo boom >&2; exit 1");
@@ -213,7 +203,6 @@ fn failing_version_output_reports_failed() {
 }
 
 #[test]
-#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn incompatible_version_output_reports_incompatible() {
     let temp = TempDir::new("incompatible");
     let garbage_dir = temp.path().join("garbage");
@@ -245,7 +234,6 @@ fn incompatible_version_output_reports_incompatible() {
 }
 
 #[test]
-#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn hanging_probe_is_killed_at_timeout() {
     let temp = TempDir::new("hanging");
     write_script(&temp.path().join("bundled"), "exec sleep 30");
@@ -306,7 +294,6 @@ fn hot_reload_dir_prefers_bundled_and_requires_both_dlls() {
 }
 
 #[test]
-#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn adapter_resolution_reports_hot_reload_directory() {
     let temp = TempDir::new("adapter-hotreload");
     let debugger_dir = temp.path().join("debugger");
