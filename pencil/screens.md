@@ -288,6 +288,13 @@ Extends the [Tests / Explorer](./mink-desktop.pen#EXoCS) baseline across multi-t
 | Hot Reload batch · Runtime partial failure, process updates disabled | #837, #824 | [Dark](./mink-desktop.pen#AAWZp) | [Light](./mink-desktop.pen#uTk7g) |
 | Hot Reload batch · Lost acknowledgement, unknown outcome, restart required | #837, #824 | [Dark](./mink-desktop.pen#wtkJ9) | [Light](./mink-desktop.pen#r4WPMh) |
 | Historical Snapshot mode (Step Backward / Forward) | #490 | [Dark](./mink-desktop.pen#XpNAw) | [Light](./mink-desktop.pen#B8oo3z) |
+| Narrow · Historical snapshot banner and toolbar overflow (900 × 600) | #868, #490 | [Dark](./mink-desktop.pen#XMmt9) | [Light](./mink-desktop.pen#D9NZxM) |
+| Narrow · Exception Helper capped, stack trace scrolls, actions pinned (900 × 600) | #868, #819 | [Dark](./mink-desktop.pen#dlKbo) | [Light](./mink-desktop.pen#QyvEZ) |
+| Narrow · Breakpoint settings flips above the line (900 × 600) | #868, #119 | [Dark](./mink-desktop.pen#baDkN) | [Light](./mink-desktop.pen#rGYBp) |
+
+**Narrow layout rules (#868):** the toolbar keeps Continue, Stop, stepping and the status label; Restart, Hot Reload and, where there is no room, the thread selector move to the overflow menu, and the thread selector shortens to `#12`. The historical banner uses [Debug / Historical banner · Compact](./mink-desktop.pen#VovWB). Exception Helper caps to the visible editor and scrolls only its stack trace. Breakpoint settings flips above the line when there is no room below.
+
+**Editor and Explorer:** C# code starts at 80 pt. Explorer headers read Reveal in Explorer, New, Collapse All.
 
 The paired debugger screens reuse the shared [Debug / Unified toolbar](./mink-desktop.pen#e0QWm) variants component (8 states), native [Paused source](./mink-desktop.pen#uYAY7) / [Light](./mink-desktop.pen#WASd4) where paused, [macOS / Menu bar · Dark](./mink-desktop.pen#ohW8K) / [Light](./mink-desktop.pen#lJph6) where a menu is shown, and [Shell / Desktop](./mink-desktop.pen#g2I9B). Settings → Debugger lives on **08 Settings** alongside [Settings · Editor](./mink-desktop.pen#W5BvR) / [Light](./mink-desktop.pen#CJFee).
 
