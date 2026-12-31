@@ -10,7 +10,7 @@ extension WorkbenchViewModel {
               let path = document.fileURL?.path, let workspace = languageWorkspace else { return false }
         let language = effectiveLanguage(for: document)
         guard supportsLanguageIntelligence(for: language) else { return false }
-        return workspace.managedSession(for: language) != nil
+        return workspace.managedSession(for: document) != nil
             && workspace.version(for: path, language: language) != nil
     }
 
@@ -84,7 +84,7 @@ final class SourceActions {
             guard model.canUseSourceCommands, let document = model.activeDocument,
                   let path = document.fileURL?.path, let workspace = model.languageWorkspace else { return nil }
             let language = model.effectiveLanguage(for: document)
-            guard let session = workspace.managedSession(for: language),
+            guard let session = workspace.managedSession(for: document),
                   let version = workspace.version(for: path, language: language) else { return nil }
             let editor = model.editorSession(for: document.id).textView
             let selection = editor.selectedRange()

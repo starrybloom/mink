@@ -1,15 +1,42 @@
 import AppKit
 import MinkDesignSystem
+import MinkFeatures
+import MinkLsp
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     var onRequestHomeWindow: (() -> Void)?
+    private let typeScriptLifecycle = TypeScriptLifecycleRegistry()
     private let coordinators = NSHashTable<AppCoordinator>.weakObjects()
     private var didLaunch = false
 
+    override init() {
+        super.init()
+        typeScriptLifecycle.onChange = { registry in
+            let authority = typeScriptRoutingAuthority()
+            let expected = authority.beginRosterChange()
+            registry.routingEpoch = expected
+            for callback in registry.onRoutingInvalidated.values { callback() }
+            let entries = registry.entries.map {
+                TypeScriptWorkspaceIdentity(incarnation: $0.incarnation, root: $0.root)
+            }
+            let complete = registry.isComplete
+            Task.detached {
+                let published = authority.publishWorkspaces(expectedEpoch: expected,
+                    workspaces: entries, complete: complete)
+                await MainActor.run {
+                    guard published, registry.routingEpoch == expected else { return }
+                    for callback in registry.onRoutingReady.values { callback() }
+                }
+            }
+        }
+    }
+
     func makeCoordinator() -> AppCoordinator {
         // Only the first window consumes the command-line document.
-        let coordinator = AppCoordinator(arguments: didLaunch ? [] : CommandLine.arguments, reviewDrafts: !didLaunch)
+        let window = typeScriptLifecycle.reserveWindow()
+        let coordinator = AppCoordinator(arguments: didLaunch ? [] : CommandLine.arguments, reviewDrafts: !didLaunch,
+            typeScriptLifecycle: typeScriptLifecycle, typeScriptWindow: window)
         didLaunch = true
         coordinators.add(coordinator)
         return coordinator
@@ -62,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
         isTerminating = true
+        typeScriptLifecycle.beginShutdown()
         let tools = coordinators.allObjects.compactMap { $0.shellState.workbenchViewModel.workspaceTools }
         for coordinator in coordinators.allObjects {
             coordinator.shellState.workbenchViewModel.closeWorkspaceTools()

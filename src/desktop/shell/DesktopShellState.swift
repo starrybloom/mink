@@ -309,6 +309,77 @@ public final class DesktopShellState {
         (searchQuery: String, selectedWorkspaceID: RecentWorkspace.ID?)?
     @ObservationIgnored private var activeOpeningTask: Task<Bool, Never>?
     @ObservationIgnored private var openingContext: OpeningContext?
+    @ObservationIgnored private var typeScriptLifecycle: TypeScriptLifecycleRegistry?
+    @ObservationIgnored private var typeScriptWindow: UUID?
+    @ObservationIgnored private var typeScriptOpening: TypeScriptLifecycleRegistry.Revision?
+
+    public func attachTypeScriptLifecycle(_ registry: TypeScriptLifecycleRegistry, window: UUID) {
+        typeScriptLifecycle = registry
+        typeScriptWindow = window
+        registry.registerModel(workbenchViewModel, window: window)
+        registry.accountStandalone(window)
+        workbenchViewModel.onTypeScriptDocumentChange = { [weak self] document in
+            guard let self else { return }
+            let old = self.workbenchViewModel.documents[document.id]
+            let sameLocation = old?.fileURL != nil && old?.fileURL == document.fileURL
+                && old?.documentLanguage == document.documentLanguage && document.editableText != nil
+            self.workbenchViewModel.clearTypeScriptPermit(for: document.id, preservingOwner: sameLocation)
+            guard let view = registry.beginView(window: window, tab: document.id) else { return }
+            Task { [weak self] in
+                let permit = await registry.publishDocument(document, view: view)
+                guard let self, registry.isCurrent(view), let owner = registry.ownerModel(for: view) else { return }
+                self.workbenchViewModel.installTypeScriptPermit(permit, for: document, owner: owner)
+            }
+        }
+        workbenchViewModel.onTypeScriptDocumentClose = { [weak self] tab in
+            self?.workbenchViewModel.clearTypeScriptPermit(for: tab)
+            registry.retireView(window: window, tab: tab)
+        }
+        workbenchViewModel.onTypeScriptOwnerPolicyChange = { [weak registry] in registry?.policyChanged(window: window) }
+        registry.onOwnerPolicyChanged[window] = { [weak self] tabs in
+            guard let self else { return }
+            for id in tabs {
+                if let document = self.workbenchViewModel.documents[id] {
+                    self.workbenchViewModel.onTypeScriptDocumentChange?(document)
+                }
+            }
+        }
+        registry.onRoutingInvalidated[window] = { [weak self] in
+            self?.workbenchViewModel.denyTypeScriptRouting()
+        }
+        registry.onRoutingReady[window] = { [weak self] in
+            guard let self else { return }
+            for document in self.workbenchViewModel.openDocuments {
+                self.workbenchViewModel.onTypeScriptDocumentChange?(document)
+            }
+        }
+
+    }
+
+    private func beginTypeScriptOpening(_ operation: UUID) {
+        guard let registry = typeScriptLifecycle, let window = typeScriptWindow else { return }
+        typeScriptOpening = registry.begin(window, operation: operation)
+    }
+
+    private func cancelTypeScriptOpening() {
+        if let revision = typeScriptOpening { typeScriptLifecycle?.cancel(revision) }
+        typeScriptOpening = nil
+    }
+
+    private func commitTypeScriptOwner(root: String?) {
+        guard let registry = typeScriptLifecycle, let window = typeScriptWindow else { return }
+        let revision = typeScriptOpening ?? registry.begin(window, operation: UUID())
+        typeScriptOpening = nil
+        guard let revision else { return }
+        Task { [weak self] in
+            await registry.commit(revision, root: root)
+            guard let self, registry.didCommit(revision) else { return }
+            for document in self.workbenchViewModel.openDocuments {
+                self.workbenchViewModel.onTypeScriptDocumentChange?(document)
+            }
+        }
+    }
+
     @ObservationIgnored private let workspaceToolsProvider: (any WorkspaceToolsProviding)?
     @ObservationIgnored private let workspaceToolsStorageDirectory: String
 
@@ -993,18 +1064,25 @@ public final class DesktopShellState {
 
     private func presentFile(_ document: WorkbenchDocument) {
         if surface == .home || workbenchViewModel.windowMode == .emptyWorkspace {
+            commitTypeScriptOwner(root: nil)
+        }
+        if surface == .home || workbenchViewModel.windowMode == .emptyWorkspace {
             resetWorkbenchState()
             workbenchViewModel.windowMode = .standalone
             workbenchViewModel.bottomPanelVisible = false
         }
+        configureStandaloneLsp(for: document)
+        workbenchViewModel.presentDocument(document)
+        surface = .workbench
+    }
+
+    func configureStandaloneLsp(for document: WorkbenchDocument) {
         if workspaceToolsProvider != nil,
            !workbenchViewModel.hasWorkspaceLsp,
            let directory = document.fileURL?.deletingLastPathComponent().path,
            !directory.isEmpty {
             workbenchViewModel.configureWorkspaceLsp(workspaceRoot: directory, selectedPath: nil)
         }
-        workbenchViewModel.presentDocument(document)
-        surface = .workbench
     }
 
     /// Opens a single file without a solution (`#772`, `#777`, `#780`, `#804`).
@@ -1029,6 +1107,8 @@ public final class DesktopShellState {
 
     /// Opens a targetless empty workspace window (`#775–776`).
     public func openEmptyWorkspace() {
+        cancelTypeScriptOpening()
+        if let window = typeScriptWindow { typeScriptLifecycle?.accountStandalone(window) }
         persistCurrentSession()
         resetWorkbenchState()
         workbenchViewModel.windowMode = .emptyWorkspace
@@ -1048,6 +1128,8 @@ public final class DesktopShellState {
     /// Returns to Home and clears all Workbench session state so reopening a
     /// workspace starts clean (`#810`).
     public func closeWorkspace() {
+        cancelTypeScriptOpening()
+        if let window = typeScriptWindow { typeScriptLifecycle?.accountStandalone(window) }
         activeOpeningTask?.cancel()
         activeOpeningTask = nil
         openingContext = nil
@@ -1469,6 +1551,7 @@ public final class DesktopShellState {
             completedProjects: completedProjects,
             totalProjects: totalProjects
         )
+        beginTypeScriptOpening(session.operationId)
         workspaceOpeningSession = session
         return session.operationId
     }
@@ -1526,6 +1609,7 @@ public final class DesktopShellState {
     /// When cancelled from Home, restores the originating search query and
     /// selected row (`#806`).
     public func cancelOpeningWorkspace() {
+        cancelTypeScriptOpening()
         activeOpeningTask?.cancel()
         activeOpeningTask = nil
         workspaceOpeningSession = nil
@@ -1827,6 +1911,7 @@ public final class DesktopShellState {
         recentKind: RecentWorkspace.Kind?,
         isLaunch: Bool
     ) -> Task<Bool, Never> {
+        beginTypeScriptOpening(UUID())
         let inheritedContext = workspaceOpeningSession != nil ? openingContext : nil
         cancelActiveOpeningTask()
         let expandedPath = (path as NSString).expandingTildeInPath
@@ -1855,6 +1940,7 @@ public final class DesktopShellState {
             targetKind: kind,
             stage: .checkingAccess
         )
+        beginTypeScriptOpening(session.operationId)
         workspaceOpeningSession = session
         openingContext = OpeningContext(
             sourceSurface: source,
@@ -2180,6 +2266,7 @@ public final class DesktopShellState {
         reuseServices: Bool = false,
         sessionPath: String? = nil
     ) {
+        commitTypeScriptOwner(root: payload.workspaceDirectory ?? payload.locationPath)
         persistCurrentSession()
         for document in workbenchViewModel.openDocuments
             where reviewedSwitchRevisions[document.recoveryID] == document.recoveryRevision {
@@ -2233,6 +2320,7 @@ public final class DesktopShellState {
         isLaunch: Bool
     ) {
         guard isCurrentOpening(operationId) else { return }
+        cancelTypeScriptOpening()
         let context = openingContext
         workspaceOpeningSession = nil
         openingContext = nil
@@ -2314,6 +2402,7 @@ public final class DesktopShellState {
         at url: URL,
         isLaunch: Bool
     ) -> Task<Bool, Never> {
+        beginTypeScriptOpening(UUID())
         let inheritedContext = workspaceOpeningSession != nil ? openingContext : nil
         cancelActiveOpeningTask()
         let source = inheritedContext?.sourceSurface ?? surface
@@ -2352,6 +2441,7 @@ public final class DesktopShellState {
             stage: .checkingAccess,
             isStandaloneDocument: true
         )
+        beginTypeScriptOpening(session.operationId)
         workspaceOpeningSession = session
         openingContext = OpeningContext(
             sourceSurface: source,
@@ -2445,6 +2535,8 @@ public final class DesktopShellState {
     ) {
         guard isCurrentOpening(operationId) else { return }
         let fromHome = openingContext?.sourceSurface == .home
+        if fromHome || workbenchViewModel.windowMode == .standalone { commitTypeScriptOwner(root: nil) }
+        else { cancelTypeScriptOpening() }
         workspaceOpeningSession = nil
         openingContext = nil
         activeOpeningTask = nil
@@ -2468,6 +2560,7 @@ public final class DesktopShellState {
         isLaunch: Bool
     ) {
         guard isCurrentOpening(operationId) else { return }
+        cancelTypeScriptOpening()
         let context = openingContext
         let targetName = workspaceOpeningSession?.targetName
             ?? (url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent)
@@ -2677,6 +2770,7 @@ public final class DesktopShellState {
         guard attachedWindow === window else { return }
         attachedWindow = nil
         closeWorkspace()
+        if let slot = typeScriptWindow { typeScriptLifecycle?.removeWindow(slot) }
     }
 
     public func refreshDesiredWindowSize() {

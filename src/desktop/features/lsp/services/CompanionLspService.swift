@@ -181,13 +181,16 @@ public protocol ManagedLanguageSession: AnyObject, Sendable {
 
 extension MinkLsp.CSharpSession: ManagedLanguageSession {}
 extension MinkLsp.LanguageServerSession: ManagedLanguageSession {}
+extension MinkLsp.TypeScriptDocumentSession: ManagedLanguageSession {}
 
 /// Live `LspService` backed by a generic UniFFI `MinkLsp.LanguageServerSession`
 /// (in-process HTML/CSS or stdio `tsgo`/SQL).
 public struct CompanionLspService: LspService {
-    private let session: MinkLsp.LanguageServerSession
+    private let session: any ManagedLanguageSession
     private let languageIDs: Set<String>
     private let workspaceManaged: Bool
+    var documentAccess: CompanionDocumentAccess?
+    private var boundVersion: Int?
 
     public init(
         session: MinkLsp.LanguageServerSession,
@@ -209,6 +212,13 @@ public struct CompanionLspService: LspService {
             languageIDs: family.acceptedLanguageIDs,
             workspaceManaged: workspaceManaged
         )
+    }
+
+    init(documentSession: TypeScriptDocumentSession, version: Int) {
+        boundVersion = version
+        session = documentSession
+        languageIDs = CompanionLanguageFamily.typescript.acceptedLanguageIDs
+        workspaceManaged = true
     }
 
     /// Directory where companion tools (`tsgo`, SQL servers) are bundled
@@ -317,7 +327,11 @@ public struct CompanionLspService: LspService {
     }
 
     private func supports(_ document: LspDocument) -> Bool {
-        languageIDs.contains(LspLanguageRouting.normalize(document.languageId))
+        guard languageIDs.contains(LspLanguageRouting.normalize(document.languageId)),
+              boundVersion == nil || boundVersion == document.version else { return false }
+        guard let documentAccess else { return true }
+        guard let path = RoslynLspService.path(for: document.uri) else { return false }
+        return documentAccess.allows(path: path, version: document.version)
     }
 
     // MARK: - Completion and Quick Info
@@ -345,7 +359,7 @@ public struct CompanionLspService: LspService {
     }
 
     public func resolve(_ item: CompletionItem, in document: LspDocument) async throws -> CompletionItem {
-        guard let data = item.resolveData, let path = RoslynLspService.path(for: document.uri) else {
+        guard supports(document), let data = item.resolveData, let path = RoslynLspService.path(for: document.uri) else {
             return item
         }
         let resolved = try await session.resolveCompletion(path: path, data: data)
@@ -508,6 +522,7 @@ public struct CompanionLspService: LspService {
 /// Routes every `LspService` request by normalized document language ID.
 public struct MultiLanguageLspService: LspService {
     private let services: [String: any LspService]
+    private var documentServices: [String: any LspService] = [:]
 
     public init(services: [String: any LspService]) {
         var normalized: [String: any LspService] = [:]
@@ -522,8 +537,18 @@ public struct MultiLanguageLspService: LspService {
         self.services = normalized
     }
 
+    init(services: [String: any LspService], documents: [String: any LspService]) {
+        self.init(services: services)
+        documentServices = documents
+    }
+
     private func service(for document: LspDocument) -> (any LspService)? {
-        services[LspLanguageRouting.normalize(document.languageId)]
+        guard RoslynLspService.path(for: document.uri) != nil else { return nil }
+        let language = LspLanguageRouting.normalize(document.languageId)
+        if CompanionLanguageFamily.typescript.accepts(language), !documentServices.isEmpty {
+            return documentServices[document.uri]
+        }
+        return services[language]
     }
 
     public func completion(
@@ -641,6 +666,44 @@ final class CompanionLanguageEvents: LanguageListener, Sendable {
                 version: version,
                 items: items
             )
+        }
+    }
+}
+
+
+final class BoundTypeScriptEvents: TypeScriptDocumentListener, Sendable {
+    @MainActor private weak var workspace: LanguageWorkspace?
+    private let documentID: String
+    private let bindingID: String
+    private let revision: Int
+    private let processID: ObjectIdentifier
+    private let documentPath: String
+    private let canonicalPath: String
+
+    @MainActor init(workspace: LanguageWorkspace, documentID: String, bindingID: String, revision: Int, processID: ObjectIdentifier,
+        documentPath: String, canonicalPath: String) {
+        self.workspace = workspace
+        self.documentID = documentID
+        self.bindingID = bindingID
+        self.revision = revision
+        self.processID = processID
+        self.documentPath = documentPath
+        self.canonicalPath = canonicalPath
+    }
+
+    func status(bindingId: String, state: String, detail: String, attempt: UInt32, delaySeconds: UInt32) {
+        guard bindingId == bindingID else { return }
+        DispatchQueue.main.async { [self] in
+            workspace?.receiveTypeScript(documentID: documentID, bindingID: bindingID,
+                revision: revision, processID: processID, state: state, detail: detail)
+        }
+    }
+
+    func diagnostics(bindingId: String, path: String, version: Int64, items: [LanguageDiagnostic]) {
+        guard bindingId == bindingID, path == canonicalPath || path == documentPath else { return }
+        DispatchQueue.main.async { [self] in
+            workspace?.receiveTypeScript(documentID: documentID, bindingID: bindingID,
+                revision: revision, processID: processID, path: documentPath, version: version, items: items)
         }
     }
 }

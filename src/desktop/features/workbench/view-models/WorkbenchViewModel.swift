@@ -2,6 +2,7 @@ import Combine
 import CoreGraphics
 import Foundation
 import MinkDesignSystem
+import MinkLsp
 import Observation
 
 private struct EditorReviewOpenTarget {
@@ -102,7 +103,18 @@ public final class WorkbenchViewModel {
     @ObservationIgnored package var documentLoaders: [String: @Sendable () throws -> WorkbenchDocument] = [:]
     @ObservationIgnored package var loadsDocumentsInBackground = false
     @ObservationIgnored package private(set) var pendingDocumentLoad: Task<Void, Never>?
-    public private(set) var documents: [String: WorkbenchDocument] = [:]
+    public private(set) var documents: [String: WorkbenchDocument] = [:] {
+        willSet {
+            for id in documents.keys where newValue[id] == nil { onTypeScriptDocumentClose?(id) }
+            for (id, document) in newValue {
+                let old = documents[id]
+                if old?.fileURL != document.fileURL || old?.documentLanguage != document.documentLanguage
+                    || old?.editableText != document.editableText || old?.recoveryRevision != document.recoveryRevision {
+                    onTypeScriptDocumentChange?(document)
+                }
+            }
+        }
+    }
     public private(set) var openDocumentIds: [String] = []
     public var activeDocumentId: String?
     private var selectedNodeIds: [WorkspaceExplorerMode: String] = [:]
@@ -458,6 +470,12 @@ public final class WorkbenchViewModel {
                 invalidateOutline(for: id)
             }
         }
+        if plugin == .typescript {
+            onTypeScriptOwnerPolicyChange?()
+            for document in openDocuments where CompanionLanguageFamily.family(for: document.documentLanguage) == .typescript {
+                onTypeScriptDocumentChange?(document)
+            }
+        }
         if plugin == .csharp || plugin == .typescript {
             if !pluginPreferences.isEnabled(plugin) {
                 completionController.dismiss()
@@ -518,7 +536,11 @@ public final class WorkbenchViewModel {
     }
 
     public func effectiveLanguage(for document: WorkbenchDocument) -> DocumentLanguage {
-        effectiveLanguage(for: document.documentLanguage)
+        if CompanionLanguageFamily.family(for: document.documentLanguage) == .typescript,
+           let owner = typeScriptOwner(for: document.id), owner !== self {
+            return owner.effectiveLanguage(for: document.documentLanguage)
+        }
+        return effectiveLanguage(for: document.documentLanguage)
     }
 
     public func effectiveLanguage(forDocumentId id: String) -> DocumentLanguage {
@@ -1496,6 +1518,52 @@ public final class WorkbenchViewModel {
     public var hasWorkspaceLsp: Bool { languageWorkspace != nil }
     public var languageStatus = LanguageStatus()
 
+    private final class TypeScriptOwnerReference {
+        weak var model: WorkbenchViewModel?
+        init(_ model: WorkbenchViewModel) { self.model = model }
+    }
+    private var typeScriptBorrowedBindings: [String: String] = [:]
+    private var typeScriptOwners: [String: TypeScriptOwnerReference] = [:]
+    func typeScriptOwner(for id: String) -> WorkbenchViewModel? { typeScriptOwners[id]?.model }
+    public var onTypeScriptOwnerPolicyChange: (() -> Void)?
+
+    @ObservationIgnored var typeScriptDocumentPermits: [String: TypeScriptDocumentPermit] = [:]
+
+    public func clearTypeScriptPermit(for id: String, preservingOwner: Bool = false) {
+        if !preservingOwner {
+            if let bindingID = typeScriptBorrowedBindings.removeValue(forKey: id),
+               let owner = typeScriptOwners[id]?.model, owner !== self {
+                owner.languageWorkspace?.releaseForeignDemand(bindingID)
+            }
+            typeScriptOwners.removeValue(forKey: id)
+        }
+        typeScriptDocumentPermits.removeValue(forKey: id)
+        if let document = documents[id] { languageWorkspace?.documentWillChangeLocation(document) }
+    }
+
+    func retainTypeScriptBorrowedDemand(for id: String, bindingID: String, owner: WorkbenchViewModel) {
+        let old = typeScriptBorrowedBindings.updateValue(bindingID, forKey: id)
+        if let old, old != bindingID { owner.languageWorkspace?.releaseForeignDemand(old) }
+    }
+
+    public func denyTypeScriptRouting() {
+        for id in Array(typeScriptDocumentPermits.keys) { clearTypeScriptPermit(for: id) }
+        languageWorkspace?.refresh()
+    }
+
+    public func installTypeScriptPermit(_ permit: TypeScriptDocumentPermit?, for expected: WorkbenchDocument, owner: WorkbenchViewModel? = nil) {
+        guard let current = documents[expected.id], current.fileURL == expected.fileURL,
+              current.recoveryRevision == expected.recoveryRevision,
+              current.documentLanguage == expected.documentLanguage else { return }
+        typeScriptDocumentPermits[expected.id] = permit
+        if let owner { typeScriptOwners[expected.id] = TypeScriptOwnerReference(owner) }
+        documents[expected.id] = normalizedForLanguagePlugins(current, force: true)
+        languageWorkspace?.typeScriptPermitDidChange()
+    }
+
+    public var onTypeScriptDocumentChange: ((WorkbenchDocument) -> Void)?
+    public var onTypeScriptDocumentClose: ((String) -> Void)?
+
     public func configureWorkspaceLsp(workspaceRoot: String, selectedPath: String? = nil) {
         guard !workspaceRoot.isEmpty else { return }
         navigation.reset()
@@ -1508,6 +1576,7 @@ public final class WorkbenchViewModel {
     }
 
     public func retryLanguageService() {
+        if languageWorkspace?.retryTypeScriptRevocation() == true { return }
         languageWorkspace?.stop()
         languageWorkspace?.refresh()
     }
@@ -1580,6 +1649,9 @@ public final class WorkbenchViewModel {
         let nameOrLocationChanged = previous?.fileName != updated.fileName
             || previous?.fileURL != updated.fileURL
         updated = normalizedForLanguagePlugins(updated, force: nameOrLocationChanged)
+        if let previous, previous.fileURL != updated.fileURL {
+            languageWorkspace?.documentWillChangeLocation(previous)
+        }
         let fileLocationChanged = documents[document.id]?.fileURL != updated.fileURL
         if reloaded {
             sessions.removeValue(forKey: document.id)
@@ -1701,6 +1773,7 @@ public final class WorkbenchViewModel {
 
     public func closeTab(_ documentId: String) {
         guard let index = openDocumentIds.firstIndex(of: documentId) else { return }
+        onTypeScriptDocumentClose?(documentId)
         let closingDocument = documents[documentId]
         projectXML.documentClosed(documentId, document: closingDocument)
         companionDiagnostics.documentClosed(documentId, document: closingDocument)
