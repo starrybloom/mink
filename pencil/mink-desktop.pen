@@ -1141159,6 +1141159,1316 @@
               ]
             }
           ]
+        },
+        {
+          "type": "frame",
+          "id": "ZcFZw",
+          "x": 0,
+          "y": 85300,
+          "name": "Mink — Debugger states · pending, omitted output, ended session (Dark)",
+          "theme": {
+            "mode": "dark"
+          },
+          "width": 900,
+          "stroke": "$mink-line",
+          "strokeWidth": 1,
+          "fill": "$mink-canvas",
+          "cornerRadius": 10,
+          "layout": "vertical",
+          "gap": 10,
+          "padding": 20,
+          "children": [
+            {
+              "type": "text",
+              "id": "XRD5S",
+              "name": "Immediate · one evaluation pending (#857)",
+              "fill": "$mink-sub",
+              "fontFamily": "$font-ui",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "content": "Immediate · one evaluation pending (#857)"
+            },
+            {
+              "type": "frame",
+              "id": "fUAc0",
+              "name": "Immediate prompt · evaluating",
+              "width": "fill_container",
+              "height": 34,
+              "stroke": "$mink-line",
+              "strokeWidth": {
+                "top": 1
+              },
+              "fill": "$mink-canvas",
+              "padding": [
+                0,
+                16
+              ],
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "O2EVN",
+                  "name": "Input",
+                  "gap": 8,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "UBrcA",
+                      "name": "Ch",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "chevron-right",
+                      "fill": "$mink-sub"
+                    },
+                    {
+                      "type": "text",
+                      "id": "V92zM",
+                      "name": "Val",
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 12.5,
+                      "fontWeight": "normal",
+                      "content": "await repository.CountAsync()"
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "F5rfJQ",
+                      "x": 158,
+                      "y": 1,
+                      "name": "Caret",
+                      "enabled": false,
+                      "width": 1.5,
+                      "height": 15,
+                      "fill": "$mink-link"
+                    },
+                    {
+                      "type": "icon",
+                      "id": "pn8IP",
+                      "name": "Pending spinner",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "loader",
+                      "fill": "$mink-sub"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "FuNG7",
+                  "name": "Hint",
+                  "fill": "$mink-sub",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 11.5,
+                  "fontWeight": "normal",
+                  "content": "Evaluating… · prompt disabled until the result returns"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "gNkOl",
+              "name": "Attach to Process · scan running (#857)",
+              "fill": "$mink-sub",
+              "fontFamily": "$font-ui",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "content": "Attach to Process · scan running (#857)"
+            },
+            {
+              "type": "frame",
+              "id": "RQfSq",
+              "name": "Attach footer · scanning",
+              "width": "fill_container",
+              "height": 54,
+              "fill": "$surface-popover",
+              "padding": [
+                0,
+                20
+              ],
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "M6X1h",
+                  "name": "Footer status",
+                  "gap": 8,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "qSaHI",
+                      "name": "Check",
+                      "width": 13,
+                      "height": 13,
+                      "library": "lucide",
+                      "icon": "loader",
+                      "fill": "$mink-sub"
+                    },
+                    {
+                      "type": "text",
+                      "id": "Xk3Uy",
+                      "name": "Adapter info",
+                      "fill": "$text-secondary",
+                      "fontFamily": "$font-ui",
+                      "fontSize": 12,
+                      "fontWeight": "normal",
+                      "content": "Scanning processes… · the last results stay searchable"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "C8BDcE",
+                  "name": "Footer actions",
+                  "gap": 8,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "y9UIgu",
+                      "name": "Cancel button",
+                      "height": 28,
+                      "stroke": "$outline",
+                      "strokeWidth": 1,
+                      "fill": "$surface-control",
+                      "cornerRadius": 6,
+                      "padding": [
+                        0,
+                        14
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "wqnfN",
+                          "name": "Cancel label",
+                          "fill": "$text-primary",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 13,
+                          "fontWeight": "normal",
+                          "content": "Cancel"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "c9fmj",
+                      "name": "Attach button",
+                      "height": 28,
+                      "fill": "$accent",
+                      "cornerRadius": 6,
+                      "padding": [
+                        0,
+                        16
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "cUq0Q",
+                          "name": "Attach label",
+                          "fill": "#FFFFFF",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 13,
+                          "fontWeight": "500",
+                          "content": "Attach"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "b2J96",
+              "name": "Debug Console · output omitted under load (#858)",
+              "fill": "$mink-sub",
+              "fontFamily": "$font-ui",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "content": "Debug Console · output omitted under load (#858)"
+            },
+            {
+              "type": "frame",
+              "id": "wE0Wa",
+              "name": "Console rows",
+              "width": "fill_container",
+              "fill": "$mink-console",
+              "layout": "vertical",
+              "gap": 7,
+              "padding": [
+                10,
+                16
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "w7X1f",
+                  "name": "stdout",
+                  "width": "fill_container",
+                  "gap": 14,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "GVUDz",
+                      "name": "Time",
+                      "width": 64,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "10:42:12",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "M8xolp",
+                      "name": "Kind",
+                      "width": 44,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "stdout",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "vPaUT",
+                      "name": "Message",
+                      "fill": "$mink-ink",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "Processing order 8,812"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "yczp2",
+                  "name": "Omitted lines row",
+                  "width": "fill_container",
+                  "gap": 14,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "zEwPN",
+                      "name": "Time",
+                      "width": 64,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "⋯",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "sp5W9",
+                      "name": "Kind",
+                      "width": 44,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": " ",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "JPnxs",
+                      "name": "Message",
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "1,240 lines omitted · output arrived faster than it could be shown"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "zU74w",
+                  "name": "stdout",
+                  "width": "fill_container",
+                  "gap": 14,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "kOpsy",
+                      "name": "Time",
+                      "width": 64,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "10:42:13",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "IVuZd",
+                      "name": "Kind",
+                      "width": 44,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "stdout",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "TxGOt",
+                      "name": "Message",
+                      "fill": "$mink-ink",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "Processing order 10,053"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "cYe8Y",
+                  "name": "pause",
+                  "width": "fill_container",
+                  "gap": 14,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "gBhiw",
+                      "name": "Time",
+                      "width": 64,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "10:42:13",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "xkjj1",
+                      "name": "Kind",
+                      "width": 44,
+                      "fill": "$mink-warn",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "pause",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "C754TS",
+                      "name": "Message",
+                      "fill": "$mink-ink",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "Breakpoint 1 hit in OrderService.CreateAsync() at OrderService.cs:25"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "Fo4vK",
+              "name": "Debug Sessions · only the most recently ended session is kept (#860)",
+              "fill": "$mink-sub",
+              "fontFamily": "$font-ui",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "content": "Debug Sessions · only the most recently ended session is kept (#860)"
+            },
+            {
+              "type": "frame",
+              "id": "wyJBY",
+              "name": "Session list",
+              "width": 264,
+              "fill": "$mink-bar",
+              "layout": "vertical",
+              "gap": 4,
+              "padding": 8,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "qBcjA",
+                  "name": "Harbor.Api",
+                  "width": "fill_container",
+                  "fill": "$mink-selection",
+                  "cornerRadius": 6,
+                  "layout": "vertical",
+                  "gap": 3,
+                  "padding": [
+                    8,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "S9GwN",
+                      "name": "Top",
+                      "width": "fill_container",
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "LL99l",
+                          "name": "L",
+                          "gap": 6,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "Y7LJ4",
+                              "name": "Ic",
+                              "width": 13,
+                              "height": 13,
+                              "library": "lucide",
+                              "icon": "pause",
+                              "fill": "$mink-warn"
+                            },
+                            {
+                              "type": "text",
+                              "id": "SMPJ9",
+                              "name": "Nm",
+                              "fill": "$mink-ink",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 13,
+                              "fontWeight": "600",
+                              "content": "Harbor.Api"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "WOurz",
+                          "name": "Mode",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 11,
+                          "fontWeight": "normal",
+                          "content": "Launched"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "BJEio",
+                      "name": "Meta",
+                      "width": "fill_container",
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "oEaIh",
+                          "name": "PID",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-mono",
+                          "fontSize": 11,
+                          "fontWeight": "normal",
+                          "content": "PID 48214"
+                        },
+                        {
+                          "type": "text",
+                          "id": "fa5xW",
+                          "name": "St",
+                          "fill": "$mink-warn",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "content": "Paused"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "D4MzZT",
+                      "name": "Sub",
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "content": "OrderService.cs:25"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "B5hcz5",
+                  "name": "Harbor.Billing · exited, kept for review",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "cornerRadius": 6,
+                  "layout": "vertical",
+                  "gap": 3,
+                  "padding": [
+                    8,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "Hx89t",
+                      "name": "Top",
+                      "width": "fill_container",
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "l0mOE",
+                          "name": "L",
+                          "gap": 6,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "tV00a",
+                              "name": "Ic",
+                              "width": 13,
+                              "height": 13,
+                              "library": "lucide",
+                              "icon": "circle-stop",
+                              "fill": "$mink-sub"
+                            },
+                            {
+                              "type": "text",
+                              "id": "WP15w",
+                              "name": "Nm",
+                              "fill": "$mink-sub",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 13,
+                              "fontWeight": "500",
+                              "content": "Harbor.Billing"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "Uwonq",
+                          "name": "Mode",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 11,
+                          "fontWeight": "normal",
+                          "content": "Launched"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DdPny",
+                      "name": "Meta",
+                      "width": "fill_container",
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "S0iVYW",
+                          "name": "PID",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-mono",
+                          "fontSize": 11,
+                          "fontWeight": "normal",
+                          "content": "PID 48411"
+                        },
+                        {
+                          "type": "text",
+                          "id": "ZkEui",
+                          "name": "St",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "content": "Exited · code 0"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "P0Nzoo",
+                      "name": "Sub",
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "content": "Console and timeline kept"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "YpZkP",
+          "x": 1000,
+          "y": 85300,
+          "name": "Mink — Debugger states · pending, omitted output, ended session (Light)",
+          "theme": {
+            "mode": "light"
+          },
+          "width": 900,
+          "stroke": "$mink-line",
+          "strokeWidth": 1,
+          "fill": "$mink-canvas",
+          "cornerRadius": 10,
+          "layout": "vertical",
+          "gap": 10,
+          "padding": 20,
+          "children": [
+            {
+              "type": "text",
+              "id": "fiisj",
+              "name": "Immediate · one evaluation pending (#857)",
+              "fill": "$mink-sub",
+              "fontFamily": "$font-ui",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "content": "Immediate · one evaluation pending (#857)"
+            },
+            {
+              "type": "frame",
+              "id": "S3sSu",
+              "name": "Immediate prompt · evaluating",
+              "width": "fill_container",
+              "height": 34,
+              "stroke": "$mink-line",
+              "strokeWidth": {
+                "top": 1
+              },
+              "fill": "$mink-canvas",
+              "padding": [
+                0,
+                16
+              ],
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "b7QvDp",
+                  "name": "Input",
+                  "gap": 8,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "YaFi3",
+                      "name": "Ch",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "chevron-right",
+                      "fill": "$mink-sub"
+                    },
+                    {
+                      "type": "text",
+                      "id": "C1zFZN",
+                      "name": "Val",
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 12.5,
+                      "fontWeight": "normal",
+                      "content": "await repository.CountAsync()"
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "Drf2t",
+                      "x": 158,
+                      "y": 1,
+                      "name": "Caret",
+                      "enabled": false,
+                      "width": 1.5,
+                      "height": 15,
+                      "fill": "$mink-link"
+                    },
+                    {
+                      "type": "icon",
+                      "id": "dRfdn",
+                      "name": "Pending spinner",
+                      "width": 14,
+                      "height": 14,
+                      "library": "lucide",
+                      "icon": "loader",
+                      "fill": "$mink-sub"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "H6HKA7",
+                  "name": "Hint",
+                  "fill": "$mink-sub",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 11.5,
+                  "fontWeight": "normal",
+                  "content": "Evaluating… · prompt disabled until the result returns"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "m4u4V",
+              "name": "Attach to Process · scan running (#857)",
+              "fill": "$mink-sub",
+              "fontFamily": "$font-ui",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "content": "Attach to Process · scan running (#857)"
+            },
+            {
+              "type": "frame",
+              "id": "LC5lk",
+              "name": "Attach footer · scanning",
+              "width": "fill_container",
+              "height": 54,
+              "fill": "$surface-popover",
+              "padding": [
+                0,
+                20
+              ],
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "rcD6d",
+                  "name": "Footer status",
+                  "gap": 8,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "T1QlW9",
+                      "name": "Check",
+                      "width": 13,
+                      "height": 13,
+                      "library": "lucide",
+                      "icon": "loader",
+                      "fill": "$mink-sub"
+                    },
+                    {
+                      "type": "text",
+                      "id": "whPWo",
+                      "name": "Adapter info",
+                      "fill": "$text-secondary",
+                      "fontFamily": "$font-ui",
+                      "fontSize": 12,
+                      "fontWeight": "normal",
+                      "content": "Scanning processes… · the last results stay searchable"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "w5Hmv",
+                  "name": "Footer actions",
+                  "gap": 8,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "GrSH7",
+                      "name": "Cancel button",
+                      "height": 28,
+                      "stroke": "$outline",
+                      "strokeWidth": 1,
+                      "fill": "$surface-control",
+                      "cornerRadius": 6,
+                      "padding": [
+                        0,
+                        14
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "WEti4",
+                          "name": "Cancel label",
+                          "fill": "$text-primary",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 13,
+                          "fontWeight": "normal",
+                          "content": "Cancel"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "m3fIYU",
+                      "name": "Attach button",
+                      "height": 28,
+                      "fill": "$accent",
+                      "cornerRadius": 6,
+                      "padding": [
+                        0,
+                        16
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "tsYoS",
+                          "name": "Attach label",
+                          "fill": "#FFFFFF",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 13,
+                          "fontWeight": "500",
+                          "content": "Attach"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "z8tX9f",
+              "name": "Debug Console · output omitted under load (#858)",
+              "fill": "$mink-sub",
+              "fontFamily": "$font-ui",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "content": "Debug Console · output omitted under load (#858)"
+            },
+            {
+              "type": "frame",
+              "id": "G8903B",
+              "name": "Console rows",
+              "width": "fill_container",
+              "fill": "$mink-console",
+              "layout": "vertical",
+              "gap": 7,
+              "padding": [
+                10,
+                16
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "RdNB0",
+                  "name": "stdout",
+                  "width": "fill_container",
+                  "gap": 14,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "pptVe",
+                      "name": "Time",
+                      "width": 64,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "10:42:12",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "e8nVnk",
+                      "name": "Kind",
+                      "width": 44,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "stdout",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "KiEGh",
+                      "name": "Message",
+                      "fill": "$mink-ink",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "Processing order 8,812"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "C7FFDr",
+                  "name": "Omitted lines row",
+                  "width": "fill_container",
+                  "gap": 14,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "HcbTa",
+                      "name": "Time",
+                      "width": 64,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "⋯",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "vj1pK",
+                      "name": "Kind",
+                      "width": 44,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": " ",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "mDFQM",
+                      "name": "Message",
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "1,240 lines omitted · output arrived faster than it could be shown"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "X3XNes",
+                  "name": "stdout",
+                  "width": "fill_container",
+                  "gap": 14,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "w9mNGi",
+                      "name": "Time",
+                      "width": 64,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "10:42:13",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "Wmvpm",
+                      "name": "Kind",
+                      "width": 44,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "stdout",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "Y21Gy",
+                      "name": "Message",
+                      "fill": "$mink-ink",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "Processing order 10,053"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "DUet5",
+                  "name": "pause",
+                  "width": "fill_container",
+                  "gap": 14,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "mL4WA",
+                      "name": "Time",
+                      "width": 64,
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "10:42:13",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "QgzzR",
+                      "name": "Kind",
+                      "width": 44,
+                      "fill": "$mink-warn",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "pause",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "text",
+                      "id": "o5fe6Z",
+                      "name": "Message",
+                      "fill": "$mink-ink",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal",
+                      "content": "Breakpoint 1 hit in OrderService.CreateAsync() at OrderService.cs:25"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "m7Wh20",
+              "name": "Debug Sessions · only the most recently ended session is kept (#860)",
+              "fill": "$mink-sub",
+              "fontFamily": "$font-ui",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "content": "Debug Sessions · only the most recently ended session is kept (#860)"
+            },
+            {
+              "type": "frame",
+              "id": "tt4ha",
+              "name": "Session list",
+              "width": 264,
+              "fill": "$mink-bar",
+              "layout": "vertical",
+              "gap": 4,
+              "padding": 8,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "eOxFQ",
+                  "name": "Harbor.Api",
+                  "width": "fill_container",
+                  "fill": "$mink-selection",
+                  "cornerRadius": 6,
+                  "layout": "vertical",
+                  "gap": 3,
+                  "padding": [
+                    8,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "l83Tsl",
+                      "name": "Top",
+                      "width": "fill_container",
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "asof8",
+                          "name": "L",
+                          "gap": 6,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "uq7Eo",
+                              "name": "Ic",
+                              "width": 13,
+                              "height": 13,
+                              "library": "lucide",
+                              "icon": "pause",
+                              "fill": "$mink-warn"
+                            },
+                            {
+                              "type": "text",
+                              "id": "i3wAZ2",
+                              "name": "Nm",
+                              "fill": "$mink-ink",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 13,
+                              "fontWeight": "600",
+                              "content": "Harbor.Api"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "EKuor",
+                          "name": "Mode",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 11,
+                          "fontWeight": "normal",
+                          "content": "Launched"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "C2BZ03",
+                      "name": "Meta",
+                      "width": "fill_container",
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "jGZWO",
+                          "name": "PID",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-mono",
+                          "fontSize": 11,
+                          "fontWeight": "normal",
+                          "content": "PID 48214"
+                        },
+                        {
+                          "type": "text",
+                          "id": "nq6yF",
+                          "name": "St",
+                          "fill": "$mink-warn",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "content": "Paused"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "UUtgw",
+                      "name": "Sub",
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "content": "OrderService.cs:25"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "k8AV21",
+                  "name": "Harbor.Billing · exited, kept for review",
+                  "width": "fill_container",
+                  "fill": "#00000000",
+                  "cornerRadius": 6,
+                  "layout": "vertical",
+                  "gap": 3,
+                  "padding": [
+                    8,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "zj9t7",
+                      "name": "Top",
+                      "width": "fill_container",
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "IXsuy",
+                          "name": "L",
+                          "gap": 6,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "ESybj",
+                              "name": "Ic",
+                              "width": 13,
+                              "height": 13,
+                              "library": "lucide",
+                              "icon": "circle-stop",
+                              "fill": "$mink-sub"
+                            },
+                            {
+                              "type": "text",
+                              "id": "y6xP1",
+                              "name": "Nm",
+                              "fill": "$mink-sub",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 13,
+                              "fontWeight": "500",
+                              "content": "Harbor.Billing"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "acuQd",
+                          "name": "Mode",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 11,
+                          "fontWeight": "normal",
+                          "content": "Launched"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "s3xx9f",
+                      "name": "Meta",
+                      "width": "fill_container",
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "rLyZG",
+                          "name": "PID",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-mono",
+                          "fontSize": 11,
+                          "fontWeight": "normal",
+                          "content": "PID 48411"
+                        },
+                        {
+                          "type": "text",
+                          "id": "tBo2C",
+                          "name": "St",
+                          "fill": "$mink-sub",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "content": "Exited · code 0"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "j4NST",
+                      "name": "Sub",
+                      "fill": "$mink-sub",
+                      "fontFamily": "$font-mono",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "content": "Console and timeline kept"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
         }
       ]
     },

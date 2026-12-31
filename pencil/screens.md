@@ -291,6 +291,7 @@ Extends the [Tests / Explorer](./mink-desktop.pen#EXoCS) baseline across multi-t
 | Narrow · Historical snapshot banner and toolbar overflow (900 × 600) | #868, #490 | [Dark](./mink-desktop.pen#XMmt9) | [Light](./mink-desktop.pen#D9NZxM) |
 | Narrow · Exception Helper capped, stack trace scrolls, actions pinned (900 × 600) | #868, #819 | [Dark](./mink-desktop.pen#dlKbo) | [Light](./mink-desktop.pen#QyvEZ) |
 | Narrow · Breakpoint settings flips above the line (900 × 600) | #868, #119 | [Dark](./mink-desktop.pen#baDkN) | [Light](./mink-desktop.pen#rGYBp) |
+| States · Evaluation pending, process scan, omitted output, ended session kept | #857, #858, #860 | [Dark](./mink-desktop.pen#ZcFZw) | [Light](./mink-desktop.pen#YpZkP) |
 
 **Narrow layout rules (#868):** the toolbar keeps Continue, Stop, stepping and the status label; Restart, Hot Reload and, where there is no room, the thread selector move to the overflow menu, and the thread selector shortens to `#12`. The historical banner uses [Debug / Historical banner · Compact](./mink-desktop.pen#VovWB). Exception Helper caps to the visible editor and scrolls only its stack trace. Breakpoint settings flips above the line when there is no room below.
 
