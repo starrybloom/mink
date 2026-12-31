@@ -32,10 +32,10 @@ extension DesktopAppKitTestSuite {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             for size in [CGSize(width: 832, height: 701), CGSize(width: 832, height: 480), CGSize(width: 720, height: 480)] {
                 var retries = 0
-                // Intel resolver message fixture; platform guidance still follows this arm64 test host.
+                // A long resolver message keeps the adapter card tall enough to scroll.
                 let resolution = MinkFeatures.DebugAdapterResolution(
                     available: false, source: "none", state: "missing",
-                    message: DebugAdapterRecovery.guidance(isIntelMac: true)
+                    message: "netcoredbg was not found. " + DebugAdapterRecovery.guidance
                 )
                 let helper = AccessibilityAuditHelper(
                     rootView: DebuggerSettingsView(preferences: preferences, adapterResolution: resolution,
@@ -61,7 +61,7 @@ extension DesktopAppKitTestSuite {
                     #expect(helper.window.frame.contains(retry.frame))
                 }
                 let text = elements.compactMap { $0.label ?? $0.value ?? $0.title }.joined(separator: "\n")
-                #expect(text.contains(DebugAdapterRecovery.guidance(isIntelMac: true)))
+                #expect(text.contains(DebugAdapterRecovery.guidance))
                 #expect(text.contains("Not located"))
                 let executable = try #require(elements.first { ($0.value ?? $0.label ?? $0.title) == "Not located" })
                 #expect(helper.window.frame.contains(executable.frame))

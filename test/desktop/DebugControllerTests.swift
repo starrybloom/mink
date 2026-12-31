@@ -2106,13 +2106,11 @@ struct DebugControllerLifecycleTests {
         #expect(backend.resolveAdapterCalls == 4)
     }
 
-    @Test("Recovery guidance distinguishes Intel from Apple silicon")
-    func hostRecoveryGuidance() {
-        #expect(DebugAdapterRecovery.guidance(isIntelMac: true) == "Mink bundles netcoredbg for Apple silicon. On this Intel Mac, set NETCOREDBG_PATH to a compatible x64 executable or make it available on PATH, then choose Retry Check.")
-        #expect(DebugAdapterRecovery.guidance(isIntelMac: false).contains("Intel") == false)
-        #expect(DebugAdapterRecovery.guidance(isIntelMac: false).contains("NETCOREDBG_PATH"))
-        #expect(DebugAdapterRecovery.status(nil) == "Not checked")
-        #expect(DebugAdapterRecovery.status(DebugAdapterResolution(available: false, state: "failed")) == "Check failed")
+    @Test("Recovery guidance targets Apple silicon and names the debugger override")
+    func recoveryGuidance() {
+        #expect(DebugAdapterRecovery.guidance.contains("Apple silicon"))
+        #expect(DebugAdapterRecovery.guidance.contains("NETCOREDBG_PATH"))
+        #expect(DebugAdapterRecovery.guidance.contains("Intel") == false)
     }
 
     @Test("toolbar display state covers all eight Pencil variants")

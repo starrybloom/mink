@@ -362,7 +362,7 @@ public struct DebuggerSettingsView: View {
                 .padding(.vertical, 14)
 
                 if adapterResolution?.available != true {
-                    Text(DebugAdapterRecovery.guidance())
+                    Text(DebugAdapterRecovery.guidance)
                         .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
                         .foregroundStyle(SettingsTheme.sub.color)
                         .fixedSize(horizontal: false, vertical: true)

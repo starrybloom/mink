@@ -64,7 +64,7 @@ public struct DebugUnavailableDiagnosticView: View {
     }
 
     private var recoverySteps: [String] {
-        [DebugAdapterRecovery.guidance(), DebugAdapterRecovery.retryHelp,
+        [DebugAdapterRecovery.guidance, DebugAdapterRecovery.retryHelp,
          "Use Run Without Debugger to build and run your project without attaching the debugger."]
     }
 
@@ -121,7 +121,7 @@ public struct DebugUnavailableDiagnosticView: View {
                         .accessibilityIdentifier("debug.unavailable.status")
                     }
 
-                    Text(DebugAdapterRecovery.isIntelMac ? "Intel Mac (x64)" : "Apple silicon Mac (arm64)")
+                    Text("Apple silicon Mac (arm64)")
                         .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
                         .foregroundStyle(MinkPalette.sub.color)
 
