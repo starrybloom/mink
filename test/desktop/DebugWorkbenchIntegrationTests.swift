@@ -1441,6 +1441,20 @@ struct DebugWorkbenchIntegrationTests {
         #expect(model.debugController.editingBreakpointError?.contains("could not be found") == true)
     }
 
+    @Test("a status bar debug message gets room for its whole text (#990)", arguments: [
+        "App · PID 2842 · Running · Application Input available",
+        "Paused · Code changes applied · Next call runs the new code",
+        "Debugging · App",
+    ])
+    func statusCueFitsItsLabel(label: String) {
+        let content = WorkbenchStatusStripView.debugStatusCueContent(
+            label: label, icon: .info, iconTint: .primary, textColor: .primary
+        )
+        let needed = NSHostingView(rootView: content.fixedSize()).fittingSize.width
+        let given = WorkbenchStatusStripView.debugStatusCueWidth(for: label)
+        #expect(given >= needed, "\(label): needs \(needed), gets \(given)")
+    }
+
     @Test("WorkbenchStatusStripView shows warm break-mode accent only for live checkpoint sessions")
     func statusStripShowsDebugCueOnlyWhenLiveInCheckpointMode() async throws {
         let idleModel = WorkbenchViewModel()
