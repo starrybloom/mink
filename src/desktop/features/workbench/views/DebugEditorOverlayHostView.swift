@@ -227,7 +227,7 @@ public enum DebugEditorOverlayHostLayout {
 // MARK: - Inline PerfTip Pill (`NigaE` / `mIFFc`, #253)
 
 /// Clickable inline PerfTip pill shown at the end of the paused line while
-/// debugging (`<= N ms elapsed`). Clicking focuses Diagnostic Tools -> Events.
+/// debugging (`≤ N ms elapsed`). Clicking focuses Diagnostic Tools -> Events.
 @MainActor
 public struct DebugPerfTipPillView: View {
     public let elapsedMs: UInt64
@@ -281,7 +281,7 @@ public struct DebugPerfTipPillView: View {
                 Capsule(style: .continuous)
                     .strokeBorder(
                         isHovered
-                            ? MinkPalette.link.color.opacity(0.6)
+                            ? MinkPalette.link.color
                             : DebugOverlayPalette.perfTipBorder.color,
                         lineWidth: 1
                     )
@@ -290,7 +290,7 @@ public struct DebugPerfTipPillView: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help(DebugGutterOverlayHelpers.perfTipTooltip)
+        .help(DebugGutterOverlayHelpers.perfTipTooltip(elapsedMs: elapsedMs))
         .accessibilityLabel("PerfTip: \(formattedLabel). Click to open Diagnostic Tools.")
         .accessibilityIdentifier("debug.perfTip.pill")
     }
