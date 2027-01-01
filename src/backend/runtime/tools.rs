@@ -2106,6 +2106,7 @@ impl WorkspaceTools {
                 heap_bytes_diff: 0,
                 status: if closed { "closed" } else { "blocked" }.to_string(),
                 error_message: Some(message),
+                removed_snapshot_id: None,
             },
         }
     }
