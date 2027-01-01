@@ -176,13 +176,20 @@ public enum DiagnosticFormatting {
         String(format: "%02llu:%02llu.%03llu", ms / 60_000, (ms / 1_000) % 60, ms % 1_000)
     }
 
-    public static func evictionBannerText(
-        evictedCount: UInt64,
-        retainedFromMs: UInt64?
+    public static func retentionNotice(
+        outputRemoved: UInt64,
+        outputFromMs: UInt64,
+        otherRemoved: UInt64,
+        otherFromMs: UInt64
     ) -> String? {
-        guard evictedCount > 0 else { return nil }
-        let fromMs = retainedFromMs ?? 0
-        return "Showing events from \(fromMs) ms (\(evictedCount) older events evicted)"
+        let output = "output from \(formatMilliseconds(outputFromMs)) (\(outputRemoved) older removed)"
+        let other = "other events from \(formatMilliseconds(otherFromMs)) (\(otherRemoved) older removed)"
+        switch (outputRemoved > 0, otherRemoved > 0) {
+        case (true, true): return "Showing \(output) · \(other)"
+        case (true, false): return "Showing \(output)"
+        case (false, true): return "Showing \(other)"
+        case (false, false): return nil
+        }
     }
 
     public static func timeRangeForBrush(
@@ -827,22 +834,10 @@ public struct DebugDiagnosticToolsView: View {
             .padding(.vertical, 5)
             .background(MinkPalette.rail.color)
 
-            if let evictionText = DiagnosticFormatting.evictionBannerText(
-                evictedCount: controller.timelineEvictedCount,
-                retainedFromMs: controller.timelineRetainedFromMs
-            ) {
+            if let notice = controller.timelineRetentionNotice {
                 MinkHairlineDivider()
-                HStack(spacing: 6) {
-                    MinkIcon(.info, size: 12, tint: MinkPalette.warn.color)
-                    Text(evictionText)
-                        .font(MinkTypography.font(for: .meta))
-                        .foregroundStyle(MinkPalette.ink.color)
-                    Spacer(minLength: 4)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(MinkPalette.homeMissingCardFill.color)
-                .accessibilityIdentifier("debug.diagnostics.events.evictionBanner")
+                DebugNoticeStrip(text: notice)
+                    .accessibilityIdentifier("debug.diagnostics.events.evictionBanner")
             }
 
             MinkHairlineDivider()

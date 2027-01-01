@@ -1119,10 +1119,17 @@ struct DebugToolWindowsTests {
         let tiny = DiagnosticFormatting.timeRangeForBrush(startX: 100, endX: 101, width: 400, domain: domain)
         #expect(tiny == nil)
 
-        #expect(DiagnosticFormatting.evictionBannerText(evictedCount: 0, retainedFromMs: 0) == nil)
+        func notice(_ output: UInt64, _ other: UInt64) -> String? {
+            DiagnosticFormatting.retentionNotice(
+                outputRemoved: output, outputFromMs: 4_200, otherRemoved: other, otherFromMs: 900
+            )
+        }
+        #expect(notice(0, 0) == nil)
+        #expect(notice(15, 0) == "Showing output from 4.20 s (15 older removed)")
+        #expect(notice(0, 3) == "Showing other events from 900 ms (3 older removed)")
         #expect(
-            DiagnosticFormatting.evictionBannerText(evictedCount: 15, retainedFromMs: 4_200)
-                == "Showing events from 4200 ms (15 older events evicted)"
+            notice(15, 3)
+                == "Showing output from 4.20 s (15 older removed) · other events from 900 ms (3 older removed)"
         )
 
         let leaf = CpuProfileNode(
