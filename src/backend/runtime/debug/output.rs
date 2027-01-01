@@ -482,6 +482,7 @@ impl DebugOutputBatcher {
             snapshot_id,
             elapsed_ms,
             None,
+            None,
         )
     }
 
@@ -498,6 +499,7 @@ impl DebugOutputBatcher {
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
         stop_generation: Option<u64>,
+        thread_id: Option<i64>,
     ) -> DiagnosticTimelineEvent {
         self.record_and_queue(
             session_id,
@@ -510,6 +512,7 @@ impl DebugOutputBatcher {
             elapsed_ms,
             None,
             stop_generation,
+            thread_id,
         )
     }
 
@@ -531,6 +534,7 @@ impl DebugOutputBatcher {
             None,
             memory_snapshot_id,
             None,
+            None,
         )
     }
 
@@ -547,6 +551,7 @@ impl DebugOutputBatcher {
         elapsed_ms: Option<u64>,
         memory_snapshot_id: Option<u64>,
         stop_generation: Option<u64>,
+        thread_id: Option<i64>,
     ) -> DiagnosticTimelineEvent {
         let event = {
             let mut store = lock(&self.inner.timeline_store);
@@ -561,6 +566,7 @@ impl DebugOutputBatcher {
                 snapshot_id,
                 elapsed_ms,
                 stop_generation,
+                thread_id,
             );
             // Linked under the same lock, so a query never sees it unlinked.
             if let Some(snapshot_id) = memory_snapshot_id {

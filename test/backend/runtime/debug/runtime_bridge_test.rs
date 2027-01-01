@@ -560,6 +560,18 @@ class Program {
             .any(|event| event.snapshot_id.is_some()),
         "timeline stop event should link a snapshot id"
     );
+    assert!(
+        timeline.iter().any(|event| event.stop_generation.is_some()
+            && event.thread_id == snapshot.active_thread_id),
+        "stop event should carry the paused thread: {timeline:?}"
+    );
+    assert!(
+        timeline
+            .iter()
+            .filter(|event| event.stop_generation.is_none())
+            .all(|event| event.thread_id.is_none()),
+        "only stop events carry a thread: {timeline:?}"
+    );
 
     // Diagnostic telemetry collector should be active for the debuggee PID.
     assert!(wait_until(Duration::from_secs(4), || {

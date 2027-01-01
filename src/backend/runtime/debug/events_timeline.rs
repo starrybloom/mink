@@ -175,6 +175,7 @@ impl EventsTimelineStore {
             snapshot_id,
             elapsed_ms,
             None,
+            None,
         )
     }
 
@@ -192,6 +193,7 @@ impl EventsTimelineStore {
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
         stop_generation: Option<u64>,
+        thread_id: Option<i64>,
     ) -> DiagnosticTimelineEvent {
         if self.evicted_sessions.contains(&session_id) {
             // Event ID 0 means nothing was recorded.
@@ -209,6 +211,7 @@ impl EventsTimelineStore {
                 snapshot_id,
                 memory_snapshot_id: None,
                 stop_generation,
+                thread_id,
             };
         }
         let timeline = self
@@ -232,6 +235,7 @@ impl EventsTimelineStore {
             snapshot_id,
             memory_snapshot_id: None,
             stop_generation,
+            thread_id,
         };
 
         // Events normally arrive in order; binary insertion keeps the buffer

@@ -6082,6 +6082,10 @@ public struct DiagnosticTimelineEvent: Equatable, Hashable {
      * Stop that wrote this event; `None` for events that are not a stop.
      */
     public var stopGeneration: UInt64?
+    /**
+     * Thread that was active at the stop; `None` for events that are not a stop.
+     */
+    public var threadId: Int64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6092,7 +6096,10 @@ public struct DiagnosticTimelineEvent: Equatable, Hashable {
          */memorySnapshotId: UInt64? = nil, 
         /**
          * Stop that wrote this event; `None` for events that are not a stop.
-         */stopGeneration: UInt64? = nil) {
+         */stopGeneration: UInt64? = nil, 
+        /**
+         * Thread that was active at the stop; `None` for events that are not a stop.
+         */threadId: Int64? = nil) {
         self.id = id
         self.sessionId = sessionId
         self.timestampMs = timestampMs
@@ -6106,6 +6113,7 @@ public struct DiagnosticTimelineEvent: Equatable, Hashable {
         self.snapshotId = snapshotId
         self.memorySnapshotId = memorySnapshotId
         self.stopGeneration = stopGeneration
+        self.threadId = threadId
     }
 
     
@@ -6136,7 +6144,8 @@ public struct FfiConverterTypeDiagnosticTimelineEvent: FfiConverterRustBuffer {
                 sourceLine: FfiConverterOptionUInt32.read(from: &buf), 
                 snapshotId: FfiConverterOptionUInt64.read(from: &buf), 
                 memorySnapshotId: FfiConverterOptionUInt64.read(from: &buf), 
-                stopGeneration: FfiConverterOptionUInt64.read(from: &buf)
+                stopGeneration: FfiConverterOptionUInt64.read(from: &buf), 
+                threadId: FfiConverterOptionInt64.read(from: &buf)
         )
     }
 
@@ -6154,6 +6163,7 @@ public struct FfiConverterTypeDiagnosticTimelineEvent: FfiConverterRustBuffer {
         FfiConverterOptionUInt64.write(value.snapshotId, into: &buf)
         FfiConverterOptionUInt64.write(value.memorySnapshotId, into: &buf)
         FfiConverterOptionUInt64.write(value.stopGeneration, into: &buf)
+        FfiConverterOptionInt64.write(value.threadId, into: &buf)
     }
 }
 
