@@ -562,6 +562,9 @@ public final class DebugController {
         if full.isEmpty {
             return hasLiveDiagnosticSession ? .nothingCollectedYet : .notCollecting
         }
+        if !timelineCategoryFilters.isEmpty || !timelineSearchQuery.isEmpty {
+            return .noFilterMatch
+        }
         return .nothingCollectedYet
     }
 

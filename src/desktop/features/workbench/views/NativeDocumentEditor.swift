@@ -4851,6 +4851,10 @@ public struct NativeDocumentEditor: View {
                 debugGeometry: debugGeometry,
                 debugRenderSignature: debugRenderSignature
             )
+            // Below the debug overlay, so a lens never covers its cards (#993).
+            if language == .csharp, viewModel.isLanguagePluginEnabled(.csharp) {
+                CodeLensOverlayView(model: viewModel, document: document)
+            }
             if showsDebugOverlay {
                 // Geometry changes on every scroll frame, so only this subtree reads it.
                 DebugGeometryReadingView(geometry: debugGeometry) {
@@ -4906,9 +4910,6 @@ public struct NativeDocumentEditor: View {
                     )
                 
                 }
-            }
-            if language == .csharp, viewModel.isLanguagePluginEnabled(.csharp) {
-                CodeLensOverlayView(model: viewModel, document: document)
             }
             EditorAssistanceOverlay(
                 completionController: viewModel.completionController,
