@@ -321,7 +321,7 @@ pub(crate) struct DebugState {
     pub(crate) timeline_store: Arc<Mutex<EventsTimelineStore>>,
     pub(crate) telemetry: Arc<TelemetryCollector>,
     pub(crate) profiler: Arc<CpuProfiler>,
-    pub(crate) memory_snapshots: Arc<Mutex<MemorySnapshotManager>>,
+    pub(crate) memory_snapshots: Arc<MemorySnapshotManager>,
     pub(crate) hot_reload: Arc<HotReloadSession>,
     pub(crate) exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
     snapshot_ids: Arc<Mutex<HashMap<u64, u64>>>,
@@ -347,7 +347,7 @@ impl DebugState {
             timeline_store: new_shared(EventsTimelineStore::default()),
             telemetry: Arc::new(TelemetryCollector::new()),
             profiler: Arc::new(CpuProfiler::new()),
-            memory_snapshots: new_shared(MemorySnapshotManager::new()),
+            memory_snapshots: Arc::new(MemorySnapshotManager::new()),
             hot_reload: Arc::new(HotReloadSession::new()),
             exception_settings,
             snapshot_ids: new_shared(HashMap::new()),
@@ -504,7 +504,13 @@ impl DebugState {
             .last_elapsed_ms(session_id)
             .or(snapshot.elapsed_since_resume_ms)
             .unwrap_or(0);
-        let summary = lock(&self.memory_snapshots).take_snapshot(session_id, pid, relative_ms);
+        let summary = self
+            .memory_snapshots
+            .take_snapshot(session_id, pid, relative_ms);
+        // A refused second capture stored nothing, so it gets no timeline entry.
+        if summary.snapshot_id == 0 {
+            return summary;
+        }
         let sink = self.sink();
         let detail = match (&summary.error_message, summary.status.as_str()) {
             (Some(error), _) => error.clone(),

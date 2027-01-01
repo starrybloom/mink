@@ -2078,7 +2078,7 @@ impl WorkspaceTools {
         session_id: u64,
     ) -> Vec<MemorySnapshotSummary> {
         let state = lock(&self.inner).debug.clone();
-        crate::tools::lock(&state.memory_snapshots).list_snapshots(session_id)
+        state.memory_snapshots.list_snapshots(session_id)
     }
 
     /// Compares a memory snapshot against an optional baseline.
@@ -2091,7 +2091,7 @@ impl WorkspaceTools {
         hide_system_types: bool,
     ) -> MemorySnapshotComparison {
         let state = lock(&self.inner).debug.clone();
-        crate::tools::lock(&state.memory_snapshots).compare_snapshots(
+        state.memory_snapshots.compare_snapshots(
             session_id,
             snapshot_id,
             baseline_snapshot_id,
