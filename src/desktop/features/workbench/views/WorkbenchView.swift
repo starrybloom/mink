@@ -78,6 +78,14 @@ public struct WorkbenchView: View {
         self.onFocusNavigator = onFocusNavigator
     }
 
+    /// Any debug session state that needs the shared debug toolbar cluster visible.
+    private var hasDebugToolbarChrome: Bool {
+        let controller = viewModel.debugController
+        return controller.hasLiveSession
+            || controller.isHistoricalMode
+            || controller.isUnavailableDiagnosticOpen
+    }
+
     private var activeTransition: WorkbenchTransitionState? {
         transitionActions == nil ? transition ?? viewModel.pendingTransition : transition
     }
@@ -224,6 +232,7 @@ public struct WorkbenchView: View {
                 let logicalHeight = usesLiveResponsiveLayout ? max(480, height / scale) : height
                 let compact = usesLiveResponsiveLayout && logicalWidth < Self.liveNarrowWidthThreshold
                 let compactToolbar = usesLiveResponsiveLayout
+                    && !hasDebugToolbarChrome
                     && logicalWidth < (viewModel.runState == .ready ? 1080 : 1216)
                 let workspace = fullWorkbenchBody(width: logicalWidth, height: logicalHeight, compact: compact)
                     .coordinateSpace(name: "workbench")
@@ -302,6 +311,7 @@ public struct WorkbenchView: View {
         let rightRailX = width - railWidth
         let centralWidth = max(0, rightRailX - centralX)
         let showsCompactToolbar = usesLiveResponsiveLayout
+            && !hasDebugToolbarChrome
             && width < (viewModel.runState == .ready ? 1080 : 1216)
         let liveToolbarHeight = showsCompactToolbar
             ? WorkbenchCheckpointCompactToolbarView.height

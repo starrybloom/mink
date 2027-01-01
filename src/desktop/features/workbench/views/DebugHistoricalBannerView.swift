@@ -35,7 +35,9 @@ public struct WorkbenchEditorBannerLayout: Equatable, Sendable {
 /// snapshot (#490, matching Pencil `XpNAw`/`B8oo3z`).
 @MainActor
 public struct DebugHistoricalBannerView: View {
-    public static let compactWidthThreshold: CGFloat = 760
+    // The full banner needs about 1250 pt for its label and actions; below that
+    // compact layout keeps Return to Live Debugging intact with details in help.
+    public static let compactWidthThreshold: CGFloat = 1260
 
     @Bindable private var controller: DebugController
     public let onOpenSourceLocation: ((String, UInt32) -> Void)?

@@ -81,7 +81,7 @@ extension DesktopAppKitTestSuite {
         private let sheetSize = CGSize(width: 820, height: 560)
         private let sidebarSize = CGSize(width: 300, height: 760)
         private let diagnosticSize = CGSize(width: 640, height: 520)
-        private let bannerSize = CGSize(width: 1080, height: 56)
+        private let bannerSize = CGSize(width: 1400, height: 56)
         private let settingsSize = CGSize(width: 832, height: 701)
 
         @Test("Toolbar thread selector follows the controller selection and only shows when paused (#881)")
@@ -1216,6 +1216,50 @@ extension DesktopAppKitTestSuite {
             )
             #expect(hotReloadElements.contains { $0.identifier == "debug.hotReload.errorReason" })
             #expect(allText(in: hotReloadElements).contains("E_FAIL"))
+        }
+
+        @Test("Historical banner keeps Return to Live Debugging untruncated at narrow and 1440-window editor widths (#868)")
+        func historicalBannerReturnButtonFits() throws {
+            let (controller, backend) = makeControllerWithBackend()
+            activateSession(makeChromeSession(id: 1, stage: .paused), in: controller, backend: backend)
+            let snap = DebugHistoricalSnapshot(
+                snapshotID: 7, sessionID: 1, stopGeneration: 3, timestampMs: 5_000,
+                reason: .breakpoint, sourceFile: "/ws/OrderService.cs", sourceLine: 51,
+                elapsedMs: 24, activeThreadID: 1, frames: []
+            )
+            backend.setHistoricalSnapshots([snap], for: 1)
+            backend.setHistoricalNavigationState(
+                HistoricalNavigationState(
+                    activeSnapshotIndex: 0, totalSnapshots: 4, evictedCount: 2,
+                    liveReverseExecutionSupported: false,
+                    liveReverseExplanation: "Snapshots only."
+                ),
+                for: 1
+            )
+            backend.setStepBackwardHandler { _ in snap }
+            controller.stepBackward()
+
+            let labelWidth = ceil(MinkTypography.measuredTextWidth(
+                "Return to Live Debugging",
+                font: MinkTypography.nsFont(size: 11.5, weight: .semibold, family: .ui)
+            )) + 20
+            for width in [600.0, 900.0, 1095.0, 1200.0, 1250.0, 1260.0, 1400.0] {
+                let elements = audit(
+                    DebugHistoricalBannerView(controller: controller),
+                    size: CGSize(width: width, height: 46)
+                )
+                let banner = try #require(elements.first { $0.identifier == "debug.historical.banner" })
+                let returnToLive = try #require(elements.first { $0.identifier == "debug.historical.returnToLive" })
+                #expect(returnToLive.frame.width >= labelWidth - 1, "Return button truncated at width \(width): \(returnToLive.frame.width) < \(labelWidth)")
+                #expect(returnToLive.frame.minX >= banner.frame.minX - 1)
+                #expect(returnToLive.frame.maxX <= banner.frame.maxX + 1)
+                let ids = Set(elements.compactMap(\.identifier))
+                if width < DebugHistoricalBannerView.compactWidthThreshold {
+                    #expect(!ids.contains("debug.historical.location"))
+                } else {
+                    #expect(ids.contains("debug.historical.location"))
+                }
+            }
         }
 
         @Test("Historical banner enables both Step Backward and Step Forward on middle snapshots")

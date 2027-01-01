@@ -1041,7 +1041,7 @@ struct DebugWorkbenchIntegrationTests {
         let view = WorkbenchView(viewModel: model, usesLiveResponsiveLayout: true)
         let bannerElements = auditIntegrationView(
             view,
-            size: CGSize(width: 1440, height: 960),
+            size: CGSize(width: 1440, height: 1124),
             appearance: .darkAqua
         )
         let bannerIDs = Set(bannerElements.compactMap(\.identifier))
@@ -1072,10 +1072,16 @@ struct DebugWorkbenchIntegrationTests {
         #expect(model.debugController.isHistoricalMode)
         let bothElements = auditIntegrationView(
             view,
-            size: CGSize(width: 1440, height: 960),
+            size: CGSize(width: 1440, height: 1124),
             appearance: .darkAqua
         )
         let historicalBanner = try #require(bothElements.first { $0.identifier == "debug.historical.banner" })
+        let returnToLive = try #require(bothElements.first { $0.identifier == "debug.historical.returnToLive" })
+        let returnLabelWidth = ceil(MinkTypography.measuredTextWidth(
+            "Return to Live Debugging",
+            font: MinkTypography.nsFont(size: 11.5, weight: .semibold, family: .ui)
+        )) + 20
+        #expect(returnToLive.frame.width >= returnLabelWidth - 1, "Historical banner button truncated at 1440 window")
         let attachedBanner = try #require(bothElements.first { $0.identifier == "debug.attachedNotice" })
         let editorRegion = try #require(bothElements.first { $0.identifier == "workbench.region.editor" })
         #expect(historicalBanner.frame.minY >= attachedBanner.frame.maxY - 2)
