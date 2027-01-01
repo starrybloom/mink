@@ -222,6 +222,8 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         message: "netcoredbg 3.2.0 is available."
     )
     private var resolveAdapterCallsStorage = 0
+    private var resolutionWasOnMainThreadStorage = false
+    var resolutionWasOnMainThread: Bool { locked { resolutionWasOnMainThreadStorage } }
     private var processListStorage: [LocalProcessInfo] = []
     private var listProcessCallsStorage: [ProcessCall] = []
 
@@ -242,6 +244,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     ) -> DebugAdapterResolution {
         locked {
             resolveAdapterCallsStorage += 1
+            resolutionWasOnMainThreadStorage = Thread.isMainThread
             return resolutionStorage
         }
     }
@@ -2239,6 +2242,36 @@ struct DebugControllerLifecycleTests {
         #expect(detached.resolveAdapter() == nil)
         #expect(detached.adapterResolution == nil)
         #expect(detached.toolbarDisplayState == .unavailable)
+    }
+
+    @Test("Retry refreshes a replaced adapter without starting a debug session")
+    func retryAdapterReplacement() async {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        for state in ["missing", "incompatible", "failed", "available"] {
+            backend.setResolution(DebugAdapterResolution(
+                available: state == "available",
+                programPath: state == "missing" ? nil : "/opt/netcoredbg",
+                source: state == "missing" ? "none" : "env",
+                state: state
+            ))
+            await controller.retryAdapterCheck()
+            #expect(controller.adapterResolution?.state == state)
+            #expect(backend.resolutionWasOnMainThread == false)
+            #expect(controller.adapterResolution?.source == (state == "missing" ? "none" : "env"))
+            #expect(controller.adapterResolution?.programPath == (state == "missing" ? nil : "/opt/netcoredbg"))
+            #expect(controller.isCheckingAdapter == false)
+            #expect(controller.sessions.isEmpty)
+        }
+        #expect(backend.resolveAdapterCalls == 4)
+    }
+
+    @Test("Recovery guidance targets Apple silicon and names the debugger override")
+    func recoveryGuidance() {
+        #expect(DebugAdapterRecovery.guidance.contains("Apple silicon"))
+        #expect(DebugAdapterRecovery.guidance.contains("NETCOREDBG_PATH"))
+        #expect(DebugAdapterRecovery.guidance.contains("Intel") == false)
     }
 
     @Test("toolbar display state covers all eight Pencil variants")

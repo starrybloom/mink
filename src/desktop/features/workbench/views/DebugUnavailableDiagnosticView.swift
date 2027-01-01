@@ -7,6 +7,7 @@ import SwiftUI
 /// Run Without Debugger (#99) remains available alongside recovery steps.
 @MainActor
 public struct DebugUnavailableDiagnosticView: View {
+    @FocusState private var focusedAction: String?
     @Bindable private var controller: DebugController
     public let onRetryCheck: (() -> Void)?
     public let onRunWithoutDebugger: (() -> Void)?
@@ -41,12 +42,7 @@ public struct DebugUnavailableDiagnosticView: View {
             || resolution.state.localizedCaseInsensitiveContains("arch")
     }
 
-    private var statusBadgeTitle: String {
-        if resolution.available { return "Available" }
-        if isIncompatible { return "Incompatible" }
-        if resolution.state.localizedCaseInsensitiveContains("missing") { return "Missing" }
-        return "Unavailable"
-    }
+    private var statusBadgeTitle: String { DebugAdapterRecovery.status(resolution) }
 
     private var headline: String {
         if resolution.available {
@@ -68,22 +64,12 @@ public struct DebugUnavailableDiagnosticView: View {
     }
 
     private var recoverySteps: [String] {
-        if isIncompatible {
-            return [
-                "Verify the bundled netcoredbg matches your Mac architecture (Apple Silicon vs Intel).",
-                "Reinstall Mink or place a compatible netcoredbg build on PATH, then choose Retry Check.",
-                "Use Run Without Debugger to keep running and testing your startup project right now.",
-            ]
-        }
-        return [
-            "Confirm Mink's bundled netcoredbg resources are intact or install netcoredbg on PATH.",
-            "Choose Retry Check after restoring the debugger executable.",
-            "Use Run Without Debugger to build and run your project without attaching the debugger.",
-        ]
+        [DebugAdapterRecovery.guidance, DebugAdapterRecovery.retryHelp,
+         "Use Run Without Debugger to build and run your project without attaching the debugger."]
     }
 
-    public func performRetryCheck() {
-        _ = controller.resolveAdapter()
+    public func performRetryCheck() async {
+        await controller.retryAdapterCheck()
         onRetryCheck?()
     }
 
@@ -92,12 +78,12 @@ public struct DebugUnavailableDiagnosticView: View {
     }
 
     public var body: some View {
-        let statusTint = resolution.available ? MinkPalette.pass.color : MinkPalette.warn.color
+        let statusTint = resolution.available ? MinkPalette.pass.color : MinkPalette.fail.color
 
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
                 MinkIcon(
-                    resolution.available ? .shieldCheck : .triangleAlert,
+                    resolution.available ? .shieldCheck : .circleX,
                     size: 18,
                     appliesBakedRotation: false,
                     tint: statusTint
@@ -135,6 +121,10 @@ public struct DebugUnavailableDiagnosticView: View {
                         .accessibilityIdentifier("debug.unavailable.status")
                     }
 
+                    Text("Apple silicon Mac (arm64)")
+                        .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                        .foregroundStyle(MinkPalette.sub.color)
+
                     Text(diagnosticMessage)
                         .font(MinkTypography.font(size: 12.5, weight: .regular, family: .ui))
                         .foregroundStyle(MinkPalette.sub.color)
@@ -142,6 +132,17 @@ public struct DebugUnavailableDiagnosticView: View {
                         .accessibilityIdentifier("debug.unavailable.message")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    controller.dismissUnavailableDiagnostic()
+                } label: {
+                    MinkIcon(.x, size: 14, appliesBakedRotation: false, tint: MinkPalette.sub.color)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close debugger diagnostic")
+                .accessibilityIdentifier("debug.unavailable.close")
+                .focused($focusedAction, equals: "close")
+                .minkFocusRing(isFocused: focusedAction == "close")
             }
 
             if resolution.programPath != nil || resolution.version != nil || !resolution.source.isEmpty {
@@ -191,20 +192,44 @@ public struct DebugUnavailableDiagnosticView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    performRetryCheck()
+                    performRunWithoutDebugger()
                 } label: {
                     HStack(spacing: 5) {
-                        MinkIcon(.refreshCw, size: 12, appliesBakedRotation: false, tint: MinkPalette.ink.color)
+                        MinkIcon(.play, size: 12, appliesBakedRotation: false, tint: MinkPalette.ink.color)
                             .accessibilityHidden(true)
-                        Text("Retry Check")
-                            .font(MinkTypography.font(size: 12.5, weight: .medium, family: .ui))
+                        Text("Run Without Debugger")
+                            .font(MinkTypography.font(size: 12.5, weight: .semibold, family: .ui))
                             .foregroundStyle(MinkPalette.ink.color)
+                    }
+                    .padding(.horizontal, 13)
+                    .frame(height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(MinkPalette.dialogButtonFill.color)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Run the startup project normally without attaching the debugger (⌃F5)")
+                .accessibilityLabel("Run Without Debugger")
+                .accessibilityIdentifier("debug.unavailable.runWithoutDebugger")
+                .focused($focusedAction, equals: "runWithoutDebugger")
+                .minkFocusRing(isFocused: focusedAction == "runWithoutDebugger")
+
+                Button {
+                    Task { await performRetryCheck() }
+                } label: {
+                    HStack(spacing: 5) {
+                        MinkIcon(.refreshCw, size: 12, appliesBakedRotation: false, tint: MinkPalette.onPrimary.color)
+                            .accessibilityHidden(true)
+                        Text(controller.isCheckingAdapter ? "Checking…" : "Retry Check")
+                            .font(MinkTypography.font(size: 12.5, weight: .medium, family: .ui))
+                            .foregroundStyle(MinkPalette.onPrimary.color)
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 28)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(MinkPalette.dialogButtonFill.color)
+                            .fill(MinkPalette.dialogPrimaryButtonFill.color)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -212,31 +237,13 @@ public struct DebugUnavailableDiagnosticView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .help("Re-check bundled netcoredbg availability")
+                .disabled(controller.isCheckingAdapter)
+                .help(DebugAdapterRecovery.retryHelp)
                 .accessibilityLabel("Retry Check")
+                .accessibilityValue(controller.isCheckingAdapter ? "Checking" : statusBadgeTitle)
                 .accessibilityIdentifier("debug.unavailable.retry")
-
-                Button {
-                    performRunWithoutDebugger()
-                } label: {
-                    HStack(spacing: 5) {
-                        MinkIcon(.play, size: 12, appliesBakedRotation: false, tint: MinkPalette.onPrimary.color)
-                            .accessibilityHidden(true)
-                        Text("Run Without Debugger")
-                            .font(MinkTypography.font(size: 12.5, weight: .semibold, family: .ui))
-                            .foregroundStyle(MinkPalette.onPrimary.color)
-                    }
-                    .padding(.horizontal, 13)
-                    .frame(height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(MinkPalette.dialogPrimaryButtonFill.color)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Run the startup project normally without attaching the debugger (⌃F5)")
-                .accessibilityLabel("Run Without Debugger")
-                .accessibilityIdentifier("debug.unavailable.runWithoutDebugger")
+                .focused($focusedAction, equals: "retry")
+                .minkFocusRing(isFocused: focusedAction == "retry")
 
                 if let onOpenDebuggerSettings {
                     Spacer(minLength: 4)
@@ -250,6 +257,8 @@ public struct DebugUnavailableDiagnosticView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Debugger Settings")
                     .accessibilityIdentifier("debug.unavailable.openSettings")
+                .focused($focusedAction, equals: "openSettings")
+                .minkFocusRing(isFocused: focusedAction == "openSettings")
                 } else {
                     Spacer(minLength: 0)
                 }
@@ -259,11 +268,11 @@ public struct DebugUnavailableDiagnosticView: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(MinkPalette.homeMissingCardFill.color)
+                .fill(MinkPalette.dialogSurface.color)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(MinkPalette.homeMissingCardBorder.color, lineWidth: 1)
+                .strokeBorder(MinkPalette.dialogBorder.color, lineWidth: 1)
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Debugger diagnostic: \(headline)")
@@ -280,6 +289,8 @@ public struct DebugUnavailableDiagnosticView: View {
                 .foregroundStyle(MinkPalette.ink.color)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .help(value)
+                .textSelection(.enabled)
         }
     }
 }

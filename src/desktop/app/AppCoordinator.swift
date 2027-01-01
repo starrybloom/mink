@@ -63,7 +63,7 @@ final class AppCoordinator: ObservableObject {
                 shellState?.workbenchViewModel.debugController.adapterResolution
             }
             Self.settings.onRetryDebuggerAdapterCheck = { [weak shellState] in
-                _ = shellState?.workbenchViewModel.debugController.resolveAdapter()
+                await shellState?.workbenchViewModel.debugController.retryAdapterCheck()
             }
             shellState.onShowSettings = { Self.settings.present() }
             restartObserver = NotificationCenter.default.publisher(for: .minkRestartRoslyn)

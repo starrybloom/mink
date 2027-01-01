@@ -1191,7 +1191,6 @@ public struct WorkbenchView: View {
                     .accessibilityHidden(true)
                 DebugUnavailableDiagnosticView(
                     controller: controller,
-                    onRetryCheck: { _ = controller.resolveAdapter() },
                     onRunWithoutDebugger: { viewModel.run() },
                     onOpenDebuggerSettings: {
                         NotificationCenter.default.post(
@@ -1200,7 +1199,7 @@ public struct WorkbenchView: View {
                         )
                     }
                 )
-                .frame(maxWidth: 560)
+                .frame(maxWidth: 520)
             }
             .frame(width: width, height: height)
             .onExitCommand { controller.dismissUnavailableDiagnostic() }
