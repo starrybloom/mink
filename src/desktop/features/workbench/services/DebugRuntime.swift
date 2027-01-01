@@ -359,7 +359,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         let fileManager = FileManager.default
         let candidates = [
             Bundle.main.resourceURL?.appendingPathComponent("netcoredbg", isDirectory: true),
-            Bundle.module.resourceURL?.appendingPathComponent("netcoredbg", isDirectory: true),
+            Bundle.minkFeatures.resourceURL?.appendingPathComponent("netcoredbg", isDirectory: true),
         ]
         for case let directory? in candidates {
             let executable = directory.appendingPathComponent("netcoredbg")
@@ -378,7 +378,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         let fileManager = FileManager.default
         let candidates = [
             Bundle.main.resourceURL?.appendingPathComponent("hot-reload", isDirectory: true),
-            Bundle.module.resourceURL?.appendingPathComponent("hot-reload", isDirectory: true),
+            Bundle.minkFeatures.resourceURL?.appendingPathComponent("hot-reload", isDirectory: true),
         ]
         for case let directory? in candidates {
             let hook = directory.appendingPathComponent("MinkHotReloadHook.dll")

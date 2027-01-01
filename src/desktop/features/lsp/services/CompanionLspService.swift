@@ -228,7 +228,7 @@ public struct CompanionLspService: LspService {
     public static var bundledCompanionToolsDirectory: String? {
         let candidates = [
             Bundle.main.resourceURL?.appendingPathComponent("companion-tools", isDirectory: true),
-            Bundle.module.resourceURL?.appendingPathComponent("companion-tools", isDirectory: true),
+            Bundle.minkFeatures.resourceURL?.appendingPathComponent("companion-tools", isDirectory: true),
         ]
         for case let directory? in candidates {
             guard let entries = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
