@@ -137,13 +137,17 @@ pub fn find_diagnostic_socket(pid: u32) -> Option<PathBuf> {
     diagnostic_sockets(pid).into_iter().next()
 }
 
-fn diagnostic_sockets(pid: u32) -> Vec<PathBuf> {
+fn diagnostic_socket_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![std::env::temp_dir()];
     let tmp = PathBuf::from("/tmp");
     if tmp != std::env::temp_dir() {
         dirs.push(tmp);
     }
-    diagnostic_sockets_in(pid, &dirs)
+    dirs
+}
+
+fn diagnostic_sockets(pid: u32) -> Vec<PathBuf> {
+    diagnostic_sockets_in(pid, &diagnostic_socket_dirs())
 }
 
 /// Builds a 20-byte `DOTNET_IPC_V1` message header.
@@ -230,6 +234,70 @@ pub fn read_ipc_response<R: Read>(reader: &mut R) -> Result<IpcResponse, String>
         command_id: header[17],
         payload,
     })
+}
+
+/// Checks that a diagnostic socket accepts a connection, then closes it without
+/// sending anything (#964, #977).
+pub(crate) fn probe_diagnostic_socket(path: &Path) -> std::io::Result<()> {
+    UnixStream::connect(path).map(|_| ())
+}
+
+/// Tries each matching socket for `pid` in sorted order, skipping endpoints that
+/// refuse the connection, until a `CollectTracing2` handshake succeeds (#977).
+pub fn connect_and_start_eventpipe_for_pid(
+    pid: u32,
+    providers: &[EventPipeProviderConfig],
+    circular_buffer_mb: u32,
+    request_rundown: bool,
+    timeout: Duration,
+) -> Result<(UnixStream, u64, PathBuf), String> {
+    connect_and_start_eventpipe_for_pid_in(
+        pid,
+        &diagnostic_socket_dirs(),
+        providers,
+        circular_buffer_mb,
+        request_rundown,
+        timeout,
+    )
+}
+
+/// Same as [`connect_and_start_eventpipe_for_pid`] with explicit socket
+/// directories for tests. Returns the working socket path so `StopTracing` goes
+/// to the same endpoint.
+pub fn connect_and_start_eventpipe_for_pid_in(
+    pid: u32,
+    dirs: &[PathBuf],
+    providers: &[EventPipeProviderConfig],
+    circular_buffer_mb: u32,
+    request_rundown: bool,
+    timeout: Duration,
+) -> Result<(UnixStream, u64, PathBuf), String> {
+    let sockets = diagnostic_sockets_in(pid, dirs);
+    if sockets.is_empty() {
+        return Err(format!(
+            "Diagnostic socket not found for process {pid}; the process may not be a .NET runtime or may have exited."
+        ));
+    }
+    let mut last_failure = String::new();
+    for socket_path in sockets {
+        if let Err(error) = probe_diagnostic_socket(&socket_path) {
+            last_failure = format!("{}: {error}", socket_path.display());
+            continue;
+        }
+        match connect_and_start_eventpipe(
+            &socket_path,
+            providers,
+            circular_buffer_mb,
+            request_rundown,
+            timeout,
+        ) {
+            Ok((stream, session_id)) => return Ok((stream, session_id, socket_path)),
+            Err(error) => last_failure = error,
+        }
+    }
+    Err(format!(
+        "Failed to connect to a live diagnostic socket for process {pid}: {last_failure}"
+    ))
 }
 
 /// Connects to the diagnostic socket and starts a NetTrace EventPipe session.

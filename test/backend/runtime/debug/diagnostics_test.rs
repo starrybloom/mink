@@ -12,8 +12,10 @@ use mink_runtime::debug::diagnostics_ipc::{
     DecodedCounterSample, DecodedGcEvent, EVENTPIPE_COLLECT_TRACING2, EVENTPIPE_COMMAND_SET,
     EVENTPIPE_STOP_TRACING, EventPipeProviderConfig, GcEventKind, IpcResponse,
     NETTRACE_FORMAT, NettraceStreamParser, TelemetryCollector, build_collect_tracing2_payload,
-    build_ipc_header, build_stop_tracing_payload, decode_event_counter_payload, decode_event_counters, decode_gc_events,
+    build_ipc_header, build_stop_tracing_payload, connect_and_start_eventpipe_for_pid_in,
+    decode_event_counter_payload, decode_event_counters, decode_gc_events,
     find_diagnostic_socket, find_diagnostic_socket_in, parse_nettrace, read_ipc_response,
+    send_stop_tracing,
 };
 use mink_runtime::debug::events_timeline::{EventsTimelineStore, TimelineQueryResult};
 use mink_runtime::debug::memory_snapshot::{
@@ -51,6 +53,18 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+fn leave_stale_socket(path: &Path) {
+    for _ in 0..100 {
+        let _ = fs::remove_file(path);
+        drop(UnixListener::bind(path).unwrap());
+        if UnixStream::connect(path).is_err() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    panic!("could not leave a stale socket at {}", path.display());
 }
 
 #[test]
@@ -331,6 +345,87 @@ fn ipc_framing_payloads_and_response_parsing() {
         Some(socket_file)
     );
     assert_eq!(find_diagnostic_socket_in(9999, &[temp.path().to_path_buf()]), None);
+}
+
+#[test]
+fn eventpipe_start_for_pid_skips_stale_socket_and_stops_live_path() {
+    let temp = TempDir::new("pid-eventpipe");
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let stale_path = temp.path().join(format!("dotnet-diagnostic-{pid}-0000000000-socket"));
+    leave_stale_socket(&stale_path);
+    let live_path = temp.path().join(format!("dotnet-diagnostic-{pid}-1111111111-socket"));
+    let listener = UnixListener::bind(&live_path).unwrap();
+    let server = thread::spawn(move || {
+        let (probe, _) = listener.accept().unwrap();
+        drop(probe);
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_ipc_response(&mut stream).unwrap();
+        assert_eq!(
+            (request.command_set, request.command_id),
+            (EVENTPIPE_COMMAND_SET, EVENTPIPE_COLLECT_TRACING2)
+        );
+        let mut reply = build_ipc_header(0xff, 0, 8).unwrap().to_vec();
+        reply.extend_from_slice(&4242u64.to_le_bytes());
+        stream.write_all(&reply).unwrap();
+        let (mut stop_stream, _) = listener.accept().unwrap();
+        let stop = read_ipc_response(&mut stop_stream).unwrap();
+        assert_eq!(
+            (stop.command_set, stop.command_id),
+            (EVENTPIPE_COMMAND_SET, EVENTPIPE_STOP_TRACING)
+        );
+        assert_eq!(stop.payload, 4242u64.to_le_bytes());
+    });
+    let providers = vec![EventPipeProviderConfig::new(
+        "Microsoft-DotNETCore-SampleProfiler",
+        0,
+        4,
+        "",
+    )];
+    let (stream, session_id, path) = connect_and_start_eventpipe_for_pid_in(
+        pid,
+        &[temp.path().to_path_buf()],
+        &providers,
+        64,
+        true,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(session_id, 4242);
+    assert_eq!(path, live_path);
+    drop(stream);
+    send_stop_tracing(&path, session_id).unwrap();
+    server.join().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn eventpipe_start_for_pid_reports_error_when_only_stale_socket_exists() {
+    let temp = TempDir::new("pid-stale-only");
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let stale_path = temp.path().join(format!("dotnet-diagnostic-{pid}-0000000000-socket"));
+    leave_stale_socket(&stale_path);
+    let providers = vec![EventPipeProviderConfig::new(
+        "Microsoft-DotNETCore-SampleProfiler",
+        0,
+        4,
+        "",
+    )];
+    let error = connect_and_start_eventpipe_for_pid_in(
+        pid,
+        &[temp.path().to_path_buf()],
+        &providers,
+        64,
+        false,
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(error.contains(&pid.to_string()), "{error}");
+    assert!(error.to_lowercase().contains("refused"), "{error}");
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn write_varuint(out: &mut Vec<u8>, mut value: u64) {
@@ -1470,6 +1565,74 @@ fn cpu_profiler_call_tree_self_inclusive_range_external_and_unresolved() {
     assert!(empty.call_tree.is_empty());
 }
 
+#[test]
+fn cpu_profiler_failed_start_keeps_recording_off_and_records_nothing() {
+    let profiler = CpuProfiler::with_capacity(16);
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let error = profiler
+        .start_recording_with_origin(1, child.id(), 0)
+        .unwrap_err();
+    assert!(!error.is_empty());
+    assert!(!profiler.is_recording(1));
+    let snapshot = profiler.build_snapshot(1, 0, u64::MAX, false, true, &|_, _| None);
+    assert_eq!(snapshot.total_samples, 0);
+    assert!(snapshot.hot_paths.is_empty());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn cpu_profiler_stop_during_start_cancels_and_sends_stop_tracing_to_live_path() {
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let socket_path = PathBuf::from("/tmp").join(format!("dotnet-diagnostic-{pid}-977-socket"));
+    let _ = fs::remove_file(&socket_path);
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let (request_seen_tx, request_seen_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (probe, _) = listener.accept().unwrap();
+        drop(probe);
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_ipc_response(&mut stream).unwrap();
+        assert_eq!(
+            (request.command_set, request.command_id),
+            (EVENTPIPE_COMMAND_SET, EVENTPIPE_COLLECT_TRACING2)
+        );
+        request_seen_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let mut reply = build_ipc_header(0xff, 0, 8).unwrap().to_vec();
+        reply.extend_from_slice(&88u64.to_le_bytes());
+        stream.write_all(&reply).unwrap();
+        let (mut stop_stream, _) = listener.accept().unwrap();
+        let stop = read_ipc_response(&mut stop_stream).unwrap();
+        assert_eq!(
+            (stop.command_set, stop.command_id),
+            (EVENTPIPE_COMMAND_SET, EVENTPIPE_STOP_TRACING)
+        );
+        assert_eq!(stop.payload, 88u64.to_le_bytes());
+    });
+    let profiler = std::sync::Arc::new(CpuProfiler::with_capacity(16));
+    let starter = std::sync::Arc::clone(&profiler);
+    let start = thread::spawn(move || starter.start_recording_with_origin(1, pid, 0));
+    request_seen_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("handshake request received");
+    profiler.stop_recording(1);
+    assert!(!profiler.is_recording(1));
+    release_tx.send(()).unwrap();
+    let result = start.join().unwrap();
+    assert!(result.is_err(), "cancelled start must fail: {result:?}");
+    server.join().unwrap();
+    assert!(!profiler.is_recording(1));
+    let snapshot = profiler.build_snapshot(1, 0, u64::MAX, false, true, &|_, _| None);
+    assert_eq!(snapshot.total_samples, 0);
+    assert!(snapshot.hot_paths.is_empty());
+    let _ = fs::remove_file(&socket_path);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn row_for<'a>(
     comparison: &'a mink_runtime::debug::model::MemorySnapshotComparison,
     type_name: &str,
@@ -2117,6 +2280,12 @@ fn live_dotnet_process_socket_telemetry_profiler_and_memory_snapshot() {
     );
     assert!(fixture.is_alive(), "stopping collector must never kill target");
 
+    let stale_path = std::env::temp_dir().join(format!(
+        "dotnet-diagnostic-{pid}-0000000000-socket"
+    ));
+    leave_stale_socket(&stale_path);
+    fixture.stale_path = Some(stale_path);
+
     // Live CPU profiler capture over the diagnostic socket.
     let profiler = CpuProfiler::with_capacity(10_000);
     profiler
@@ -2168,5 +2337,8 @@ fn live_dotnet_process_socket_telemetry_profiler_and_memory_snapshot() {
         comparison.rows
     );
     assert!(fixture.is_alive(), "heap snapshot must never kill target");
+    if let Some(path) = &fixture.stale_path {
+        assert!(path.exists(), "stale socket must not be deleted");
+    }
     fixture.stop();
 }

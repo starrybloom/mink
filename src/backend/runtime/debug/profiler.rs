@@ -3,8 +3,7 @@
 //! Recording is opt-in per session (`start_recording`) so normal stepping has
 //! zero profiling overhead. Samples are captured from `SampleProfiler` over
 //! `EventPipe` and symbolised from `MethodLoadVerbose` / `MethodDCStartVerbose`
-//! + `ModuleLoad` metadata, with a minimal OS-level fallback when the runtime
-//! diagnostic socket is momentarily unavailable.
+//! + `ModuleLoad` metadata.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
@@ -16,8 +15,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::debug::diagnostics_ipc::{
-    EventPipeProviderConfig, NettraceHeader, NettraceStreamParser, connect_and_start_eventpipe,
-    sample_os_process, send_stop_tracing,
+    EventPipeProviderConfig, NettraceHeader, NettraceStreamParser,
+    connect_and_start_eventpipe_for_pid, send_stop_tracing,
 };
 use crate::debug::model::{CpuProfileNode, CpuProfileSnapshot};
 
@@ -136,6 +135,7 @@ struct ActiveProfiler {
 struct ProfilerState {
     samples: HashMap<u64, VecDeque<RawCpuSample>>,
     active: HashMap<u64, ActiveProfiler>,
+    starting: HashMap<u64, Arc<AtomicBool>>,
     evicted: HashSet<u64>,
 }
 
@@ -151,6 +151,7 @@ impl ProfilerInner {
             state: Mutex::new(ProfilerState {
                 samples: HashMap::new(),
                 active: HashMap::new(),
+                starting: HashMap::new(),
                 evicted: HashSet::new(),
             }),
         }
@@ -212,51 +213,114 @@ impl CpuProfiler {
         if pid == 0 {
             return Err("invalid process id".to_string());
         }
+        let stop = Arc::new(AtomicBool::new(false));
         {
             let mut state = self.inner.state.lock().unwrap();
             if state.evicted.contains(&session_id) {
                 return Err("The debug session is no longer available.".to_string());
             }
-            if state.active.contains_key(&session_id) {
+            if state.active.contains_key(&session_id) || state.starting.contains_key(&session_id) {
                 return Ok(());
             }
+            state.starting.insert(session_id, Arc::clone(&stop));
             state.samples.insert(session_id, VecDeque::new());
         }
-        let stop = Arc::new(AtomicBool::new(false));
+        let tracing_started_ms = crate::debug::history::now_ms();
+        let providers = vec![
+            EventPipeProviderConfig::new(SAMPLE_PROFILER_PROVIDER, 0, 4, ""),
+            EventPipeProviderConfig::new(
+                DOTNET_RUNTIME_PROVIDER,
+                0x10 | 0x08 | 0x20000 | 0x40000000,
+                5,
+                "",
+            ),
+        ];
+        let (stream, ep_session, socket_path) = match connect_and_start_eventpipe_for_pid(
+            pid,
+            &providers,
+            64,
+            true,
+            Duration::from_secs(2),
+        ) {
+            Ok(connected) => connected,
+            Err(error) => {
+                let mut state = self.inner.state.lock().unwrap();
+                if state
+                    .starting
+                    .get(&session_id)
+                    .is_some_and(|flag| Arc::ptr_eq(flag, &stop))
+                {
+                    state.starting.remove(&session_id);
+                }
+                return Err(error);
+            }
+        };
         let stop_tracing_sent = Arc::new(AtomicBool::new(false));
-        let eventpipe_session_id = Arc::new(Mutex::new(None));
-        let socket_path = crate::debug::diagnostics_ipc::find_diagnostic_socket(pid);
-        let inner = Arc::clone(&self.inner);
-        let thread_stop = Arc::clone(&stop);
-        let thread_sent = Arc::clone(&stop_tracing_sent);
-        let thread_ep = Arc::clone(&eventpipe_session_id);
-        let thread_socket = socket_path.clone();
-        let handle = thread::Builder::new()
-            .name(format!("mink-cpu-profiler-{session_id}"))
-            .spawn(move || {
-                profiler_loop(
-                    inner,
+        let eventpipe_session_id = Arc::new(Mutex::new(Some(ep_session)));
+        let cancelled = {
+            let mut state = self.inner.state.lock().unwrap();
+            let still_starting = !state.evicted.contains(&session_id)
+                && !stop.load(Ordering::Relaxed)
+                && state
+                    .starting
+                    .get(&session_id)
+                    .is_some_and(|flag| Arc::ptr_eq(flag, &stop));
+            if !still_starting {
+                if state
+                    .starting
+                    .get(&session_id)
+                    .is_some_and(|flag| Arc::ptr_eq(flag, &stop))
+                {
+                    state.starting.remove(&session_id);
+                }
+                true
+            } else {
+                let inner = Arc::clone(&self.inner);
+                let thread_stop = Arc::clone(&stop);
+                let thread_sent = Arc::clone(&stop_tracing_sent);
+                let thread_ep = Arc::clone(&eventpipe_session_id);
+                let thread_socket = socket_path.clone();
+                let handle = match thread::Builder::new()
+                    .name(format!("mink-cpu-profiler-{session_id}"))
+                    .spawn(move || {
+                        profiler_loop(
+                            inner,
+                            session_id,
+                            thread_stop,
+                            thread_sent,
+                            thread_ep,
+                            thread_socket,
+                            stream,
+                            tracing_started_ms,
+                            session_origin_ms,
+                        );
+                    }) {
+                    Ok(handle) => handle,
+                    Err(error) => {
+                        state.starting.remove(&session_id);
+                        drop(state);
+                        let _ = send_stop_tracing(&socket_path, ep_session);
+                        return Err(format!("failed to spawn CPU profiler thread: {error}"));
+                    }
+                };
+                state.starting.remove(&session_id);
+                state.active.insert(
                     session_id,
-                    pid,
-                    thread_stop,
-                    thread_sent,
-                    thread_ep,
-                    thread_socket,
-                    session_origin_ms,
+                    ActiveProfiler {
+                        stop,
+                        stop_tracing_sent,
+                        eventpipe_session_id,
+                        socket_path: Some(socket_path.clone()),
+                        thread: Some(handle),
+                    },
                 );
-            })
-            .map_err(|error| format!("failed to spawn CPU profiler thread: {error}"))?;
-        let mut state = self.inner.state.lock().unwrap();
-        state.active.insert(
-            session_id,
-            ActiveProfiler {
-                stop,
-                stop_tracing_sent,
-                eventpipe_session_id,
-                socket_path,
-                thread: Some(handle),
-            },
-        );
+                false
+            }
+        };
+        if cancelled {
+            let _ = send_stop_tracing(&socket_path, ep_session);
+            return Err("CPU profiling start was cancelled before recording began.".to_string());
+        }
         Ok(())
     }
 
@@ -265,6 +329,9 @@ impl CpuProfiler {
     pub fn stop_recording(&self, session_id: u64) {
         let active = {
             let mut state = self.inner.state.lock().unwrap();
+            if let Some(stop) = state.starting.remove(&session_id) {
+                stop.store(true, Ordering::Relaxed);
+            }
             state.active.remove(&session_id)
         };
         let Some(active) = active else {
@@ -686,72 +753,17 @@ impl Drop for CpuProfiler {
 fn profiler_loop(
     inner: Arc<ProfilerInner>,
     session_id: u64,
-    pid: u32,
     stop: Arc<AtomicBool>,
     stop_tracing_sent: Arc<AtomicBool>,
     eventpipe_session_id: Arc<Mutex<Option<u64>>>,
-    socket_path: Option<PathBuf>,
+    socket_path: PathBuf,
+    mut stream: UnixStream,
+    tracing_started_ms: u64,
     session_origin_ms: u64,
 ) {
-    let tracing_started_ms = crate::debug::history::now_ms();
-    let providers = vec![
-        EventPipeProviderConfig::new(SAMPLE_PROFILER_PROVIDER, 0, 4, ""),
-        EventPipeProviderConfig::new(
-            DOTNET_RUNTIME_PROVIDER,
-            0x10 | 0x08 | 0x20000 | 0x40000000,
-            5,
-            "",
-        ),
-    ];
-    let mut stream: Option<UnixStream> = None;
-    if let Some(path) = socket_path.as_deref() {
-        if let Ok((connected, ep_session)) = connect_and_start_eventpipe(
-            path,
-            &providers,
-            64,
-            true,
-            Duration::from_secs(2),
-        ) {
-            *eventpipe_session_id.lock().unwrap() = Some(ep_session);
-            let _ = connected.set_read_timeout(Some(Duration::from_millis(100)));
-            stream = Some(connected);
-        }
-    }
-
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
     let mut methods: BTreeMap<u64, MethodSymbol> = BTreeMap::new();
     let mut modules: HashMap<u64, String> = HashMap::new();
-
-    if stream.is_none() {
-        // OS fallback: emit an explicit unresolved sample when the process is
-        // consuming CPU so the UI still shows activity without inventing frames.
-        let relative_offset_ms = tracing_started_ms.saturating_sub(session_origin_ms);
-        let started = Instant::now();
-        let mut previous_cpu: Option<(Instant, u64)> = None;
-        let mut last = Instant::now();
-        while !stop.load(Ordering::Relaxed) {
-            if last.elapsed() >= Duration::from_millis(100) {
-                last = Instant::now();
-                if let Some(sample) = sample_os_process(pid, &mut previous_cpu) {
-                    if sample.cpu_percent_hundredths > 0 {
-                        let cpu_fraction = (sample.cpu_percent_hundredths as f64 / 10_000.0).min(1.0);
-                        inner.push_sample(
-                            session_id,
-                            RawCpuSample::new(
-                                relative_offset_ms
-                                    .saturating_add(started.elapsed().as_millis() as u64),
-                                100.0 * cpu_fraction,
-                                vec![RawProfileFrame::unresolved(None)],
-                            ),
-                        );
-                    }
-                } else {
-                    break;
-                }
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        return;
-    }
 
     let mut parser = NettraceStreamParser::new();
     let mut time_offset_ms: Option<u64> = None;
@@ -768,18 +780,12 @@ fn profiler_loop(
             stopping = true;
             drain_deadline = Some(Instant::now() + Duration::from_secs(2));
             if !stop_tracing_sent.swap(true, Ordering::SeqCst)
-                && let (Some(path), Some(ep_session)) = (
-                    socket_path.as_deref(),
-                    *eventpipe_session_id.lock().unwrap(),
-                )
+                && let Some(ep_session) = *eventpipe_session_id.lock().unwrap()
             {
-                let _ = send_stop_tracing(path, ep_session);
+                let _ = send_stop_tracing(&socket_path, ep_session);
             }
         }
-        let Some(active_stream) = stream.as_mut() else {
-            break;
-        };
-        match active_stream.read(&mut buffer) {
+        match stream.read(&mut buffer) {
             Ok(0) => eof = true,
             Ok(count) => {
                 if let Ok(events) = parser.push(&buffer[..count]) {
@@ -805,12 +811,9 @@ fn profiler_loop(
         }
     }
     if !stop_tracing_sent.swap(true, Ordering::SeqCst)
-        && let (Some(path), Some(ep_session)) = (
-            socket_path.as_deref(),
-            *eventpipe_session_id.lock().unwrap(),
-        )
+        && let Some(ep_session) = *eventpipe_session_id.lock().unwrap()
     {
-        let _ = send_stop_tracing(path, ep_session);
+        let _ = send_stop_tracing(&socket_path, ep_session);
     }
     // Resolve frames that were sampled before their method symbols arrived
     // (notably pre-existing methods delivered by the stop-time rundown).
