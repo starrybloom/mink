@@ -1823,6 +1823,7 @@ fn sample_launch_request(workspace: &Path) -> DebugLaunchRequest {
         diagnostic_tools_enabled: false,
         bundled_debugger_dir: None,
         bundled_hot_reload_dir: None,
+        application_input: false,
     }
 }
 
@@ -3280,6 +3281,7 @@ Console.WriteLine("done");
         diagnostic_tools_enabled: false,
         bundled_debugger_dir: bundled_dir.map(|dir| dir.to_string_lossy().into_owned()),
         bundled_hot_reload_dir: None,
+        application_input: false,
     };
     let result = manager.launch_session(launch_request.clone());
     assert!(result.started, "launch failed: {}", result.message);
@@ -3855,4 +3857,168 @@ fn pending_pause_keeps_a_stop_that_would_auto_resume() {
     assert_eq!(paused.stop_reason, Some(DebugStopReason::Breakpoint));
     assert_eq!(session.endpoint.count("continue"), 0);
     session.finish();
+}
+
+// ---------------------------------------------------------------------------
+// Application standard input against the real adapter (#542)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn netcoredbg_real_e2e_two_targets_receive_only_their_own_input() {
+    let (Some(major), Some(netcoredbg)) = (dotnet_major_version(), find_bundled_netcoredbg()) else {
+        eprintln!("skipping input E2E: dotnet or netcoredbg is not available");
+        return;
+    };
+    let temp = TempDir::new("netcoredbg-input");
+    let workspace = temp.path().join("workspace");
+    let app_dir = workspace.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let framework = format!("net{major}.0");
+    std::fs::write(
+        app_dir.join("app.csproj"),
+        format!(
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>{framework}</TargetFramework></PropertyGroup>
+</Project>
+"#
+        ),
+    )
+    .unwrap();
+    let source = r#"using System;
+Console.InputEncoding = System.Text.Encoding.UTF8;
+var first = Console.ReadLine();
+var blank = Console.ReadLine();
+System.IO.File.WriteAllText($"{args[0]}.txt", $"got[{first}] blank[{blank}]");
+var last = Console.ReadLine();
+System.IO.File.AppendAllText($"{args[0]}.txt", $" last[{last}]");
+"#;
+    let source_file = app_dir.join("Program.cs");
+    std::fs::write(&source_file, source).unwrap();
+    let build = Command::new("dotnet")
+        .args(["build", "-c", "Debug", "--nologo", "-v:q"])
+        .current_dir(&app_dir)
+        .output()
+        .expect("run dotnet build");
+    assert!(build.status.success());
+    let program = app_dir.join("bin/Debug").join(&framework).join("app.dll");
+
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let capture = EventCapture::new(manager.workspace_path());
+    let mut spec = sample_source_spec(&source_file, 6);
+    spec.condition = None;
+    manager.upsert_source_breakpoint(spec);
+
+    let launch = |argument: &str| {
+        let result = manager.launch_session(DebugLaunchRequest {
+            project_path: String::new(),
+            target_path: String::new(),
+            program_path: program.to_string_lossy().into_owned(),
+            working_dir: app_dir.to_string_lossy().into_owned(),
+            args: vec![argument.to_string()],
+            env: Vec::new(),
+            configuration: "Debug".to_string(),
+            framework: Some(framework.clone()),
+            profile_name: None,
+            stop_at_entry: false,
+            just_my_code: true,
+            step_over_properties_and_operators: true,
+            hot_reload_enabled: false,
+            diagnostic_tools_enabled: false,
+            bundled_debugger_dir: netcoredbg
+                .parent()
+                .map(|dir| dir.to_string_lossy().into_owned()),
+            bundled_hot_reload_dir: None,
+            application_input: true,
+        });
+        assert!(result.started, "launch failed: {}", result.message);
+        manager
+            .get_session(result.session_id.expect("session id"))
+            .expect("session")
+    };
+    let one = launch("one two");
+    let two = launch("$HOME");
+    let (one_input, two_input) = (one.application_input(), two.application_input());
+    use mink_runtime::debug::ApplicationInputState;
+    assert_eq!(one_input.state, ApplicationInputState::Available);
+    assert_ne!(one_input.process_generation, two_input.process_generation);
+
+    // A line meant for another run, or more than one line, is never written.
+    assert!(!one.send_input(two_input.process_generation, "stray").accepted);
+    assert!(!one.send_input(one_input.process_generation, "a\nb").accepted);
+    assert!(one.send_input(one_input.process_generation, "héllo 🌍").accepted);
+    assert!(two.send_input(two_input.process_generation, "second").accepted);
+    for (session, input) in [(&one, &one_input), (&two, &two_input)] {
+        assert!(session.send_input(input.process_generation, "").accepted);
+        let paused = wait_for_session(
+            &manager,
+            input.session_id,
+            |snapshot| snapshot.stage == DebugSessionStage::Paused,
+            Duration::from_secs(20),
+        );
+        assert_eq!(
+            paused.current_line,
+            Some(6),
+            "{paused:?} {:?}",
+            capture.snapshots_for(input.session_id)
+        );
+    }
+
+    manager.stop_session(one_input.session_id).expect("stop");
+    let late = one.send_input(one_input.process_generation, "late");
+    assert_eq!(late.state, ApplicationInputState::Exited);
+    assert_eq!(
+        two.application_input().state,
+        ApplicationInputState::Available
+    );
+
+    manager
+        .continue_session(two_input.session_id)
+        .expect("continue");
+    assert!(two.send_input(two_input.process_generation, "done").accepted);
+    wait_for_session(
+        &manager,
+        two_input.session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Exited,
+        Duration::from_secs(20),
+    );
+    let read = |name: &str| {
+        std::fs::read_to_string(app_dir.join(name)).expect(name)
+    };
+    // The names also prove the shell neither splits nor expands arguments.
+    assert_eq!(read("$HOME.txt"), "got[second] blank[] last[done]");
+    assert_eq!(read("one two.txt"), "got[héllo 🌍] blank[]");
+}
+
+#[test]
+fn an_attached_session_has_no_application_input() {
+    use mink_runtime::debug::ApplicationInputState;
+    let temp = TempDir::new("input-attached");
+    let manager = Arc::new(DebugSessionManager::new(
+        temp.path().to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let (client, _endpoint, _behavior) = spawn_mock_bundle();
+    set_attach_queue(&manager, vec![client]);
+    // This test process is a live PID that detaching leaves alone.
+    let result = manager.attach_session(DebugAttachRequest {
+        pid: std::process::id(),
+        process_name: Some("Worker".to_string()),
+        just_my_code: true,
+        step_over_properties_and_operators: true,
+        diagnostic_tools_enabled: false,
+        bundled_debugger_dir: None,
+    });
+    let session = manager
+        .get_session(result.session_id.expect("session id"))
+        .expect("session");
+    let status = session.application_input();
+    assert_eq!(status.state, ApplicationInputState::Attached);
+    assert_eq!(status.process_generation, 0);
+    assert!(!session.send_input(0, "hello").accepted);
+    manager
+        .detach_session(status.session_id)
+        .expect("detach");
 }

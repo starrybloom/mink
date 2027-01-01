@@ -1122,6 +1122,11 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugAddWatch(expression: String)  -> [DebugWatchEntry]
     
     /**
+     * Whether the session's target can be sent standard input (#542).
+     */
+    func debugApplicationInput(sessionId: UInt64)  -> ApplicationInputStatus
+    
+    /**
      * Applies Hot Reload source updates to a running launched session.
      *
      * `updated_files` carries one entry per changed file where `key` is the
@@ -1359,6 +1364,11 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
      * Selects the active debug session and returns its snapshot.
      */
     func debugSelectSession(sessionId: UInt64)  -> DebugSessionSnapshot?
+    
+    /**
+     * Sends one line to one target's standard input. Call off the main thread.
+     */
+    func debugSendInput(sessionId: UInt64, processGeneration: UInt64, line: String)  -> ApplicationInputResult
     
     /**
      * Enables or disables every breakpoint.
@@ -1802,6 +1812,19 @@ open func debugAddWatch(expression: String) -> [DebugWatchEntry]  {
     uniffi_mink_runtime_fn_method_workspacetools_debug_add_watch(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(expression),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the session's target can be sent standard input (#542).
+     */
+open func debugApplicationInput(sessionId: UInt64) -> ApplicationInputStatus  {
+    return try!  FfiConverterTypeApplicationInputStatus_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_application_input(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
     )
 })
 }
@@ -2456,6 +2479,21 @@ open func debugSelectSession(sessionId: UInt64) -> DebugSessionSnapshot?  {
     uniffi_mink_runtime_fn_method_workspacetools_debug_select_session(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Sends one line to one target's standard input. Call off the main thread.
+     */
+open func debugSendInput(sessionId: UInt64, processGeneration: UInt64, line: String) -> ApplicationInputResult  {
+    return try!  FfiConverterTypeApplicationInputResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_send_input(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(processGeneration),
+        FfiConverterString.lower(line),uniffiCallStatus
     )
 })
 }
@@ -3289,6 +3327,136 @@ public func FfiConverterTypeWorkspaceTools_lift(_ handle: UInt64) throws -> Work
 }
 
 
+
+
+public struct ApplicationInputResult: Equatable, Hashable {
+    public var accepted: Bool
+    public var state: ApplicationInputState
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(accepted: Bool, state: ApplicationInputState, message: String) {
+        self.accepted = accepted
+        self.state = state
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ApplicationInputResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeApplicationInputResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ApplicationInputResult {
+        return
+            try ApplicationInputResult(
+                accepted: FfiConverterBool.read(from: &buf), 
+                state: FfiConverterTypeApplicationInputState.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ApplicationInputResult, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.accepted, into: &buf)
+        FfiConverterTypeApplicationInputState.write(value.state, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeApplicationInputResult_lift(_ buf: RustBuffer) throws -> ApplicationInputResult {
+    return try FfiConverterTypeApplicationInputResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeApplicationInputResult_lower(_ value: ApplicationInputResult) -> RustBuffer {
+    return FfiConverterTypeApplicationInputResult.lower(value)
+}
+
+
+public struct ApplicationInputStatus: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var state: ApplicationInputState
+    /**
+     * Identifies this launch's input; 0 when there is none.
+     */
+    public var processGeneration: UInt64
+    public var processId: UInt32?
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, state: ApplicationInputState, 
+        /**
+         * Identifies this launch's input; 0 when there is none.
+         */processGeneration: UInt64, processId: UInt32?, message: String) {
+        self.sessionId = sessionId
+        self.state = state
+        self.processGeneration = processGeneration
+        self.processId = processId
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ApplicationInputStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeApplicationInputStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ApplicationInputStatus {
+        return
+            try ApplicationInputStatus(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                state: FfiConverterTypeApplicationInputState.read(from: &buf), 
+                processGeneration: FfiConverterUInt64.read(from: &buf), 
+                processId: FfiConverterOptionUInt32.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ApplicationInputStatus, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterTypeApplicationInputState.write(value.state, into: &buf)
+        FfiConverterUInt64.write(value.processGeneration, into: &buf)
+        FfiConverterOptionUInt32.write(value.processId, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeApplicationInputStatus_lift(_ buf: RustBuffer) throws -> ApplicationInputStatus {
+    return try FfiConverterTypeApplicationInputStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeApplicationInputStatus_lower(_ value: ApplicationInputStatus) -> RustBuffer {
+    return FfiConverterTypeApplicationInputStatus.lower(value)
+}
 
 
 /**
@@ -4674,10 +4842,17 @@ public struct DebugLaunchRequest: Equatable, Hashable {
     public var diagnosticToolsEnabled: Bool
     public var bundledDebuggerDir: String?
     public var bundledHotReloadDir: String?
+    /**
+     * Give the target a standard input that `debug_send_input` writes to (#542).
+     */
+    public var applicationInput: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(projectPath: String, targetPath: String, programPath: String, workingDir: String, args: [String], env: [DebugEnvVar], configuration: String, framework: String?, profileName: String?, stopAtEntry: Bool, justMyCode: Bool, stepOverPropertiesAndOperators: Bool, hotReloadEnabled: Bool, diagnosticToolsEnabled: Bool, bundledDebuggerDir: String?, bundledHotReloadDir: String?) {
+    public init(projectPath: String, targetPath: String, programPath: String, workingDir: String, args: [String], env: [DebugEnvVar], configuration: String, framework: String?, profileName: String?, stopAtEntry: Bool, justMyCode: Bool, stepOverPropertiesAndOperators: Bool, hotReloadEnabled: Bool, diagnosticToolsEnabled: Bool, bundledDebuggerDir: String?, bundledHotReloadDir: String?, 
+        /**
+         * Give the target a standard input that `debug_send_input` writes to (#542).
+         */applicationInput: Bool = false) {
         self.projectPath = projectPath
         self.targetPath = targetPath
         self.programPath = programPath
@@ -4694,6 +4869,7 @@ public struct DebugLaunchRequest: Equatable, Hashable {
         self.diagnosticToolsEnabled = diagnosticToolsEnabled
         self.bundledDebuggerDir = bundledDebuggerDir
         self.bundledHotReloadDir = bundledHotReloadDir
+        self.applicationInput = applicationInput
     }
 
     
@@ -4727,7 +4903,8 @@ public struct FfiConverterTypeDebugLaunchRequest: FfiConverterRustBuffer {
                 hotReloadEnabled: FfiConverterBool.read(from: &buf), 
                 diagnosticToolsEnabled: FfiConverterBool.read(from: &buf), 
                 bundledDebuggerDir: FfiConverterOptionString.read(from: &buf), 
-                bundledHotReloadDir: FfiConverterOptionString.read(from: &buf)
+                bundledHotReloadDir: FfiConverterOptionString.read(from: &buf), 
+                applicationInput: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4748,6 +4925,7 @@ public struct FfiConverterTypeDebugLaunchRequest: FfiConverterRustBuffer {
         FfiConverterBool.write(value.diagnosticToolsEnabled, into: &buf)
         FfiConverterOptionString.write(value.bundledDebuggerDir, into: &buf)
         FfiConverterOptionString.write(value.bundledHotReloadDir, into: &buf)
+        FfiConverterBool.write(value.applicationInput, into: &buf)
     }
 }
 
@@ -12034,6 +12212,93 @@ public func FfiConverterTypeWorkspaceOpened_lift(_ buf: RustBuffer) throws -> Wo
 @Sendable public func FfiConverterTypeWorkspaceOpened_lower(_ value: WorkspaceOpened) -> RustBuffer {
     return FfiConverterTypeWorkspaceOpened.lower(value)
 }
+
+
+
+public enum ApplicationInputState: Equatable, Hashable {
+    
+    case available
+    case unsupported
+    case attached
+    case closed
+    case exited
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ApplicationInputState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeApplicationInputState: FfiConverterRustBuffer {
+    typealias SwiftType = ApplicationInputState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ApplicationInputState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .available
+        
+        case 2: return .unsupported
+        
+        case 3: return .attached
+        
+        case 4: return .closed
+        
+        case 5: return .exited
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ApplicationInputState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .available:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .unsupported:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .attached:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .closed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .exited:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeApplicationInputState_lift(_ buf: RustBuffer) throws -> ApplicationInputState {
+    return try FfiConverterTypeApplicationInputState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeApplicationInputState_lower(_ value: ApplicationInputState) -> RustBuffer {
+    return FfiConverterTypeApplicationInputState.lower(value)
+}
+
 
 
 /**
