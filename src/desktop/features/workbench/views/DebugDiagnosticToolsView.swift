@@ -1953,16 +1953,26 @@ public struct DebugDiagnosticToolsView: View {
             MinkHairlineDivider()
 
             if let comparison = controller.memoryComparison, !comparison.rows.isEmpty {
-                memoryHeapTableHeader
-                MinkHairlineDivider()
-                ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(comparison.rows) { row in
-                            memoryHeapRowBlock(row)
+                // A table wider than the panel scrolls sideways, so it cannot widen the
+                // banners above it past the edge (#835).
+                GeometryReader { proxy in
+                    ScrollView(.horizontal) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            memoryHeapTableHeader
+                            MinkHairlineDivider()
+                            ScrollView(.vertical) {
+                                LazyVStack(alignment: .leading, spacing: 0) {
+                                    ForEach(comparison.rows) { row in
+                                        memoryHeapRowBlock(row)
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("debug.diagnostics.memory.table")
                         }
+                        .frame(width: max(proxy.size.width, Self.memoryHeapTableMinWidth), height: proxy.size.height)
                     }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 }
-                .accessibilityIdentifier("debug.diagnostics.memory.table")
                 // Keyboard users cannot reach the tooltip.
                 if comparison.rows.contains(where: \.inclusiveIsPartial) {
                     Text("≥ Lower bound: the traversal limit was reached.")
@@ -2097,6 +2107,9 @@ public struct DebugDiagnosticToolsView: View {
         let baseline = controller.memorySnapshots.last { $0.snapshotID < id }?.snapshotID
         controller.compareMemorySnapshots(snapshotID: id, baselineID: baseline)
     }
+
+    /// The type column's minimum and the five number columns.
+    private static let memoryHeapTableMinWidth: CGFloat = 180 + 68 + 82 + 82 + 74 + 86
 
     private var memoryHeapTableHeader: some View {
         HStack(spacing: 0) {

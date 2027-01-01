@@ -2482,6 +2482,34 @@ struct DebugEditorViewsTests {
         #expect(long.settingsBottom <= 500 - 12 + 1, "settings row ends at \(long.settingsBottom)")
     }
 
+    @Test("Exception Helper scrolls its rows when the window is too short for them (#868)")
+    func exceptionHelperScrollsInVeryShortViewport() throws {
+        _ = NSApplication.shared
+        let file = "/workspace/OrderService.cs"
+        let trace = (1...40).map { "at OrderService.Frame\($0)()" }.joined(separator: "\n")
+        let helper = Self.makeExceptionHelper(failureDetail: trace, sourceFile: file, sourceLine: 8)
+        let (controller, _) = makePausedController(exceptionHelper: helper)
+        let card = DebugExceptionHelperCardView(controller: controller, helper: helper, maxHeight: 220)
+        let renderer = ImageRenderer(content: card)
+        renderer.proposedSize = ProposedViewSize(width: 900, height: 900)
+        let height = try #require(renderer.cgImage).height
+        #expect(height <= 220, "card is \(height) pt tall")
+
+        let host = NSHostingView(rootView: card)
+        let window = NSWindow(contentRect: CGRect(x: -4000, y: -4000, width: 460, height: 220),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        // The outer scroll view holds the rows that do not fit, so the last one stays reachable.
+        let outer = try #require(scrollViews(in: host).first)
+        #expect(try #require(outer.documentView).frame.height > outer.frame.height)
+    }
+
     @Test("Breakpoint peek with error near bottom edge flips above its line and pins footer (#868)")
     func breakpointPeekFlipsAboveLineNearBottomEdge() throws {
         _ = NSApplication.shared
