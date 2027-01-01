@@ -1181,7 +1181,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             objectsDiff: memorySummary.objectsDiff,
             heapBytesDiff: memorySummary.heapBytesDiff,
             status: memorySummary.status,
-            errorMessage: memorySummary.errorMessage
+            errorMessage: memorySummary.errorMessage,
+            removedSnapshotID: memorySummary.removedSnapshotId
         )
     }
 

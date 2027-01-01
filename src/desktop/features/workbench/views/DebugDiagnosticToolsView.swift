@@ -149,6 +149,10 @@ public enum DiagnosticFormatting {
         return "Inclusive size, at least \(parts.first ?? "0") \(unit), partial"
     }
 
+    public static func removedSnapshotNotice(_ snapshotID: UInt64) -> String {
+        "Removed Snapshot #\(snapshotID) to keep 10 snapshots. Snapshots in the comparison are never removed."
+    }
+
     public static func formatSignedBytesDiff(_ bytes: Int64) -> String {
         if bytes == 0 { return "0 B" }
         let prefix = bytes > 0 ? "+" : "-"
@@ -241,6 +245,25 @@ public enum DiagnosticFormatting {
 /// and Events / CPU Usage / Memory Usage tabs (`Z8Rvpp` / `Jui8b`, `V2FW4x` / `MzZww`,
 /// `i7uxoJ` / `fj8Kb`, #248, #250, #251, #252).
 @MainActor
+/// A housekeeping notice under a tab's filter bar. Wraps rather than truncates.
+struct DebugNoticeStrip: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            MinkIcon(.info, size: 12, tint: MinkPalette.sub.color)
+            Text(text)
+                .font(MinkTypography.font(for: .meta))
+                .foregroundStyle(MinkPalette.sub.color)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(MinkPalette.bar.color)
+    }
+}
+
 public struct DebugDiagnosticToolsView: View {
     @Bindable private var controller: DebugController
 
@@ -1241,6 +1264,10 @@ public struct DebugDiagnosticToolsView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(MinkPalette.rail.color)
+            .onChange(of: controller.removedMemorySnapshotID) { _, removed in
+                guard let removed else { return }
+                AccessibilityNotification.Announcement(DiagnosticFormatting.removedSnapshotNotice(removed)).post()
+            }
 
             if let errorBanner = DiagnosticFormatting.snapshotErrorBanner(
                 snapshot: selectedMemorySnapshot,
@@ -1259,6 +1286,12 @@ public struct DebugDiagnosticToolsView: View {
                 .padding(.vertical, 6)
                 .background(MinkPalette.fail.color.opacity(0.12))
                 .accessibilityIdentifier("debug.diagnostics.memory.errorBanner")
+            }
+
+            if let removed = controller.removedMemorySnapshotID {
+                MinkHairlineDivider()
+                DebugNoticeStrip(text: DiagnosticFormatting.removedSnapshotNotice(removed))
+                    .accessibilityIdentifier("debug.diagnostics.memory.removedNotice")
             }
 
             if !controller.memorySnapshots.isEmpty {

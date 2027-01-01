@@ -1133,6 +1133,9 @@ public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable
     public var heapBytesDiff: Int64
     public var status: String
     public var errorMessage: String?
+    /// The snapshot Rust dropped to stay at the per-session cap. Set only on the
+    /// result of the capture that dropped it.
+    public var removedSnapshotID: UInt64?
 
     public var id: UInt64 { snapshotID }
 
@@ -1146,7 +1149,8 @@ public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable
         objectsDiff: Int64 = 0,
         heapBytesDiff: Int64 = 0,
         status: String = "failed",
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        removedSnapshotID: UInt64? = nil
     ) {
         self.snapshotID = snapshotID
         self.sessionID = sessionID
@@ -1158,6 +1162,7 @@ public struct MemorySnapshotSummary: Identifiable, Sendable, Equatable, Hashable
         self.heapBytesDiff = heapBytesDiff
         self.status = status
         self.errorMessage = errorMessage
+        self.removedSnapshotID = removedSnapshotID
     }
 }
 

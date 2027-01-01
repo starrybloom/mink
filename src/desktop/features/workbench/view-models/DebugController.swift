@@ -385,6 +385,8 @@ public final class DebugController {
     public private(set) var memorySnapshots: [MemorySnapshotSummary] = []
     public var selectedMemorySnapshotID: UInt64?
     public var baselineMemorySnapshotID: UInt64?
+    /// Named in the Memory tab until the next capture or a session change.
+    public private(set) var removedMemorySnapshotID: UInt64?
     public private(set) var memoryComparison: MemorySnapshotComparison?
     public var memorySearchQuery: String = "" {
         didSet {
@@ -623,6 +625,7 @@ public final class DebugController {
         memorySnapshots = []
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
+        removedMemorySnapshotID = nil
         memoryComparison = nil
         hotReloadResultsBySession.removeAll()
         lastHotReloadResult = nil
@@ -931,6 +934,7 @@ public final class DebugController {
         suppressMemoryRecompare = true
         selectedMemorySnapshotID = nil
         baselineMemorySnapshotID = nil
+        removedMemorySnapshotID = nil
         suppressMemoryRecompare = false
 
         if snapshot.stage == .paused {
@@ -3049,6 +3053,11 @@ public final class DebugController {
 
     private func applyMemorySnapshotSummary(_ summary: MemorySnapshotSummary) {
         guard summary.snapshotID != 0 else { return }
+        removedMemorySnapshotID = summary.removedSnapshotID
+        if let removed = summary.removedSnapshotID {
+            memorySnapshots.removeAll { $0.snapshotID == removed }
+            if baselineMemorySnapshotID == removed { baselineMemorySnapshotID = nil }
+        }
         if let range = selectedTimeRangeMs, !range.contains(summary.relativeMs) { return }
         if let index = memorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
             memorySnapshots[index] = summary
@@ -3087,6 +3096,7 @@ public final class DebugController {
             memorySnapshots = []
             selectedMemorySnapshotID = nil
             baselineMemorySnapshotID = nil
+            removedMemorySnapshotID = nil
             memoryComparison = nil
             return
         }
