@@ -205,6 +205,8 @@ fn absent_settings_file_yields_synthesized_default_profile() {
     assert_eq!(profile.raw_command_line_args, "");
     assert!(profile.args.is_empty());
     assert_eq!(profile.args_display, "");
+    assert_eq!(profile.launch_browser, false);
+    assert_eq!(profile.launch_url, None);
     assert_eq!(profile.environment, vec![]);
     assert_eq!(profile.masked_env_count, 0);
     assert_eq!(profile.validation_error, None);
@@ -236,6 +238,8 @@ fn inspects_valid_profiles_preserving_json_order_and_masking_secrets() {
       "commandLineArgs": "--urls \"http://localhost:5080\" \"\" \"local dev\"",
       "workingDirectory": "sub",
       "applicationUrl": "http://localhost:5080",
+      "launchBrowser": true,
+      "launchUrl": "swagger",
       "environmentVariables": {
         "ZEBRA": "last",
         "ASPNETCORE_ENVIRONMENT": "Development",
@@ -297,6 +301,8 @@ fn inspects_valid_profiles_preserving_json_order_and_masking_secrets() {
         zeta.application_url.as_deref(),
         Some("http://localhost:5080")
     );
+    assert!(zeta.launch_browser);
+    assert_eq!(zeta.launch_url.as_deref(), Some("swagger"));
     assert_eq!(zeta.executable_path, None);
     assert_eq!(zeta.masked_env_count, 2);
     // Environment sorted by key and sensitive values masked.
@@ -337,6 +343,8 @@ fn inspects_valid_profiles_preserving_json_order_and_masking_secrets() {
     assert!(!alpha.is_default);
     assert_eq!(alpha.detail, "Project · Environment=Staging");
     assert_eq!(alpha.working_directory_display, ".");
+    assert!(!alpha.launch_browser);
+    assert_eq!(alpha.launch_url, None);
 
     let tool = &report.profiles[2];
     assert_eq!(tool.command_name, "Executable");
@@ -561,6 +569,88 @@ fn empty_profiles_or_missing_profiles_key_have_no_default() {
     // Falling back to synthesized default when no profiles are declared.
     let resolved = resolve_launch_profile(&project, Some(&workspace), None).unwrap();
     assert_eq!(resolved.name, "Harbor.Api");
+
+    let _ = fs::remove_dir_all(&workspace);
+}
+
+
+#[test]
+fn resolves_launch_browser_and_launch_url_and_validates_their_types() {
+    let workspace = temp_dir("browser_fields");
+    let project = project_with_settings(
+        &workspace,
+        r#"{
+  "profiles": {
+    "Web": {
+      "commandName": "Project",
+      "applicationUrl": "https://localhost:7080;http://localhost:5080",
+      "launchBrowser": true,
+      "launchUrl": "/swagger/index.html"
+    },
+    "NoBrowser": {
+      "commandName": "Project",
+      "applicationUrl": "http://localhost:5080",
+      "launchBrowser": false
+    },
+    "BadBrowser": {
+      "commandName": "Project",
+      "launchBrowser": "yes"
+    },
+    "BadUrl": {
+      "commandName": "Project",
+      "launchBrowser": true,
+      "launchUrl": 42
+    }
+  }
+}"#,
+    );
+    let report = inspect_launch_profiles(&project, Some(&workspace));
+    let web = report
+        .profiles
+        .iter()
+        .find(|profile| profile.name == "Web")
+        .unwrap();
+    assert!(web.launch_browser);
+    assert_eq!(web.launch_url.as_deref(), Some("/swagger/index.html"));
+    assert_eq!(
+        web.application_url.as_deref(),
+        Some("https://localhost:7080;http://localhost:5080")
+    );
+    assert!(web.validation_error.is_none());
+    let no_browser = report
+        .profiles
+        .iter()
+        .find(|profile| profile.name == "NoBrowser")
+        .unwrap();
+    assert!(!no_browser.launch_browser);
+    assert_eq!(no_browser.launch_url, None);
+    assert!(no_browser.validation_error.is_none());
+
+    let bad_browser = report
+        .errors
+        .iter()
+        .find(|error| error.profile_name.as_deref() == Some("BadBrowser"))
+        .unwrap();
+    assert_invalid_profile(
+        bad_browser,
+        Some("BadBrowser"),
+        "profiles.BadBrowser.launchBrowser",
+    );
+    assert!(bad_browser.expected.contains("boolean"));
+    let bad_url = report
+        .errors
+        .iter()
+        .find(|error| error.profile_name.as_deref() == Some("BadUrl"))
+        .unwrap();
+    assert_invalid_profile(bad_url, Some("BadUrl"), "profiles.BadUrl.launchUrl");
+    assert!(bad_url.expected.contains("string"));
+
+    let resolved = resolve_launch_profile(&project, Some(&workspace), Some("Web")).unwrap();
+    assert!(resolved.launch_browser);
+    assert_eq!(resolved.launch_url.as_deref(), Some("/swagger/index.html"));
+    assert_eq!(resolved.summary, *web);
+    assert!(resolve_launch_profile(&project, Some(&workspace), Some("BadBrowser")).is_err());
+    assert!(resolve_launch_profile(&project, Some(&workspace), Some("BadUrl")).is_err());
 
     let _ = fs::remove_dir_all(&workspace);
 }
