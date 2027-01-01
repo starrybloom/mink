@@ -3961,6 +3961,27 @@ struct DebugControllerAdvancedTests {
         #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 2, 3])
         #expect(controller.selectedMemorySnapshotID == 3)
         #expect(controller.memoryComparison == nil)
+        #expect(controller.removedMemorySnapshotID == nil)
+
+        // At the cap Rust names the snapshot it dropped; the list and baseline follow.
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(snapshotID: 4, sessionID: session, status: "complete", removedSnapshotID: 1)
+        }
+        controller.takeMemorySnapshot()
+        #expect(controller.memorySnapshots.map(\.snapshotID) == [2, 3, 4])
+        #expect(controller.baselineMemorySnapshotID == nil)
+        #expect(controller.removedMemorySnapshotID == 1)
+        #expect(
+            DiagnosticFormatting.removedSnapshotNotice(1)
+                == "Removed Snapshot #1 to keep 10 snapshots. Snapshots in the comparison are never removed."
+        )
+
+        // The next capture that drops nothing clears the notice.
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(snapshotID: 5, sessionID: session, status: "complete")
+        }
+        controller.takeMemorySnapshot()
+        #expect(controller.removedMemorySnapshotID == nil)
     }
 
     @Test("Hot Reload save handling, rude edit prompts and rebuild-and-restart")
