@@ -96,9 +96,10 @@ public protocol DebugBackend: AnyObject, Sendable {
         sessionID: UInt64?,
         stopGeneration: UInt64?,
         frameID: Int64?,
-        currentFile: String?
+        currentFile: String?,
+        currentMethod: String?
     ) -> [PinnedDataTipRecord]
-    func pinDatatip(canonicalPath: String, line: UInt32, expression: String) -> [PinnedDataTipRecord]
+    func pinDatatip(canonicalPath: String, line: UInt32, expression: String, method: String?) -> [PinnedDataTipRecord]
     func unpinDatatip(id: String) -> [PinnedDataTipRecord]
     func clearPinnedDatatips() -> [PinnedDataTipRecord]
     func updatePinnedDatatip(
@@ -682,22 +683,25 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         sessionID: UInt64?,
         stopGeneration: UInt64?,
         frameID: Int64?,
-        currentFile: String?
+        currentFile: String?,
+        currentMethod: String?
     ) -> [PinnedDataTipRecord] {
         tools.debugListPinnedDatatips(
             sessionId: sessionID,
             stopGeneration: stopGeneration,
             frameId: frameID,
-            currentFile: currentFile
+            currentFile: currentFile,
+            currentMethod: currentMethod
         ).map(Self.convert(pinned:))
     }
 
     public func pinDatatip(
         canonicalPath: String,
         line: UInt32,
-        expression: String
+        expression: String,
+        method: String?
     ) -> [PinnedDataTipRecord] {
-        tools.debugPinDatatip(canonicalPath: canonicalPath, line: line, expression: expression)
+        tools.debugPinDatatip(canonicalPath: canonicalPath, line: line, expression: expression, method: method)
             .map(Self.convert(pinned:))
     }
 
