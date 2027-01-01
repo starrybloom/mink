@@ -1214,6 +1214,54 @@ fn telemetry_attaching_late_uses_the_shared_session_origin() {
 }
 
 #[test]
+fn cpu_recording_started_late_offsets_samples_to_the_session_origin() {
+    let mut fixture = TelemetrySocketFixture::new();
+    fixture.publish();
+    let profiler = CpuProfiler::with_capacity(16);
+    let session_age_ms = 60_000;
+    profiler
+        .start_recording_with_origin(1, fixture.child.id(), unix_now_ms() - session_age_ms)
+        .unwrap();
+    let mut stream = fixture.attach(77);
+
+    let mut trace = Vec::new();
+    trace.extend_from_slice(b"Nettrace");
+    let fast_header = b"!FastSerialization.1";
+    trace.extend_from_slice(&(fast_header.len() as i32).to_le_bytes());
+    trace.extend_from_slice(fast_header);
+    write_trace_object(&mut trace);
+    let block_header = [&20u16.to_le_bytes()[..], &1u16.to_le_bytes(), &[0; 16]].concat();
+    let mut metadata_block = block_header.clone();
+    let provider = "Microsoft-DotNETCore-SampleProfiler";
+    let payload = metadata_payload(1, provider, 0, "ThreadSample", 0, 0, 0);
+    write_compressed_event(&mut metadata_block, &mut 0, 0, 0, 0, 0, &payload);
+    write_block_object(&mut trace, 2, "MetadataBlock", &metadata_block);
+    // One sample 100 ms after the trace's sync point.
+    let mut event_block = block_header;
+    write_compressed_event(&mut event_block, &mut 0, 1, 77, 0, 1_100_000_000, &[]);
+    write_block_object(&mut trace, 2, "EventBlock", &event_block);
+    trace.push(1);
+    stream.write_all(&trace).unwrap();
+    drop(stream);
+    fixture.assert_stop(77);
+
+    let samples_in = |start, end| {
+        profiler
+            .build_snapshot(1, start, end, false, true, &|_, _| None)
+            .total_samples
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while samples_in(0, u64::MAX) == 0 {
+        assert!(Instant::now() < deadline, "no CPU sample arrived");
+        thread::sleep(Duration::from_millis(5));
+    }
+    profiler.stop_recording(1);
+    // Without the recording offset the sample would sit at 100 ms.
+    assert_eq!(samples_in(0, session_age_ms - 1), 0);
+    assert_eq!(samples_in(session_age_ms, u64::MAX), 1);
+}
+
+#[test]
 fn telemetry_collector_ring_bounds_ranges_pause_gaps_and_sessions() {
     let collector = TelemetryCollector::with_interval(Duration::from_millis(50), 4);
     assert_eq!(collector.max_samples(), 4);
@@ -1365,6 +1413,9 @@ fn cpu_profiler_call_tree_self_inclusive_range_external_and_unresolved() {
     assert_eq!(snapshot.range_start_ms, 0);
     assert_eq!(snapshot.range_end_ms, 100);
     assert_eq!(snapshot.total_samples, 4);
+    assert_eq!(snapshot.session_sample_count, 5);
+    let outside = profiler.build_snapshot(1, 500, 600, false, true, &no_resolver);
+    assert_eq!((outside.total_samples, outside.session_sample_count), (0, 5));
 
     let main_node = find_node(&snapshot.call_tree, "MyApp.Main").expect("Main node");
     assert!((main_node.total_cpu_ms - 100.0).abs() < 1e-9);

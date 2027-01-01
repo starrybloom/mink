@@ -49,7 +49,7 @@ fn bundled_hot_reload_dir() -> Option<PathBuf> {
     for dll in ["MinkHotReloadHook.dll", "MinkHotReloadDelta.dll"] {
         if !dir.join(dll).is_file() {
             eprintln!(
-                "skipping Hot Reload test: bundled {dll} is not provisioned at {}",
+                "skipping Hot Reload test: bundled {dll} is not provisioned at {}; run `just hot-reload`",
                 dir.display()
             );
             return None;
@@ -893,10 +893,10 @@ fn edited(path: &Path, from: &str, to: &str) -> HotReloadSourceFile {
     )
 }
 
-fn prepare_solution(session: &HotReloadSession, id: u64, project: &Path, program: &Path) -> Vec<mink_runtime::debug::model::DebugEnvVar> {
+fn prepare_solution(session: &HotReloadSession, id: u64, hot_reload_dir: &Path, project: &Path, program: &Path) -> Vec<mink_runtime::debug::model::DebugEnvVar> {
     let (project, program) = (project.to_path_buf(), program.to_path_buf());
     session
-        .prepare_launch_modules(id, &bundled_hot_reload_dir().expect("callers skip when unprovisioned"), move || {
+        .prepare_launch_modules(id, hot_reload_dir, move || {
             load_project_modules(&project, &program, "Debug", Some("net9.0"))
         })
         .expect("prepare solution")
@@ -904,13 +904,13 @@ fn prepare_solution(session: &HotReloadSession, id: u64, project: &Path, program
 
 #[test]
 fn live_referenced_libraries_reload_atomically_and_repeatedly() {
-    if bundled_hot_reload_dir().is_none() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
         return;
-    }
+    };
     let temp = TempDir::new("solution");
     let (project, program) = build_solution(&temp);
     let session = HotReloadSession::new();
-    let env = prepare_solution(&session, 70, &project, &program);
+    let env = prepare_solution(&session, 70, &hot_reload_dir, &project, &program);
     let mut child = ChildGuard::spawn(&program, &env);
     let pid = child.pid();
     let wait = Duration::from_secs(10);
@@ -969,13 +969,13 @@ fn live_referenced_libraries_reload_atomically_and_repeatedly() {
 
 #[test]
 fn a_rejected_second_module_reports_a_partial_update_and_turns_hot_reload_off() {
-    if bundled_hot_reload_dir().is_none() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
         return;
-    }
+    };
     let temp = TempDir::new("partial");
     let (project, program) = build_solution(&temp);
     let session = HotReloadSession::new();
-    let env = prepare_solution(&session, 71, &project, &program);
+    let env = prepare_solution(&session, 71, &hot_reload_dir, &project, &program);
     let socket = env
         .iter()
         .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")

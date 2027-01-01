@@ -475,7 +475,7 @@ class Program {
         request.bundled_hot_reload_dir = Some(bundled_hot_reload.to_string_lossy().into_owned());
     } else {
         eprintln!(
-            "skipping Hot Reload assertions: bundled MinkHotReloadHook.dll or MinkHotReloadDelta.dll is not provisioned at {}",
+            "skipping Hot Reload assertions: bundled MinkHotReloadHook.dll or MinkHotReloadDelta.dll is not provisioned at {}; run `just hot-reload`",
             bundled_hot_reload.display()
         );
         request.hot_reload_enabled = false;

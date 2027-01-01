@@ -472,7 +472,7 @@ impl DebugOutputBatcher {
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
     ) -> DiagnosticTimelineEvent {
-        self.record_and_queue(
+        self.record_stop_timeline_event(
             session_id,
             category,
             title,
@@ -481,7 +481,6 @@ impl DebugOutputBatcher {
             source_line,
             snapshot_id,
             elapsed_ms,
-            None,
             None,
         )
     }
