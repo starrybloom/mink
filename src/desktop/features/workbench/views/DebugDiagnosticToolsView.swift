@@ -2238,6 +2238,7 @@ public struct DebugDiagnosticToolsView: View {
                         .foregroundStyle(row.isSystemType ? MinkPalette.sub.color : MinkPalette.type.color)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .help(row.typeName)
 
                     if row.isNewType {
                         Text("New")
