@@ -117,6 +117,27 @@ public enum DebugEditorOverlayHostLayout {
         return CGPoint(x: x, y: y)
     }
 
+    /// Clamps a pinned DataTip's saved offset relative to its anchor using the
+    /// same origin clamp as drawing (#871).
+    public static func clampedPinnedDataTipOffset(
+        proposedOffset: CGPoint,
+        baseOrigin: CGPoint,
+        overlaySize: CGSize,
+        viewportSize: CGSize,
+        padding: CGFloat = 8
+    ) -> CGPoint {
+        let origin = clampedOrigin(
+            proposed: CGPoint(
+                x: baseOrigin.x + proposedOffset.x,
+                y: baseOrigin.y + proposedOffset.y
+            ),
+            overlaySize: overlaySize,
+            viewportSize: viewportSize,
+            padding: padding
+        )
+        return CGPoint(x: origin.x - baseOrigin.x, y: origin.y - baseOrigin.y)
+    }
+
     /// Placement of a floating editor overlay after shared clamping/flipping (#868).
     public struct DebugOverlayPlacement: Equatable, Sendable {
         public let origin: CGPoint
@@ -639,21 +660,30 @@ public struct DebugEditorOverlayHostView: View {
                 ForEach(filePinnedDataTips) { record in
                     if let lineY = lineYPosition(record.line) {
                         let baseX = max(gutterWidth + 160, viewport.width - DebugPinnedDataTipCardView.preferredWidth - 20)
-                        let proposed = CGPoint(
-                            x: baseX + CGFloat(record.offsetX),
-                            y: lineY + CGFloat(record.offsetY)
-                        )
-                        let origin = DebugEditorOverlayHostLayout.clampedOrigin(
-                            proposed: proposed,
-                            overlaySize: CGSize(width: DebugPinnedDataTipCardView.preferredWidth, height: record.collapsed ? 30 : 96),
+                        let baseOrigin = CGPoint(x: baseX, y: lineY)
+                        let overlaySize = DebugPinnedDataTipPresentation.overlaySize(collapsed: record.collapsed)
+                        let clampedOffset = DebugEditorOverlayHostLayout.clampedPinnedDataTipOffset(
+                            proposedOffset: CGPoint(x: record.offsetX, y: record.offsetY),
+                            baseOrigin: baseOrigin,
+                            overlaySize: overlaySize,
                             viewportSize: viewport,
                             padding: 8
+                        )
+                        let origin = CGPoint(
+                            x: baseOrigin.x + clampedOffset.x,
+                            y: baseOrigin.y + clampedOffset.y
                         )
                         // The card stays mounted while hidden, keeping its note draft and open rows.
                         let isLineShown = DebugEditorOverlayHostLayout.isLineVisible(
                             lineY: lineY, lineHeight: lineHeight, viewportHeight: viewport.height
                         )
-                        DebugPinnedDataTipCardView(controller: controller, record: record)
+                        DebugPinnedDataTipCardView(
+                            controller: controller,
+                            record: record,
+                            viewportSize: viewport,
+                            baseOrigin: baseOrigin,
+                            overlaySize: overlaySize
+                        )
                             .opacity(!isLineShown ? 0 : effectiveControlTransparent ? 0.15 : 1.0)
                             .allowsHitTesting(isLineShown && !effectiveControlTransparent)
                             .accessibilityHidden(!isLineShown)

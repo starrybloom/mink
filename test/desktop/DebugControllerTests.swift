@@ -6611,7 +6611,7 @@ struct DebugLiveValueScopeTests {
         let before = try #require(controller.pinnedDataTips.first)
         let reads = backend.listPinnedCalls.count
 
-        controller.updatePinnedDataTipNote(id: "pin-1", note: "check")
+        controller.updatePinnedDataTipNote(id: "pin-existing", note: "check")
         controller.togglePinnedDataTipCollapsed(id: "pin-1")
         await settleMainActor()
 
@@ -6642,6 +6642,52 @@ struct DebugPinScopeTests {
         controller.pinDataTip(filePath: "/work/Other.cs", line: 3, expression: "x")
         await settleMainActor()
         #expect(backend.pinDatatipMethods == [makeFrame().methodSignature, nil])
+    }
+}
+
+@Suite("Pinned DataTip evaluation preference (#871)")
+@MainActor
+struct DebugPinnedEvaluationPreferenceTests {
+    @Test("Turning off automatic pinned evaluation asks without a stop and explicit refresh evaluates")
+    func pinnedAutoEvaluationPreference() async {
+        let backend = MockDebugBackend()
+        backend.setPinnedDataTips([makePinned(id: "pin-existing")])
+        backend.setCallStack([makeFrame(), makeFrame(frameID: 101, sourceFile: "/work/Caller.cs")])
+        let controller = DebugController()
+        controller.autoEvaluatePinnedValues = false
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        defer { controller.detachBackend() }
+        backend.emit(.sessionUpdated(makeSnapshot()))
+        await settleMainActor()
+
+        #expect(!backend.listPinnedCalls.isEmpty)
+        #expect(backend.listPinnedCalls.allSatisfy {
+            $0.stopGeneration == nil && $0.frameID == nil && $0.currentFile == nil && $0.currentMethod == nil
+        })
+        #expect(controller.pinnedDataTips.first?.isAvailable == false)
+
+        let readsBeforeEdit = backend.listPinnedCalls.count
+        controller.updatePinnedDataTipNote(id: "pin-1", note: "check")
+        await settleMainActor()
+        #expect(backend.listPinnedCalls.count == readsBeforeEdit)
+
+        controller.pinDataTip(filePath: "/work/OrderService.cs", line: 30, expression: "extra")
+        await settleMainActor()
+        #expect(backend.listPinnedCalls.count == readsBeforeEdit + 1)
+        #expect(backend.listPinnedCalls.last?.stopGeneration == nil)
+
+        controller.refreshPinnedDataTipValues()
+        await settleMainActor()
+        #expect(backend.listPinnedCalls.last?.stopGeneration == makeSnapshot().stopGeneration)
+        #expect(backend.listPinnedCalls.last?.frameID == 100)
+        #expect(backend.listPinnedCalls.last?.currentFile == makeFrame().sourceFile)
+        #expect(backend.listPinnedCalls.last?.currentMethod == makeFrame().methodSignature)
+        #expect(controller.pinnedDataTips.first(where: { $0.id == "pin-existing" })?.isAvailable == true)
+
+        controller.autoEvaluatePinnedValues = true
+        backend.emit(.sessionUpdated(makeSnapshot(stopGeneration: 2)))
+        await settleMainActor()
+        #expect(backend.listPinnedCalls.last?.stopGeneration == 2)
     }
 }
 

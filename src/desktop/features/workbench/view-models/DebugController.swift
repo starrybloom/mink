@@ -59,6 +59,16 @@ public final class DebugController {
     public var stepOverPropertiesAndOperators: Bool = true
     public var hotReloadOnFileSave: Bool = false
     public var diagnosticToolsEnabled: Bool = true
+    /// Automatic evaluation of pinned DataTips (#871); off asks for pins without a stop.
+    public var autoEvaluatePinnedValues: Bool = true
+    public var autoEvaluatePinnedDataTips: Bool {
+        get { autoEvaluatePinnedValues }
+        set { autoEvaluatePinnedValues = newValue }
+    }
+    public var evaluatePinnedValuesAutomatically: Bool {
+        get { autoEvaluatePinnedValues }
+        set { autoEvaluatePinnedValues = newValue }
+    }
     public var historicalSnapshotLimit: Int = DebugController.defaultHistoricalSnapshotLimit {
         didSet {
             guard oldValue != historicalSnapshotLimit else { return }
@@ -2521,6 +2531,48 @@ public final class DebugController {
         }
     }
 
+    /// Automatic evaluation is off: keep last shown values only as unavailable context (#871).
+    private static func pinsWithoutEvaluation(
+        _ rows: [PinnedDataTipRecord],
+        keeping live: [PinnedDataTipRecord]
+    ) -> [PinnedDataTipRecord] {
+        let byID = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return rows.map { row in
+            var row = row
+            if let shown = byID[row.id] {
+                row.value = shown.value
+                row.typeName = shown.typeName
+            }
+            row.isAvailable = false
+            row.changed = false
+            row.variablesReference = 0
+            row.hasChildren = false
+            return row
+        }
+    }
+
+    /// Evaluates pins with the stop context, or asks only for saved anchors without a stop (#871).
+    private nonisolated static func listPins(
+        on backend: any DebugBackend,
+        evaluate: Bool,
+        sessionID: UInt64,
+        stopGeneration: UInt64,
+        frameID: Int64?,
+        currentFile: String?,
+        currentMethod: String?
+    ) -> [PinnedDataTipRecord] {
+        if evaluate {
+            return backend.listPinnedDatatips(
+                sessionID: sessionID, stopGeneration: stopGeneration, frameID: frameID,
+                currentFile: currentFile, currentMethod: currentMethod
+            )
+        }
+        return backend.listPinnedDatatips(
+            sessionID: sessionID, stopGeneration: nil, frameID: nil,
+            currentFile: nil, currentMethod: nil
+        )
+    }
+
     private func resolveChosenThreadID(
         loadedThreads: [DebugThreadInfo],
         session: DebugSessionSnapshot,
@@ -2704,6 +2756,7 @@ public final class DebugController {
         let revision = frameRevision
         let watches = watchRevision
         let pins = pinRevision
+        let evaluatePins = autoEvaluatePinnedValues
         let sessionID = session.sessionId
         let stop = session.stopGeneration
         expandedVariableChildren.removeAll()
@@ -2721,9 +2774,14 @@ public final class DebugController {
                     backend.getVariables(sessionID: sessionID, stopGeneration: stop, frameID: $0, sourceFile: file, pausedLine: line, sourceText: sourceText)
                 },
                 backend.listWatches(sessionID: sessionID, stopGeneration: stop, frameID: frameID),
-                backend.listPinnedDatatips(
-                    sessionID: sessionID, stopGeneration: stop, frameID: frameID,
-                    currentFile: frame == nil ? nil : file, currentMethod: frame?.methodSignature
+                Self.listPins(
+                    on: backend,
+                    evaluate: evaluatePins,
+                    sessionID: sessionID,
+                    stopGeneration: stop,
+                    frameID: frameID,
+                    currentFile: frame == nil ? nil : file,
+                    currentMethod: frame?.methodSignature
                 )
             )
         }) { controller, result in
@@ -2741,9 +2799,15 @@ public final class DebugController {
             if controller.watchRevision == watches {
                 controller.watches = result.1
             }
-            controller.pinnedDataTips = controller.pinRevision == pins
-                ? result.2
-                : Self.pins(controller.pinnedDataTips, liveValuesFrom: result.2)
+            if evaluatePins {
+                controller.pinnedDataTips = controller.pinRevision == pins
+                    ? result.2
+                    : Self.pins(controller.pinnedDataTips, liveValuesFrom: result.2)
+            } else {
+                controller.pinnedDataTips = controller.pinRevision == pins
+                    ? Self.pinsWithoutEvaluation(result.2, keeping: controller.pinnedDataTips)
+                    : Self.pinsWithoutEvaluation(controller.pinnedDataTips, keeping: controller.pinnedDataTips)
+            }
             defer { controller.expandedRoots = nil }
             if let roots = controller.expandedRoots, roots.session == sessionID, roots.method == frame?.methodSignature {
                 for root in controller.inspectionRoots where root.reference != 0 && roots.names.contains(root.name)
@@ -3322,25 +3386,57 @@ public final class DebugController {
         }
     }
 
-    private func reloadPinValues() {
+    private func reloadPinValues(forceEvaluation: Bool = false) {
         guard canShowLiveValues, let session = activeSession else { return }
+        let evaluate = forceEvaluation || autoEvaluatePinnedValues
         let frames = frameRevision
         let stopGeneration = session.stopGeneration
         let frameID = selectedFrameID ?? session.activeFrameId ?? callStack.first?.frameID
         // A frame without source leaves every pin unavailable (#845).
         let frame = callStack.first { $0.frameID == frameID }
         perform(.inspection(session.sessionId), {
-            $0.listPinnedDatatips(
-                sessionID: session.sessionId, stopGeneration: stopGeneration, frameID: frameID,
-                currentFile: frame?.sourceFile, currentMethod: frame?.methodSignature
+            Self.listPins(
+                on: $0,
+                evaluate: evaluate,
+                sessionID: session.sessionId,
+                stopGeneration: stopGeneration,
+                frameID: frameID,
+                currentFile: frame?.sourceFile,
+                currentMethod: frame?.methodSignature
             )
         }) { controller, loaded in
             guard controller.frameRevision == frames,
                   controller.matchesActivePausedContext(
                       sessionID: session.sessionId, stopGeneration: stopGeneration, frameID: frameID
                   ) else { return }
-            controller.pinnedDataTips = Self.pins(controller.pinnedDataTips, liveValuesFrom: loaded)
+            if evaluate {
+                controller.pinnedDataTips = Self.pins(controller.pinnedDataTips, liveValuesFrom: loaded)
+            } else {
+                controller.pinnedDataTips = Self.pinsWithoutEvaluation(loaded, keeping: controller.pinnedDataTips)
+            }
         }
+    }
+
+    /// Explicit refresh evaluates pinned values even when automatic evaluation is off (#871).
+    public var canRefreshPinnedDataTipValues: Bool {
+        canShowLiveValues && backend != nil && !pinnedDataTips.isEmpty
+    }
+
+    public func refreshPinnedDataTipValues() {
+        reloadPinValues(forceEvaluation: true)
+    }
+
+    public func refreshPinnedDataTips() {
+        refreshPinnedDataTipValues()
+    }
+
+    public func refreshPinnedValues() {
+        refreshPinnedDataTipValues()
+    }
+
+    public func refreshPinnedDataTip(id: String) {
+        _ = id
+        reloadPinValues(forceEvaluation: true)
     }
 
     public func clearAllPinnedDataTips() {

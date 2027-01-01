@@ -1034,6 +1034,7 @@ extension DesktopAppKitTestSuite {
                 #expect(ids.contains("settings.debugger.justMyCode.source"))
                 #expect(ids.contains("settings.debugger.stepOverProperties.toggle"))
                 #expect(ids.contains("settings.debugger.stepOverProperties.description"))
+                #expect(ids.contains("settings.debugger.autoEvaluatePinnedValues.toggle"))
                 #expect(ids.contains("settings.debugger.hotReloadOnSave.toggle"))
                 #expect(ids.contains("settings.debugger.diagnosticTools.toggle"))
                 #expect(ids.contains("settings.debugger.historicalLimit.value"))
@@ -1042,6 +1043,7 @@ extension DesktopAppKitTestSuite {
 
                 #expect(elements.first { $0.identifier == "settings.debugger.justMyCode.toggle" }?.value == "1")
                 #expect(elements.first { $0.identifier == "settings.debugger.stepOverProperties.toggle" }?.value == "1")
+                #expect(elements.first { $0.identifier == "settings.debugger.autoEvaluatePinnedValues.toggle" }?.value == "1")
                 #expect(elements.first { $0.identifier == "settings.debugger.hotReloadOnSave.toggle" }?.value == "0")
                 #expect(elements.first { $0.identifier == "settings.debugger.diagnosticTools.toggle" }?.value == "1")
                 #expect(text.contains("64"))
@@ -1057,6 +1059,7 @@ extension DesktopAppKitTestSuite {
             store.setDebuggerStepOverPropertiesAndOperators(false)
             store.setDebuggerHotReloadOnFileSave(true)
             store.setDebuggerDiagnosticToolsEnabled(false)
+            store.setDebuggerAutoEvaluatePinnedValues(false)
             store.setDebuggerHistoricalSnapshotLimit(128)
 
             let modifiedElements = audit(
@@ -1066,6 +1069,7 @@ extension DesktopAppKitTestSuite {
             let modifiedText = allText(in: modifiedElements)
             #expect(modifiedElements.first { $0.identifier == "settings.debugger.justMyCode.toggle" }?.value == "0")
             #expect(modifiedElements.first { $0.identifier == "settings.debugger.hotReloadOnSave.toggle" }?.value == "1")
+            #expect(modifiedElements.first { $0.identifier == "settings.debugger.autoEvaluatePinnedValues.toggle" }?.value == "0")
             #expect(modifiedText.contains("128"))
             #expect(modifiedText.contains("Saved"))
 
@@ -1076,6 +1080,7 @@ extension DesktopAppKitTestSuite {
             #expect(store.debuggerStepOverPropertiesAndOperators == true)
             #expect(store.debuggerHotReloadOnFileSave == false)
             #expect(store.debuggerDiagnosticToolsEnabled == true)
+            #expect(store.debuggerAutoEvaluatePinnedValues == true)
             #expect(store.debuggerHistoricalSnapshotLimit == 64)
             #expect(store.source(for: .debuggerJustMyCode) == .absent)
             #expect(store.source(for: .debuggerHistoricalSnapshotLimit) == .absent)
