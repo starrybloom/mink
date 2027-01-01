@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
@@ -143,11 +145,17 @@ pub fn default_socket_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Scans the injected directories for
-/// `dotnet-diagnostic-<pid>-<disambiguation>-socket` entries.
+/// Scans the injected directories once for
+/// `dotnet-diagnostic-<pid>-<disambiguation>-socket` entries and keeps only
+/// sockets a live listener accepts for the matching PID (#964).
 pub fn diagnostic_socket_map_in(dirs: &[PathBuf]) -> BTreeMap<u32, PathBuf> {
-    let mut sockets = BTreeMap::new();
+    let mut candidates: BTreeMap<u32, Vec<PathBuf>> = BTreeMap::new();
+    let mut scanned_dirs: Vec<&Path> = Vec::new();
     for dir in dirs {
+        if scanned_dirs.contains(&dir.as_path()) {
+            continue;
+        }
+        scanned_dirs.push(dir.as_path());
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
@@ -159,16 +167,35 @@ pub fn diagnostic_socket_map_in(dirs: &[PathBuf]) -> BTreeMap<u32, PathBuf> {
             let Some(pid) = parse_diagnostic_socket_name(name) else {
                 continue;
             };
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
-            if metadata.is_dir() {
+            if !entry.file_type().is_ok_and(|file_type| file_type.is_socket()) {
                 continue;
             }
-            sockets.entry(pid).or_insert_with(|| entry.path());
+            candidates.entry(pid).or_default().push(entry.path());
+        }
+    }
+    let mut sockets = BTreeMap::new();
+    for (pid, mut paths) in candidates {
+        if !process_is_running(pid) {
+            continue;
+        }
+        paths.sort();
+        if let Some(path) = paths
+            .into_iter()
+            .find(|path| UnixStream::connect(path).is_ok())
+        {
+            sockets.insert(pid, path);
         }
     }
     sockets
+}
+
+fn process_is_running(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // A signal-0 probe avoids connecting to leftover sockets whose PID is gone.
+    let result = unsafe { libc::kill(pid as i32, 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 pub fn find_diagnostic_sockets(dirs: &[PathBuf]) -> BTreeMap<u32, PathBuf> {
