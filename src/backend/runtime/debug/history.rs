@@ -1,6 +1,6 @@
 //! Historical debugger snapshots and timeline navigation (#490, Wave 2).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::model::{
@@ -43,6 +43,7 @@ pub struct PerfTipSessionClock {
 #[derive(Debug, Default)]
 pub struct PerfTipTracker {
     sessions: HashMap<u64, PerfTipSessionClock>,
+    ended: HashSet<u64>,
 }
 
 impl PerfTipTracker {
@@ -53,6 +54,9 @@ impl PerfTipTracker {
     /// Starts (or restarts) active execution timing and clears the previous
     /// stop's elapsed value immediately.
     pub fn on_resumed(&mut self, session_id: u64, now_ms: u64) {
+        if self.ended.contains(&session_id) {
+            return;
+        }
         let clock = self.sessions.entry(session_id).or_default();
         clock.running_since_ms = Some(now_ms);
         clock.last_elapsed_ms = None;
@@ -92,6 +96,11 @@ impl PerfTipTracker {
     }
 
     /// Drops all timing state for a session.
+    pub fn end_session(&mut self, session_id: u64) {
+        self.ended.insert(session_id);
+        self.remove_session(session_id);
+    }
+
     pub fn remove_session(&mut self, session_id: u64) {
         self.sessions.remove(&session_id);
     }
@@ -134,6 +143,7 @@ pub struct RecordedHistoricalSnapshot {
 pub struct HistoricalSnapshotStore {
     budget: usize,
     sessions: HashMap<u64, SessionHistory>,
+    evicted_sessions: HashSet<u64>,
 }
 
 impl Default for HistoricalSnapshotStore {
@@ -152,6 +162,7 @@ impl HistoricalSnapshotStore {
     pub fn with_budget(budget: usize) -> Self {
         Self {
             budget: budget.clamp(MIN_SNAPSHOT_BUDGET, MAX_SNAPSHOT_BUDGET),
+            evicted_sessions: HashSet::new(),
             sessions: HashMap::new(),
         }
     }
@@ -164,6 +175,14 @@ impl HistoricalSnapshotStore {
         &mut self,
         mut snapshot: DebugHistoricalSnapshot,
     ) -> RecordedHistoricalSnapshot {
+        if self.evicted_sessions.contains(&snapshot.session_id) {
+            // Snapshot ID 0 means nothing was saved.
+            return RecordedHistoricalSnapshot {
+                snapshot_id: 0,
+                navigation_state: state_for(None),
+                evicted_snapshot_ids: Vec::new(),
+            };
+        }
         let budget = self.budget;
         let session = self
             .sessions
@@ -199,6 +218,9 @@ impl HistoricalSnapshotStore {
         &mut self,
         session_id: u64,
     ) -> (HistoricalNavigationState, Option<DebugHistoricalSnapshot>) {
+        if self.evicted_sessions.contains(&session_id) {
+            return (state_for(None), None);
+        }
         let session = self
             .sessions
             .entry(session_id)
@@ -227,6 +249,9 @@ impl HistoricalSnapshotStore {
         &mut self,
         session_id: u64,
     ) -> (HistoricalNavigationState, Option<DebugHistoricalSnapshot>) {
+        if self.evicted_sessions.contains(&session_id) {
+            return (state_for(None), None);
+        }
         let session = self
             .sessions
             .entry(session_id)
@@ -331,6 +356,12 @@ impl HistoricalSnapshotStore {
         snapshot.locals = locals.to_vec();
         snapshot.autos = autos.to_vec();
         true
+    }
+
+    /// Releases the session and refuses late writes from it.
+    pub fn evict_session(&mut self, session_id: u64) {
+        self.evicted_sessions.insert(session_id);
+        self.clear_session(session_id);
     }
 
     /// Releases all snapshot memory for a finished session.

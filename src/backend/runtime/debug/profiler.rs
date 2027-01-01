@@ -6,7 +6,7 @@
 //! + `ModuleLoad` metadata, with a minimal OS-level fallback when the runtime
 //! diagnostic socket is momentarily unavailable.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -118,6 +118,7 @@ struct ActiveProfiler {
 struct ProfilerState {
     samples: HashMap<u64, VecDeque<RawCpuSample>>,
     active: HashMap<u64, ActiveProfiler>,
+    evicted: HashSet<u64>,
 }
 
 struct ProfilerInner {
@@ -132,12 +133,16 @@ impl ProfilerInner {
             state: Mutex::new(ProfilerState {
                 samples: HashMap::new(),
                 active: HashMap::new(),
+                evicted: HashSet::new(),
             }),
         }
     }
 
     fn push_sample(&self, session_id: u64, sample: RawCpuSample) {
         let mut state = self.state.lock().unwrap();
+        if state.evicted.contains(&session_id) {
+            return;
+        }
         let ring = state.samples.entry(session_id).or_default();
         ring.push_back(sample);
         while ring.len() > self.max_samples {
@@ -180,6 +185,9 @@ impl CpuProfiler {
         }
         {
             let mut state = self.inner.state.lock().unwrap();
+            if state.evicted.contains(&session_id) {
+                return Err("The debug session is no longer available.".to_string());
+            }
             if state.active.contains_key(&session_id) {
                 return Ok(());
             }
@@ -268,6 +276,12 @@ impl CpuProfiler {
     ) {
         self.inner
             .push_sample(session_id, RawCpuSample::new(relative_ms, duration_ms, frames));
+    }
+
+    /// Releases the session and refuses late samples from it.
+    pub fn evict_session(&self, session_id: u64) {
+        self.inner.state.lock().unwrap().evicted.insert(session_id);
+        self.clear_session(session_id);
     }
 
     pub fn clear_session(&self, session_id: u64) {
