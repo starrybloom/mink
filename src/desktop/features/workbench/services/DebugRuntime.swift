@@ -485,7 +485,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             stopGeneration: stopGeneration,
             frameId: frameID,
             sourceFile: sourceFile,
-            pausedLine: pausedLine
+            pausedLine: pausedLine,
+            sourceText: nil
         ).map(Self.convert(variables:))
     }
 
@@ -833,6 +834,17 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             guard workspaceMatches(payload.workspacePath) else { return }
             recordSessionID(payload.sessionId)
             deliver(.sessionUpdated(payload))
+        case let .debugSessionEvicted(payload):
+            guard lock.withLock({ knownSessionIDs.remove(payload.sessionId) != nil }) else { return }
+            deliver(.sessionEvicted(sessionID: payload.sessionId))
+        case let .debugHistoricalSnapshotRecorded(payload):
+            guard ownsSession(payload.sessionId) else { return }
+            deliver(.historicalSnapshotRecorded(
+                sessionID: payload.sessionId,
+                snapshotID: payload.snapshotId,
+                timelineEventID: payload.timelineEventId,
+                navigation: Self.convert(navigation: payload.navigationState)
+            ))
         case let .debugBreakpointsUpdated(payload):
             guard workspaceMatches(payload.workspacePath) else { return }
             deliver(.breakpointsUpdated(payload))
