@@ -1053,6 +1053,7 @@ fn fetch_top_frame(
     Option<String>,
     Option<u32>,
     Option<u32>,
+    Option<String>,
 ) {
     let thread_id = match thread_id {
         Some(id) => Some(id),
@@ -1063,14 +1064,14 @@ fn fetch_top_frame(
             .and_then(|threads| threads.into_iter().next().map(|thread| thread.id)),
     };
     let Some(thread_id) = thread_id else {
-        return (None, None, None, None, None);
+        return (None, None, None, None, None, None);
     };
     let frames = session
         .client
         .stack_trace(thread_id, Some(0), Some(1))
         .unwrap_or_default();
     let Some(frame) = frames.into_iter().next() else {
-        return (Some(thread_id), None, None, None, None);
+        return (Some(thread_id), None, None, None, None, None);
     };
     let file = frame
         .source_path
@@ -1080,7 +1081,7 @@ fn fetch_top_frame(
     let line = frame.line.filter(|line| *line > 0);
     let column = frame.column.filter(|column| *column > 0);
     let frame_id = (frame.id >= 0).then_some(frame.id);
-    (Some(thread_id), frame_id, file, line, column)
+    (Some(thread_id), frame_id, file, line, column, Some(frame.name))
 }
 
 fn map_stop_reason(reason: &str) -> DebugStopReason {
@@ -1191,7 +1192,7 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
             }
         }
     }
-    let (thread_id, frame_id, current_file, current_line, current_column) =
+    let (thread_id, frame_id, current_file, current_line, current_column, frame_name) =
         top_frame.unwrap_or_else(|| fetch_top_frame(session, stopped.thread_id));
 
     // Skip stops caused by a rejected conditional breakpoint so invalid
@@ -1248,6 +1249,33 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
     }
     if session.is_stopping_or_terminal() {
         return;
+    }
+
+    if matches!(
+        mapped_reason,
+        DebugStopReason::Breakpoint | DebugStopReason::FunctionBreakpoint
+    ) && let (Some(name), Some(path), Some(line)) =
+        (frame_name.as_deref(), current_file.as_deref(), current_line)
+    {
+        let update = {
+            let mut store = lock(&session.breakpoints);
+            store
+                .record_function_stop_location(
+                    session.session_id,
+                    &stopped.hit_breakpoint_ids,
+                    name,
+                    path,
+                    line,
+                )
+                .then(|| {
+                    let warning =
+                        store.rejection_message(session.session_id, &store.function_breakpoints());
+                    store.update_event(&session.workspace_path, Some(session.session_id), warning)
+                })
+        };
+        if let Some(update) = update {
+            crate::events::dispatch(update);
+        }
     }
 
     let active_id = session.active_session_id.load(Ordering::SeqCst);

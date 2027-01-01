@@ -5160,6 +5160,42 @@ struct DebugControllerAdvancedTests {
         #expect(controller.removedMemorySnapshotID == nil)
     }
 
+    @Test("A capture banner stays inside a narrow panel when the type table shows (#835)")
+    func memoryBannerWithTableStaysInside() async throws {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        backend.setSession(paused)
+        backend.setMemorySnapshots([makeMemorySnapshot(snapshotID: 1)], for: 1)
+        backend.setCompareMemoryHandler { session, snapshotID, baselineID, _, _ in
+            MemorySnapshotComparison(sessionID: session, snapshotID: snapshotID, baselineSnapshotID: baselineID,
+                rows: [MemoryHeapTypeRow(typeName: "Order", count: 10, shallowSizeBytes: 1000, isSystemType: false)])
+        }
+        backend.setTakeMemorySnapshotHandler { session in
+            MemorySnapshotSummary(snapshotID: 0, sessionID: session, status: "blocked",
+                errorMessage: "Heap snapshots need a running app. Continue, then choose Take Snapshot.")
+        }
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+        controller.refreshMemorySnapshots()
+        controller.compareMemorySnapshots(snapshotID: 1, baselineID: nil)
+        controller.takeMemorySnapshot()
+        controller.activeDiagnosticTab = .memoryUsage
+        #expect(controller.memorySnapshotFailure != nil)
+
+        let width: CGFloat = 420
+        let elements = AccessibilityAuditHelper.audit(DebugDiagnosticToolsView(controller: controller),
+            size: CGSize(width: width, height: 600))
+        let banner = try #require(elements.first { $0.identifier == "debug.diagnostics.memory.captureFailure" })
+        let take = try #require(elements.first { $0.identifier == "debug.diagnostics.memory.takeSnapshot" })
+        let left = take.frame.minX - 10
+        // The table used to widen the whole view past the panel, clipping what sits above it.
+        let view = try #require(elements.first { $0.identifier == "debug.diagnostics.view" })
+        #expect(view.frame.width <= width + 1, "view is \(view.frame.width) pt wide")
+        #expect(banner.frame.maxX <= left + width + 1, "banner ends at \(banner.frame.maxX - left)")
+    }
+
     @Test("failed memory captures stay out of the history and keep the selection (#834, #835)")
     func memoryCaptureFailures() async {
         let backend = MockDebugBackend()

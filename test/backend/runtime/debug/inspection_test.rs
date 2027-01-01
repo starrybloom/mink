@@ -2056,6 +2056,65 @@ fn build_exception_helper_reads_all_plural_inner_exceptions_and_skips_duplicate_
         .any(|reference| *reference == 2500));
 }
 
+// The layout bundled netcoredbg reports for an `AggregateException` (#869).
+#[test]
+fn build_exception_helper_ignores_the_other_members_of_an_inner_collection() {
+    let mock = MockDapInspector::new(1);
+    mock.set_exception_info(Ok(None));
+    mock.set_evaluate_ok(
+        "$exception",
+        "{System.AggregateException}",
+        Some("System.AggregateException"),
+        1,
+    );
+    let array = Some("System.Exception[]");
+    let broken = Some("System.Reflection.TargetParameterCountException");
+    let collection = "{System.Collections.ObjectModel.ReadOnlyCollection<System.Exception>}";
+    let job = Some("System.InvalidOperationException");
+    mock.set_variables(
+        1,
+        vec![
+            raw_var("_rocView", "null", None, 9),
+            raw_var("InnerExceptions", collection, None, 2),
+        ],
+    );
+    mock.set_variables(
+        2,
+        vec![
+            raw_var("list", "{System.Exception[2]}", array, 3),
+            raw_var("Count", "2", Some("int"), 0),
+            raw_var("Item", "{System.Reflection.TargetParameterCountException}", broken, 4),
+            raw_var("Items", "{System.Exception[2]}", array, 5),
+            raw_var("Static members", "", None, 6),
+        ],
+    );
+    mock.set_variables(
+        3,
+        vec![
+            raw_var("[0]", "{System.InvalidOperationException}", job, 7),
+            raw_var("[1]", "{System.InvalidOperationException}", job, 8),
+        ],
+    );
+    for (reference, message) in [(7, "\"First job\""), (8, "\"Second job\"")] {
+        mock.set_variables(
+            reference,
+            vec![
+                raw_var("Message", message, Some("string"), 0),
+                raw_var("InnerException", "null", Some("System.Exception"), 9),
+            ],
+        );
+    }
+
+    let helper =
+        build_exception_helper(1, 1, 2, 3, None, None, &|_| false, &mock).unwrap();
+    let messages: Vec<&str> = helper
+        .inner_exceptions
+        .iter()
+        .map(|inner| inner.message.as_str())
+        .collect();
+    assert_eq!(messages, ["First job", "Second job"]);
+}
+
 // ---------------------------------------------------------------------------
 // Debug Console & Immediate Window (#824)
 // ---------------------------------------------------------------------------

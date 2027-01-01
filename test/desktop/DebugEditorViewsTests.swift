@@ -2535,7 +2535,7 @@ struct DebugEditorViewsTests {
         let detail = try #require(elements.first { $0.identifier == "debug.exceptionHelper.failureDetail" })
         // The stack trace content is taller than its capped viewport and scrolls.
         #expect(detail.frame.height > stack.frame.height)
-        #expect(stack.frame.height <= 336 + 1)
+        #expect(stack.frame.height <= viewport.height - 24 - 180)
         let copy = try #require(elements.first { $0.identifier == "debug.exceptionHelper.copyDetails" })
         let ai = try #require(elements.first { $0.identifier == "debug.exceptionHelper.analyzeAI" })
         let settings = try #require(elements.first { $0.identifier == "debug.exceptionHelper.settingsToggle" })
@@ -2545,6 +2545,61 @@ struct DebugEditorViewsTests {
         #expect(bottomInViewport(ai) <= viewport.height - 12 + 1)
         #expect(bottomInViewport(settings) <= viewport.height + 1)
         #expect(topInViewport(stack) >= 0)
+    }
+
+    @Test("Exception Helper is as tall as its content and keeps its last row in a short window (#868)")
+    func exceptionHelperSizesToContent() throws {
+        _ = NSApplication.shared
+        let file = "/workspace/OrderService.cs"
+        func frames(trace: String, height: CGFloat) throws -> (card: CGFloat, settingsBottom: CGFloat) {
+            let helper = Self.makeExceptionHelper(failureDetail: trace, sourceFile: file, sourceLine: 8)
+            let (controller, _) = makePausedController(exceptionHelper: helper)
+            let host = DebugEditorOverlayHostView(
+                controller: controller,
+                filePath: file,
+                lineYPosition: { line in CGFloat(line) * 21 },
+                lineHeight: 21
+            )
+            let elements = AccessibilityAuditHelper.audit(host, size: CGSize(width: 900, height: height))
+            let hostTop = try #require(elements.first { $0.identifier == "debug.editorOverlayHost" }).frame.maxY
+            let close = try #require(elements.first { $0.identifier == "debug.exceptionHelper.close" })
+            let settings = try #require(elements.first { $0.identifier == "debug.exceptionHelper.settingsToggle" })
+            // Header top to last row bottom stands for the card.
+            return (close.frame.maxY - settings.frame.minY, hostTop - settings.frame.minY)
+        }
+        let short = try frames(trace: "at OrderService.Create()", height: 900)
+        #expect(short.card < 500, "card is \(short.card) pt tall")
+        let longTrace = (1...40).map { "at OrderService.Frame\($0)()" }.joined(separator: "\n")
+        let long = try frames(trace: longTrace, height: 500)
+        #expect(long.settingsBottom <= 500 - 12 + 1, "settings row ends at \(long.settingsBottom)")
+    }
+
+    @Test("Exception Helper scrolls its rows when the window is too short for them (#868)")
+    func exceptionHelperScrollsInVeryShortViewport() throws {
+        _ = NSApplication.shared
+        let file = "/workspace/OrderService.cs"
+        let trace = (1...40).map { "at OrderService.Frame\($0)()" }.joined(separator: "\n")
+        let helper = Self.makeExceptionHelper(failureDetail: trace, sourceFile: file, sourceLine: 8)
+        let (controller, _) = makePausedController(exceptionHelper: helper)
+        let card = DebugExceptionHelperCardView(controller: controller, helper: helper, maxHeight: 220)
+        let renderer = ImageRenderer(content: card)
+        renderer.proposedSize = ProposedViewSize(width: 900, height: 900)
+        let height = try #require(renderer.cgImage).height
+        #expect(height <= 220, "card is \(height) pt tall")
+
+        let host = NSHostingView(rootView: card)
+        let window = NSWindow(contentRect: CGRect(x: -4000, y: -4000, width: 460, height: 220),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        // The outer scroll view holds the rows that do not fit, so the last one stays reachable.
+        let outer = try #require(scrollViews(in: host).first)
+        #expect(try #require(outer.documentView).frame.height > outer.frame.height)
     }
 
     @Test("Breakpoint peek with error near bottom edge flips above its line and pins footer (#868)")

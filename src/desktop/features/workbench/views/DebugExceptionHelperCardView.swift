@@ -52,6 +52,21 @@ public enum DebugExceptionHelperPresentation {
     }
 }
 
+/// As tall as its content up to `maxHeight`; a scroll view inside gets the capped height.
+private nonisolated struct DebugCappedHeightLayout: Layout {
+    let maxHeight: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let ideal = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: ideal.width, height: min(ideal.height, maxHeight ?? ideal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 // MARK: - Inline Exception Helper Card (`ZrxJJ` / `NrGoF`, #819, #121, #142)
 
 /// Non-modal floating card anchored beside the exception throwing line.
@@ -66,9 +81,14 @@ public struct DebugExceptionHelperCardView: View {
     @State private var isSettingsExpanded = false
     @State private var didCopyDetails = false
     @State private var stackTraceContentHeight: CGFloat = 0
+    /// Height of everything but the stack trace, measured once the card is laid out.
+    @State private var chromeHeight = Self.nonStackChromeHeight
 
     public static let preferredWidth: CGFloat = 460
+    static let copyConfirmationDuration: Duration = .seconds(2)
     private static let nonStackChromeHeight: CGFloat = 240
+    /// The header row and its divider.
+    private static let headerHeight: CGFloat = 35
 
     public init(
         controller: DebugController,
@@ -107,10 +127,66 @@ public struct DebugExceptionHelperCardView: View {
         return idx + 1 < helper.innerExceptions.count
     }
 
+    /// The stack trace takes what the other sections leave of `maxHeight`.
+    private var stackViewportHeight: CGFloat? {
+        maxHeight.map { max(44, $0 - chromeHeight) }
+    }
+
+    private var stackHeight: CGFloat? {
+        stackViewportHeight.map {
+            min(stackTraceContentHeight > 0 ? stackTraceContentHeight : min($0, 120), $0)
+        }
+    }
+
+    private var hasDetail: Bool {
+        !(displayed.detail?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             headerSection
             Divider().overlay(MinkPalette.popoverSeparator.color)
+
+            // Where even the shortest stack trace leaves too little room, the rows scroll
+            // under the header so none is cut off (#868).
+            DebugCappedHeightLayout(maxHeight: maxHeight.map { max(44, $0 - Self.headerHeight) }) {
+                ScrollView(.vertical) {
+                    detailSections
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            guard hasDetail, let stackHeight else { return }
+                            let chrome = height + Self.headerHeight - stackHeight
+                            if chrome > 0, abs(chrome - chromeHeight) > 0.5 {
+                                chromeHeight = chrome
+                            }
+                        }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+        }
+        .frame(width: Self.preferredWidth, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(MinkPalette.popoverSurface.color)
+        .overlay {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(DebugOverlayPalette.exceptionLineEdge.color.opacity(0.65), lineWidth: 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .shadow(color: .black.opacity(0.26), radius: 12, y: 6)
+        .onExitCommand {
+            controller.dismissExceptionHelper()
+        }
+        .task(id: didCopyDetails) {
+            guard didCopyDetails else { return }
+            try? await Task.sleep(for: Self.copyConfirmationDuration)
+            if !Task.isCancelled { didCopyDetails = false }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(headerTitle), \(displayed.typeName)")
+        .accessibilityIdentifier("debug.exceptionHelper.card")
+    }
+
+    private var detailSections: some View {
+        VStack(alignment: .leading, spacing: 0) {
             messageBodySection
 
             if !helper.innerExceptions.isEmpty {
@@ -127,22 +203,6 @@ public struct DebugExceptionHelperCardView: View {
             Divider().overlay(MinkPalette.popoverSeparator.color)
             exceptionSettingsSection
         }
-        .frame(width: Self.preferredWidth, alignment: .leading)
-        .frame(maxHeight: maxHeight, alignment: .top)
-        .clipped()
-        .background(MinkPalette.popoverSurface.color)
-        .overlay {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(DebugOverlayPalette.exceptionLineEdge.color.opacity(0.65), lineWidth: 1)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .shadow(color: .black.opacity(0.26), radius: 12, y: 6)
-        .onExitCommand {
-            controller.dismissExceptionHelper()
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(headerTitle), \(displayed.typeName)")
-        .accessibilityIdentifier("debug.exceptionHelper.card")
     }
 
     // MARK: - Header
@@ -191,7 +251,7 @@ public struct DebugExceptionHelperCardView: View {
             .accessibilityIdentifier("debug.exceptionHelper.close")
         }
         .padding(.horizontal, 12)
-        .frame(height: 34)
+        .frame(height: Self.headerHeight - 1)
         .background(DebugOverlayPalette.exceptionHeaderFill.color)
     }
 
@@ -216,10 +276,6 @@ public struct DebugExceptionHelperCardView: View {
 
             if let detail = displayed.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
                !detail.isEmpty {
-                let maxStackHeight = maxHeight.map { max(44, $0 - Self.nonStackChromeHeight) }
-                let naturalStackHeight = stackTraceContentHeight > 0
-                    ? stackTraceContentHeight
-                    : (maxStackHeight.map { min($0, 120) } ?? 0)
                 ScrollView(.vertical) {
                     Text(detail)
                         .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
@@ -238,7 +294,7 @@ public struct DebugExceptionHelperCardView: View {
                     maxWidth: .infinity,
                     alignment: .leading
                 )
-                .frame(height: maxStackHeight.map { min(naturalStackHeight, $0) })
+                .frame(height: stackHeight)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .background(

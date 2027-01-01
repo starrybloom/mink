@@ -2582,47 +2582,12 @@ fn is_inner_exceptions_name(name: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("$InnerExceptions")
 }
 
-fn is_nullish_dap_value(value: &str) -> bool {
-    let trimmed = value.trim();
-    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null")
-}
-
 fn variable_has_value(variable: &RawDapVariable) -> bool {
-    !is_nullish_dap_value(&variable.value) || variable.variables_reference != 0
-}
-
-fn looks_like_inner_exception_element(variable: &RawDapVariable) -> bool {
-    let name = variable.name.trim();
-    if matches!(
-        name,
-        "Count"
-            | "Length"
-            | "Capacity"
-            | "LongLength"
-            | "Rank"
-            | "IsReadOnly"
-            | "IsFixedSize"
-            | "IsSynchronized"
-            | "SyncRoot"
-            | "_list"
-            | "_items"
-    ) {
+    // netcoredbg gives a `null` member a reference too (#869).
+    if variable.value.trim().eq_ignore_ascii_case("null") {
         return false;
     }
-    if name.starts_with('[') {
-        return true;
-    }
-    if variable
-        .type_name
-        .as_deref()
-        .is_some_and(|type_name| type_name.to_ascii_lowercase().contains("exception"))
-    {
-        return true;
-    }
-    if variable.value.to_ascii_lowercase().contains("exception") {
-        return true;
-    }
-    variable.variables_reference != 0 && !is_nullish_dap_value(&variable.value)
+    !variable.value.trim().is_empty() || variable.variables_reference != 0
 }
 
 fn collect_inner_exception_variable(
@@ -2702,6 +2667,9 @@ fn collect_inner_exception_variable(
     }
 }
 
+/// Collects the `[N]` items of an exception collection. netcoredbg also lists
+/// statics, indexers and several views of the same array beside them, so only
+/// one backing member is followed to reach the items (#869).
 fn collect_collection_elements(
     inspector: &dyn DapInspector,
     elements: &[RawDapVariable],
@@ -2709,23 +2677,30 @@ fn collect_collection_elements(
     visited_containers: &mut HashSet<u64>,
     out: &mut Vec<InnerExceptionSummary>,
 ) {
-    for element in elements {
-        if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
-            break;
-        }
-        let name = element.name.trim();
-        let is_wrapper = matches!(name, "_list" | "_items" | "items" | "Items");
-        if !is_wrapper && looks_like_inner_exception_element(element) {
-            collect_inner_exception_variable(inspector, element, depth, visited_containers, out);
-            continue;
-        }
-        let reference = element.variables_reference;
-        if reference == 0 || !visited_containers.insert(reference) {
-            continue;
-        }
-        if let Ok(children) = inspector.variables(reference, None, None) {
-            collect_collection_elements(inspector, &children, depth, visited_containers, out);
-        }
+    let mut found_items = false;
+    for element in elements
+        .iter()
+        .filter(|element| element.name.trim().starts_with('['))
+    {
+        found_items = true;
+        collect_inner_exception_variable(inspector, element, depth, visited_containers, out);
+    }
+    if found_items {
+        return;
+    }
+    let Some(backing) = elements.iter().find(|element| {
+        matches!(
+            element.name.trim(),
+            "list" | "_list" | "items" | "_items" | "Items"
+        ) && element.variables_reference != 0
+    }) else {
+        return;
+    };
+    if !visited_containers.insert(backing.variables_reference) {
+        return;
+    }
+    if let Ok(children) = inspector.variables(backing.variables_reference, None, None) {
+        collect_collection_elements(inspector, &children, depth, visited_containers, out);
     }
 }
 
