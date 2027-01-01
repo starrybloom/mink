@@ -4447,8 +4447,11 @@ struct DebugControllerAdvancedTests {
         #expect(controller.memorySnapshots.isEmpty)
         #expect(controller.diagnosticEventsEmptyState == .nothingInInterval)
         #expect(controller.memoryEmptyState == .nothingInInterval)
-        // CPU outside-interval state stays deferred until session_sample_count lands.
-        #expect(controller.cpuEmptyState == .nothingCollectedYet)
+        backend.setCPUProfileHandler { sessionID, start, end, _, _ in
+            CpuProfileSnapshot(sessionID: sessionID, rangeStartMs: start ?? 0, rangeEndMs: end ?? 0, sessionSampleCount: 12)
+        }
+        controller.refreshCPUProfile()
+        #expect(controller.cpuEmptyState == .nothingInInterval)
     }
 
     @Test("Hot Reload save handling, rude edit prompts and rebuild-and-restart")

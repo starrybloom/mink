@@ -1235,6 +1235,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             rangeStartMs: profile.rangeStartMs,
             rangeEndMs: profile.rangeEndMs,
             totalSamples: profile.totalSamples,
+            sessionSampleCount: profile.sessionSampleCount,
             hotPaths: profile.hotPaths.map(convert(node:)),
             callTree: profile.callTree.map(convert(node:))
         )

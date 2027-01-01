@@ -412,8 +412,11 @@ public final class DebugController {
     }
 
     /// Empty-state category for the CPU Usage tab.
-    /// shortcut: the outside-interval CPU state waits on the Rust `session_sample_count` field (#879); add it when the binding lands.
     public var cpuEmptyState: DiagnosticEmptyState {
+        if selectedTimeRangeMs != nil, let profile = cpuProfileSnapshot,
+           profile.totalSamples == 0, profile.sessionSampleCount > 0 {
+            return .nothingInInterval
+        }
         if isCPUProfilingRecording || cpuProfileSnapshot?.isRecording == true {
             return .nothingCollectedYet
         }
