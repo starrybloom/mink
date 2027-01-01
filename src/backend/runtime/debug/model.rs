@@ -447,6 +447,15 @@ pub struct HistoricalNavigationState {
     pub live_reverse_explanation: String,
 }
 
+/// Payload for [`crate::events::Event::DebugHistoricalSnapshotRecorded`] (#850).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugHistoricalSnapshotRecorded {
+    pub session_id: u64,
+    pub snapshot_id: u64,
+    pub timeline_event_id: u64,
+    pub navigation_state: HistoricalNavigationState,
+}
+
 // ---------------------------------------------------------------------------
 // Diagnostic Tools (#248, #250, #251, #252)
 // ---------------------------------------------------------------------------

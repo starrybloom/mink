@@ -39,7 +39,7 @@ use hot_reload::{HotReloadSession, HotReloadSourceFile};
 use inspection::{
     DebugConsoleStore, DapInspector, PinnedDataTipStore, RawDapEvaluateResult, RawDapExceptionInfo,
     RawDapScope, RawDapSetVariableResult, RawDapStackFrame, RawDapThread, RawDapVariable,
-    VariableChangeTracker, VirtualVariableStore, WatchStore,
+    StopInspectionCache, VariableChangeTracker, VirtualVariableStore, WatchStore,
 };
 use memory_snapshot::MemorySnapshotManager;
 use profiler::CpuProfiler;
@@ -324,7 +324,7 @@ pub(crate) struct DebugState {
     pub(crate) memory_snapshots: Arc<Mutex<MemorySnapshotManager>>,
     pub(crate) hot_reload: Arc<HotReloadSession>,
     pub(crate) exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
-    snapshot_ids: Arc<Mutex<HashMap<u64, u64>>>,
+    pub(crate) stop_cache: Arc<StopInspectionCache>,
     finished_sessions: Arc<Mutex<HashSet<u64>>>,
     telemetry_pids: Arc<Mutex<HashMap<u64, u32>>>,
 }
@@ -350,7 +350,7 @@ impl DebugState {
             memory_snapshots: new_shared(MemorySnapshotManager::new()),
             hot_reload: Arc::new(HotReloadSession::new()),
             exception_settings,
-            snapshot_ids: new_shared(HashMap::new()),
+            stop_cache: Arc::new(StopInspectionCache::new()),
             finished_sessions: new_shared(HashSet::new()),
             telemetry_pids: new_shared(HashMap::new()),
         };
@@ -380,7 +380,7 @@ impl DebugState {
             profiler: Arc::clone(&self.profiler),
             hot_reload: Arc::clone(&self.hot_reload),
             exception_settings: Arc::clone(&self.exception_settings),
-            snapshot_ids: Arc::clone(&self.snapshot_ids),
+            stop_cache: Arc::clone(&self.stop_cache),
             finished_sessions: Arc::clone(&self.finished_sessions),
             telemetry_pids: Arc::clone(&self.telemetry_pids),
         }
@@ -689,7 +689,7 @@ struct DebugEventSink {
     profiler: Arc<CpuProfiler>,
     hot_reload: Arc<HotReloadSession>,
     exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
-    snapshot_ids: Arc<Mutex<HashMap<u64, u64>>>,
+    stop_cache: Arc<StopInspectionCache>,
     finished_sessions: Arc<Mutex<HashSet<u64>>>,
     telemetry_pids: Arc<Mutex<HashMap<u64, u32>>>,
 }
@@ -751,7 +751,6 @@ impl DebugEventSink {
             None,
         );
 
-        let snapshot_id = self.allocate_snapshot_id(session_id);
         let (category, title) = match reason {
             DebugStopReason::Breakpoint | DebugStopReason::FunctionBreakpoint => {
                 (DiagnosticEventCategory::Breakpoint, "Breakpoint hit")
@@ -766,20 +765,20 @@ impl DebugEventSink {
                 (DiagnosticEventCategory::Lifecycle, "Debugger paused")
             }
         };
-        self.record_timeline(
+        let timeline_event = self.record_timeline(
             session_id,
             category,
             title,
             snapshot.summary_message.clone(),
             snapshot.current_file.clone(),
             snapshot.current_line,
-            Some(snapshot_id),
+            None,
             elapsed_ms,
         );
 
         self.spawn_snapshot_capture(
             Arc::clone(session),
-            snapshot_id,
+            timeline_event.id,
             stop_generation,
             reason,
             elapsed_ms,
@@ -789,19 +788,11 @@ impl DebugEventSink {
         }
     }
 
-    fn allocate_snapshot_id(&self, session_id: u64) -> u64 {
-        let mut next = lock(&self.snapshot_ids);
-        let value = next.entry(session_id).or_insert(1);
-        let id = *value;
-        *value += 1;
-        id
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn spawn_snapshot_capture(
         self: &Arc<Self>,
         session: Arc<DebugSession>,
-        snapshot_id: u64,
+        timeline_event_id: u64,
         stop_generation: u64,
         reason: DebugStopReason,
         elapsed_ms: Option<u64>,
@@ -814,7 +805,7 @@ impl DebugEventSink {
                 let _ = catch_unwind(AssertUnwindSafe(|| {
                     sink.capture_snapshot(
                         session,
-                        snapshot_id,
+                        timeline_event_id,
                         stop_generation,
                         reason,
                         elapsed_ms,
@@ -826,7 +817,7 @@ impl DebugEventSink {
     fn capture_snapshot(
         &self,
         session: Arc<DebugSession>,
-        snapshot_id: u64,
+        timeline_event_id: u64,
         stop_generation: u64,
         reason: DebugStopReason,
         elapsed_ms: Option<u64>,
@@ -839,36 +830,47 @@ impl DebugEventSink {
         }
         let session_id = snapshot.session_id;
         let inspector = SessionDapInspector::new(Arc::clone(&session));
-        let mut frames = if let Some(thread_id) = snapshot.active_thread_id {
-            inspection::fetch_call_stack(
-                session_id,
-                stop_generation,
-                thread_id,
-                Path::new(&self.workspace_path),
-                false,
-                false,
-                &inspector,
-            )
-            .unwrap_or_default()
+        let thread_id = snapshot.active_thread_id;
+        let mut frames = if let Some(thread_id) = thread_id {
+            self.stop_cache
+                .fetch_call_stack(
+                    session_id,
+                    stop_generation,
+                    thread_id,
+                    Path::new(&self.workspace_path),
+                    false,
+                    false,
+                    &inspector,
+                )
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
         frames.truncate(32);
         let frame_id = snapshot
             .active_frame_id
-            .or_else(|| frames.first().map(|frame| frame.frame_id))
-            .unwrap_or(0);
-        let variables = inspection::fetch_variables(
-            session_id,
-            stop_generation,
-            frame_id,
-            snapshot.current_file.as_deref(),
-            snapshot.current_line.unwrap_or(0),
-            None,
-            &self.change_tracker,
-            &inspector,
-        )
-        .ok();
+            .filter(|frame_id| *frame_id >= 0)
+            .or_else(|| {
+                frames
+                    .iter()
+                    .map(|frame| frame.frame_id)
+                    .find(|frame_id| *frame_id >= 0)
+            });
+        let variables = frame_id.and_then(|frame_id| {
+            self.stop_cache
+                .load_variables(
+                    session_id,
+                    stop_generation,
+                    thread_id.unwrap_or(0),
+                    frame_id,
+                    snapshot.current_file.as_deref(),
+                    snapshot.current_line.unwrap_or(0),
+                    None,
+                    &self.change_tracker,
+                    &inspector,
+                )
+                .ok()
+        });
         let current = session.snapshot();
         if current.stop_generation != stop_generation
             || current.stage != DebugSessionStage::Paused
@@ -876,7 +878,7 @@ impl DebugEventSink {
             return;
         }
         let history_snapshot = DebugHistoricalSnapshot {
-            snapshot_id,
+            snapshot_id: 0,
             session_id,
             stop_generation,
             timestamp_ms: now_ms(),
@@ -895,7 +897,30 @@ impl DebugEventSink {
                 .map(|vars| vars.autos.clone())
                 .unwrap_or_default(),
         };
-        lock(&self.history_store).record_stop_snapshot(history_snapshot);
+        let recorded = {
+            let mut history = lock(&self.history_store);
+            // Resuming wins: never save a capture whose stop has already ended.
+            let current = session.snapshot();
+            if current.stop_generation != stop_generation
+                || current.stage != DebugSessionStage::Paused
+            {
+                return;
+            }
+            history.record_stop_snapshot(history_snapshot)
+        };
+        {
+            let mut timeline = lock(&self.timeline_store);
+            for evicted_snapshot_id in &recorded.evicted_snapshot_ids {
+                timeline.clear_snapshot_links(session_id, *evicted_snapshot_id);
+            }
+            timeline.link_snapshot(session_id, timeline_event_id, recorded.snapshot_id);
+        }
+        crate::events::dispatch(DebugHistoricalSnapshotRecorded {
+            session_id,
+            snapshot_id: recorded.snapshot_id,
+            timeline_event_id,
+            navigation_state: recorded.navigation_state,
+        });
     }
 
     fn spawn_exception_helper(self: &Arc<Self>, session: Arc<DebugSession>, stop_generation: u64) {
@@ -1071,6 +1096,7 @@ impl DebugEventSink {
         lock(&self.perftip_tracker).remove_session(session_id);
         self.virtual_variables.clear_session(session_id);
         self.change_tracker.clear_session(session_id);
+        self.stop_cache.clear_session(session_id);
         lock(&self.telemetry_pids).remove(&session_id);
     }
 
@@ -1107,7 +1133,7 @@ impl DebugEventSink {
         source_line: Option<u32>,
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
-    ) {
+    ) -> DiagnosticTimelineEvent {
         let event = lock(&self.timeline_store).record_event_with_context(
             session_id,
             now_ms(),
@@ -1119,7 +1145,8 @@ impl DebugEventSink {
             snapshot_id,
             elapsed_ms,
         );
-        crate::events::dispatch(event);
+        crate::events::dispatch(event.clone());
+        event
     }
 }
 
@@ -1192,5 +1219,544 @@ pub(crate) fn finish_shutdown(shutdown: DebugShutdown) {
     }
     for event in shutdown.events {
         crate::events::dispatch(event);
+    }
+}
+
+#[cfg(test)]
+mod stop_inspection_tests {
+    use super::*;
+    use crate::debug::dap::DapClient;
+    use crate::events::{Event, subscribe, unsubscribe};
+    use serde_json::{Value, json};
+    use std::fs;
+    use std::io::{Read, Write, pipe};
+    use std::sync::OnceLock;
+    use std::thread;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn write_frame(writer: &Arc<Mutex<Box<dyn Write + Send>>>, value: &Value) {
+        let body = serde_json::to_vec(value).unwrap();
+        let mut writer = writer.lock().unwrap();
+        let _ = write!(writer, "Content-Length: {}\r\n\r\n", body.len());
+        let _ = writer.write_all(&body);
+        let _ = writer.flush();
+    }
+
+    fn read_frame(reader: &mut impl Read) -> Option<Value> {
+        let mut header = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            match reader.read(&mut byte) {
+                Ok(0) => return None,
+                Ok(_) => {
+                    header.push(byte[0]);
+                    if header.ends_with(b"\r\n\r\n") || header.ends_with(b"\n\n") {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
+        let text = String::from_utf8_lossy(&header);
+        let length = text.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            if key.trim().eq_ignore_ascii_case("content-length") {
+                value.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })?;
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body).ok()?;
+        serde_json::from_slice(&body).ok()
+    }
+
+    fn response(request: &Value, body: Value) -> Value {
+        json!({
+            "seq": request.get("seq").and_then(Value::as_i64).unwrap_or(1) + 1000,
+            "type": "response",
+            "request_seq": request["seq"],
+            "success": true,
+            "command": request["command"],
+            "body": body,
+        })
+    }
+
+    struct MockDapModel {
+        source_file: String,
+        line: i64,
+        frame_id: i64,
+        x_value: String,
+        hold_variables: bool,
+    }
+
+    struct MockDapServer {
+        writer: Arc<Mutex<Box<dyn Write + Send>>>,
+        model: Arc<Mutex<MockDapModel>>,
+        requests: Arc<Mutex<Vec<Value>>>,
+        pending_variables: Arc<Mutex<Option<Value>>>,
+    }
+
+    impl MockDapServer {
+        fn spawn(source_file: &str) -> (Self, DapClient) {
+            let (client_reader, server_writer) = pipe().expect("pipe");
+            let (mut server_reader, client_writer) = pipe().expect("pipe");
+            let writer: Arc<Mutex<Box<dyn Write + Send>>> =
+                Arc::new(Mutex::new(Box::new(server_writer)));
+            let model = Arc::new(Mutex::new(MockDapModel {
+                source_file: source_file.to_string(),
+                line: 1,
+                frame_id: 100,
+                x_value: "100".to_string(),
+                hold_variables: false,
+            }));
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let pending_variables = Arc::new(Mutex::new(None));
+            let server = Self {
+                writer: Arc::clone(&writer),
+                model: Arc::clone(&model),
+                requests: Arc::clone(&requests),
+                pending_variables: Arc::clone(&pending_variables),
+            };
+            let writer_thread = Arc::clone(&writer);
+            let model_thread = Arc::clone(&model);
+            let requests_thread = Arc::clone(&requests);
+            let pending_thread = Arc::clone(&pending_variables);
+            thread::spawn(move || {
+                while let Some(request) = read_frame(&mut server_reader) {
+                    requests_thread.lock().unwrap().push(request.clone());
+                    let command = request["command"].as_str().unwrap_or("");
+                    match command {
+                        "initialize" => {
+                            let caps = json!({
+                                "supportsConfigurationDoneRequest": true,
+                                "supportsFunctionBreakpoints": true,
+                                "supportsConditionalBreakpoints": true,
+                                "supportsExceptionInfoRequest": true,
+                                "supportsSetVariable": true,
+                                "supportsEvaluateForHovers": true,
+                            });
+                            write_frame(&writer_thread, &response(&request, json!({"capabilities": caps})));
+                            write_frame(
+                                &writer_thread,
+                                &json!({"seq": 900000, "type": "event", "event": "initialized", "body": {}}),
+                            );
+                        }
+                        "launch" | "configurationDone" | "continue" | "next" | "stepIn"
+                        | "stepOut" | "pause" | "disconnect" => {
+                            let body = if command == "continue" {
+                                json!({"allThreadsContinued": true})
+                            } else {
+                                json!({})
+                            };
+                            write_frame(&writer_thread, &response(&request, body));
+                        }
+                        "setBreakpoints" | "setFunctionBreakpoints" | "setExceptionBreakpoints" => {
+                            write_frame(&writer_thread, &response(&request, json!({"breakpoints": []})));
+                        }
+                        "threads" => write_frame(
+                            &writer_thread,
+                            &response(&request, json!({"threads": [{"id": 1, "name": "Main Thread"}]})),
+                        ),
+                        "stackTrace" => {
+                            let model = model_thread.lock().unwrap();
+                            let frames = if model.line <= 0 {
+                                Vec::new()
+                            } else {
+                                vec![json!({
+                                    "id": model.frame_id,
+                                    "name": "Program.Main()",
+                                    "line": model.line,
+                                    "column": 1,
+                                    "source": {"path": model.source_file, "name": "Program.cs"}
+                                })]
+                            };
+                            write_frame(
+                                &writer_thread,
+                                &response(&request, json!({"stackFrames": frames})),
+                            );
+                        }
+                        "scopes" => write_frame(
+                            &writer_thread,
+                            &response(
+                                &request,
+                                json!({"scopes": [{"name": "Locals", "variablesReference": 100, "expensive": false}]}),
+                            ),
+                        ),
+                        "variables" => {
+                            let hold = model_thread.lock().unwrap().hold_variables;
+                            if hold {
+                                *pending_thread.lock().unwrap() = Some(request.clone());
+                                continue;
+                            }
+                            let x_value = model_thread.lock().unwrap().x_value.clone();
+                            write_frame(
+                                &writer_thread,
+                                &response(
+                                    &request,
+                                    json!({"variables": [{"name": "x", "value": x_value, "type": "int", "variablesReference": 0}]}),
+                                ),
+                            );
+                        }
+                        "evaluate" => write_frame(
+                            &writer_thread,
+                            &response(&request, json!({"result": "0", "type": "int", "variablesReference": 0})),
+                        ),
+                        _ => write_frame(&writer_thread, &response(&request, json!({}))),
+                    }
+                }
+            });
+            let client = DapClient::from_streams(client_reader, client_writer);
+            (server, client)
+        }
+
+        fn emit_stopped(&self, line: i64) {
+            self.model.lock().unwrap().line = line;
+            write_frame(
+                &self.writer,
+                &json!({
+                    "seq": 900001,
+                    "type": "event",
+                    "event": "stopped",
+                    "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": true},
+                }),
+            );
+        }
+
+        fn release_pending_variables(&self) {
+            let Some(request) = self.pending_variables.lock().unwrap().take() else {
+                panic!("no pending variables request");
+            };
+            let x_value = self.model.lock().unwrap().x_value.clone();
+            write_frame(
+                &self.writer,
+                &response(
+                    &request,
+                    json!({"variables": [{"name": "x", "value": x_value, "type": "int", "variablesReference": 0}]}),
+                ),
+            );
+        }
+
+        fn wait_pending_variables(&self, timeout: Duration) {
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                if self.pending_variables.lock().unwrap().is_some() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            panic!("timed out waiting for held variables request");
+        }
+
+        fn count(&self, command: &str) -> usize {
+            self.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|request| request["command"] == command)
+                .count()
+        }
+
+        fn full_stack_trace_count(&self) -> usize {
+            self.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|request| {
+                    request["command"] == "stackTrace"
+                        && request["arguments"].get("levels").is_none()
+                })
+                .count()
+        }
+    }
+
+    fn launch_request(workspace: &Path) -> DebugLaunchRequest {
+        DebugLaunchRequest {
+            project_path: workspace.join("App.csproj").to_string_lossy().into_owned(),
+            target_path: workspace.join("App.csproj").to_string_lossy().into_owned(),
+            program_path: workspace.join("App.dll").to_string_lossy().into_owned(),
+            working_dir: workspace.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            env: Vec::new(),
+            configuration: "Debug".to_string(),
+            framework: None,
+            profile_name: None,
+            stop_at_entry: false,
+            just_my_code: true,
+            step_over_properties_and_operators: true,
+            hot_reload_enabled: false,
+            diagnostic_tools_enabled: false,
+            bundled_debugger_dir: None,
+            bundled_hot_reload_dir: None,
+        }
+    }
+
+    fn start_state(server: &MockDapServer, client: DapClient) -> (DebugState, u64) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "mink-stop-inspection-{}-{nanos}",
+            std::process::id()
+        ));
+        let workspace = root.join("workspace");
+        let storage = root.join("storage");
+        fs::create_dir_all(&workspace).unwrap();
+        let source = workspace.join("Program.cs");
+        fs::write(&source, "class Program {}\n").unwrap();
+        server.model.lock().unwrap().source_file = source.to_string_lossy().into_owned();
+        let state = DebugState::new(
+            workspace.to_string_lossy().into_owned(),
+            storage,
+        );
+        let queue = Mutex::new(vec![client]);
+        state.sessions.set_launch_launcher(move |_request, _cwd| {
+            queue
+                .lock()
+                .unwrap()
+                .pop()
+                .ok_or_else(|| "mock client unavailable".to_string())
+        });
+        let result = state.launch(launch_request(&workspace));
+        assert!(result.started, "launch failed: {}", result.message);
+        let session_id = result.session_id.expect("session id");
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(
+            session
+                .wait_for_snapshot(|snapshot| snapshot.stage == DebugSessionStage::Running, Duration::from_secs(3))
+                .is_some(),
+            "session did not reach Running"
+        );
+        (state, session_id)
+    }
+
+    fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if predicate() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(predicate(), "timed out waiting for condition");
+    }
+
+    #[test]
+    fn fast_continue_and_step_discard_pending_capture_without_linked_event() {
+        let _guard = test_lock();
+        for command in ["continue", "step"] {
+            let (server, client) = MockDapServer::spawn("");
+            let (state, session_id) = start_state(&server, client);
+            let recorded_events = Arc::new(Mutex::new(Vec::<Event>::new()));
+            let capture = Arc::clone(&recorded_events);
+            let subscription = subscribe(move |event| {
+                if let Event::DebugHistoricalSnapshotRecorded(recorded) = event
+                    && recorded.session_id == session_id
+                {
+                    capture.lock().unwrap().push(event.clone());
+                }
+            });
+            server.model.lock().unwrap().hold_variables = true;
+            server.emit_stopped(1);
+            let session = state.sessions.get_session(session_id).unwrap();
+            assert!(
+                session
+                    .wait_for_snapshot(
+                        |snapshot| snapshot.stage == DebugSessionStage::Paused,
+                        Duration::from_secs(3)
+                    )
+                    .is_some(),
+                "{command}: session did not pause"
+            );
+            server.wait_pending_variables(Duration::from_secs(3));
+            let timeline = lock(&state.timeline_store).query(session_id, None, None, None);
+            assert_eq!(timeline.events.len(), 1);
+            let stop_event_id = timeline.events[0].id;
+            assert_eq!(timeline.events[0].snapshot_id, None);
+
+            let resumed = if command == "continue" {
+                state.sessions.continue_session(session_id).unwrap()
+            } else {
+                state.sessions.step_over(session_id).unwrap()
+            };
+            assert!(resumed, "{command}: resume command was rejected");
+            assert!(
+                state
+                    .sessions
+                    .get_session(session_id)
+                    .unwrap()
+                    .wait_for_snapshot(
+                        |snapshot| snapshot.stage == DebugSessionStage::Running,
+                        Duration::from_secs(2)
+                    )
+                    .is_some(),
+                "{command}: session did not return to Running before capture finished"
+            );
+            server.release_pending_variables();
+            thread::sleep(Duration::from_millis(150));
+            let snapshots = lock(&state.history_store).list_snapshots(session_id);
+            assert!(snapshots.is_empty(), "{command}: stale capture was saved");
+            let timeline = lock(&state.timeline_store).query(session_id, None, None, None);
+            assert_eq!(
+                timeline
+                    .events
+                    .iter()
+                    .find(|event| event.id == stop_event_id)
+                    .unwrap()
+                    .snapshot_id,
+                None,
+                "{command}: stop event must stay unlinked"
+            );
+            assert!(
+                recorded_events.lock().unwrap().is_empty(),
+                "{command}: no recorded event for discarded capture"
+            );
+            unsubscribe(subscription);
+            drop(state);
+        }
+    }
+
+    #[test]
+    fn capture_announces_linked_snapshot_evicts_links_and_shares_live_reads() {
+        let _guard = test_lock();
+        let (server, client) = MockDapServer::spawn("");
+        let (state, session_id) = start_state(&server, client);
+        lock(&state.history_store).set_budget(2);
+        let recorded_events = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let capture = Arc::clone(&recorded_events);
+        let subscription = subscribe(move |event| {
+            if let Event::DebugHistoricalSnapshotRecorded(recorded) = event
+                && recorded.session_id == session_id
+            {
+                capture.lock().unwrap().push(event.clone());
+            }
+        });
+        let recorded = || recorded_events.lock().unwrap().clone();
+
+        server.emit_stopped(1);
+        wait_until(Duration::from_secs(3), || !recorded().is_empty());
+        let first = recorded();
+        let Event::DebugHistoricalSnapshotRecorded(first_event) = &first[0] else {
+            unreachable!();
+        };
+        assert_eq!(first_event.snapshot_id, 1);
+        assert_eq!(first_event.navigation_state.total_snapshots, 1);
+        let timeline = lock(&state.timeline_store).query(session_id, None, None, None);
+        let first_stop = timeline
+            .events
+            .iter()
+            .find(|event| event.id == first_event.timeline_event_id)
+            .unwrap()
+            .clone();
+        assert_eq!(first_stop.snapshot_id, Some(1));
+        let snapshots = lock(&state.history_store).list_snapshots(session_id);
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].snapshot_id, 1);
+        assert_eq!(snapshots[0].locals[0].value, "100");
+        assert!(!snapshots[0].locals[0].changed);
+
+        // Second stop: change x and DAP frame id; live read shares the capture.
+        assert!(state.sessions.continue_session(session_id).unwrap());
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(session
+            .wait_for_snapshot(|snapshot| snapshot.stage == DebugSessionStage::Running, Duration::from_secs(2))
+            .is_some());
+        {
+            let mut model = server.model.lock().unwrap();
+            model.x_value = "130".to_string();
+            model.frame_id = 200;
+            model.line = 1;
+        }
+        server.emit_stopped(1);
+        wait_until(Duration::from_secs(3), || recorded().len() >= 2);
+        let timeline = lock(&state.timeline_store).query(session_id, None, None, None);
+        let second_stop = timeline
+            .events
+            .iter()
+            .filter(|event| event.snapshot_id == Some(2))
+            .find(|event| event.id != first_stop.id)
+            .unwrap()
+            .clone();
+        assert_eq!(second_stop.category, DiagnosticEventCategory::Breakpoint);
+        let snapshots = lock(&state.history_store).list_snapshots(session_id);
+        let second_snapshot = snapshots.iter().find(|s| s.snapshot_id == 2).unwrap().clone();
+        assert_eq!(second_snapshot.locals[0].value, "130");
+        assert!(second_snapshot.locals[0].changed);
+
+        let snapshot = session.snapshot();
+        let thread_id = snapshot.active_thread_id.unwrap();
+        let frame_id = snapshot.active_frame_id.unwrap();
+        let inspector = SessionDapInspector::new(Arc::clone(&session));
+        let live = state
+            .stop_cache
+            .load_variables(
+                session_id,
+                snapshot.stop_generation,
+                thread_id,
+                frame_id,
+                snapshot.current_file.as_deref(),
+                snapshot.current_line.unwrap_or(0),
+                None,
+                &state.change_tracker,
+                &inspector,
+            )
+            .unwrap();
+        assert_eq!(live.locals[0].value, "130");
+        assert!(live.locals[0].changed);
+        assert_eq!(live.locals, second_snapshot.locals);
+        assert_eq!(live.autos, second_snapshot.autos);
+        assert_eq!(server.full_stack_trace_count(), 2);
+        assert_eq!(server.count("scopes"), 2);
+        assert_eq!(server.count("variables"), 2);
+
+        // Third stop evicts snapshot 1 and clears its timeline link.
+        assert!(state.sessions.continue_session(session_id).unwrap());
+        assert!(session
+            .wait_for_snapshot(|snapshot| snapshot.stage == DebugSessionStage::Running, Duration::from_secs(2))
+            .is_some());
+        {
+            let mut model = server.model.lock().unwrap();
+            model.x_value = "140".to_string();
+            model.frame_id = 300;
+            model.line = 1;
+        }
+        server.emit_stopped(1);
+        wait_until(Duration::from_secs(3), || recorded().len() >= 3);
+        let third = recorded();
+        let Event::DebugHistoricalSnapshotRecorded(third_event) = &third[2] else {
+            unreachable!();
+        };
+        assert_eq!(third_event.snapshot_id, 3);
+        assert_eq!(third_event.navigation_state.total_snapshots, 2);
+        assert_eq!(third_event.navigation_state.evicted_count, 1);
+        let retained: Vec<u64> = lock(&state.history_store)
+            .list_snapshots(session_id)
+            .iter()
+            .map(|snapshot| snapshot.snapshot_id)
+            .collect();
+        assert_eq!(retained, vec![2, 3]);
+        let timeline = lock(&state.timeline_store).query(session_id, None, None, None);
+        assert_eq!(
+            timeline
+                .events
+                .iter()
+                .find(|event| event.id == first_event.timeline_event_id)
+                .unwrap()
+                .snapshot_id,
+            None,
+            "evicted snapshot link must be cleared"
+        );
+        assert!(timeline.events.iter().any(|event| event.snapshot_id == Some(3)));
+        unsubscribe(subscription);
+        drop(state);
     }
 }
