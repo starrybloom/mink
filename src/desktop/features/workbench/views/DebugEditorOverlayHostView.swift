@@ -680,7 +680,7 @@ public struct DebugEditorOverlayHostView: View {
                 }
 
                 // 9. AI Context Preview modal overlay (#142)
-                if let aiPreview = controller.activeAIContextPreview {
+                if showModalSheets, let aiPreview = controller.activeAIContextPreview {
                     DebugAIContextPreviewView(
                         controller: controller,
                         preview: aiPreview,

@@ -2,6 +2,35 @@ import Foundation
 import MinkDesignSystem
 import SwiftUI
 
+/// Vertical layout of the debug banners that sit between the breadcrumb and the
+/// editor, shrinking the editor instead of covering its first lines (#855).
+public struct WorkbenchEditorBannerLayout: Equatable, Sendable {
+    public static let historicalHeight: CGFloat = 46
+    public static let attachedNoticeHeight: CGFloat = 32
+
+    public let showsHistoricalBanner: Bool
+    public let showsAttachedNotice: Bool
+
+    public init(showsHistoricalBanner: Bool, showsAttachedNotice: Bool) {
+        self.showsHistoricalBanner = showsHistoricalBanner
+        self.showsAttachedNotice = showsAttachedNotice
+    }
+
+    public var totalHeight: CGFloat {
+        (showsHistoricalBanner ? Self.historicalHeight : 0)
+            + (showsAttachedNotice ? Self.attachedNoticeHeight : 0)
+    }
+
+    public var historicalOffsetY: CGFloat? {
+        showsHistoricalBanner ? 0 : nil
+    }
+
+    public var attachedNoticeOffsetY: CGFloat? {
+        guard showsAttachedNotice else { return nil }
+        return showsHistoricalBanner ? Self.historicalHeight : 0
+    }
+}
+
 /// Unmistakable read-only banner shown while inspecting a historical debug stop
 /// snapshot (#490, matching Pencil `XpNAw`/`B8oo3z`).
 @MainActor

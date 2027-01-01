@@ -2030,6 +2030,85 @@ struct DebugEditorViewsTests {
         #expect(historicalItems["Toggle Breakpoint"]?.isEnabled == true)
     }
 
+    @Test("AI Context Preview clears on send, keeps open on failure, and Agent host is framed (#852)")
+    func aiContextPreviewAndAgentHostFraming() throws {
+        let locals = [
+            DebugVariableNode(id: "loc-1", name: "order", value: "{ Id = 42 }", typeName: "Order")
+        ]
+        let (controller, _) = makePausedController(locals: locals)
+        controller.configureAIProvider(.available)
+        controller.prepareAIContextForFrame()
+
+        let host = DebugAgentContextHostView(controller: controller)
+        let emptyAudit = AccessibilityAuditHelper.audit(
+            host,
+            size: CGSize(width: 320, height: 420),
+            appearance: .darkAqua
+        )
+        let emptyText = (
+            emptyAudit.compactMap(\.label)
+                + emptyAudit.compactMap(\.title)
+                + emptyAudit.compactMap(\.value)
+                + emptyAudit.compactMap(\.identifier)
+        ).joined(separator: "\n")
+        #expect(emptyText.contains("Agent"))
+        #expect(emptyText.contains("No debug context attached"))
+        #expect(emptyAudit.contains { $0.identifier == "debug.aiContext.agentHost.dismiss" })
+
+        let overlayShowing = DebugEditorOverlayHostView(
+            controller: controller,
+            filePath: "/workspace/OrderService.cs",
+            lineYPosition: { _ in 20 },
+            showModalSheets: true
+        )
+        let showingAudit = AccessibilityAuditHelper.audit(
+            overlayShowing,
+            size: CGSize(width: 800, height: 600),
+            appearance: .darkAqua
+        )
+        #expect(showingAudit.contains { $0.identifier == "debug.aiContext.preview" })
+
+        let overlayHidden = DebugEditorOverlayHostView(
+            controller: controller,
+            filePath: "/workspace/OrderService.cs",
+            lineYPosition: { _ in 20 },
+            showModalSheets: false
+        )
+        let hiddenAudit = AccessibilityAuditHelper.audit(
+            overlayHidden,
+            size: CGSize(width: 800, height: 600),
+            appearance: .darkAqua
+        )
+        #expect(!hiddenAudit.contains { $0.identifier == "debug.aiContext.preview" })
+
+        controller.onRequestAgentHandoff = nil
+        #expect(!controller.sendReviewedAIContextToAgent())
+        #expect(controller.activeAIContextPreview != nil)
+        #expect(controller.aiContextErrorMessage == "Agent handoff is unavailable.")
+
+        var handedOff: [DebugAIContextPreview] = []
+        controller.onRequestAgentHandoff = { handedOff.append($0) }
+        #expect(controller.sendReviewedAIContextToAgent())
+        #expect(handedOff.count == 1)
+        #expect(controller.activeAIContextPreview == nil)
+        #expect(controller.handedOffAgentContext?.id == handedOff[0].id)
+
+        let attachedAudit = AccessibilityAuditHelper.audit(
+            host,
+            size: CGSize(width: 320, height: 420),
+            appearance: .darkAqua
+        )
+        let attachedText = (
+            attachedAudit.compactMap(\.label)
+                + attachedAudit.compactMap(\.title)
+                + attachedAudit.compactMap(\.value)
+        ).joined(separator: "\n")
+        #expect(attachedText.contains("Debug Context Attached"))
+
+        controller.dismissHandedOffAgentContext()
+        #expect(controller.handedOffAgentContext == nil)
+    }
+
     @Test("Run to Click compares canonical file path and line across files (#848)")
     func runToClickComparesPathAndLine() throws {
         _ = NSApplication.shared

@@ -1049,6 +1049,38 @@ struct DebugWorkbenchIntegrationTests {
         #expect(bannerIDs.contains("debug.attachedNotice.detach"))
         #expect(bannerIDs.contains("debug.backgroundStop.toast"))
         #expect(bannerIDs.contains("debug.backgroundStop.switch"))
+        let attachedOnlyEditor = try #require(bannerElements.first { $0.identifier == "workbench.region.editor" })
+        let attachedOnlyBanner = try #require(bannerElements.first { $0.identifier == "debug.attachedNotice" })
+        #expect(attachedOnlyBanner.frame.minY >= attachedOnlyEditor.frame.maxY - 2)
+
+        // Adding the historical banner stacks it first and shrinks the editor by 46 pt.
+        let historical = DebugHistoricalSnapshot(
+            snapshotID: 7,
+            sessionID: 11,
+            stopGeneration: attached.stopGeneration,
+            timestampMs: 1_000,
+            reason: .breakpoint,
+            sourceFile: "/work/OrderService.cs",
+            sourceLine: 25,
+            elapsedMs: 42,
+            activeThreadID: 10,
+            frames: []
+        )
+        backend.setHistoricalSnapshots([historical], for: 11)
+        backend.setStepBackwardHandler { _ in historical }
+        model.debugController.stepBackward()
+        #expect(model.debugController.isHistoricalMode)
+        let bothElements = auditIntegrationView(
+            view,
+            size: CGSize(width: 1440, height: 960),
+            appearance: .darkAqua
+        )
+        let historicalBanner = try #require(bothElements.first { $0.identifier == "debug.historical.banner" })
+        let attachedBanner = try #require(bothElements.first { $0.identifier == "debug.attachedNotice" })
+        let editorRegion = try #require(bothElements.first { $0.identifier == "workbench.region.editor" })
+        #expect(historicalBanner.frame.minY >= attachedBanner.frame.maxY - 2)
+        #expect(attachedBanner.frame.minY >= editorRegion.frame.maxY - 2)
+        #expect(abs(attachedOnlyEditor.frame.height - editorRegion.frame.height - WorkbenchEditorBannerLayout.historicalHeight) <= 2)
 
         model.debugController.openAttachProcessDialog()
         let modalElements = auditIntegrationView(
@@ -1265,6 +1297,95 @@ struct DebugWorkbenchIntegrationTests {
         )
         session.textView.onAssistanceHoverPoint?(gapPoint, false)
         #expect(model.quickInfoController.isPresented)
+    }
+
+    @Test("Breakpoint Conditions opens closed, inactive and offscreen files and keeps the peek state (#853)")
+    func breakpointConditionsOpensTargetFile() async throws {
+        let folder = try makeIntegrationFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let targetURL = folder.appendingPathComponent("Target.cs")
+        let closedURL = folder.appendingPathComponent("Closed.cs")
+        let otherURL = folder.appendingPathComponent("Program.cs")
+        let lines = (1...80).map { "var line\($0) = \($0);" }.joined(separator: "\n")
+        try lines.write(to: targetURL, atomically: true, encoding: .utf8)
+        try "class Closed { }\n".write(to: closedURL, atomically: true, encoding: .utf8)
+
+        var targetDoc = WorkbenchDocument(id: targetURL.path, fileName: targetURL.lastPathComponent)
+        targetDoc.fileURL = targetURL
+        targetDoc.editableText = lines
+        var otherDoc = WorkbenchDocument(id: otherURL.path, fileName: otherURL.lastPathComponent)
+        otherDoc.fileURL = otherURL
+        otherDoc.editableText = "// other"
+        let model = WorkbenchViewModel()
+        model.configureWorkspace(
+            solutionTree: [],
+            fileTree: [],
+            documents: [targetURL.path: targetDoc, otherURL.path: otherDoc]
+        )
+        model.openDocument(targetURL.path)
+        model.openDocument(otherURL.path)
+        #expect(model.activeDocumentId == otherURL.path)
+
+        let backend = MockDebugBackend()
+        let inactiveRecord = SessionBreakpoint(
+            id: "bp-inactive", kind: .source, canonicalPath: targetURL.path,
+            requestedLine: 55, boundLine: 56, functionName: nil, enabled: true,
+            condition: "x > 0", hitCountOperator: nil, hitCountValue: nil,
+            verificationState: .verified, verificationMessage: nil, sessionId: 1
+        )
+        let closedRecord = SessionBreakpoint(
+            id: "bp-closed", kind: .source, canonicalPath: closedURL.path,
+            requestedLine: 1, boundLine: nil, functionName: nil, enabled: true,
+            condition: nil, hitCountOperator: nil, hitCountValue: nil,
+            verificationState: .verified, verificationMessage: nil, sessionId: 1
+        )
+        let missingRecord = SessionBreakpoint(
+            id: "bp-missing", kind: .source, canonicalPath: folder.appendingPathComponent("Missing.cs").path,
+            requestedLine: 10, boundLine: nil, functionName: nil, enabled: true,
+            condition: nil, hitCountOperator: nil, hitCountValue: nil,
+            verificationState: .verified, verificationMessage: nil, sessionId: 1
+        )
+        backend.setSession(makeIntegrationSession(sessionID: 1, stage: .running))
+        backend.setBreakpoints([inactiveRecord, closedRecord, missingRecord])
+        model.attachDebugBackend(backend, workspaceRoot: folder.path)
+        defer { model.detachDebugBackend() }
+        model.debugController.selectSession(sessionID: 1)
+        model.debugController.applyBreakpointUpdate(makeBreakpointEvent(
+            workspacePath: folder.path,
+            sessionId: 1,
+            breakpoints: [inactiveRecord, closedRecord, missingRecord],
+            warningMessage: nil
+        ))
+
+        // Inactive tab activates and reveals the bound line without clearing the peek.
+        model.debugController.openBreakpointSettingsPeek(breakpointID: "bp-inactive")
+        #expect(model.debugController.editingBreakpointID == "bp-inactive")
+        #expect(model.debugController.editingBreakpointLocation?.line == 56)
+        _ = await waitForWorkspaceToolsCondition(timeout: .seconds(3)) {
+            model.activeDocumentId == targetURL.path
+        }
+        #expect(model.activeDocumentId == targetURL.path)
+        let target = try #require(model.documents[targetURL.path])
+        #expect(target.cursorLine == 56)
+        #expect(model.debugController.editingBreakpointID == "bp-inactive")
+        #expect(model.debugController.editingCondition == "x > 0")
+
+        // Closed file opens from disk at the requested line.
+        model.debugController.openBreakpointSettingsPeek(breakpointID: "bp-closed")
+        _ = await waitForWorkspaceToolsCondition(timeout: .seconds(3)) {
+            model.activeDocument?.fileURL?.path == closedURL.path
+        }
+        #expect(model.activeDocument?.fileURL?.path == closedURL.path)
+        #expect(model.activeDocument?.cursorLine == 1)
+        #expect(model.debugController.editingBreakpointID == "bp-closed")
+
+        // Missing file reports an error and keeps the editing state ready.
+        model.debugController.dismissBreakpointSettingsPeek()
+        model.debugController.openBreakpointSettingsPeek(breakpointID: "bp-missing")
+        _ = await waitForWorkspaceToolsCondition(timeout: .seconds(3)) { model.navigationFeedback != nil }
+        #expect(model.navigationFeedback != nil)
+        #expect(model.debugController.editingBreakpointID == "bp-missing")
+        #expect(model.debugController.editingBreakpointError?.contains("could not be found") == true)
     }
 
     @Test("WorkbenchStatusStripView shows warm break-mode accent only for live checkpoint sessions")

@@ -5,6 +5,16 @@ import MinkDesignSystem
 import Observation
 import SwiftUI
 
+/// True when the key window's first responder is a text-entry field editor
+/// rather than the code editor, so Option-key text shortcuts reach the text system (#856).
+@MainActor
+public func isTextEntryFieldResponder(_ responder: Any?) -> Bool {
+    if let textView = responder as? NSTextView {
+        return !(textView is NativeDocumentTextView)
+    }
+    return responder is NSTextField
+}
+
 // MARK: - Text mapping helpers
 
 /// Pure text/line-ending helpers shared by the native editor and its tests.
@@ -2036,6 +2046,9 @@ final class NativeDocumentTextView: NSTextView {
         ])
         let key = event.charactersIgnoringModifiers?.lowercased()
         let keyCode = event.keyCode
+        if flags.isEmpty, keyCode == 120 || key == "\u{f705}" {
+            return onAssistanceKey?(.renameSymbol) == true
+        }
         if flags == [.command] {
             if keyCode == 36 || keyCode == 76 {
                 if onAssistanceKey?(.quickActions) == true {
@@ -3641,6 +3654,11 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             guard let model = configuredViewModel, model.activeDocumentId == currentDocumentId,
                   model.canUseSourceCommands else { return false }
             model.performSourceCommand(.formatSelection)
+            return true
+        case .renameSymbol:
+            guard let model = configuredViewModel, model.activeDocumentId == currentDocumentId,
+                  model.canUseSourceCommands else { return false }
+            model.performSourceCommand(.rename)
             return true
         case .moveDown:
             if let model = configuredViewModel, model.navigation.picker != nil {

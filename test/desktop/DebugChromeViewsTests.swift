@@ -720,6 +720,29 @@ extension DesktopAppKitTestSuite {
 
         // MARK: - 6. DebugHistoricalBannerView (#490)
 
+        @Test("Editor banner layout reserves historical then attached rows without covering the editor (#855)")
+        func editorBannerLayout() {
+            let neither = WorkbenchEditorBannerLayout(showsHistoricalBanner: false, showsAttachedNotice: false)
+            #expect(neither.totalHeight == 0)
+            #expect(neither.historicalOffsetY == nil)
+            #expect(neither.attachedNoticeOffsetY == nil)
+
+            let historical = WorkbenchEditorBannerLayout(showsHistoricalBanner: true, showsAttachedNotice: false)
+            #expect(historical.totalHeight == 46)
+            #expect(historical.historicalOffsetY == 0)
+            #expect(historical.attachedNoticeOffsetY == nil)
+
+            let attached = WorkbenchEditorBannerLayout(showsHistoricalBanner: false, showsAttachedNotice: true)
+            #expect(attached.totalHeight == 32)
+            #expect(attached.historicalOffsetY == nil)
+            #expect(attached.attachedNoticeOffsetY == 0)
+
+            let both = WorkbenchEditorBannerLayout(showsHistoricalBanner: true, showsAttachedNotice: true)
+            #expect(both.totalHeight == 78)
+            #expect(both.historicalOffsetY == 0)
+            #expect(both.attachedNoticeOffsetY == 46)
+        }
+
         @Test("Historical banner displays snapshot position, stop reason, eviction notice, and live reverse explanation")
         func historicalBannerView() throws {
             let (controller, backend) = makeControllerWithBackend()

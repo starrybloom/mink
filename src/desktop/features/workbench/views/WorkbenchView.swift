@@ -325,7 +325,17 @@ public struct WorkbenchView: View {
         let inspectorX = centralX + editorColumnWidth
         let showsFrameworkBanner = viewModel.buildRun?.frameworkResetNotice != nil
         let noDocumentBannerOffset: CGFloat = showsFrameworkBanner && !viewModel.hasOpenDocuments ? 31 : 0
-        let editorTop = contentTop + (viewModel.hasOpenDocuments ? tabHeight + breadcrumbHeight : noDocumentBannerOffset)
+        let bannerTop = contentTop + (viewModel.hasOpenDocuments ? tabHeight + breadcrumbHeight : noDocumentBannerOffset)
+        let hasDisplayedDocument = viewModel.hasOpenDocuments && viewModel.activeDocument != nil
+        let activeDebugSession = viewModel.debugController.activeSession
+        let attachedDebugSession = activeDebugSession.flatMap { session in
+            session.ownership == .attached && !session.stage.isTerminal ? session : nil
+        }
+        let bannerLayout = WorkbenchEditorBannerLayout(
+            showsHistoricalBanner: hasDisplayedDocument && viewModel.debugController.isHistoricalMode,
+            showsAttachedNotice: hasDisplayedDocument && attachedDebugSession != nil
+        )
+        let editorTop = bannerTop + bannerLayout.totalHeight
         let availableEditorAndPanelHeight = max(0, contentBottom - editorTop)
         let showsReferences = viewModel.referencesController.isPresented
         let showsCollapsedStrip = showsCollapsedBottomStrip && !showsReferences
@@ -545,21 +555,26 @@ public struct WorkbenchView: View {
                             .workbenchRegion(.editor)
                             .offset(x: centralX, y: editorTop)
                     }
-                    if viewModel.debugController.isHistoricalMode {
+                    if bannerLayout.showsHistoricalBanner {
                         DebugHistoricalBannerView(
                             controller: viewModel.debugController,
                             onOpenSourceLocation: { file, line in
                                 viewModel.debugController.onOpenLocation?(file, line, nil)
                             }
                         )
-                        .frame(width: editorColumnWidth, height: 46)
-                        .offset(x: centralX, y: editorTop)
-                    } else if let attachedSession = viewModel.debugController.activeSession,
-                              attachedSession.ownership == .attached,
-                              !attachedSession.stage.isTerminal {
+                        .frame(width: editorColumnWidth, height: WorkbenchEditorBannerLayout.historicalHeight)
+                        .offset(
+                            x: centralX,
+                            y: bannerTop + (bannerLayout.historicalOffsetY ?? 0)
+                        )
+                    }
+                    if bannerLayout.showsAttachedNotice, let attachedSession = attachedDebugSession {
                         attachedSessionNoticeStrip(attachedSession)
-                            .frame(width: editorColumnWidth, height: 32)
-                            .offset(x: centralX, y: editorTop)
+                            .frame(width: editorColumnWidth, height: WorkbenchEditorBannerLayout.attachedNoticeHeight)
+                            .offset(
+                                x: centralX,
+                                y: bannerTop + (bannerLayout.attachedNoticeOffsetY ?? 0)
+                            )
                     }
                 } else {
                     WorkbenchEmptyEditorView(
@@ -1271,10 +1286,7 @@ public struct WorkbenchView: View {
                 }
             )
         } else if tab == .agent {
-            DebugAgentContextHostView(
-                controller: viewModel.debugController,
-                onDismiss: { viewModel.debugController.dismissAIContextPreview() }
-            )
+            DebugAgentContextHostView(controller: viewModel.debugController)
         } else if tab == .outline {
             WorkbenchOutlinePanelView(viewModel: viewModel, isWindowActive: isWindowActive)
         } else if tab == .tests {

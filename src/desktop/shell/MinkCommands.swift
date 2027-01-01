@@ -167,7 +167,6 @@ public struct MinkCommands: Commands {
                 .keyboardShortcut(.return, modifiers: .command)
             Button("Rename Symbol…") { shellState?.workbenchViewModel.performSourceCommand(.rename) }
                 .disabled(!enabled)
-                .keyboardShortcut(KeyEquivalent("\u{F705}"), modifiers: [])
             Button("Format Document") { shellState?.workbenchViewModel.performSourceCommand(.format) }
                 .disabled(!enabled)
                 .keyboardShortcut("f", modifiers: [.option, .shift])
@@ -349,7 +348,6 @@ public struct MinkCommands: Commands {
             let isTransitioning = debug?.toolbarDisplayState == .starting
                 || debug?.toolbarDisplayState == .stopping
                 || debug?.toolbarDisplayState == .stepping
-            let isAttached = activeSession?.ownership == .attached
             let activeDoc = shellState?.workbenchViewModel.activeDocument
             let activeDocPath: String? = {
                 guard let activeDoc else { return nil }
@@ -370,15 +368,8 @@ public struct MinkCommands: Commands {
             let canRunToCursor = activeDocPath != nil
                 && (isPaused || !hasActiveSession)
                 && !isTransitioning
-            let navigation = debug?.historicalNavigationState
-            let canStepBackward = hasActiveSession && !isTransitioning && {
-                guard let navigation, navigation.totalSnapshots > 0 else { return false }
-                if let activeIndex = navigation.activeSnapshotIndex {
-                    return activeIndex > 0
-                }
-                return true
-            }()
-            let canStepForward = debug?.isHistoricalMode == true && !isTransitioning
+            let canStepBackward = debug?.canStepBackward == true
+            let canStepForward = debug?.canStepForward == true
             let canHotReload = debug?.canApplyHotReload == true
             let canShowNextStatement = isPaused || debug?.isHistoricalMode == true
             let canQuickWatch = isPaused
@@ -389,7 +380,7 @@ public struct MinkCommands: Commands {
                 shellState?.startDebuggingOrContinue()
             }
             .keyboardShortcut(KeyEquivalent("\u{F708}"), modifiers: [])
-            .disabled(!canStartOrContinue)
+            .disabled(!canStartOrContinue || !workbenchActive)
 
             Button("Stop Debugging") {
                 shellState?.stopDebugging()
@@ -420,7 +411,7 @@ public struct MinkCommands: Commands {
                 shellState?.stepIntoOrLaunchAtEntry()
             }
             .keyboardShortcut(KeyEquivalent("\u{F70E}"), modifiers: [])
-            .disabled(!(canStep || (!hasActiveSession && !isTransitioning)))
+            .disabled(!(canStep || (!hasActiveSession && !isTransitioning)) || !workbenchActive)
 
             Button("Step Over") {
                 shellState?.stepOverDebugExecution()
@@ -446,16 +437,20 @@ public struct MinkCommands: Commands {
             .disabled(!canShowNextStatement)
 
             Button("Step Backward") {
-                shellState?.stepBackwardDebugExecution()
+                if !routeOptionBracketShortcutToTextSystemIfNeeded() {
+                    shellState?.stepBackwardDebugExecution()
+                }
             }
             .keyboardShortcut("[", modifiers: [.option])
-            .disabled(!canStepBackward)
+            .disabled(!workbenchActive || !canStepBackward)
 
             Button("Step Forward") {
-                shellState?.stepForwardDebugExecution()
+                if !routeOptionBracketShortcutToTextSystemIfNeeded() {
+                    shellState?.stepForwardDebugExecution()
+                }
             }
             .keyboardShortcut("]", modifiers: [.option])
-            .disabled(!canStepForward)
+            .disabled(!workbenchActive || !canStepForward)
 
             Divider()
 
@@ -469,7 +464,7 @@ public struct MinkCommands: Commands {
                 shellState?.openAttachProcessDialog()
             }
             .keyboardShortcut("p", modifiers: [.command, .option])
-            .disabled(shellState == nil || shellState?.activeTransition != nil)
+            .disabled(!workbenchActive)
 
             Divider()
 
@@ -486,11 +481,13 @@ public struct MinkCommands: Commands {
             }
             .disabled(breakpointAtCaret == nil)
 
-            Button("New Function Breakpoint…") {
-                shellState?.openNewFunctionBreakpointSheet()
+            Menu("New Breakpoint") {
+                Button("Function Breakpoint…") {
+                    shellState?.openNewFunctionBreakpointSheet()
+                }
+                .keyboardShortcut("b", modifiers: [.control, .command])
+                .disabled(!workbenchActive)
             }
-            .keyboardShortcut("b", modifiers: [.control, .command])
-            .disabled(shellState == nil || shellState?.activeTransition != nil)
 
             Button("Delete All Breakpoints") {
                 shellState?.deleteAllBreakpoints()
@@ -611,6 +608,19 @@ public struct MinkCommands: Commands {
     private var canEditActiveDocument: Bool {
         guard let shellState, shellState.surface == .workbench else { return false }
         return shellState.workbenchViewModel.canUseEditorEditingCommands
+    }
+
+    /// While a text field owns focus, Option-[ and Option-] belong to the text system (#856).
+    private func routeOptionBracketShortcutToTextSystemIfNeeded() -> Bool {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+              let responder = window.firstResponder,
+              isTextEntryFieldResponder(responder),
+              let event = NSApp.currentEvent,
+              event.type == .keyDown else {
+            return false
+        }
+        responder.keyDown(with: event)
+        return true
     }
 
     private var runTitle: String {

@@ -142,6 +142,21 @@ public final class DebugController {
             && !isHistoricalMode && activeSession?.stage == .paused && toolbarDisplayState == .paused
     }
 
+    private var isToolbarTransitioning: Bool {
+        toolbarDisplayState == .starting || toolbarDisplayState == .stopping || toolbarDisplayState == .stepping
+    }
+
+    public var canStepBackward: Bool {
+        guard hasLiveSession, !isToolbarTransitioning else { return false }
+        guard let navigation = historicalNavigationState, navigation.totalSnapshots > 0 else { return false }
+        if let activeIndex = navigation.activeSnapshotIndex { return activeIndex > 0 }
+        return true
+    }
+
+    public var canStepForward: Bool {
+        isHistoricalMode && !isToolbarTransitioning
+    }
+
     public var toolbarDisplayState: DebugToolbarDisplayState {
         if isStoppingLaunch { return .stopping }
         if let session = activeSession, !session.stage.isTerminal,
@@ -2044,7 +2059,19 @@ public final class DebugController {
 
     public func openBreakpointSettingsPeek(breakpointID: String) {
         guard let record = breakpoints.first(where: { $0.id == breakpointID }) else { return }
+        let path = record.canonicalPath ?? ""
+        let line = record.boundLine ?? record.requestedLine ?? 0
+        guard record.kind == .source, !path.isEmpty, line > 0 else {
+            populateBreakpointPeek(from: record)
+            editingBreakpointError = "This breakpoint has no source location to open."
+            return
+        }
+        onOpenLocation?(path, line, nil)
         populateBreakpointPeek(from: record)
+        let hasInMemorySource = sourceTextForFile?(path) != nil
+        if !hasInMemorySource, !FileManager.default.fileExists(atPath: path) {
+            editingBreakpointError = "The source file for this breakpoint could not be found."
+        }
     }
 
     private func populateBreakpointPeek(from record: SessionBreakpoint) {
@@ -4396,7 +4423,12 @@ public final class DebugController {
         aiContextErrorMessage = nil
         handedOffAgentContext = preview
         handoff(preview)
+        dismissAIContextPreview()
         return true
+    }
+
+    public func dismissHandedOffAgentContext() {
+        handedOffAgentContext = nil
     }
 
     public func dismissAIContextPreview() {
