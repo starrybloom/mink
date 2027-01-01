@@ -456,7 +456,12 @@ public final class DebugController {
     @ObservationIgnored private var isResettingState = false
     @ObservationIgnored private var lastLaunchRequest: DebugLaunchRequest?
     private var isLaunchHookPending = false
-    @ObservationIgnored private var pendingTransientStop: (canonicalPath: String, line: UInt32)?
+    private struct PendingTransientStop {
+        var sessionID: UInt64?
+        let canonicalPath: String
+        let line: UInt32
+    }
+    @ObservationIgnored private var pendingTransientStop: PendingTransientStop?
     @ObservationIgnored private var localInFlightCommand: String?
     @ObservationIgnored private var localInFlightSessionID: UInt64?
 
@@ -882,10 +887,23 @@ public final class DebugController {
         refreshTimeline()
     }
 
+    private func hasPendingTransientStop(for sessionID: UInt64) -> Bool {
+        pendingTransientStop?.sessionID == sessionID
+    }
+
+    private func clearPendingTransientStop(for sessionID: UInt64) {
+        if pendingTransientStop?.sessionID == sessionID {
+            pendingTransientStop = nil
+        }
+    }
+
     private func handleSessionUpdated(_ snapshot: DebugSessionSnapshot) {
         let previousActive = activeSession
         let previousSignature = currentAIContextSignature()
         let wasActive = snapshot.sessionId == activeSessionID
+        if snapshot.stage.isTerminal {
+            clearPendingTransientStop(for: snapshot.sessionId)
+        }
         // With cleared data on screen only a new session takes over, not a running one.
         let isKnown = sessions.contains { $0.sessionId == snapshot.sessionId }
         let shouldAdopt = !snapshot.stage.isTerminal
@@ -981,7 +999,7 @@ public final class DebugController {
                 || loadedInspectionStop?.stopGeneration != snapshot.stopGeneration {
                 loadInspectionForActiveSession(preserveSelection: false)
             }
-            if enteringNewStop && pendingTransientStop == nil {
+            if enteringNewStop && !hasPendingTransientStop(for: snapshot.sessionId) {
                 navigateToActivePausedLocation(for: snapshot)
             }
             applyPendingTransientStopIfNeeded(for: snapshot)
@@ -1179,7 +1197,7 @@ public final class DebugController {
             refreshCPUProfile()
         }
         invalidateAIContextPreviewIfContextChanged(previousSignature: aiContextSignature)
-        if snapshot.stage == .paused && !isHistoricalMode && pendingTransientStop == nil {
+        if snapshot.stage == .paused && !isHistoricalMode && !hasPendingTransientStop(for: snapshot.sessionId) {
             navigateToActivePausedLocation(for: snapshot)
         }
         applyPendingTransientStopIfNeeded(for: snapshot)
@@ -1387,8 +1405,12 @@ public final class DebugController {
         }
         lastErrorMessage = nil
         if let sessionID = result.sessionID {
+            if pendingTransientStop?.sessionID == nil {
+                pendingTransientStop?.sessionID = sessionID
+            }
             activateStartedSession(sessionID: sessionID)
         } else {
+            pendingTransientStop = nil
             notifyRunStateIfChanged()
         }
         return true
@@ -1505,7 +1527,10 @@ public final class DebugController {
             notifyRunStateIfChanged()
             return
         }
-        if isLaunchingSession { isStoppingLaunch = true }
+        if isLaunchingSession {
+            isStoppingLaunch = true
+            if pendingTransientStop?.sessionID == nil { pendingTransientStop = nil }
+        }
         if let session = activeSession, session.ownership == .launched, !session.stage.isTerminal,
            !isLaunchingSession || !launchExistingSessionIDs.contains(session.sessionId) {
             stopSessionOnce(session.sessionId, backend: backend)
@@ -1524,6 +1549,7 @@ public final class DebugController {
     }
 
     private func stopSessionOnce(_ sessionID: UInt64, backend: any DebugBackend) {
+        clearPendingTransientStop(for: sessionID)
         guard stopRequestedSessionIDs.insert(sessionID).inserted else { return }
         backend.callExecutor.run(.immediate, { backend.stop(sessionID: sessionID) }, then: { _ in })
     }
@@ -1541,6 +1567,7 @@ public final class DebugController {
 
     public func detachSession(sessionID: UInt64) {
         guard canDetachSession(sessionID: sessionID), let backend else { return }
+        clearPendingTransientStop(for: sessionID)
         detachRequestedSessionIDs.insert(sessionID)
         backend.callExecutor.run(.immediate, { backend.detach(sessionID: sessionID) }, then: { _ in })
     }
@@ -1743,9 +1770,8 @@ public final class DebugController {
             lastErrorMessage = "The debugger is unavailable."
             return
         }
-        if activeSession != nil {
+        if let current = activeSession, !current.stage.isTerminal {
             if isHistoricalMode { exitHistoricalModeForExecution() }
-            guard let current = activeSession else { return }
             guard current.stage == .paused else {
                 lastErrorMessage = "Run to cursor requires a paused debug session."
                 return
@@ -1758,7 +1784,7 @@ public final class DebugController {
             lastErrorMessage = "Select a .NET project to debug."
             return
         }
-        pendingTransientStop = (canonical, line)
+        pendingTransientStop = PendingTransientStop(sessionID: nil, canonicalPath: canonical, line: line)
         if !startDebugging(stopAtEntry: true) {
             pendingTransientStop = nil
         }
@@ -1766,6 +1792,7 @@ public final class DebugController {
 
     private func applyPendingTransientStopIfNeeded(for snapshot: DebugSessionSnapshot) {
         guard let pending = pendingTransientStop,
+              pending.sessionID == snapshot.sessionId,
               snapshot.stage == .paused,
               snapshot.sessionId == activeSessionID,
               let backend else { return }
@@ -2248,7 +2275,7 @@ public final class DebugController {
             )
             controller.selectedFrameID = chosenFrameID
             // A caller that is still running navigates by itself once the frames are in.
-            if progress.returned && session.currentFile == nil && controller.pendingTransientStop == nil {
+            if progress.returned && session.currentFile == nil && !controller.hasPendingTransientStop(for: session.sessionId) {
                 controller.navigateToActivePausedLocation(for: session)
             }
             controller.loadFrameScopedInspection(session: session, frameID: chosenFrameID)
