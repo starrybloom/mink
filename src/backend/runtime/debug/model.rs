@@ -45,6 +45,9 @@ pub struct DebugLaunchRequest {
     pub diagnostic_tools_enabled: bool,
     pub bundled_debugger_dir: Option<String>,
     pub bundled_hot_reload_dir: Option<String>,
+    /// Give the target a standard input that `debug_send_input` writes to (#542).
+    #[uniffi(default = false)]
+    pub application_input: bool,
 }
 
 /// Request to attach the debugger to an already running local .NET process.

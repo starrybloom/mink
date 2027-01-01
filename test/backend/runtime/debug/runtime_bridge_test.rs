@@ -61,6 +61,7 @@ fn launch_request(program: &str) -> DebugLaunchRequest {
         diagnostic_tools_enabled: true,
         bundled_debugger_dir: None,
         bundled_hot_reload_dir: None,
+        application_input: false,
     }
 }
 

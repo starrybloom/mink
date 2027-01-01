@@ -45,6 +45,7 @@ use crate::nuget::mutations::{
 use crate::nuget::{NugetOperationTag, NugetState};
 use crate::testing::*;
 use crate::debug::model::*;
+use crate::debug::{ApplicationInputResult, ApplicationInputStatus};
 
 mod trust;
 pub use trust::{TrustedWorkspace, revoke_workspace_trust, trusted_workspaces};
@@ -1176,6 +1177,23 @@ impl WorkspaceTools {
     pub fn debug_stop(&self, session_id: u64) {
         let state = lock(&self.inner).debug.clone();
         state.stop(session_id);
+    }
+
+    /// Whether the session's target can be sent standard input (#542).
+    pub fn debug_application_input(&self, session_id: u64) -> ApplicationInputStatus {
+        let state = lock(&self.inner).debug.clone();
+        state.application_input(session_id)
+    }
+
+    /// Sends one line to one target's standard input. Call off the main thread.
+    pub fn debug_send_input(
+        &self,
+        session_id: u64,
+        process_generation: u64,
+        line: String,
+    ) -> ApplicationInputResult {
+        let state = lock(&self.inner).debug.clone();
+        state.send_input(session_id, process_generation, &line)
     }
 
     /// Detaches from an attached debug session without killing its process.
