@@ -1987,6 +1987,7 @@ mod stop_inspection_tests {
         );
         sink.record_timeline(
             gone,
+            0,
             DiagnosticEventCategory::Lifecycle,
             "late",
             "late",
