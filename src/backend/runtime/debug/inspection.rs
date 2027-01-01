@@ -309,7 +309,10 @@ fn classify_frame(frame: RawDapStackFrame, workspace_root: &Path) -> ClassifiedF
         Some((exists, inside)) => !exists || !inside,
         None => true,
     };
-    let is_external = hint_external || system || missing_or_outside;
+    // netcoredbg sends no source for a frame still running a method that Hot
+    // Reload replaced. It is the user's own code, so Just My Code must list it.
+    let outdated = frame.name.starts_with("[Outdated Code] ");
+    let is_external = hint_external || system || (missing_or_outside && !outdated);
     let has_source = raw_path.is_some()
         && frame.source_line.is_some()
         && !system
