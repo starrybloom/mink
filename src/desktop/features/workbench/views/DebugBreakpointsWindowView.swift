@@ -63,6 +63,14 @@ public enum DebugBreakpointsWindowSupport {
         }
     }
 
+    /// Resolved source location for a function breakpoint binding (#854).
+    public static func resolvedLocationDisplay(for record: SessionBreakpoint) -> String {
+        guard record.kind == .function else { return locationDisplay(for: record) }
+        let path = record.resolvedSourcePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !path.isEmpty, let line = record.boundLine, line > 0 else { return "Not resolved" }
+        return "\((path as NSString).lastPathComponent):\(line)"
+    }
+
     public static func conditionSummary(for record: SessionBreakpoint) -> String? {
         var parts: [String] = []
         if let condition = record.condition?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -96,6 +104,7 @@ public enum DebugBreakpointsWindowSupport {
             }
         case .function:
             lines.append("Function: \(record.functionName ?? "")")
+            lines.append("Location: \(resolvedLocationDisplay(for: record))")
         }
         lines.append("Status: \(glyphState(for: record).accessibilityLabel)")
         if let cond = conditionSummary(for: record) {
@@ -119,6 +128,7 @@ public struct DebugBreakpointsWindowView: View {
     @Bindable private var controller: DebugController
     @State private var selectedBreakpointID: String?
     @State private var hoveredBreakpointID: String?
+    @FocusState private var newFunctionNameFocused: Bool
 
     public init(controller: DebugController) {
         self.controller = controller
@@ -165,6 +175,12 @@ public struct DebugBreakpointsWindowView: View {
             }
         }
         .background(MinkPalette.canvas.color)
+        .onAppear {
+            if controller.isNewFunctionBreakpointOpen { newFunctionNameFocused = true }
+        }
+        .onChange(of: controller.newFunctionBreakpointFocusRequest) { _, _ in
+            if controller.isNewFunctionBreakpointOpen { newFunctionNameFocused = true }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.breakpoints.view")
     }
@@ -304,6 +320,7 @@ public struct DebugBreakpointsWindowView: View {
                 MinkIcon(.squareFunction, size: 14, tint: MinkPalette.accent.color)
                 TextField("Function name (e.g. Namespace.Type.Method)", text: $controller.newFunctionBreakpointName)
                     .textFieldStyle(.plain)
+                    .focused($newFunctionNameFocused)
                     .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)
@@ -339,7 +356,7 @@ public struct DebugBreakpointsWindowView: View {
                     }
                     .accessibilityIdentifier("debug.breakpoints.newFunction.condition")
 
-                Button("Add") {
+                Button(controller.editingFunctionBreakpointID == nil ? "Add" : "Save") {
                     controller.submitNewFunctionBreakpoint()
                 }
                 .buttonStyle(.borderedProminent)
@@ -466,6 +483,20 @@ public struct DebugBreakpointsWindowView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
+
+                    if record.kind == .function {
+                        let resolved = DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: record)
+                        Text(resolved)
+                            .font(MinkTypography.font(for: .badge))
+                            .foregroundStyle(
+                                isSelected
+                                    ? MinkPalette.onSelectedSecondary.color
+                                    : (resolved == "Not resolved" ? MinkPalette.muted.color : MinkPalette.sub.color)
+                            )
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .accessibilityIdentifier("debug.breakpoints.resolvedLocation.\(record.id)")
+                    }
                 }
             }
             .padding(.horizontal, 8)
@@ -507,12 +538,15 @@ public struct DebugBreakpointsWindowView: View {
             Button("Go to Source Code") {
                 controller.navigateToBreakpoint(record)
             }
-            .disabled(record.kind != .source)
+            .disabled(!controller.canNavigateToBreakpoint(record))
 
             Button("Conditions…") {
-                controller.openBreakpointSettingsPeek(breakpointID: record.id)
+                if record.kind == .function {
+                    controller.editFunctionBreakpoint(id: record.id)
+                } else {
+                    controller.openBreakpointSettingsPeek(breakpointID: record.id)
+                }
             }
-            .disabled(record.kind != .source)
 
             Divider()
 

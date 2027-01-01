@@ -508,6 +508,8 @@ public struct SessionBreakpoint: Identifiable, Sendable, Hashable {
     public var verificationState: DebugBreakpointVerificationState
     public var verificationMessage: String?
     public var sessionId: UInt64?
+    /// Source file the active session's binding resolved to, if any (#854).
+    public var resolvedSourcePath: String?
 
     public init(
         id: String,
@@ -522,7 +524,8 @@ public struct SessionBreakpoint: Identifiable, Sendable, Hashable {
         hitCountValue: UInt32?,
         verificationState: DebugBreakpointVerificationState,
         verificationMessage: String?,
-        sessionId: UInt64?
+        sessionId: UInt64?,
+        resolvedSourcePath: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -537,6 +540,7 @@ public struct SessionBreakpoint: Identifiable, Sendable, Hashable {
         self.verificationState = verificationState
         self.verificationMessage = verificationMessage
         self.sessionId = sessionId
+        self.resolvedSourcePath = resolvedSourcePath
     }
 
     /// `sessionID` is the live session being shown, if any. Without its binding
@@ -564,7 +568,8 @@ public struct SessionBreakpoint: Identifiable, Sendable, Hashable {
             hitCountValue: definition.hitCountValue,
             verificationState: binding?.state ?? fallback,
             verificationMessage: binding?.message ?? definition.validationError,
-            sessionId: binding?.sessionId
+            sessionId: binding?.sessionId,
+            resolvedSourcePath: binding?.sourcePath
         )
     }
 }

@@ -1161,10 +1161,6 @@ public struct WorkbenchView: View {
             .accessibilityAddTraits(.isModal)
             .accessibilityIdentifier("debug.attach.overlay")
         }
-        if controller.isNewFunctionBreakpointOpen {
-            DebugNewFunctionBreakpointSheetView(controller: controller, presentsBackdrop: true)
-                .frame(width: width, height: height)
-        }
         if let visualizerRequest = controller.activeVisualizerRequest {
             ZStack {
                 MinkPalette.dialogScrim.color

@@ -31,7 +31,7 @@ extension SessionBreakpoint {
         sessionId.map {
             BreakpointBinding(
                 breakpointId: id, sessionId: $0, state: verificationState,
-                boundLine: boundLine, message: verificationMessage, sourcePath: nil
+                boundLine: boundLine, message: verificationMessage, sourcePath: resolvedSourcePath
             )
         }
     }
@@ -583,6 +583,16 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 return event
             }
             let id = spec.id ?? "fn-\(spec.functionName)"
+            if breakpointsStorage.contains(where: {
+                $0.id != id && $0.kind == .function && $0.functionName == spec.functionName
+            }) {
+                return makeBreakpointEvent(
+                    workspacePath: "/work",
+                    sessionId: nil,
+                    breakpoints: breakpointsStorage,
+                    warningMessage: "A function breakpoint for \(spec.functionName) already exists."
+                )
+            }
             let record = SessionBreakpoint(
                 id: id,
                 kind: .function,
@@ -598,7 +608,11 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 verificationMessage: nil,
                 sessionId: nil
             )
-            breakpointsStorage.append(record)
+            if let index = breakpointsStorage.firstIndex(where: { $0.id == id }) {
+                breakpointsStorage[index] = record
+            } else {
+                breakpointsStorage.append(record)
+            }
             return makeBreakpointEvent(
                 workspacePath: "/work",
                 sessionId: nil,
@@ -1832,7 +1846,8 @@ private func makeBreakpoint(
     hitCountValue: UInt32? = nil,
     verificationState: DebugBreakpointVerificationState = .verified,
     verificationMessage: String? = nil,
-    sessionID: UInt64? = nil
+    sessionID: UInt64? = nil,
+    resolvedSourcePath: String? = nil
 ) -> SessionBreakpoint {
     SessionBreakpoint(
         id: id,
@@ -1847,7 +1862,8 @@ private func makeBreakpoint(
         hitCountValue: hitCountValue,
         verificationState: verificationState,
         verificationMessage: verificationMessage,
-        sessionId: sessionID
+        sessionId: sessionID,
+        resolvedSourcePath: resolvedSourcePath
     )
 }
 
@@ -3554,6 +3570,120 @@ struct DebugControllerInspectionTests {
         #expect(!controller.isNewFunctionBreakpointOpen)
         #expect(controller.newFunctionBreakpointName.isEmpty)
         #expect(controller.newFunctionBreakpointError == nil)
+
+        // Editing keeps the same ID and resets bindings; duplicate names are rejected.
+        let existing = controller.breakpoints.first { $0.functionName == "OrderService.CreateAsync" }
+        #expect(existing != nil)
+        controller.editFunctionBreakpoint(id: existing?.id ?? "")
+        #expect(controller.isNewFunctionBreakpointOpen)
+        #expect(controller.editingFunctionBreakpointID == existing?.id)
+        #expect(controller.newFunctionBreakpointName == "OrderService.CreateAsync")
+        controller.newFunctionBreakpointCondition = "order != null && order.Total > 0"
+        controller.submitNewFunctionBreakpoint()
+        #expect(!controller.isNewFunctionBreakpointOpen)
+        #expect(backend.upsertFunctionSpecs.last?.id == existing?.id)
+        #expect(backend.upsertFunctionSpecs.last?.condition == "order != null && order.Total > 0")
+        #expect(controller.breakpoints.filter { $0.functionName == "OrderService.CreateAsync" }.count == 1)
+
+        controller.editFunctionBreakpoint(id: existing?.id ?? "")
+        controller.newFunctionBreakpointName = "Worker.Run"
+        controller.submitNewFunctionBreakpoint()
+        #expect(controller.isNewFunctionBreakpointOpen)
+        #expect(controller.newFunctionBreakpointError?.contains("already exists") == true)
+    }
+
+    @Test("Resolved function breakpoint location follows the active session binding (#854)")
+    func functionBreakpointResolvedLocationFollowsSession() async {
+        let backend = MockDebugBackend()
+        let session1 = makeSnapshot(sessionID: 1, stage: .paused, stopGeneration: 1)
+        let session2 = makeSnapshot(sessionID: 2, stage: .paused, stopGeneration: 1)
+        backend.setSessions([session1, session2])
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([makeFrame(stopGeneration: 1, frameID: 100)], forThread: 10)
+        backend.setVariables(DebugVariablesSnapshot(sessionID: 1, stopGeneration: 1, frameID: 100))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(session1))
+        await settleMainActor()
+
+        let definition = BreakpointRecord(
+            id: "fn-1",
+            kind: .function,
+            canonicalPath: nil,
+            requestedLine: nil,
+            functionName: "Calculator.Add",
+            enabled: true,
+            condition: "x > 0",
+            hitCountOperator: nil,
+            hitCountValue: nil,
+            validationError: nil
+        )
+        controller.applyBreakpointUpdate(BreakpointUpdateEvent(
+            workspacePath: "/work",
+            sessionId: nil,
+            breakpoints: [definition],
+            bindings: [
+                BreakpointBinding(
+                    breakpointId: "fn-1",
+                    sessionId: 1,
+                    state: .verified,
+                    boundLine: 12,
+                    message: nil,
+                    sourcePath: "/work/Calculator.cs"
+                ),
+                BreakpointBinding(
+                    breakpointId: "fn-1",
+                    sessionId: 2,
+                    state: .verified,
+                    boundLine: 24,
+                    message: nil,
+                    sourcePath: "/work/Other.cs"
+                ),
+            ],
+            warningMessage: nil
+        ))
+        var opened: [(String, UInt32)] = []
+        controller.onOpenLocation = { path, line, _ in opened.append((path, line)) }
+
+        #expect(controller.breakpoints.first?.boundLine == 12)
+        #expect(controller.breakpoints.first?.resolvedSourcePath == "/work/Calculator.cs")
+        #expect(DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: controller.breakpoints[0]) == "Calculator.cs:12")
+        #expect(controller.canNavigateToBreakpoint(controller.breakpoints[0]))
+        controller.navigateToBreakpoint(controller.breakpoints[0])
+        #expect(opened.last?.0 == "/work/Calculator.cs")
+        #expect(opened.last?.1 == 12)
+
+        controller.selectSession(sessionID: 2)
+        #expect(controller.activeSessionID == 2)
+        #expect(controller.breakpoints.first?.boundLine == 24)
+        #expect(controller.breakpoints.first?.resolvedSourcePath == "/work/Other.cs")
+        #expect(DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: controller.breakpoints[0]) == "Other.cs:24")
+        controller.navigateToBreakpoint(controller.breakpoints[0])
+        #expect(opened.last?.0 == "/work/Other.cs")
+        #expect(opened.last?.1 == 24)
+
+        controller.selectSession(sessionID: 1)
+        #expect(controller.breakpoints.first?.resolvedSourcePath == "/work/Calculator.cs")
+
+        // A binding with line 0 or no source stays unresolved.
+        controller.applyBreakpointUpdate(BreakpointUpdateEvent(
+            workspacePath: "/work",
+            sessionId: nil,
+            breakpoints: [definition],
+            bindings: [
+                BreakpointBinding(
+                    breakpointId: "fn-1",
+                    sessionId: 1,
+                    state: .verified,
+                    boundLine: 0,
+                    message: nil,
+                    sourcePath: nil
+                )
+            ],
+            warningMessage: nil
+        ))
+        #expect(DebugBreakpointsWindowSupport.resolvedLocationDisplay(for: controller.breakpoints[0]) == "Not resolved")
+        #expect(!controller.canNavigateToBreakpoint(controller.breakpoints[0]))
     }
 
     @Test("exception rules filter, mutate and restore defaults")
