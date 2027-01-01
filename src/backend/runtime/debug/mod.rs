@@ -27,6 +27,7 @@ pub mod processes;
 pub mod profiler;
 pub mod resolver;
 pub mod session;
+mod thread_cpu;
 
 pub use model::*;
 

@@ -20,6 +20,7 @@ use crate::debug::diagnostics_ipc::{
     sample_os_process, send_stop_tracing,
 };
 use crate::debug::model::{CpuProfileNode, CpuProfileSnapshot};
+use crate::debug::thread_cpu::ThreadCpuTracker;
 
 pub const DEFAULT_MAX_CPU_SAMPLES: usize = 120_000;
 pub const UNRESOLVED_FRAME_LABEL: &str = "[Unresolved / External Frame]";
@@ -699,7 +700,7 @@ fn profiler_loop(
             Duration::from_secs(2),
         ) {
             *eventpipe_session_id.lock().unwrap() = Some(ep_session);
-            let _ = connected.set_read_timeout(Some(Duration::from_millis(100)));
+            let _ = connected.set_read_timeout(Some(Duration::from_millis(50)));
             stream = Some(connected);
         }
     }
@@ -745,8 +746,11 @@ fn profiler_loop(
     let mut eof = false;
     let mut drain_deadline: Option<Instant> = None;
     let mut buffer = [0u8; 16_384];
+    let mut cpu = ThreadCpuTracker::new(pid);
+    let elapsed_ms = || crate::debug::history::now_ms().saturating_sub(session_origin_ms);
 
     while !eof {
+        cpu.poll(elapsed_ms());
         if stopping && drain_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             break;
         }
@@ -769,6 +773,7 @@ fn profiler_loop(
             Ok(0) => eof = true,
             Ok(count) => {
                 if let Ok(events) = parser.push(&buffer[..count]) {
+                    cpu.poll(elapsed_ms());
                     process_profiler_events(
                         &inner,
                         session_id,
@@ -779,6 +784,7 @@ fn profiler_loop(
                         session_origin_ms,
                         tracing_started_ms,
                         &mut time_offset_ms,
+                        &mut cpu,
                     );
                 }
             }
@@ -828,6 +834,7 @@ fn process_profiler_events(
     session_origin_ms: u64,
     tracing_started_ms: u64,
     time_offset_ms: &mut Option<u64>,
+    cpu: &mut ThreadCpuTracker,
 ) {
     let duration_ms = parser
         .header()
@@ -849,6 +856,11 @@ fn process_profiler_events(
             continue;
         };
         if metadata.provider == SAMPLE_PROFILER_PROVIDER {
+            let at_ms = offset_ms.saturating_add(parser.relative_ms(event.timestamp_ticks));
+            // A sample counts only for the CPU time its thread really used.
+            let Some(cpu_ms) = cpu.sample_cpu_ms(event.thread_id, at_ms, duration_ms) else {
+                continue;
+            };
             let stack = parser
                 .stacks()
                 .get(&event.stack_id)
@@ -864,11 +876,7 @@ fn process_profiler_events(
             };
             inner.push_sample(
                 session_id,
-                RawCpuSample::new(
-                    offset_ms.saturating_add(parser.relative_ms(event.timestamp_ticks)),
-                    duration_ms,
-                    frames,
-                ),
+                RawCpuSample::new(at_ms, cpu_ms, frames),
             );
             continue;
         }

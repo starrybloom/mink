@@ -1710,6 +1710,8 @@ class Program {
         for (int i = 0; i < 20000; i++) { acc += (x ^ i) * 3; }
         return acc;
     }
+    static void Idle() { while (true) Thread.Sleep(5000); }
+    static void Spin() { while (true) HotPath(1); }
     static void Main() {
         using var listener = new ProbeListener();
         using var source = new ProbeSource();
@@ -1722,6 +1724,8 @@ class Program {
             if (i > 0) keep[i - 1].Next = node;
             keep.Add(node);
         }
+        new Thread(Idle) { IsBackground = true }.Start();
+        new Thread(Spin) { IsBackground = true }.Start();
         Console.WriteLine("READY");
         Console.Out.Flush();
         int x = 1;
@@ -2028,4 +2032,39 @@ fn live_dotnet_process_socket_telemetry_profiler_and_memory_snapshot() {
     );
     assert!(fixture.is_alive(), "heap snapshot must never kill target");
     fixture.stop();
+}
+
+// #998: the sampler reports a sleeping thread like a running one.
+#[test]
+fn live_cpu_profile_counts_cpu_time_and_not_sleep() {
+    let mut fixture = DotnetFixture::build_and_start("cputime");
+    let pid = fixture.pid();
+    wait_for_socket(pid, Duration::from_secs(10));
+    let profiler = CpuProfiler::with_capacity(100_000);
+    profiler.start_recording(8, pid).unwrap();
+    thread::sleep(Duration::from_millis(3_000));
+    profiler.stop_recording(8);
+    let snapshot = profiler.build_snapshot(8, 0, u64::MAX, false, true, &|_, _| None);
+    fixture.stop();
+
+    let total_ms = |name: &str| {
+        fn find(nodes: &[mink_runtime::debug::model::CpuProfileNode], name: &str) -> f64 {
+            nodes
+                .iter()
+                .map(|node| {
+                    if node.function_name.ends_with(name) {
+                        node.total_cpu_ms
+                    } else {
+                        find(&node.children, name)
+                    }
+                })
+                .sum()
+        }
+        find(&snapshot.call_tree, name)
+    };
+    let (busy, idle) = (total_ms("Program.Spin"), total_ms("Program.Idle"));
+    eprintln!("busy {busy} ms, sleeping {idle} ms");
+    // One spinning thread for 3 s; a loaded machine gives it less than all of it.
+    assert!((1_000.0..=3_300.0).contains(&busy), "busy thread: {busy} ms");
+    assert!(idle < 100.0, "sleeping thread: {idle} ms");
 }
