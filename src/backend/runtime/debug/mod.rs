@@ -512,7 +512,7 @@ impl DebugState {
             return summary;
         }
         let sink = self.sink();
-        let detail = match (&summary.error_message, summary.status.as_str()) {
+        let mut detail = match (&summary.error_message, summary.status.as_str()) {
             (Some(error), _) => error.clone(),
             (None, status) => format!(
                 "Captured {} objects ({} bytes, status: {status}).",
@@ -520,6 +520,9 @@ impl DebugState {
             ),
         };
         let snapshot_id = summary.snapshot_id;
+        if let Some(removed) = summary.removed_snapshot_id {
+            detail.push_str(&format!(" Removed snapshot #{removed} to keep the limit."));
+        }
         sink.record_timeline(
             session_id,
             DiagnosticEventCategory::MemorySnapshot,
@@ -564,6 +567,7 @@ fn blocked_memory_summary(session_id: u64, message: &str) -> MemorySnapshotSumma
         heap_bytes_diff: 0,
         status: "blocked".to_string(),
         error_message: Some(message.to_string()),
+        removed_snapshot_id: None,
     }
 }
 

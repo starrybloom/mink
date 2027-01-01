@@ -37,6 +37,7 @@ const MAX_INCLUSIVE_TRAVERSAL_NODES: usize = 100_000;
 /// number (#873).
 const MAX_TOTAL_TRAVERSAL_NODES: usize = 1_000_000;
 const MAX_PATHS_PER_TYPE: usize = 5;
+pub const MAX_SNAPSHOTS_PER_SESSION: usize = 10;
 /// Many objects share one path, so only the nearest ones are turned into text.
 const MAX_PATH_CANDIDATES_PER_TYPE: usize = 64;
 const NO_NODE: u32 = u32::MAX;
@@ -106,6 +107,8 @@ struct SnapshotRecord {
 struct SessionSnapshots {
     next_snapshot_id: u64,
     snapshots: Vec<SnapshotRecord>,
+    /// Snapshot and baseline of the last comparison; the cap never removes them.
+    compared: (Option<u64>, Option<u64>),
 }
 
 /// Manages managed heap snapshots per debug session (#252).
@@ -185,6 +188,7 @@ impl MemorySnapshotManager {
                 heap_bytes_diff: 0,
                 status: "failed".to_string(),
                 error_message: Some(CAPTURE_IN_PROGRESS.to_string()),
+                removed_snapshot_id: None,
             };
         }
         let _slot = CaptureSlot {
@@ -287,6 +291,7 @@ impl MemorySnapshotManager {
         let session = sessions.entry(session_id).or_insert_with(|| SessionSnapshots {
             next_snapshot_id: 1,
             snapshots: Vec::new(),
+            compared: (None, None),
         });
         let snapshot_id = session.next_snapshot_id;
         session.next_snapshot_id += 1;
@@ -306,7 +311,7 @@ impl MemorySnapshotManager {
         } else {
             (0, 0)
         };
-        let summary = MemorySnapshotSummary {
+        let mut summary = MemorySnapshotSummary {
             snapshot_id,
             session_id,
             timestamp_ms,
@@ -317,12 +322,22 @@ impl MemorySnapshotManager {
             heap_bytes_diff,
             status: status.to_string(),
             error_message,
+            removed_snapshot_id: None,
         };
         session.snapshots.push(SnapshotRecord {
             summary: summary.clone(),
             process_identity,
             rows,
         });
+        if session.snapshots.len() > MAX_SNAPSHOTS_PER_SESSION {
+            let (current, baseline) = session.compared;
+            let oldest = session.snapshots.iter().position(|record| {
+                let id = Some(record.summary.snapshot_id);
+                id != current && id != baseline
+            });
+            summary.removed_snapshot_id =
+                oldest.map(|index| session.snapshots.remove(index).summary.snapshot_id);
+        }
         summary
     }
 
@@ -357,12 +372,13 @@ impl MemorySnapshotManager {
             rows: Vec::new(),
             error_message: Some(message),
         };
-        let sessions = self.sessions.lock().unwrap();
-        let Some(session) = sessions.get(&session_id) else {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(session) = sessions.get_mut(&session_id) else {
             return error_result(format!(
                 "No memory snapshots exist for session {session_id}."
             ));
         };
+        session.compared = (Some(snapshot_id), baseline_snapshot_id);
         let Some(current) = session
             .snapshots
             .iter()
