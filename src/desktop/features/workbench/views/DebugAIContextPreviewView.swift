@@ -613,7 +613,8 @@ public struct DebugAgentContextHostView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(MinkPalette.bar.color)
+        // Kept out of the title bar safe area, where it would cover the toolbar (#852).
+        .background(MinkPalette.bar.color, ignoresSafeAreaEdges: [])
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.aiContext.agentHost")
     }
