@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import MinkFeatures
 import Testing
@@ -5194,6 +5195,15 @@ struct DebugControllerAdvancedTests {
         let view = try #require(elements.first { $0.identifier == "debug.diagnostics.view" })
         #expect(view.frame.width <= width + 1, "view is \(view.frame.width) pt wide")
         #expect(banner.frame.maxX <= left + width + 1, "banner ends at \(banner.frame.maxX - left)")
+    }
+
+    @Test("The heap table leaves room for an always-visible scroll bar (#1011, #996)")
+    func memoryHeapTableMakesRoomForScroller() {
+        let overlay = DebugDiagnosticToolsView.memoryHeapTableWidth(scrollerStyle: .overlay)
+        let legacy = DebugDiagnosticToolsView.memoryHeapTableWidth(scrollerStyle: .legacy)
+        #expect(overlay == 448)
+        #expect(legacy == overlay + NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
+        #expect(legacy <= 482, "the table must fit the narrow panel")
     }
 
     @Test("failed memory captures stay out of the history and keep the selection (#834, #835)")

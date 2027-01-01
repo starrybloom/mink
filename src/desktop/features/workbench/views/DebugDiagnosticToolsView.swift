@@ -1992,7 +1992,8 @@ public struct DebugDiagnosticToolsView: View {
                             }
                             .accessibilityIdentifier("debug.diagnostics.memory.table")
                         }
-                        .frame(width: max(proxy.size.width, Self.memoryHeapTableMinWidth), height: proxy.size.height)
+                        .frame(width: max(proxy.size.width, Self.memoryHeapTableWidth(
+                            scrollerStyle: NSScroller.preferredScrollerStyle)), height: proxy.size.height)
                     }
                     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 }
@@ -2131,8 +2132,15 @@ public struct DebugDiagnosticToolsView: View {
         controller.compareMemorySnapshots(snapshotID: id, baselineID: baseline)
     }
 
-    /// The type column's minimum and the five number columns.
-    private static let memoryHeapTableMinWidth: CGFloat = 180 + 68 + 82 + 82 + 74 + 86
+    /// An always-visible scroll bar takes its width from the rows (#1011).
+    static func memoryHeapScrollerInset(scrollerStyle: NSScroller.Style) -> CGFloat {
+        scrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+    }
+
+    /// The type column's minimum, the five number columns and the scroll bar.
+    static func memoryHeapTableWidth(scrollerStyle: NSScroller.Style) -> CGFloat {
+        90 + 56 + 74 + 74 + 74 + 80 + memoryHeapScrollerInset(scrollerStyle: scrollerStyle)
+    }
 
     private var memoryHeapTableHeader: some View {
         HStack(spacing: 0) {
@@ -2167,6 +2175,8 @@ public struct DebugDiagnosticToolsView: View {
                 .padding(.horizontal, 6)
                 .frame(width: 80, alignment: .trailing)
         }
+        // Keeps the headings over their columns when the rows give up room to the scroll bar.
+        .padding(.trailing, Self.memoryHeapScrollerInset(scrollerStyle: NSScroller.preferredScrollerStyle))
         .frame(height: 24)
         .background(MinkPalette.bar.color)
     }
