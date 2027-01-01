@@ -74,6 +74,7 @@ class NetcoredbgPackagingTests(unittest.TestCase):
                      "netcoredbg/libdbgshim.dylib", "netcoredbg/ManagedPart.dll",
                      "hot-reload/MinkHotReloadHook.dll", "hot-reload/MinkHotReloadDelta.dll"]:
             self.write(f"src/desktop/features/Resources/{name}")
+        self.write("build/mink-native_MinkDesignSystem.bundle/mink-logo.png")
         for prefix in ["", "Contents/Resources/"]:
             self.write(f"build/mink-native_MinkFeatures.bundle/{prefix}netcoredbg/netcoredbg")
 

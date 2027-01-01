@@ -146,6 +146,8 @@ rsync -a --delete --exclude '.gitkeep' \
 
 echo "==> Verifying self-contained bundle"
 for required in \
+    "$APP/Contents/Resources/mink-native_MinkDesignSystem.bundle" \
+    "$APP/Contents/Resources/mink-native_MinkFeatures.bundle" \
     "$APP/Contents/Resources/roslyn-language-server/Microsoft.CodeAnalysis.LanguageServer" \
     "$APP/Contents/Resources/companion-tools/tsgo/tsgo" \
     "$APP/Contents/Resources/companion-tools/tsgo/lib.es5.d.ts" \

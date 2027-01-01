@@ -346,7 +346,7 @@ public enum MinkTypography {
         let extensions = ["ttf", "otf"]
         var urls: [URL] = []
         for ext in extensions {
-            let candidates = Bundle.module.urls(
+            let candidates = Bundle.minkDesignSystem.urls(
                 forResourcesWithExtension: ext,
                 subdirectory: nil
             ) ?? []
