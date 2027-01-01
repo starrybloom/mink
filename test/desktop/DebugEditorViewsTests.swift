@@ -1695,6 +1695,9 @@ struct DebugEditorViewsTests {
             in: hosted.session.textView,
             window: hosted.window
         )
+        // Posting an event makes AppKit stop the main run loop. Without the guard
+        // that ends the test process with status 0 and tests still pending (#935).
+        AccessibilityAuditHelper.installMainRunLoopGuardIfNeeded()
         NSApp.postEvent(releaseEvent, atStart: true)
         hosted.session.textView.mouseDown(with: clickEvent)
         #expect(controller.activeHoverDataTip == nil)
