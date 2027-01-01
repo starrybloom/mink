@@ -58,8 +58,8 @@ struct DebugEditorViewsTests {
         hitCountValue: UInt32? = nil,
         state: DebugBreakpointVerificationState = .verified,
         message: String? = nil
-    ) -> BreakpointRecord {
-        BreakpointRecord(
+    ) -> SessionBreakpoint {
+        SessionBreakpoint(
             id: id,
             kind: .source,
             canonicalPath: path,
@@ -128,7 +128,7 @@ struct DebugEditorViewsTests {
         session: DebugSessionSnapshot? = nil,
         frames: [DebugStackFrame]? = nil,
         exceptionHelper: ExceptionHelperInfo? = nil,
-        breakpoints: [BreakpointRecord] = [],
+        breakpoints: [SessionBreakpoint] = [],
         locals: [DebugVariableNode] = [],
         watches: [DebugWatchEntry] = [],
         pinned: [PinnedDataTipRecord] = []
@@ -191,6 +191,11 @@ struct DebugEditorViewsTests {
         let controller = DebugController()
         controller.attachBackend(backend, workspaceRoot: "/workspace")
         controller.selectSession(sessionID: resolvedSession.sessionId)
+        // Bindings reach the app only through update events.
+        controller.applyBreakpointUpdate(makeBreakpointEvent(
+            workspacePath: "/workspace", sessionId: resolvedSession.sessionId,
+            breakpoints: breakpoints, warningMessage: nil
+        ))
         return (controller, backend)
     }
 
