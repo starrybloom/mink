@@ -4852,9 +4852,17 @@ struct DebugControllerAdvancedTests {
 
         controller.configureAIProvider(.available)
         #expect(controller.aiProviderStatus == .available)
+        let previewID = controller.activeAIContextPreview?.id
+        // Missing handoff callback fails without closing the preview (#852).
+        controller.onRequestAgentHandoff = nil
+        #expect(!controller.sendReviewedAIContextToAgent())
+        #expect(controller.activeAIContextPreview != nil)
+        #expect(controller.aiContextErrorMessage == "Agent handoff is unavailable.")
+        controller.onRequestAgentHandoff = { handedOff.append($0) }
         #expect(controller.sendReviewedAIContextToAgent())
         #expect(handedOff.count == 1)
-        #expect(handedOff[0].id == controller.activeAIContextPreview?.id)
+        #expect(handedOff[0].id == previewID)
+        #expect(controller.activeAIContextPreview == nil)
         #expect(controller.handedOffAgentContext?.id == handedOff[0].id)
         #expect(controller.aiContextErrorMessage == nil)
 
@@ -4866,6 +4874,8 @@ struct DebugControllerAdvancedTests {
         #expect(controller.aiContextItems.isEmpty)
         #expect(!controller.isAIContextPreviewStale)
         #expect(controller.handedOffAgentContext?.id == handedOff[0].id)
+        controller.dismissHandedOffAgentContext()
+        #expect(controller.handedOffAgentContext == nil)
 
         // Any context change marks the preview stale so it can never be sent.
         controller.prepareAIContextForFrame()

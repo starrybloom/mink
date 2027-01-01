@@ -1266,10 +1266,7 @@ public struct WorkbenchView: View {
                 }
             )
         } else if tab == .agent {
-            DebugAgentContextHostView(
-                controller: viewModel.debugController,
-                onDismiss: { viewModel.debugController.dismissAIContextPreview() }
-            )
+            DebugAgentContextHostView(controller: viewModel.debugController)
         } else if tab == .outline {
             WorkbenchOutlinePanelView(viewModel: viewModel, isWindowActive: isWindowActive)
         } else if tab == .tests {

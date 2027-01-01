@@ -3967,7 +3967,12 @@ public final class DebugController {
         aiContextErrorMessage = nil
         handedOffAgentContext = preview
         handoff(preview)
+        dismissAIContextPreview()
         return true
+    }
+
+    public func dismissHandedOffAgentContext() {
+        handedOffAgentContext = nil
     }
 
     public func dismissAIContextPreview() {
