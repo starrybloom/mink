@@ -875,7 +875,7 @@ final class LanguageWorkspace {
         status = LanguageStatus(state: "loading", project: ((project ?? root) as NSString).lastPathComponent)
         do {
             let session = try CSharpSession.openProject(
-                workspaceRoot: root, roslynDir: RoslynLspService.bundledRoslynDirectory,
+                workspaceRoot: root, roslynDir: RoslynLspService.runnableRoslynDirectory,
                 project: project, listener: events
             )
             self.session = session

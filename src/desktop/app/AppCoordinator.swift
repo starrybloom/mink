@@ -60,6 +60,7 @@ final class AppCoordinator: ObservableObject {
 
         shellState.onQuitConfirmed = { NSApp.terminate(nil) }
         if request != .demoHarbor {
+            RoslynLspService.prepareRunnableDirectory()
             _ = Self.settings
             Self.settings.debuggerAdapterResolutionProvider = { [weak shellState] in
                 shellState?.workbenchViewModel.debugController.adapterResolution

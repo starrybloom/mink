@@ -24,7 +24,7 @@ public struct RoslynLspService: LspService {
     public static func open(workspaceRoot: String) -> RoslynLspService? {
         guard let session = try? MinkLsp.CSharpSession.open(
             workspaceRoot: workspaceRoot,
-            roslynDir: bundledRoslynDirectory
+            roslynDir: runnableRoslynDirectory
         ) else {
             return nil
         }
@@ -49,6 +49,62 @@ public struct RoslynLspService: LspService {
             return directory.path
         }
         return nil
+    }
+
+    /// The directory to start the server from. Roslyn writes a composition cache
+    /// beside its own assemblies, which inside Mink.app breaks the code signature
+    /// (#1029), so a packaged app runs it from a copy in Caches.
+    static let runnableRoslynDirectory: String? = {
+        guard let directory = bundledRoslynDirectory else { return nil }
+        let app = Bundle.main.bundleURL
+        guard app.pathExtension == "app", directory.hasPrefix(app.path + "/"),
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return directory
+        }
+        let root = caches
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "dev.mink.desktop", isDirectory: true)
+            .appendingPathComponent("roslyn-language-server", isDirectory: true)
+        // A failed copy still leaves C# support working from inside the app.
+        let staged = try? stagedRoslynDirectory(from: URL(fileURLWithPath: directory, isDirectory: true), in: root)
+        return staged?.path ?? directory
+    }()
+
+    /// Makes the copy off the main thread, ahead of the first C# project.
+    public static func prepareRunnableDirectory() {
+        Task.detached(priority: .utility) { _ = runnableRoslynDirectory }
+    }
+
+    /// A copy of `bundled` under `root`, made once for each server build; copies
+    /// of other builds are removed. On APFS the files are clones and take no
+    /// extra space.
+    static func stagedRoslynDirectory(from bundled: URL, in root: URL) throws -> URL {
+        let files = FileManager.default
+        let assembly = try files.attributesOfItem(
+            atPath: bundled.appendingPathComponent("Microsoft.CodeAnalysis.LanguageServer.dll").path
+        )
+        let size = (assembly[.size] as? NSNumber)?.int64Value ?? 0
+        let modified = (assembly[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let build = "\(size)-\(Int64(modified))"
+        let staged = root.appendingPathComponent(build, isDirectory: true)
+        // macOS may purge single files from Caches.
+        if files.contentsEqual(
+            atPath: bundled.appendingPathComponent("Microsoft.CodeAnalysis.LanguageServer").path,
+            andPath: staged.appendingPathComponent("Microsoft.CodeAnalysis.LanguageServer").path
+        ) {
+            return staged
+        }
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        let partial = root.appendingPathComponent(".partial-\(UUID().uuidString)", isDirectory: true)
+        defer { try? files.removeItem(at: partial) }
+        try files.copyItem(at: bundled, to: partial)
+        try? files.removeItem(at: staged)
+        // Renamed into place, so a half-made copy is never run.
+        try files.moveItem(at: partial, to: staged)
+        for other in (try? files.contentsOfDirectory(atPath: root.path)) ?? []
+        where other != build && !other.hasPrefix(".") {
+            try? files.removeItem(at: root.appendingPathComponent(other))
+        }
+        return staged
     }
 
     public static var isAvailable: Bool {
