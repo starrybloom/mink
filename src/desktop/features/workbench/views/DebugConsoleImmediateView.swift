@@ -103,6 +103,7 @@ public struct DebugConsoleImmediateView: View {
         .background(MinkPalette.console.color)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.console.view")
+        .showsClearedSession(controller)
     }
 
     // MARK: - Toolbar & category chips

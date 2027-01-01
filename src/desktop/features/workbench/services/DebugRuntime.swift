@@ -114,7 +114,8 @@ public protocol DebugBackend: AnyObject, Sendable {
         categories: [DebugConsoleCategory],
         search: String?
     ) -> [DebugConsoleEntry]
-    func clearConsole(sessionID: UInt64)
+    /// Returns the last cleared sequence number, or 0 when there was nothing.
+    func clearConsole(sessionID: UInt64) -> UInt64
     func evaluateImmediate(
         sessionID: UInt64,
         stopGeneration: UInt64,
@@ -196,7 +197,8 @@ public extension DebugBackend {
         return DebugTimelineQueryResult(
             events: events,
             evictedCount: eviction.evictedCount,
-            retainedFromMs: eviction.retainedFromMs
+            retainedFromMs: eviction.retainedFromMs,
+            outputEvictedCount: eviction.outputEvictedCount
         )
     }
 }
@@ -650,7 +652,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         )
     }
 
-    public func clearConsole(sessionID: UInt64) {
+    public func clearConsole(sessionID: UInt64) -> UInt64 {
         tools.debugClearConsole(sessionId: sessionID)
     }
 
@@ -728,7 +730,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         let raw = tools.debugTimelineEvictionInfo(sessionId: sessionID)
         return DebugTimelineEvictionInfo(
             evictedCount: raw.evictedCount,
-            retainedFromMs: raw.retainedFromMs
+            retainedFromMs: raw.retainedFromMs,
+            outputEvictedCount: raw.outputEvictedCount
         )
     }
 
@@ -836,18 +839,36 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             guard workspaceMatches(payload.workspacePath) else { return }
             recordSessionID(payload.sessionId)
             deliver(.sessionUpdated(payload))
+        case let .debugSessionEvicted(payload):
+            guard lock.withLock({ knownSessionIDs.remove(payload.sessionId) != nil }) else { return }
+            deliver(.sessionEvicted(sessionID: payload.sessionId))
+        case let .debugHistoricalSnapshotRecorded(payload):
+            guard ownsSession(payload.sessionId) else { return }
+            deliver(.historicalSnapshotRecorded(
+                sessionID: payload.sessionId,
+                snapshotID: payload.snapshotId,
+                timelineEventID: payload.timelineEventId,
+                navigation: Self.convert(navigation: payload.navigationState)
+            ))
         case let .debugBreakpointsUpdated(payload):
             guard workspaceMatches(payload.workspacePath) else { return }
             deliver(.breakpointsUpdated(payload))
-        case let .debugConsoleAppended(payload):
+        case let .debugConsoleBatchAppended(payload):
             guard ownsSession(payload.sessionId) else { return }
-            deliver(.consoleAppended(payload))
+            deliver(.consoleBatchAppended(
+                sessionID: payload.sessionId, entries: payload.entries, evictedCount: payload.evictedCount
+            ))
         case let .debugExceptionPaused(payload):
             guard ownsSession(payload.sessionId) else { return }
             deliver(.exceptionPaused(payload))
-        case let .debugTimelineEventAppended(payload):
+        case let .debugTimelineBatchAppended(payload):
             guard ownsSession(payload.sessionId) else { return }
-            deliver(.timelineEventAppended(payload))
+            deliver(.timelineBatchAppended(
+                sessionID: payload.sessionId,
+                entries: payload.entries,
+                evictedCount: payload.evictedCount,
+                outputEvictedCount: payload.outputEvictedCount
+            ))
         case let .debugTelemetrySampled(payload):
             guard ownsSession(payload.sessionId) else { return }
             deliver(.telemetrySampled(payload))
@@ -1159,6 +1180,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             count: row.count,
             shallowSizeBytes: row.shallowSizeBytes,
             inclusiveSizeBytes: row.inclusiveSizeBytes,
+            inclusiveIsPartial: row.inclusiveIsPartial,
             countDiff: row.countDiff,
             sizeDiff: row.sizeDiff,
             isNewType: row.isNewType,
@@ -1180,7 +1202,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             objectsDiff: memorySummary.objectsDiff,
             heapBytesDiff: memorySummary.heapBytesDiff,
             status: memorySummary.status,
-            errorMessage: memorySummary.errorMessage
+            errorMessage: memorySummary.errorMessage,
+            removedSnapshotID: memorySummary.removedSnapshotId
         )
     }
 

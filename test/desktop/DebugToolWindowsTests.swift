@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MinkDesignSystem
 @testable import MinkFeatures
 import SwiftUI
 import Testing
@@ -299,7 +300,7 @@ struct DebugToolWindowsTests {
 
     @Test("Breakpoint formatting covers source, bound shift, function, conditions, and glyphs")
     func breakpointFormattingAndGlyphs() {
-        let sourceCond = BreakpointRecord(
+        let sourceCond = SessionBreakpoint(
             id: "bp-1",
             kind: .source,
             canonicalPath: "/work/src/OrderService.cs",
@@ -314,7 +315,7 @@ struct DebugToolWindowsTests {
             verificationMessage: "Bound at line 42",
             sessionId: 1
         )
-        let disabledBp = BreakpointRecord(
+        let disabledBp = SessionBreakpoint(
             id: "bp-2",
             kind: .source,
             canonicalPath: "/work/src/Program.cs",
@@ -329,7 +330,7 @@ struct DebugToolWindowsTests {
             verificationMessage: nil,
             sessionId: 1
         )
-        let funcWarning = BreakpointRecord(
+        let funcWarning = SessionBreakpoint(
             id: "bp-3",
             kind: .function,
             canonicalPath: nil,
@@ -369,7 +370,7 @@ struct DebugToolWindowsTests {
     @Test("Breakpoints controller search, toggle all, navigation, and conditions peek")
     func breakpointsControllerBindings() {
         let backend = MockDebugBackend()
-        let bp1 = BreakpointRecord(
+        let bp1 = SessionBreakpoint(
             id: "bp-1",
             kind: .source,
             canonicalPath: "/work/OrderService.cs",
@@ -384,7 +385,7 @@ struct DebugToolWindowsTests {
             verificationMessage: nil,
             sessionId: nil
         )
-        let bp2 = BreakpointRecord(
+        let bp2 = SessionBreakpoint(
             id: "bp-2",
             kind: .function,
             canonicalPath: nil,
@@ -547,6 +548,20 @@ struct DebugToolWindowsTests {
         #expect(DebugCallStackSupport.sourceLocationLabel(for: topFrame) == "OrderService.cs:42")
         #expect(DebugCallStackSupport.sourceLocationLabel(for: ext1) == "Source not available")
         #expect(DebugCallStackSupport.formattedCopyLine(for: topFrame) == "ShopApp.dll!OrderService.Submit(Order order) (OrderService.cs:42)")
+    }
+
+    @Test("A partial inclusive size reads as a lower bound and fits its column (#873)")
+    func partialInclusiveSize() {
+        let bytes: UInt64 = 13_002_342
+        #expect(DiagnosticFormatting.formatInclusiveSize(bytes, isPartial: false) == "12.4 MB")
+        #expect(DiagnosticFormatting.formatInclusiveSize(bytes, isPartial: true) == "≥ 12.4 MB")
+        #expect(DiagnosticFormatting.inclusiveSizeTooltip(bytes)
+            == "At least 12.4 MB. Mink reached its traversal limit before counting everything.")
+        #expect(DiagnosticFormatting.partialInclusiveSizeAccessibilityLabel(bytes)
+            == "Inclusive size, at least 12.4 megabytes, partial")
+        // 82 pt column less 6 pt padding on each side.
+        let font = MinkTypography.nsFont(size: 11.5, weight: .regular, family: .monospaced)
+        #expect(MinkTypography.measuredTextWidth("≥ 999.9 MB", font: font) <= 70)
     }
 
     @Test("Selecting caller frame and thread updates DebugController inspection")
@@ -1104,10 +1119,17 @@ struct DebugToolWindowsTests {
         let tiny = DiagnosticFormatting.timeRangeForBrush(startX: 100, endX: 101, width: 400, domain: domain)
         #expect(tiny == nil)
 
-        #expect(DiagnosticFormatting.evictionBannerText(evictedCount: 0, retainedFromMs: 0) == nil)
+        func notice(_ output: UInt64, _ other: UInt64) -> String? {
+            DiagnosticFormatting.retentionNotice(
+                outputRemoved: output, outputFromMs: 4_200, otherRemoved: other, otherFromMs: 900
+            )
+        }
+        #expect(notice(0, 0) == nil)
+        #expect(notice(15, 0) == "Showing output from 00:04.200 (15 older removed)")
+        #expect(notice(0, 3) == "Showing other events from 00:00.900 (3 older removed)")
         #expect(
-            DiagnosticFormatting.evictionBannerText(evictedCount: 15, retainedFromMs: 4_200)
-                == "Showing events from 4200 ms (15 older events evicted)"
+            notice(15, 3)
+                == "Showing output from 00:04.200 (15 older removed) · other events from 00:00.900 (3 older removed)"
         )
 
         let leaf = CpuProfileNode(
