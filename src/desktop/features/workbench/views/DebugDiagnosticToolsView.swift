@@ -1145,17 +1145,23 @@ public struct DebugDiagnosticToolsView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("debug.diagnostics.events.empty")
             } else {
-                // A narrow panel drops the pane before it truncates the Event column.
+                // The pane stays beside the list at every width; a narrow panel shows it
+                // once an event is selected and folds the Category column into a dot (#849).
                 GeometryReader { geometry in
+                    let paneWidth = Self.selectedEventPaneWidth(
+                        panelWidth: geometry.size.width,
+                        hasSelection: controller.selectedTimelineEvent != nil
+                    )
+                    let compact = geometry.size.width - paneWidth < Self.fullEventListMinimumWidth
                     HStack(spacing: 0) {
                         VStack(alignment: .leading, spacing: 0) {
-                            eventColumnHeader
+                            eventColumnHeader(compact: compact)
                             MinkHairlineDivider()
                         ScrollViewReader { proxy in
                             ScrollView(.vertical) {
                                 LazyVStack(alignment: .leading, spacing: 0) {
                                     ForEach(controller.timelineEvents, id: \.id) { event in
-                                        timelineEventRow(event)
+                                        timelineEventRow(event, compact: compact)
                                     }
                                 }
                             }
@@ -1175,12 +1181,12 @@ public struct DebugDiagnosticToolsView: View {
                             .accessibilityIdentifier("debug.diagnostics.events.list")
                         }
                         }
-                        if geometry.size.width >= Self.selectedEventPaneMinimumWidth {
+                        if paneWidth > 0 {
                             Rectangle()
                                 .fill(MinkPalette.line.color)
                                 .frame(width: 1)
                             selectedEventPane
-                                .frame(width: 300)
+                                .frame(width: paneWidth)
                         }
                     }
                 }
@@ -1188,7 +1194,14 @@ public struct DebugDiagnosticToolsView: View {
         }
     }
 
-    static let selectedEventPaneMinimumWidth: CGFloat = 900
+    static let fullEventListMinimumWidth: CGFloat = 420
+    static let eventElapsedColumnWidth: CGFloat = 96
+
+    static func selectedEventPaneWidth(panelWidth: CGFloat, hasSelection: Bool) -> CGFloat {
+        if panelWidth >= 900 { return 300 }
+        guard hasSelection else { return 0 }
+        return min(300, max(180, (panelWidth * 0.4).rounded()))
+    }
 
     private func eventFilterChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -1210,11 +1223,13 @@ public struct DebugDiagnosticToolsView: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private var eventColumnHeader: some View {
+    private func eventColumnHeader(compact: Bool) -> some View {
         HStack(spacing: 8) {
             Text("Time").frame(width: 68, alignment: .leading)
-            Text("Elapsed").frame(width: 72, alignment: .leading)
-            Text("Category").frame(width: 78, alignment: .leading)
+            Text("Elapsed").frame(width: Self.eventElapsedColumnWidth, alignment: .leading)
+            if !compact {
+                Text("Category").frame(width: 92, alignment: .leading)
+            }
             Text("Event").frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(MinkTypography.font(for: .sectionHeader))
@@ -1269,23 +1284,31 @@ public struct DebugDiagnosticToolsView: View {
     }
 
     private func selectedEventField(_ label: String, _ value: String) -> some View {
-        VStack(spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(label)
-                    .font(MinkTypography.font(for: .meta))
-                    .foregroundStyle(MinkPalette.sub.color)
-                Spacer(minLength: 8)
-                Text(value)
-                    .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.ink.color)
-                    .multilineTextAlignment(.trailing)
+        let title = Text(label)
+            .font(MinkTypography.font(for: .meta))
+            .foregroundStyle(MinkPalette.sub.color)
+        let detail = Text(value)
+            .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
+            .foregroundStyle(MinkPalette.ink.color)
+        return VStack(alignment: .leading, spacing: 4) {
+            // A narrow pane puts the value under its label.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    title
+                    Spacer(minLength: 8)
+                    detail.lineLimit(1).fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    title
+                    detail.fixedSize(horizontal: false, vertical: true)
+                }
             }
             MinkHairlineDivider()
         }
         .accessibilityElement(children: .combine)
     }
 
-    private func timelineEventRow(_ event: DiagnosticTimelineEvent) -> some View {
+    private func timelineEventRow(_ event: DiagnosticTimelineEvent, compact: Bool) -> some View {
         let isSelected = controller.selectedTimelineEventID == event.id
         let isHovered = hoveredRowID == "ev-\(event.id)"
 
@@ -1299,8 +1322,14 @@ public struct DebugDiagnosticToolsView: View {
                 .font(MinkTypography.font(size: 11, weight: .medium, family: .monospaced))
                 .foregroundStyle(isSelected ? DiagnosticContrastStyle.primaryText(isSelected: true) : MinkPalette.pausedBadge.color)
                 .lineLimit(1)
-                .frame(width: 72, alignment: .leading)
+                .frame(width: Self.eventElapsedColumnWidth, alignment: .leading)
 
+            if compact {
+                Circle()
+                    .fill(eventCategoryColor(event.category))
+                    .frame(width: 6, height: 6)
+                    .accessibilityLabel(event.category.displayName)
+            } else {
             HStack(spacing: 4) {
                 Circle()
                     .fill(eventCategoryColor(event.category))
@@ -1317,7 +1346,8 @@ public struct DebugDiagnosticToolsView: View {
                 RoundedRectangle(cornerRadius: 3)
                     .fill(isSelected ? Color.clear : eventCategoryColor(event.category).opacity(0.14))
             )
-            .frame(width: 78, alignment: .center)
+            .frame(width: 92, alignment: .center)
+            }
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(event.title)

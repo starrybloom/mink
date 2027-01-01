@@ -160,6 +160,13 @@ extension DesktopAppKitTestSuite {
             }
         }
 
+        @Test("Selected Event pane stays beside the list at narrow widths (#849)")
+        func selectedEventPaneWidths() {
+            #expect(DebugDiagnosticToolsView.selectedEventPaneWidth(panelWidth: 480, hasSelection: true) == 192)
+            #expect(DebugDiagnosticToolsView.selectedEventPaneWidth(panelWidth: 480, hasSelection: false) == 0)
+            #expect(DebugDiagnosticToolsView.selectedEventPaneWidth(panelWidth: 1080, hasSelection: false) == 300)
+        }
+
         @Test("Diagnostic Tools shows scoped label and interval-aware empty states across tabs")
         func diagnosticScopedEmptyStates() {
             let (controller, backend) = makeControllerWithBackend()
