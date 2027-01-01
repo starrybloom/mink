@@ -636,6 +636,89 @@ extension DesktopAppKitTestSuite {
             #expect(openedTabs.last == .breakpoints)
         }
 
+        @Test("Sidebar rows reuse the active binding glyph and Watch stale and changed states (#864)")
+        func sidebarRowsReuseGlyphAndWatchStates() async throws {
+            let (controller, backend) = makeControllerWithBackend()
+            let active = makeChromeSession(id: 1, projectName: "Harbor.Api", stage: .paused)
+            let background = makeChromeSession(
+                id: 2,
+                projectName: "Harbor.Worker",
+                ownership: .attached,
+                stage: .paused,
+                hasUnseenBackgroundStop: true
+            )
+            backend.setSessions([active, background])
+            backend.setThreads([DebugThreadInfo(id: 1, name: "Main Thread", topFrameLocation: nil, isActive: true)])
+            backend.setCallStack([
+                DebugStackFrame(
+                    stopGeneration: 1, threadID: 1, frameID: 10, moduleName: "Harbor.Api.dll",
+                    methodSignature: "OrderService.Create()", sourceFile: "/ws/OrderService.cs",
+                    sourceLine: 42, hasSource: true
+                ),
+            ])
+            backend.setWatches([
+                DebugWatchEntry(id: "w-changed", expression: "order.Total", value: "130", typeName: "System.Decimal", changed: true, isStale: false),
+                DebugWatchEntry(id: "w-stale", expression: "order.Id", value: "42", typeName: "System.Int32", changed: false, isStale: true),
+            ])
+            controller.attachBackend(backend, workspaceRoot: "/ws")
+            controller.selectSession(sessionID: 1)
+            backend.emit(.sessionUpdated(background))
+            await drainMainActorEvents()
+            controller.applyBreakpointUpdate(makeBreakpointEvent(
+                workspacePath: "/ws",
+                sessionId: 1,
+                breakpoints: [
+                    SessionBreakpoint(
+                        id: "bp-1", kind: .source, canonicalPath: "/ws/OrderService.cs",
+                        requestedLine: 41, boundLine: 42, functionName: nil, enabled: true,
+                        condition: nil, hitCountOperator: nil, hitCountValue: nil,
+                        verificationState: .verified, verificationMessage: nil, sessionId: 1
+                    )
+                ],
+                warningMessage: nil
+            ))
+
+            let elements = audit(DebugSidebarView(controller: controller), size: sidebarSize)
+            let ids = Set(elements.compactMap(\.identifier))
+            let text = allText(in: elements)
+
+            // Breakpoint uses the active session binding's relocated glyph.
+            #expect(ids.contains("debug.gutter.bp.relocatedTarget"))
+            #expect(ids.contains("debug.sidebar.breakpoint.bp-1"))
+            #expect(ids.contains("debug.sidebar.breakpoint.bp-1.toggle"))
+
+            // Watch rows carry changed and stale states, with stale named for VoiceOver.
+            let changed = try #require(elements.first { $0.identifier == "debug.sidebar.watch.w-changed" })
+            let stale = try #require(elements.first { $0.identifier == "debug.sidebar.watch.w-stale" })
+            #expect((changed.label ?? "").contains("order.Total"))
+            #expect((changed.label ?? "").contains("130"))
+            #expect((changed.label ?? "").lowercased().contains("changed"))
+            #expect((stale.label ?? "").contains("order.Id"))
+            #expect((stale.label ?? "").contains("42"))
+            #expect((stale.label ?? "").lowercased().contains("stale"))
+            #expect(text.contains("Changed"))
+            #expect(text.contains("Stale"))
+
+            // Switching active sessions resolves the binding for that session.
+            controller.applyBreakpointUpdate(makeBreakpointEvent(
+                workspacePath: "/ws",
+                sessionId: 2,
+                breakpoints: [
+                    SessionBreakpoint(
+                        id: "bp-1", kind: .source, canonicalPath: "/ws/OrderService.cs",
+                        requestedLine: 42, boundLine: 42, functionName: nil, enabled: true,
+                        condition: nil, hitCountOperator: nil, hitCountValue: nil,
+                        verificationState: .unbound, verificationMessage: "No code", sessionId: 2
+                    )
+                ],
+                warningMessage: nil
+            ))
+            controller.selectSession(sessionID: 2)
+            await drainMainActorEvents()
+            let switched = audit(DebugSidebarView(controller: controller), size: sidebarSize)
+            #expect(switched.contains { $0.identifier == "debug.gutter.bp.warning" })
+        }
+
         // MARK: - 4. DebugUnavailableDiagnosticView (#116)
 
         @Test("Unavailable diagnostic view displays resolution state, recovery steps, Retry Check, and Run Without Debugger")

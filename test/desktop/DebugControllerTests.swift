@@ -6645,6 +6645,84 @@ struct DebugPinScopeTests {
     }
 }
 
+@Suite("Sidebar background session actions (#864)")
+@MainActor
+struct DebugSidebarSessionActionsTests {
+    @Test("Background stop and detach leave the active selection and inspection untouched")
+    func backgroundStopDetachKeepsActiveSelection() async {
+        let backend = MockDebugBackend()
+        let active = makeSnapshot(sessionID: 1, stage: .paused, activeFrameID: 100)
+        let attached = makeSnapshot(sessionID: 2, ownership: .attached, stage: .paused)
+        let running = makeSnapshot(sessionID: 3, stage: .running, activeThreadID: nil, activeFrameID: nil)
+        backend.setSessions([active, attached, running])
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([makeFrame(frameID: 100), makeFrame(frameID: 101, sourceFile: "/work/Caller.cs")], forThread: 10)
+        backend.setVariables(DebugVariablesSnapshot(sessionID: 1, stopGeneration: 1, frameID: 100))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        defer { controller.detachBackend() }
+        backend.emit(.sessionUpdated(active))
+        backend.emit(.sessionUpdated(attached))
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        controller.selectSession(sessionID: 1)
+        await settleMainActor()
+        let frameID = controller.selectedFrameID
+        let callStack = controller.callStack.map(\.frameID)
+        #expect(controller.activeSessionID == 1)
+
+        controller.stopSession(sessionID: 3)
+        await settleMainActor()
+        #expect(backend.stopCalls == [3])
+        #expect(controller.activeSessionID == 1)
+        #expect(controller.selectedFrameID == frameID)
+        #expect(controller.callStack.map(\.frameID) == callStack)
+
+        controller.detachSession(sessionID: 2)
+        await settleMainActor()
+        #expect(backend.detachCalls == [2])
+        #expect(controller.activeSessionID == 1)
+        #expect(controller.selectedFrameID == frameID)
+        #expect(controller.callStack.map(\.frameID) == callStack)
+    }
+
+    @Test("Removing the active session moves selection only when its terminal update arrives")
+    func activeStopAndDetachMoveSelection() async {
+        let backend = MockDebugBackend()
+        let active = makeSnapshot(sessionID: 1, stage: .paused)
+        let next = makeSnapshot(sessionID: 2, stage: .paused)
+        backend.setSessions([active, next])
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([makeFrame()], forThread: 10)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        defer { controller.detachBackend() }
+        backend.emit(.sessionUpdated(active))
+        backend.emit(.sessionUpdated(next))
+        await settleMainActor()
+        controller.selectSession(sessionID: 1)
+        await settleMainActor()
+
+        controller.stopActiveSession()
+        #expect(backend.stopCalls == [1])
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .exited, activeThreadID: nil, activeFrameID: nil)))
+        await settleMainActor()
+        #expect(controller.activeSessionID == 2)
+
+        let attached = makeSnapshot(sessionID: 3, ownership: .attached, stage: .paused)
+        backend.setSession(attached)
+        backend.emit(.sessionUpdated(attached))
+        controller.selectSession(sessionID: 3)
+        await settleMainActor()
+        #expect(controller.activeSessionID == 3)
+        controller.detachActiveSession()
+        #expect(backend.detachCalls == [3])
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 3, ownership: .attached, stage: .exited, activeThreadID: nil, activeFrameID: nil)))
+        await settleMainActor()
+        #expect(controller.activeSessionID == 2)
+    }
+}
+
 @Suite("Pinned DataTip evaluation preference (#871)")
 @MainActor
 struct DebugPinnedEvaluationPreferenceTests {
