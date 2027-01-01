@@ -154,11 +154,23 @@ public final class DebugController {
 
     // MARK: - Breakpoints (#118–#120, #821, #822)
 
-    public private(set) var breakpoints: [BreakpointRecord] = []
+    /// Saved breakpoints with the active session's binding applied.
+    public var breakpoints: [SessionBreakpoint] {
+        let session = activeSession.flatMap { $0.stage.isTerminal ? nil : $0.sessionId }
+        var bindings: [String: BreakpointBinding] = [:]
+        for binding in breakpointBindings where binding.sessionId == session {
+            bindings[binding.breakpointId] = binding
+        }
+        return breakpointDefinitions.map {
+            SessionBreakpoint(definition: $0, binding: bindings[$0.id], sessionID: session)
+        }
+    }
+    private var breakpointDefinitions: [BreakpointRecord] = []
+    private var breakpointBindings: [BreakpointBinding] = []
     public var breakpointsSearchQuery: String = ""
     public private(set) var breakpointWarningMessage: String?
 
-    public var filteredBreakpoints: [BreakpointRecord] {
+    public var filteredBreakpoints: [SessionBreakpoint] {
         let query = breakpointsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return breakpoints }
         return breakpoints.filter { record in
@@ -510,7 +522,7 @@ public final class DebugController {
                 self.handleBackendEvent(event)
             }
         }
-        self.breakpoints = backend.listBreakpoints(search: nil)
+        self.breakpointDefinitions = backend.listBreakpoints(search: nil)
         self.breakpointWarningMessage = nil
         self.exceptionRules = backend.listExceptionRules(search: nil)
         self.exceptionCapabilities = backend.exceptionCapabilities(sessionID: nil)
@@ -540,7 +552,8 @@ public final class DebugController {
         activeSessionID = nil
         adapterResolution = nil
         lastErrorMessage = nil
-        breakpoints = []
+        breakpointDefinitions = []
+        breakpointBindings = []
         breakpointWarningMessage = nil
         dismissBreakpointSettingsPeek()
         dismissNewFunctionBreakpointSheet()
@@ -1450,8 +1463,9 @@ public final class DebugController {
 
     // MARK: - Breakpoints
 
-    private func applyBreakpointUpdate(_ event: BreakpointUpdateEvent) {
-        breakpoints = event.breakpoints
+    func applyBreakpointUpdate(_ event: BreakpointUpdateEvent) {
+        breakpointDefinitions = event.breakpoints
+        breakpointBindings = event.bindings
         breakpointWarningMessage = event.warningMessage
     }
 
@@ -1462,7 +1476,7 @@ public final class DebugController {
         applyBreakpointUpdate(event)
     }
 
-    public func breakpointsForFile(_ filePath: String) -> [BreakpointRecord] {
+    public func breakpointsForFile(_ filePath: String) -> [SessionBreakpoint] {
         breakpoints.filter { record in
             guard record.kind == .source, let path = record.canonicalPath else { return false }
             return DiagnosticTargetIdentity.pathsMatch(path, filePath)
@@ -1493,7 +1507,7 @@ public final class DebugController {
         populateBreakpointPeek(from: record)
     }
 
-    private func populateBreakpointPeek(from record: BreakpointRecord) {
+    private func populateBreakpointPeek(from record: SessionBreakpoint) {
         editingBreakpointID = record.id
         let path = record.canonicalPath ?? ""
         let line = record.boundLine ?? record.requestedLine ?? 0
@@ -1609,7 +1623,7 @@ public final class DebugController {
         dismissBreakpointSettingsPeek()
     }
 
-    public func navigateToBreakpoint(_ record: BreakpointRecord) {
+    public func navigateToBreakpoint(_ record: SessionBreakpoint) {
         guard record.kind == .source,
               let path = record.canonicalPath,
               let line = record.boundLine ?? record.requestedLine else { return }
