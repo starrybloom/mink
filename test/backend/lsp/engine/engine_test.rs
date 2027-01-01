@@ -81,10 +81,7 @@ fn launch_fixture(workspace: &Path, mode: &str, log: &Path) -> StdioLaunch {
     chmod_executable(&script);
     StdioLaunch {
         program: script,
-        args: vec![
-            format!("--mode={mode}"),
-            format!("--log={}", log.display()),
-        ],
+        args: vec![format!("--mode={mode}"), format!("--log={}", log.display())],
     }
 }
 
@@ -96,7 +93,7 @@ fn open_launch(
     listener: Arc<dyn LanguageListener>,
 ) -> Arc<StdioLspBackend> {
     let launch = launch_fixture(workspace, mode, log);
-    StdioLspBackend::open_with_launch("typescript", workspace, launch, timeout, listener)
+    StdioLspBackend::open_with_launch("transport-fixture", workspace, launch, timeout, listener)
         .expect("open stdio backend")
 }
 
@@ -292,19 +289,25 @@ fn tool_resolver_prefers_bundled_then_home_then_path() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn open_stdio_starts_tsgo_reports_lifecycle_and_forwards_diagnostics() {
+fn explicit_launch_reports_lifecycle_and_forwards_diagnostics() {
     let workspace = TempDir::new("tsgo-ws");
     let tools = TempDir::new("tsgo-tools");
     install_tool(&tools.path, "tsgo", "tsgo");
     let recorder = Recorder::new();
 
-    let session = LanguageServerSession::open_stdio(
-        "typescript".to_owned(),
-        workspace.path.to_string_lossy().into_owned(),
-        Some(tools.path.to_string_lossy().into_owned()),
+    // Transport fixture scripts are deliberately outside the native approval policy.
+    let backend = StdioLspBackend::open_with_launch(
+        "transport-fixture",
+        &workspace.path,
+        StdioLaunch {
+            program: tools.path.join("tsgo/tsgo"),
+            args: vec!["--lsp".to_owned(), "--stdio".to_owned()],
+        },
+        Duration::from_secs(5),
         recorder.clone(),
     )
-    .expect("open tsgo session");
+    .expect("open transport fixture");
+    let session = LanguageServerSession::from_backend(backend, workspace.path.clone());
 
     let statuses = recorder.wait_for_state("ready");
     let loading = statuses
@@ -392,13 +395,19 @@ fn open_stdio_tsgo_sends_shutdown_and_exit_on_drop() {
     chmod_executable(&wrapper);
     let recorder = Recorder::new();
 
-    let session = LanguageServerSession::open_stdio(
-        "typescript".to_owned(),
-        workspace.path.to_string_lossy().into_owned(),
-        Some(tools.path.to_string_lossy().into_owned()),
+    // Transport fixture scripts are deliberately outside the native approval policy.
+    let backend = StdioLspBackend::open_with_launch(
+        "transport-fixture",
+        &workspace.path,
+        StdioLaunch {
+            program: tools.path.join("tsgo/tsgo"),
+            args: vec!["--lsp".to_owned(), "--stdio".to_owned()],
+        },
+        Duration::from_secs(5),
         recorder.clone(),
     )
-    .expect("open tsgo session");
+    .expect("open transport fixture");
+    let session = LanguageServerSession::from_backend(backend, workspace.path.clone());
     recorder.wait_for_state("ready");
     drop(session);
 
@@ -696,14 +705,9 @@ fn reference_search_pages_dedupes_and_cancels() {
         .sync_document(path_string.clone(), "foo bar\nfoo baz\n".to_owned(), 1)
         .unwrap();
 
-    let first: ReferenceSearchPage = block_on(session.start_reference_search(
-        path_string.clone(),
-        0,
-        1,
-        true,
-        2,
-    ))
-    .expect("start references");
+    let first: ReferenceSearchPage =
+        block_on(session.start_reference_search(path_string.clone(), 0, 1, true, 2))
+            .expect("start references");
     assert_eq!(first.status, ReferenceSearchStatus::Found);
     assert_eq!(first.query.symbol, "foo");
     assert_eq!(first.total_rows, 5, "duplicate range is deduplicated");
@@ -1081,7 +1085,7 @@ fn early_exit_reports_failed_without_panicking() {
     let recorder = Recorder::new();
     let launch = launch_fixture(&workspace.path, "exit-early", &log);
     let result = StdioLspBackend::open_with_launch(
-        "typescript",
+        "transport-fixture",
         &workspace.path,
         launch,
         Duration::from_secs(2),
@@ -1498,7 +1502,11 @@ fn did_open_uses_per_file_language_id_for_typescript_family() {
     for (file, _) in cases {
         let path = workspace.path.join(file);
         session
-            .sync_document(path.to_string_lossy().into_owned(), "export const x = 1;\n".to_owned(), 1)
+            .sync_document(
+                path.to_string_lossy().into_owned(),
+                "export const x = 1;\n".to_owned(),
+                1,
+            )
             .expect("sync document");
     }
 
@@ -1557,7 +1565,11 @@ fn stdio_quick_actions_preserve_numeric_codes_filter_noop_source_actions_and_pri
     let path = workspace.path.join("a.ts");
     let path_string = path.to_string_lossy().into_owned();
     session
-        .sync_document(path_string.clone(), "unused_import missing_bar\n".to_owned(), 1)
+        .sync_document(
+            path_string.clone(),
+            "unused_import missing_bar\n".to_owned(),
+            1,
+        )
         .expect("sync broken");
     let seen = recorder.wait_for_diagnostics(|items| {
         items.iter().any(|(item_path, version, diagnostics)| {

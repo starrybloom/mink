@@ -58,22 +58,13 @@ fn uni_ffi_api_exposes_tsgo_sql_and_bundled_tool_probes() {
     std::fs::create_dir_all(sqls.join("sqls")).unwrap();
     std::fs::write(sqls.join("sqls/sqls"), b"#!/bin/sh\n").unwrap();
 
-    // With an empty tools directory, availability reflects only host fallbacks
-    // (`~/.mink/tools` or `PATH`), which may have provisioned `tsgo`.
-    let host_has_tsgo = mink_lsp::engine::ToolResolver::new().available("tsgo", "tsgo", None);
-    assert_eq!(
-        companion_tool_available(
-            "typescript".to_owned(),
-            None,
-            Some(empty.to_string_lossy().into_owned())
-        ),
-        host_has_tsgo
-    );
-    assert!(companion_tool_available(
-        "typescript".to_owned(),
-        None,
-        Some(tsgo.to_string_lossy().into_owned())
-    ));
+    // Unpackaged callers cannot acquire the bundled trust exception, even
+    // when an arbitrary tools directory or host external candidates exist.
+    for tools in [&empty, &tsgo] {
+        assert!(!companion_tool_available(
+            "typescript".to_owned(), None, Some(tools.to_string_lossy().into_owned())
+        ));
+    }
     assert!(companion_tool_available(
         "sql".to_owned(),
         None,
