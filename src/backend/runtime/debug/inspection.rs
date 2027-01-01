@@ -2829,21 +2829,26 @@ pub fn build_exception_helper(
         return Err("No active exception is available for this stop.".to_string());
     }
 
-    let adapter_type = raw_info
+    // Rules match full type names, and netcoredbg's `typeName` is the short
+    // one: take the first namespaced name, else the first name at all (#1004).
+    let adapter_id = raw_info
         .as_ref()
-        .and_then(|info| info.type_name.as_deref())
-        .map(str::trim)
+        .map(|info| info.exception_id.trim())
+        .map(|id| id.strip_prefix("CLR/").unwrap_or(id));
+    let names = [
+        raw_info.as_ref().and_then(|info| info.type_name.as_deref()),
+        Some(eval_type.as_str()),
+        adapter_id,
+    ];
+    let mut named = names
+        .iter()
+        .flatten()
+        .map(|name| name.trim())
         .filter(|name| !name.is_empty());
-    let exception_type = adapter_type
-        .or_else(|| {
-            (!eval_type.trim().is_empty()).then_some(eval_type.trim())
-        })
-        .or_else(|| {
-            raw_info
-                .as_ref()
-                .map(|info| info.exception_id.trim())
-                .filter(|id| !id.is_empty())
-        })
+    let exception_type = named
+        .clone()
+        .find(|name| name.contains('.'))
+        .or_else(|| named.next())
         .unwrap_or("Exception")
         .to_string();
     let break_when_thrown_enabled = is_break_when_thrown(&exception_type);
@@ -3269,12 +3274,55 @@ struct VariableCache {
     raw_cache: HashMap<(u64, u64, u64), Vec<RawDapVariable>>,
     array_lengths: HashMap<(u64, u64, u64), usize>,
     formats: HashMap<(u64, u64, u64), ValueFormat>,
+    /// Per stop: a list's private array expression and the indexer a user would write.
+    element_aliases: HashMap<(u64, u64), Vec<(String, String)>>,
     revision: u64,
 }
 
 impl VirtualVariableStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn alias_list_elements(&self, session_id: u64, stop_generation: u64, array: &str) {
+        let Some(owner) = array.strip_suffix("._items") else {
+            return;
+        };
+        let alias = (format!("{array}["), format!("{owner}["));
+        let mut cache = super::lock(&self.inner);
+        // Element refs outlive a value edit, so these go only with the stop or the session.
+        cache
+            .element_aliases
+            .retain(|(sid, stop), _| *sid != session_id || *stop == stop_generation);
+        let aliases = cache
+            .element_aliases
+            .entry((session_id, stop_generation))
+            .or_default();
+        if !aliases.contains(&alias) {
+            aliases.push(alias);
+            // Longest first, so a list nested in a list element is rewritten inside out.
+            aliases.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+        }
+    }
+
+    /// Rewrites names the adapter derived from a list's array, including those of element members.
+    fn apply_element_aliases(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        nodes: &mut [DebugVariableNode],
+    ) {
+        let cache = super::lock(&self.inner);
+        let Some(aliases) = cache.element_aliases.get(&(session_id, stop_generation)) else {
+            return;
+        };
+        for name in nodes.iter_mut().filter_map(|node| node.evaluate_name.as_mut()) {
+            for (from, to) in aliases {
+                if let Some(rest) = name.strip_prefix(from.as_str()) {
+                    *name = format!("{to}{rest}");
+                }
+            }
+        }
     }
 
     pub fn insert(
@@ -3309,6 +3357,7 @@ impl VirtualVariableStore {
             .array_lengths
             .retain(|(sid, _, _), _| *sid != session_id);
         cache.formats.retain(|(sid, _, _), _| *sid != session_id);
+        cache.element_aliases.retain(|(sid, _), _| *sid != session_id);
         Self::invalidate(&mut cache, session_id);
     }
 
@@ -3782,6 +3831,7 @@ pub fn expand_variable_children_enriched(
             if let Some(format) = format {
                 inherit_format(session_id, stop_generation, format, &mut children, virtual_store);
             }
+            virtual_store.apply_element_aliases(session_id, stop_generation, &mut children);
             return Ok(children);
         }
     };
@@ -3935,6 +3985,9 @@ fn expand_children_proxied(
     ) {
         let count = size.saturating_sub(offset).min(MAX_LIST_PREVIEW_ITEMS);
         let reference = array.variables_reference;
+        if let Some(expression) = array.evaluate_name.as_deref() {
+            virtual_store.alias_list_elements(session_id, stop_generation, expression);
+        }
         let elements = if array.name == "_items" {
             indexed_page(inspector, reference, offset, count)?
         } else if let Some(head) = parse_usize_field(&raw_variables, &["_head"]) {

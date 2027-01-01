@@ -146,6 +146,9 @@ public struct DebugPinnedDataTipCardView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .shadow(color: .black.opacity(isDimmed ? 0.12 : 0.22), radius: 8, y: 4)
+        // A press anywhere on the card stays on the card, not the source under it (#1015).
+        .contentShape(Rectangle())
+        .onTapGesture {}
         .offset(liveDragOffset)
         .contextMenu {
             Button("Copy Value") { copyText(record.value) }
@@ -299,6 +302,9 @@ public struct DebugPinnedDataTipCardView: View {
         .padding(.horizontal, 8)
         .frame(height: 27)
         .background(MinkPalette.bar.color.opacity(isDimmed ? 0.45 : 0.75))
+        // The empty part of the title bar drags too; its buttons keep their clicks (#1015).
+        .contentShape(Rectangle())
+        .gesture(dragGesture)
     }
 
     // MARK: - Live / Unavailable Value Body

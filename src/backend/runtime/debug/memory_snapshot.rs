@@ -7,12 +7,13 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::debug::diagnostics_ipc::{
-    EventPipeProviderConfig, NettraceStreamParser, connect_and_start_eventpipe_for_pid,
-    send_stop_tracing,
+    EventPipeProviderConfig, NettraceStreamParser, connect_and_start_eventpipe,
+    connect_and_start_eventpipe_for_pid, find_live_diagnostic_socket, send_stop_tracing,
 };
 use crate::debug::model::{
     MemoryHeapTypeRow, MemorySnapshotComparison, MemorySnapshotSummary,
@@ -941,6 +942,25 @@ fn parse_static_roots(
     Ok(())
 }
 
+/// Makes the runtime forget which types it has already named, so the next heap
+/// dump sends every `BulkType` name again. While another session keeps this
+/// provider on (live telemetry), ending a dump does not reset that list and
+/// later snapshots arrive without names (#995). Enabling a session without the
+/// type keyword does. Best effort: a failure only costs the names.
+fn reset_logged_types(socket_path: &Path) {
+    let providers = [EventPipeProviderConfig::new(
+        "Microsoft-Windows-DotNETRuntime",
+        GC_KEYWORD,
+        5,
+        "",
+    )];
+    if let Ok((_stream, session_id)) =
+        connect_and_start_eventpipe(socket_path, &providers, 1, false, Duration::from_secs(2))
+    {
+        let _ = send_stop_tracing(socket_path, session_id);
+    }
+}
+
 fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
     let providers = vec![EventPipeProviderConfig::new(
         "Microsoft-Windows-DotNETRuntime",
@@ -948,6 +968,9 @@ fn capture_live_heap(pid: u32) -> Result<CapturedHeap, String> {
         5,
         "",
     )];
+    if let Some(socket_path) = find_live_diagnostic_socket(pid) {
+        reset_logged_types(&socket_path);
+    }
     let (mut stream, session_id, socket_path) = connect_and_start_eventpipe_for_pid(
         pid,
         &providers,

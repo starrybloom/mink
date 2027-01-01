@@ -379,6 +379,19 @@ public final class BuildRunController {
         onSelectionChanged?()
     }
 
+    /// `launchSettings.json` can change outside Mink, so each launch reads it again (#1012).
+    /// Returns `false`, and shows why, when the file can no longer be used.
+    @discardableResult
+    public func reloadLaunchProfiles() -> Bool {
+        if let target = selectedTarget, target.isRunnable {
+            loadLaunchProfiles(for: target.path)
+        }
+        guard let error = malformedProfileError else { return true }
+        lastProfileError = error
+        isLaunchProfilePopoverOpen = true
+        return false
+    }
+
     public func selectLaunchProfile(_ name: String) {
         guard let report = launchProfilesReport,
               report.profiles.contains(where: { $0.name == name }) else { return }
@@ -389,7 +402,10 @@ public final class BuildRunController {
 
     public func toggleLaunchProfilePopover() {
         let next = !isLaunchProfilePopoverOpen
-        if next { isTargetPickerOpen = false }
+        if next {
+            isTargetPickerOpen = false
+            reloadLaunchProfiles()
+        }
         isLaunchProfilePopoverOpen = next
     }
 
@@ -817,11 +833,7 @@ public final class BuildRunController {
             handleStartResult(result, action: .build)
         case .run:
             guard target.isRunnable, activeRunOperation == nil, pendingRunPipeline == nil else { return }
-            if let error = malformedProfileError {
-                lastProfileError = error
-                isLaunchProfilePopoverOpen = true
-                return
-            }
+            guard reloadLaunchProfiles() else { return }
             var pipeline = PendingRunPipeline(
                 targetPath: target.path,
                 targetName: target.name,

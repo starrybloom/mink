@@ -297,16 +297,22 @@ public struct WorkbenchStatusStripView: View {
             )
             let debugCue = Self.debugStatusCuePresentation(for: viewModel.debugController)
             let buildRunCue = debugCue == nil ? buildRun.flatMap(Self.buildRunCuePresentation(for:)) : nil
+            // The trailing metrics keep their full width while there is room (#990).
+            let metricsWidth: CGFloat = viewModel.activeDocument.map { document in
+                let font = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
+                let text = resolvedMetricsText(document: document, override: metricsText)
+                return ceil((text as NSString).size(withAttributes: [.font: font]).width) + 4
+            } ?? 0
             let shift: CGFloat = {
                 if let debugCue {
-                    let maxShift = max(0, width - 385 - 260)
+                    let maxShift = max(0, width - 385 - max(260, metricsWidth + 12))
                     return min(maxShift, max(0, debugCue.width - 86))
                 }
                 return Self.leadingStatusShift(for: buildRun, availableWidth: width)
             }()
-            let metricsAnchorX = (buildRunCue != nil || debugCue != nil)
-                ? max(289 + shift + 84 + 16, resolvedAnchorX)
-                : resolvedAnchorX
+            let leftBound = (buildRunCue != nil || debugCue != nil) ? 289 + shift + 84 + 16 : 380
+            let metricsAnchorX = metricsX
+                ?? max(leftBound, min(resolvedAnchorX, width - 12 - metricsWidth))
             let barFillColor: Color = {
                 if let debugCue {
                     return debugCue.isPausedOrHistorical
@@ -691,31 +697,46 @@ public struct WorkbenchStatusStripView: View {
             isPausedOrHistorical = false
         }
 
-        let font = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
-        let measured = ceil((label as NSString).size(withAttributes: [.font: font]).width)
         return DebugStatusCuePresentation(
             label: label,
             icon: icon,
             tint: tint,
             isPausedOrHistorical: isPausedOrHistorical,
             // Notices are sentences; the strip still caps the shift on narrow windows.
-            width: min(controller.statusNotice == nil ? 320 : 520, max(86, measured + 32))
+            width: debugStatusCueWidth(for: label)
         )
+    }
+
+    /// Room for the icon, spacing and padding around the label, so that the label
+    /// is not cut while the strip has space (#990).
+    static func debugStatusCueWidth(for label: String) -> CGFloat {
+        let font = MinkTypography.nsFont(size: 12, weight: .medium, family: .ui)
+        let measured = ceil((label as NSString).size(withAttributes: [.font: font]).width)
+        return min(520, max(86, measured + 40))
+    }
+
+    static func debugStatusCueContent(label: String, icon: MinkIconName, iconTint: Color, textColor: Color) -> some View {
+        HStack(spacing: 5) {
+            MinkIcon(icon, size: 12.5, tint: iconTint)
+            Text(label)
+                .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                .foregroundStyle(textColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 8)
     }
 
     private func debugStatusCue(cue: DebugStatusCuePresentation, width: CGFloat, height: CGFloat) -> some View {
         Button {
             viewModel.debugController.showNextStatement()
         } label: {
-            HStack(spacing: 5) {
-                MinkIcon(cue.icon, size: 12.5, tint: cue.tint)
-                Text(cue.label)
-                    .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
-                    .foregroundStyle(cue.isPausedOrHistorical ? MinkPalette.ink.color : cue.tint)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .padding(.horizontal, 8)
+            Self.debugStatusCueContent(
+                label: cue.label,
+                icon: cue.icon,
+                iconTint: cue.tint,
+                textColor: cue.isPausedOrHistorical ? MinkPalette.ink.color : cue.tint
+            )
             .frame(width: width, height: height, alignment: .leading)
             .contentShape(Rectangle())
         }
