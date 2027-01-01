@@ -4759,10 +4759,11 @@ public struct DebugStackFrame: Equatable, Hashable {
     public var sourceColumn: UInt32?
     public var isExternalCode: Bool
     public var hasSource: Bool
+    public var collapsedFrameCount: UInt32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(stopGeneration: UInt64, threadId: Int64, frameId: Int64, moduleName: String, methodSignature: String, sourceFile: String?, sourceLine: UInt32?, sourceColumn: UInt32?, isExternalCode: Bool, hasSource: Bool) {
+    public init(stopGeneration: UInt64, threadId: Int64, frameId: Int64, moduleName: String, methodSignature: String, sourceFile: String?, sourceLine: UInt32?, sourceColumn: UInt32?, isExternalCode: Bool, hasSource: Bool, collapsedFrameCount: UInt32 = UInt32(0)) {
         self.stopGeneration = stopGeneration
         self.threadId = threadId
         self.frameId = frameId
@@ -4773,6 +4774,7 @@ public struct DebugStackFrame: Equatable, Hashable {
         self.sourceColumn = sourceColumn
         self.isExternalCode = isExternalCode
         self.hasSource = hasSource
+        self.collapsedFrameCount = collapsedFrameCount
     }
 
     
@@ -4800,7 +4802,8 @@ public struct FfiConverterTypeDebugStackFrame: FfiConverterRustBuffer {
                 sourceLine: FfiConverterOptionUInt32.read(from: &buf), 
                 sourceColumn: FfiConverterOptionUInt32.read(from: &buf), 
                 isExternalCode: FfiConverterBool.read(from: &buf), 
-                hasSource: FfiConverterBool.read(from: &buf)
+                hasSource: FfiConverterBool.read(from: &buf), 
+                collapsedFrameCount: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -4815,6 +4818,7 @@ public struct FfiConverterTypeDebugStackFrame: FfiConverterRustBuffer {
         FfiConverterOptionUInt32.write(value.sourceColumn, into: &buf)
         FfiConverterBool.write(value.isExternalCode, into: &buf)
         FfiConverterBool.write(value.hasSource, into: &buf)
+        FfiConverterUInt32.write(value.collapsedFrameCount, into: &buf)
     }
 }
 

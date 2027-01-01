@@ -328,6 +328,8 @@ pub struct DebugStackFrame {
     pub source_column: Option<u32>,
     pub is_external_code: bool,
     pub has_source: bool,
+    #[uniffi(default = 0)]
+    pub collapsed_frame_count: u32,
 }
 
 /// One variable row (locals, autos, watch, or evaluated expression).
