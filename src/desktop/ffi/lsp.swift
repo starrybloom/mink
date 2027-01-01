@@ -512,6 +512,22 @@ fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
+    typealias FfiType = UInt64
+    typealias SwiftType = UInt64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
     typealias FfiType = Int64
     typealias SwiftType = Int64
@@ -1546,6 +1562,8 @@ public func FfiConverterTypeLanguageListener_lift(_ handle: UInt64) throws -> La
  */
 public protocol LanguageServerSessionProtocol: AnyObject, Sendable {
     
+    func bindDocument(document: TypeScriptDocumentPermit, listener: TypeScriptDocumentListener) throws  -> TypeScriptDocumentSession
+    
     func cancelReferenceSearch(searchId: String)  -> Bool
     
     /**
@@ -1580,6 +1598,12 @@ public protocol LanguageServerSessionProtocol: AnyObject, Sendable {
     func reviewFormatSelection(path: String, range: LspRange) throws  -> [ReviewChange]
     
     func reviewRename(path: String, line: UInt32, character: UInt32, newName: String) throws  -> [ReviewChange]
+    
+    /**
+     * Explicitly stop the backend even when other handles retain this session.
+     * This blocks while the process exits; call off the UI thread.
+     */
+    func shutdown() 
     
     func signatureHelp(path: String, line: UInt32, character: UInt32) async throws  -> SignatureHelp?
     
@@ -1656,7 +1680,7 @@ open class LanguageServerSession: LanguageServerSessionProtocol, @unchecked Send
     /**
      * Open a language session for `language`, selecting the built-in
      * in-process backend for HTML/CSS/SCSS/Less and the stdio backend for
-     * external servers (`tsgo`, `postgres-language-server`, `sqls`).
+     * external SQL servers. TypeScript requires `TypeScriptSelection::open`.
      */
 public static func `open`(language: String, workspaceRoot: String, filePath: String?, toolsDir: String?, listener: LanguageListener)throws  -> LanguageServerSession  {
     return try  FfiConverterTypeLanguageServerSession_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
@@ -1689,6 +1713,17 @@ public static func openStdio(language: String, workspaceRoot: String, toolsDir: 
 }
     
 
+    
+open func bindDocument(document: TypeScriptDocumentPermit, listener: TypeScriptDocumentListener)throws  -> TypeScriptDocumentSession  {
+    return try  FfiConverterTypeTypeScriptDocumentSession_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_bind_document(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeTypeScriptDocumentPermit_lower(document),
+        FfiConverterTypeTypeScriptDocumentListener_lower(listener),uniffiCallStatus
+    )
+})
+}
     
 open func cancelReferenceSearch(searchId: String) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -1904,6 +1939,18 @@ open func reviewRename(path: String, line: UInt32, character: UInt32, newName: S
         FfiConverterString.lower(newName),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Explicitly stop the backend even when other handles retain this session.
+     * This blocks while the process exits; call off the UI thread.
+     */
+open func shutdown()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_languageserversession_shutdown(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
 }
     
 open func signatureHelp(path: String, line: UInt32, character: UInt32)async throws  -> SignatureHelp?  {
@@ -2232,6 +2279,1512 @@ public func FfiConverterTypeReferenceListener_lift(_ handle: UInt64) throws -> R
 #endif
 @Sendable public func FfiConverterTypeReferenceListener_lower(_ value: ReferenceListener) -> UInt64 {
     return FfiConverterTypeReferenceListener.lower(value)
+}
+
+
+
+
+
+
+public protocol TypeScriptDocumentListener: AnyObject, Sendable {
+    
+    func status(bindingId: String, state: String, detail: String, attempt: UInt32, delaySeconds: UInt32) 
+    
+    func diagnostics(bindingId: String, path: String, version: Int64, items: [LanguageDiagnostic]) 
+    
+}
+open class TypeScriptDocumentListenerImpl: TypeScriptDocumentListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_lsp_fn_clone_typescriptdocumentlistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_lsp_fn_free_typescriptdocumentlistener(handle, $0) }
+    }
+
+    
+
+    
+open func status(bindingId: String, state: String, detail: String, attempt: UInt32, delaySeconds: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentlistener_status(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(bindingId),
+        FfiConverterString.lower(state),
+        FfiConverterString.lower(detail),
+        FfiConverterUInt32.lower(attempt),
+        FfiConverterUInt32.lower(delaySeconds),uniffiCallStatus
+    )
+}
+}
+    
+open func diagnostics(bindingId: String, path: String, version: Int64, items: [LanguageDiagnostic])  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentlistener_diagnostics(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(bindingId),
+        FfiConverterString.lower(path),
+        FfiConverterInt64.lower(version),
+        FfiConverterSequenceTypeLanguageDiagnostic.lower(items),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceTypeScriptDocumentListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceTypeScriptDocumentListener = UniffiVTableCallbackInterfaceTypeScriptDocumentListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeTypeScriptDocumentListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface TypeScriptDocumentListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeTypeScriptDocumentListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface TypeScriptDocumentListener: handle missing in uniffiClone")
+            }
+        },
+        status: { (
+            uniffiHandle: UInt64,
+            bindingId: RustBuffer,
+            state: RustBuffer,
+            detail: RustBuffer,
+            attempt: UInt32,
+            delaySeconds: UInt32,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            nonisolated(unsafe) let bindingId = bindingId
+            nonisolated(unsafe) let state = state
+            nonisolated(unsafe) let detail = detail
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeTypeScriptDocumentListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.status(
+                     bindingId: try FfiConverterString.lift(bindingId),
+                     state: try FfiConverterString.lift(state),
+                     detail: try FfiConverterString.lift(detail),
+                     attempt: try FfiConverterUInt32.lift(attempt),
+                     delaySeconds: try FfiConverterUInt32.lift(delaySeconds)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        diagnostics: { (
+            uniffiHandle: UInt64,
+            bindingId: RustBuffer,
+            path: RustBuffer,
+            version: Int64,
+            items: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            nonisolated(unsafe) let bindingId = bindingId
+            nonisolated(unsafe) let path = path
+            nonisolated(unsafe) let items = items
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeTypeScriptDocumentListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.diagnostics(
+                     bindingId: try FfiConverterString.lift(bindingId),
+                     path: try FfiConverterString.lift(path),
+                     version: try FfiConverterInt64.lift(version),
+                     items: try FfiConverterSequenceTypeLanguageDiagnostic.lift(items)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceTypeScriptDocumentListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceTypeScriptDocumentListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitTypeScriptDocumentListener() {
+    uniffi_mink_lsp_fn_init_callback_vtable_typescriptdocumentlistener(UniffiCallbackInterfaceTypeScriptDocumentListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTypeScriptDocumentListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<TypeScriptDocumentListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = TypeScriptDocumentListener
+
+    public static func lift(_ handle: UInt64) throws -> TypeScriptDocumentListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return TypeScriptDocumentListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: TypeScriptDocumentListener) -> UInt64 {
+         if let rustImpl = value as? TypeScriptDocumentListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TypeScriptDocumentListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TypeScriptDocumentListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTypeScriptDocumentListener_lift(_ handle: UInt64) throws -> TypeScriptDocumentListener {
+    return try FfiConverterTypeTypeScriptDocumentListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTypeScriptDocumentListener_lower(_ value: TypeScriptDocumentListener) -> UInt64 {
+    return FfiConverterTypeTypeScriptDocumentListener.lower(value)
+}
+
+
+
+
+
+
+public protocol TypeScriptDocumentPermitProtocol: AnyObject, Sendable {
+    
+    func bindingId()  -> String
+    
+}
+open class TypeScriptDocumentPermit: TypeScriptDocumentPermitProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_lsp_fn_clone_typescriptdocumentpermit(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_lsp_fn_free_typescriptdocumentpermit(handle, $0) }
+    }
+
+    
+
+    
+open func bindingId() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentpermit_binding_id(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTypeScriptDocumentPermit: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TypeScriptDocumentPermit
+
+    public static func lift(_ handle: UInt64) throws -> TypeScriptDocumentPermit {
+        return TypeScriptDocumentPermit(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TypeScriptDocumentPermit) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TypeScriptDocumentPermit {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TypeScriptDocumentPermit, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTypeScriptDocumentPermit_lift(_ handle: UInt64) throws -> TypeScriptDocumentPermit {
+    return try FfiConverterTypeTypeScriptDocumentPermit.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTypeScriptDocumentPermit_lower(_ value: TypeScriptDocumentPermit) -> UInt64 {
+    return FfiConverterTypeTypeScriptDocumentPermit.lower(value)
+}
+
+
+
+
+
+
+/**
+ * An immutable route captured before enqueue; it can never acquire a later permit.
+ */
+public protocol TypeScriptDocumentSessionProtocol: AnyObject, Sendable {
+    
+    func bindingId()  -> String
+    
+    func cancelReferenceSearch(searchId: String)  -> Bool
+    
+    func closeDocument(path: String) throws 
+    
+    func completion(path: String, line: UInt32, character: UInt32, reason: CompletionReason) async throws  -> CompletionResult
+    
+    func findDefinition(path: String, line: UInt32, character: UInt32) async throws  -> NavigationResult
+    
+    func findImplementations(path: String, line: UInt32, character: UInt32) async throws  -> NavigationResult
+    
+    func findTypeDefinition(path: String, line: UInt32, character: UInt32) async throws  -> NavigationResult
+    
+    func hover(path: String, line: UInt32, character: UInt32) async throws  -> HoverResult
+    
+    func peekDefinition(path: String, line: UInt32, character: UInt32, contextLines: UInt32) async throws  -> PeekResult
+    
+    func quickActions(path: String, line: UInt32, character: UInt32, diagnostics: [LanguageDiagnostic]) throws  -> [QuickAction]
+    
+    func referenceSearchPage(searchId: String, offset: UInt32, pageSize: UInt32) throws  -> ReferenceSearchPage
+    
+    func renamePlaceholder(path: String, line: UInt32, character: UInt32) throws  -> String
+    
+    func resolveCompletion(path: String, data: String) async throws  -> CompletionItem
+    
+    func reviewAction(path: String, payload: String) throws  -> [ReviewChange]
+    
+    func reviewFormat(path: String) throws  -> [ReviewChange]
+    
+    func reviewFormatSelection(path: String, range: LspRange) throws  -> [ReviewChange]
+    
+    func reviewRename(path: String, line: UInt32, character: UInt32, newName: String) throws  -> [ReviewChange]
+    
+    func signatureHelp(path: String, line: UInt32, character: UInt32) async throws  -> SignatureHelp?
+    
+    func startReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32) async throws  -> ReferenceSearchPage
+    
+    func streamReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32, listener: ReferenceListener?) async throws  -> ReferenceSearchPage
+    
+    func syncDocument(path: String, text: String, version: Int64) throws 
+    
+    func validateReferenceSearch(searchId: String) throws  -> ReferenceSearchValidation
+    
+    func validateReview(changes: [ReviewChange]) throws 
+    
+}
+/**
+ * An immutable route captured before enqueue; it can never acquire a later permit.
+ */
+open class TypeScriptDocumentSession: TypeScriptDocumentSessionProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_lsp_fn_clone_typescriptdocumentsession(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_lsp_fn_free_typescriptdocumentsession(handle, $0) }
+    }
+
+    
+
+    
+open func bindingId() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_binding_id(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func cancelReferenceSearch(searchId: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_cancel_reference_search(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(searchId),uniffiCallStatus
+    )
+})
+}
+    
+open func closeDocument(path: String)throws   {try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_close_document(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
+}
+    
+open func completion(path: String, line: UInt32, character: UInt32, reason: CompletionReason)async throws  -> CompletionResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_typescriptdocumentsession_completion(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterTypeCompletionReason_lower(reason)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeCompletionResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func findDefinition(path: String, line: UInt32, character: UInt32)async throws  -> NavigationResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_typescriptdocumentsession_find_definition(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNavigationResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func findImplementations(path: String, line: UInt32, character: UInt32)async throws  -> NavigationResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_typescriptdocumentsession_find_implementations(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNavigationResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func findTypeDefinition(path: String, line: UInt32, character: UInt32)async throws  -> NavigationResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_typescriptdocumentsession_find_type_definition(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeNavigationResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func hover(path: String, line: UInt32, character: UInt32)async throws  -> HoverResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_typescriptdocumentsession_hover(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeHoverResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func peekDefinition(path: String, line: UInt32, character: UInt32, contextLines: UInt32)async throws  -> PeekResult  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_typescriptdocumentsession_peek_definition(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterUInt32.lower(contextLines)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypePeekResult_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func quickActions(path: String, line: UInt32, character: UInt32, diagnostics: [LanguageDiagnostic])throws  -> [QuickAction]  {
+    return try  FfiConverterSequenceTypeQuickAction.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_quick_actions(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterUInt32.lower(line),
+        FfiConverterUInt32.lower(character),
+        FfiConverterSequenceTypeLanguageDiagnostic.lower(diagnostics),uniffiCallStatus
+    )
+})
+}
+    
+open func referenceSearchPage(searchId: String, offset: UInt32, pageSize: UInt32)throws  -> ReferenceSearchPage  {
+    return try  FfiConverterTypeReferenceSearchPage_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_reference_search_page(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(searchId),
+        FfiConverterUInt32.lower(offset),
+        FfiConverterUInt32.lower(pageSize),uniffiCallStatus
+    )
+})
+}
+    
+open func renamePlaceholder(path: String, line: UInt32, character: UInt32)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_rename_placeholder(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterUInt32.lower(line),
+        FfiConverterUInt32.lower(character),uniffiCallStatus
+    )
+})
+}
+    
+open func resolveCompletion(path: String, data: String)async throws  -> CompletionItem  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_typescriptdocumentsession_resolve_completion(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterString.lower(data)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeCompletionItem_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func reviewAction(path: String, payload: String)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_review_action(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(payload),uniffiCallStatus
+    )
+})
+}
+    
+open func reviewFormat(path: String)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_review_format(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+})
+}
+    
+open func reviewFormatSelection(path: String, range: LspRange)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_review_format_selection(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterTypeLspRange_lower(range),uniffiCallStatus
+    )
+})
+}
+    
+open func reviewRename(path: String, line: UInt32, character: UInt32, newName: String)throws  -> [ReviewChange]  {
+    return try  FfiConverterSequenceTypeReviewChange.lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_review_rename(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterUInt32.lower(line),
+        FfiConverterUInt32.lower(character),
+        FfiConverterString.lower(newName),uniffiCallStatus
+    )
+})
+}
+    
+open func signatureHelp(path: String, line: UInt32, character: UInt32)async throws  -> SignatureHelp?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_typescriptdocumentsession_signature_help(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeSignatureHelp.lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func startReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32)async throws  -> ReferenceSearchPage  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_typescriptdocumentsession_start_reference_search(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterBool.lower(includeDeclaration),FfiConverterUInt32.lower(pageSize)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReferenceSearchPage_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func streamReferenceSearch(path: String, line: UInt32, character: UInt32, includeDeclaration: Bool, pageSize: UInt32, listener: ReferenceListener?)async throws  -> ReferenceSearchPage  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_typescriptdocumentsession_stream_reference_search(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterUInt32.lower(line),FfiConverterUInt32.lower(character),FfiConverterBool.lower(includeDeclaration),FfiConverterUInt32.lower(pageSize),FfiConverterOptionTypeReferenceListener.lower(listener)
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_rust_buffer,
+            completeFunc: ffi_mink_lsp_rust_future_complete_rust_buffer,
+            freeFunc: ffi_mink_lsp_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeReferenceSearchPage_lift,
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func syncDocument(path: String, text: String, version: Int64)throws   {try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_sync_document(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(text),
+        FfiConverterInt64.lower(version),uniffiCallStatus
+    )
+}
+}
+    
+open func validateReferenceSearch(searchId: String)throws  -> ReferenceSearchValidation  {
+    return try  FfiConverterTypeReferenceSearchValidation_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_validate_reference_search(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(searchId),uniffiCallStatus
+    )
+})
+}
+    
+open func validateReview(changes: [ReviewChange])throws   {try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptdocumentsession_validate_review(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeReviewChange.lower(changes),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTypeScriptDocumentSession: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TypeScriptDocumentSession
+
+    public static func lift(_ handle: UInt64) throws -> TypeScriptDocumentSession {
+        return TypeScriptDocumentSession(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TypeScriptDocumentSession) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TypeScriptDocumentSession {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TypeScriptDocumentSession, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTypeScriptDocumentSession_lift(_ handle: UInt64) throws -> TypeScriptDocumentSession {
+    return try FfiConverterTypeTypeScriptDocumentSession.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTypeScriptDocumentSession_lower(_ value: TypeScriptDocumentSession) -> UInt64 {
+    return FfiConverterTypeTypeScriptDocumentSession.lower(value)
+}
+
+
+
+
+
+
+/**
+ * One workspace trust lifetime. Standalone callers must pass `trusted=false`.
+ */
+public protocol TypeScriptLaunchPolicyProtocol: AnyObject, Sendable {
+    
+    /**
+     * Deny all prior launches while preserving the desired trust state.
+     */
+    func invalidate()  -> TypeScriptRevocation
+    
+    /**
+     * Probe permitted sources without executing a process or emitting lifecycle events.
+     */
+    func resolve(document: TypeScriptDocumentPermit)  -> TypeScriptSelection?
+    
+    /**
+     * Deny immediately. Await any returned receipt before explicitly regranting.
+     */
+    func setTrusted(trusted: Bool)  -> TypeScriptRevocation?
+    
+}
+/**
+ * One workspace trust lifetime. Standalone callers must pass `trusted=false`.
+ */
+open class TypeScriptLaunchPolicy: TypeScriptLaunchPolicyProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_lsp_fn_clone_typescriptlaunchpolicy(self.handle, $0) }
+    }
+public convenience init(workspaceRoot: String, trusted: Bool) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_constructor_typescriptlaunchpolicy_new(
+        FfiConverterString.lower(workspaceRoot),
+        FfiConverterBool.lower(trusted),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_lsp_fn_free_typescriptlaunchpolicy(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Deny all prior launches while preserving the desired trust state.
+     */
+open func invalidate() -> TypeScriptRevocation  {
+    return try!  FfiConverterTypeTypeScriptRevocation_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptlaunchpolicy_invalidate(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Probe permitted sources without executing a process or emitting lifecycle events.
+     */
+open func resolve(document: TypeScriptDocumentPermit) -> TypeScriptSelection?  {
+    return try!  FfiConverterOptionTypeTypeScriptSelection.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptlaunchpolicy_resolve(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeTypeScriptDocumentPermit_lower(document),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Deny immediately. Await any returned receipt before explicitly regranting.
+     */
+open func setTrusted(trusted: Bool) -> TypeScriptRevocation?  {
+    return try!  FfiConverterOptionTypeTypeScriptRevocation.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptlaunchpolicy_set_trusted(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(trusted),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTypeScriptLaunchPolicy: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TypeScriptLaunchPolicy
+
+    public static func lift(_ handle: UInt64) throws -> TypeScriptLaunchPolicy {
+        return TypeScriptLaunchPolicy(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TypeScriptLaunchPolicy) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TypeScriptLaunchPolicy {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TypeScriptLaunchPolicy, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTypeScriptLaunchPolicy_lift(_ handle: UInt64) throws -> TypeScriptLaunchPolicy {
+    return try FfiConverterTypeTypeScriptLaunchPolicy.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTypeScriptLaunchPolicy_lower(_ value: TypeScriptLaunchPolicy) -> UInt64 {
+    return FfiConverterTypeTypeScriptLaunchPolicy.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Cleanup acknowledgement; it is never permission to launch or restore trust.
+ */
+public protocol TypeScriptRevocationProtocol: AnyObject, Sendable {
+    
+    func generation()  -> UInt64
+    
+    func waitForCompletion() async throws 
+    
+    func workspaceRoot()  -> String
+    
+}
+/**
+ * Cleanup acknowledgement; it is never permission to launch or restore trust.
+ */
+open class TypeScriptRevocation: TypeScriptRevocationProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_lsp_fn_clone_typescriptrevocation(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_lsp_fn_free_typescriptrevocation(handle, $0) }
+    }
+
+    
+
+    
+open func generation() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptrevocation_generation(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func waitForCompletion()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_mink_lsp_fn_method_typescriptrevocation_wait_for_completion(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_mink_lsp_rust_future_poll_void,
+            completeFunc: ffi_mink_lsp_rust_future_complete_void,
+            freeFunc: ffi_mink_lsp_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeLspError_lift
+        )
+}
+    
+open func workspaceRoot() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptrevocation_workspace_root(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTypeScriptRevocation: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TypeScriptRevocation
+
+    public static func lift(_ handle: UInt64) throws -> TypeScriptRevocation {
+        return TypeScriptRevocation(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TypeScriptRevocation) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TypeScriptRevocation {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TypeScriptRevocation, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTypeScriptRevocation_lift(_ handle: UInt64) throws -> TypeScriptRevocation {
+    return try FfiConverterTypeTypeScriptRevocation.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTypeScriptRevocation_lower(_ value: TypeScriptRevocation) -> UInt64 {
+    return FfiConverterTypeTypeScriptRevocation.lower(value)
+}
+
+
+
+
+
+
+public protocol TypeScriptRoutingAuthorityProtocol: AnyObject, Sendable {
+    
+    func beginDocumentChange(viewId: String, documentIncarnation: String)  -> UInt64
+    
+    func beginRosterChange()  -> UInt64
+    
+    /**
+     * Untitled, noneditable and disabled documents return before any filesystem probe.
+     */
+    func publishDocument(expectedRosterEpoch: UInt64, expectedDocumentRevision: UInt64, viewId: String, documentIncarnation: String, workspaceIncarnation: String?, path: String?, language: String, editable: Bool, pluginEnabled: Bool, contentRevision: Int64)  -> TypeScriptDocumentPermit?
+    
+    /**
+     * Call off-main: canonicalization precedes atomic compare-and-publication.
+     */
+    func publishWorkspaces(expectedEpoch: UInt64, workspaces: [TypeScriptWorkspaceIdentity], complete: Bool)  -> Bool
+    
+    func retireDocument(viewId: String, documentIncarnation: String) 
+    
+}
+open class TypeScriptRoutingAuthority: TypeScriptRoutingAuthorityProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_lsp_fn_clone_typescriptroutingauthority(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_lsp_fn_free_typescriptroutingauthority(handle, $0) }
+    }
+
+    
+
+    
+open func beginDocumentChange(viewId: String, documentIncarnation: String) -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptroutingauthority_begin_document_change(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(viewId),
+        FfiConverterString.lower(documentIncarnation),uniffiCallStatus
+    )
+})
+}
+    
+open func beginRosterChange() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptroutingauthority_begin_roster_change(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Untitled, noneditable and disabled documents return before any filesystem probe.
+     */
+open func publishDocument(expectedRosterEpoch: UInt64, expectedDocumentRevision: UInt64, viewId: String, documentIncarnation: String, workspaceIncarnation: String?, path: String?, language: String, editable: Bool, pluginEnabled: Bool, contentRevision: Int64) -> TypeScriptDocumentPermit?  {
+    return try!  FfiConverterOptionTypeTypeScriptDocumentPermit.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptroutingauthority_publish_document(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(expectedRosterEpoch),
+        FfiConverterUInt64.lower(expectedDocumentRevision),
+        FfiConverterString.lower(viewId),
+        FfiConverterString.lower(documentIncarnation),
+        FfiConverterOptionString.lower(workspaceIncarnation),
+        FfiConverterOptionString.lower(path),
+        FfiConverterString.lower(language),
+        FfiConverterBool.lower(editable),
+        FfiConverterBool.lower(pluginEnabled),
+        FfiConverterInt64.lower(contentRevision),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Call off-main: canonicalization precedes atomic compare-and-publication.
+     */
+open func publishWorkspaces(expectedEpoch: UInt64, workspaces: [TypeScriptWorkspaceIdentity], complete: Bool) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptroutingauthority_publish_workspaces(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(expectedEpoch),
+        FfiConverterSequenceTypeTypeScriptWorkspaceIdentity.lower(workspaces),
+        FfiConverterBool.lower(complete),uniffiCallStatus
+    )
+})
+}
+    
+open func retireDocument(viewId: String, documentIncarnation: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptroutingauthority_retire_document(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(viewId),
+        FfiConverterString.lower(documentIncarnation),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTypeScriptRoutingAuthority: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TypeScriptRoutingAuthority
+
+    public static func lift(_ handle: UInt64) throws -> TypeScriptRoutingAuthority {
+        return TypeScriptRoutingAuthority(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TypeScriptRoutingAuthority) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TypeScriptRoutingAuthority {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TypeScriptRoutingAuthority, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTypeScriptRoutingAuthority_lift(_ handle: UInt64) throws -> TypeScriptRoutingAuthority {
+    return try FfiConverterTypeTypeScriptRoutingAuthority.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTypeScriptRoutingAuthority_lower(_ value: TypeScriptRoutingAuthority) -> UInt64 {
+    return FfiConverterTypeTypeScriptRoutingAuthority.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Opaque approval for one executable identity and one trust generation.
+ */
+public protocol TypeScriptSelectionProtocol: AnyObject, Sendable {
+    
+    func executablePath()  -> String
+    
+    /**
+     * Blocking startup; callers must open sessions off the UI thread.
+     */
+    func `open`(language: String, listener: LanguageListener) throws  -> LanguageServerSession
+    
+    func source()  -> TypeScriptToolSource
+    
+}
+/**
+ * Opaque approval for one executable identity and one trust generation.
+ */
+open class TypeScriptSelection: TypeScriptSelectionProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_mink_lsp_fn_clone_typescriptselection(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_mink_lsp_fn_free_typescriptselection(handle, $0) }
+    }
+
+    
+
+    
+open func executablePath() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptselection_executable_path(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Blocking startup; callers must open sessions off the UI thread.
+     */
+open func `open`(language: String, listener: LanguageListener)throws  -> LanguageServerSession  {
+    return try  FfiConverterTypeLanguageServerSession_lift(try rustCallWithError(FfiConverterTypeLspError_lift) {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptselection_open(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(language),
+        FfiConverterTypeLanguageListener_lower(listener),uniffiCallStatus
+    )
+})
+}
+    
+open func source() -> TypeScriptToolSource  {
+    return try!  FfiConverterTypeTypeScriptToolSource_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_method_typescriptselection_source(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTypeScriptSelection: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TypeScriptSelection
+
+    public static func lift(_ handle: UInt64) throws -> TypeScriptSelection {
+        return TypeScriptSelection(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TypeScriptSelection) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TypeScriptSelection {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TypeScriptSelection, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTypeScriptSelection_lift(_ handle: UInt64) throws -> TypeScriptSelection {
+    return try FfiConverterTypeTypeScriptSelection.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTypeScriptSelection_lower(_ value: TypeScriptSelection) -> UInt64 {
+    return FfiConverterTypeTypeScriptSelection.lower(value)
 }
 
 
@@ -4139,6 +5692,60 @@ public func FfiConverterTypeTextEdit_lift(_ buf: RustBuffer) throws -> TextEdit 
 }
 
 
+public struct TypeScriptWorkspaceIdentity: Equatable, Hashable {
+    public var incarnation: String
+    public var root: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(incarnation: String, root: String?) {
+        self.incarnation = incarnation
+        self.root = root
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TypeScriptWorkspaceIdentity: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTypeScriptWorkspaceIdentity: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TypeScriptWorkspaceIdentity {
+        return
+            try TypeScriptWorkspaceIdentity(
+                incarnation: FfiConverterString.read(from: &buf), 
+                root: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TypeScriptWorkspaceIdentity, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.incarnation, into: &buf)
+        FfiConverterOptionString.write(value.root, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTypeScriptWorkspaceIdentity_lift(_ buf: RustBuffer) throws -> TypeScriptWorkspaceIdentity {
+    return try FfiConverterTypeTypeScriptWorkspaceIdentity.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTypeScriptWorkspaceIdentity_lower(_ value: TypeScriptWorkspaceIdentity) -> RustBuffer {
+    return FfiConverterTypeTypeScriptWorkspaceIdentity.lower(value)
+}
+
+
 /**
  * One reference or implementation count value.
  */
@@ -4623,6 +6230,79 @@ public func FfiConverterTypeReferenceSearchStatus_lift(_ buf: RustBuffer) throws
 
 
 
+
+public enum TypeScriptToolSource: Equatable, Hashable {
+    
+    case bundled
+    case home
+    case path
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TypeScriptToolSource: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTypeScriptToolSource: FfiConverterRustBuffer {
+    typealias SwiftType = TypeScriptToolSource
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TypeScriptToolSource {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .bundled
+        
+        case 2: return .home
+        
+        case 3: return .path
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TypeScriptToolSource, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .bundled:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .home:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .path:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTypeScriptToolSource_lift(_ buf: RustBuffer) throws -> TypeScriptToolSource {
+    return try FfiConverterTypeTypeScriptToolSource.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTypeScriptToolSource_lower(_ value: TypeScriptToolSource) -> RustBuffer {
+    return FfiConverterTypeTypeScriptToolSource.lower(value)
+}
+
+
+
 /**
  * State of one usage count value. `Pending` carries no count, so it can
  * never be mistaken for a confirmed zero.
@@ -4773,6 +6453,78 @@ fileprivate struct FfiConverterOptionTypeReferenceListener: FfiConverterRustBuff
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeReferenceListener.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTypeScriptDocumentPermit: FfiConverterRustBuffer {
+    typealias SwiftType = TypeScriptDocumentPermit?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTypeScriptDocumentPermit.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTypeScriptDocumentPermit.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTypeScriptRevocation: FfiConverterRustBuffer {
+    typealias SwiftType = TypeScriptRevocation?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTypeScriptRevocation.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTypeScriptRevocation.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTypeScriptSelection: FfiConverterRustBuffer {
+    typealias SwiftType = TypeScriptSelection?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTypeScriptSelection.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTypeScriptSelection.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -5225,6 +6977,31 @@ fileprivate struct FfiConverterSequenceTypeTextEdit: FfiConverterRustBuffer {
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTypeScriptWorkspaceIdentity: FfiConverterRustBuffer {
+    typealias SwiftType = [TypeScriptWorkspaceIdentity]
+
+    public static func write(_ value: [TypeScriptWorkspaceIdentity], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTypeScriptWorkspaceIdentity.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TypeScriptWorkspaceIdentity] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TypeScriptWorkspaceIdentity]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTypeScriptWorkspaceIdentity.read(from: &buf))
+        }
+        return seq
+    }
+}
 private let UNIFFI_RUST_FUTURE_POLL_READY: Int8 = 0
 private let UNIFFI_RUST_FUTURE_POLL_WAKE: Int8 = 1
 
@@ -5326,6 +7103,13 @@ public func lspServerCommand(language: String) -> String?  {
     )
 })
 }
+public func typeScriptRoutingAuthority() -> TypeScriptRoutingAuthority  {
+    return try!  FfiConverterTypeTypeScriptRoutingAuthority_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_lsp_fn_func_type_script_routing_authority(uniffiCallStatus
+    )
+})
+}
 /**
  * Runs the zero-spawn local companion validator for `language` (#90/#91).
  */
@@ -5369,6 +7153,7 @@ private let initializationResult: InitializationResult = {
 
     uniffiCallbackInitLanguageListener()
     uniffiCallbackInitReferenceListener()
+    uniffiCallbackInitTypeScriptDocumentListener()
     return InitializationResult.ok
 }()
 

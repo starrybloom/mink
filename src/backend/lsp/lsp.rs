@@ -27,6 +27,8 @@ pub use csharp::{
 };
 pub use engine::{
     LanguageBackend, LanguageServerSession, ResolveEnv, StdioLaunch, StdioLspBackend, ToolResolver,
+    TypeScriptLaunchPolicy, TypeScriptRevocation, TypeScriptSelection, TypeScriptToolSource,
+    TypeScriptWorkspaceIdentity, TypeScriptRoutingAuthority, TypeScriptDocumentPermit, TypeScriptDocumentListener, TypeScriptDocumentSession, type_script_routing_authority,
 };
 pub use spelling::SpellingDiagnostic;
 
@@ -77,6 +79,10 @@ pub fn companion_tool_available(
     tools_dir: Option<String>,
 ) -> bool {
     let trimmed = language.trim().to_ascii_lowercase();
+    if engine::typescript_policy::is_typescript(&trimmed) {
+        // A path-only probe cannot prove current document ownership.
+        return false;
+    }
     let tools = tools_dir
         .as_deref()
         .map(Path::new)
