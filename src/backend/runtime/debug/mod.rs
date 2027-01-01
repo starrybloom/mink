@@ -657,6 +657,10 @@ impl DebugState {
         session_id: u64,
         updated_files: Vec<DebugEnvVar>,
     ) -> HotReloadApplyResult {
+        let was_paused = self
+            .sessions
+            .get_session(session_id)
+            .is_some_and(|session| session.snapshot().stage == DebugSessionStage::Paused);
         let (result, updates) = self.apply_hot_reload_checked(session_id, updated_files);
         let applied_any = result
             .modules
@@ -705,6 +709,16 @@ impl DebugState {
                 session_id,
                 DebugConsoleCategory::HotReload,
                 format!("Hot Reload {line}"),
+                0,
+                false,
+                None,
+            );
+        }
+        if was_paused && result.applied {
+            sink.append_console(
+                session_id,
+                DebugConsoleCategory::HotReload,
+                "Code changes applied while paused. The call already running finishes the old code. The next call runs the new code.".to_string(),
                 0,
                 false,
                 None,

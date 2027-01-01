@@ -608,23 +608,27 @@ public final class DebugController {
         activeSessionID.map(hotReloadOffSessionIDs.contains) ?? false
     }
 
-    /// Updates apply only to a running process.
+    /// Updates apply to a running or paused process; applying does not resume it.
     public var canApplyHotReload: Bool {
         guard let session = activeSession, !isHistoricalMode, !isHotReloadOff else { return false }
-        return session.hotReloadSupported && session.stage == .running
+        return session.hotReloadSupported && (session.stage == .running || session.stage == .paused)
     }
 
     public var hotReloadBlockedReason: String? {
-        if isHotReloadOff { return "Hot Reload is off for this process. Rebuild and restart." }
-        if activeSession?.stage == .paused {
-            return "Hot Reload requires a running app. Continue debugging, then choose Apply Code Changes."
-        }
-        return nil
+        return isHotReloadOff ? "Hot Reload is off for this process. Rebuild and restart." : nil
     }
 
-    /// Set after a save while paused: nothing was applied or queued.
-    public var showsPausedHotReloadNotice: Bool {
-        activeSession?.stage == .paused && lastHotReloadResult?.outcome == .runningRequired && !isHotReloadOff
+    /// Sessions that applied code changes at the pause they are still in (#836).
+    private var appliedWhilePausedSessionIDs: Set<UInt64> = []
+    private var dismissedAppliedWhilePausedSessionIDs: Set<UInt64> = []
+    private var applyingCodeChangesSessionIDs: Set<UInt64> = []
+    public var appliedWhilePausedAtCurrentStop: Bool {
+        guard let session = activeSession, session.stage == .paused, !isHistoricalMode, !isHotReloadOff else { return false }
+        return appliedWhilePausedSessionIDs.contains(session.sessionId)
+    }
+    public var showsAppliedWhilePausedNotice: Bool {
+        guard appliedWhilePausedAtCurrentStop, let session = activeSession else { return false }
+        return !dismissedAppliedWhilePausedSessionIDs.contains(session.sessionId)
     }
 
     // MARK: - Historical snapshots (#490)
@@ -1053,6 +1057,7 @@ public final class DebugController {
         evictedSessionIDs.insert(sessionID)
         sessionCaches.removeValue(forKey: sessionID)
         hotReloadOffSessionIDs.remove(sessionID)
+        appliedWhilePausedSessionIDs.remove(sessionID)
         applicationInputDrafts[sessionID] = nil
         webLaunchStates[sessionID] = nil
         webLaunchRequests[sessionID] = nil
@@ -1147,6 +1152,7 @@ public final class DebugController {
         }
 
         upsertSession(snapshot)
+        if snapshot.stage != .paused { appliedWhilePausedSessionIDs.remove(snapshot.sessionId) }
         if isStoppingLaunch, !launchExistingSessionIDs.contains(snapshot.sessionId),
            snapshot.ownership == .launched, !snapshot.stage.isTerminal, let backend {
             stopSessionOnce(snapshot.sessionId, backend: backend)
@@ -1224,6 +1230,12 @@ public final class DebugController {
                 loadedInspectionStop = nil
             }
             activePerfTipElapsedMs = snapshot.elapsedSinceResumeMs
+            // Applying code changes renumbers the stop it is paused at (#836): the
+            // same stop, so the editor and a closed exception helper stay as they are.
+            let refreshedByApply = previousStage == .paused && applyingCodeChangesSessionIDs.contains(snapshot.sessionId)
+            if refreshedByApply, dismissedExceptionStops[snapshot.sessionId] == previous?.stopGeneration {
+                dismissedExceptionStops[snapshot.sessionId] = snapshot.stopGeneration
+            }
             if activeExceptionHelper == nil,
                let cached = sessionCaches[snapshot.sessionId]?.exceptionHelper,
                cached.stopGeneration == snapshot.stopGeneration {
@@ -1235,7 +1247,7 @@ public final class DebugController {
                 loadInspectionForActiveSession(preserveSelection: false)
             }
             if enteringNewStop { perfTipIntervalMessage = nil }
-            if enteringNewStop && !hasPendingTransientStop(for: snapshot.sessionId) {
+            if enteringNewStop && !refreshedByApply && !hasPendingTransientStop(for: snapshot.sessionId) {
                 navigateToActivePausedLocation(for: snapshot)
             }
             applyPendingTransientStopIfNeeded(for: snapshot)
@@ -4143,8 +4155,8 @@ public final class DebugController {
         if lastHotReloadResult?.outcome == .rejected, lastHotReloadResult?.modules.isEmpty == false {
             return "Hot Reload · Validation failed · Zero changes applied"
         }
-        if showsPausedHotReloadNotice {
-            return "Paused · Changes saved · Resume, then choose Apply Code Changes"
+        if appliedWhilePausedAtCurrentStop {
+            return "Paused · Code changes applied · Next call runs the new code"
         }
         if let failure = memorySnapshotFailure {
             if failure.requiresRunningApp {
@@ -4226,9 +4238,11 @@ public final class DebugController {
     public func applyCodeChanges(updatedFiles: [DebugEnvVar]) {
         guard let session = activeSession, !isHotReloadOff else { return }
         let sessionID = session.sessionId
+        applyingCodeChangesSessionIDs.insert(sessionID)
         perform(.control(sessionID), {
             $0.applyHotReload(sessionID: sessionID, updatedFiles: updatedFiles)
         }) { controller, result in
+            controller.applyingCodeChangesSessionIDs.remove(sessionID)
             controller.recordHotReload(result, for: sessionID)
             guard controller.activeSessionID == sessionID else { return }
             controller.lastHotReloadResult = result
@@ -4239,13 +4253,25 @@ public final class DebugController {
     private func recordHotReload(_ result: HotReloadApplyResult, for sessionID: UInt64) {
         updateCache(sessionID) { cache in
             cache.hotReload = result
+            recordAppliedWhilePaused(result, for: sessionID)
             if result.outcome.turnsHotReloadOff { hotReloadOffSessionIDs.insert(sessionID) }
         }
     }
 
-    public func dismissPausedHotReloadNotice() {
+    /// A later update that did not apply takes the success wording back.
+    private func recordAppliedWhilePaused(_ result: HotReloadApplyResult, for sessionID: UInt64) {
+        guard result.outcome != .noChanges else { return }
+        guard result.applied, sessions.first(where: { $0.sessionId == sessionID })?.stage == .paused else {
+            appliedWhilePausedSessionIDs.remove(sessionID)
+            return
+        }
+        appliedWhilePausedSessionIDs.insert(sessionID)
+        dismissedAppliedWhilePausedSessionIDs.remove(sessionID)
+    }
+
+    public func dismissAppliedWhilePausedNotice() {
         guard let sessionID = activeSessionID else { return }
-        clearRunningRequiredResult(for: sessionID)
+        dismissedAppliedWhilePausedSessionIDs.insert(sessionID)
     }
 
     /// "Resume first" guidance is stale once the app runs.
