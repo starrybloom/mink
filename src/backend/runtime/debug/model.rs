@@ -564,6 +564,53 @@ pub struct DiagnosticTelemetrySample {
     pub gc_generation: Option<u32>,
 }
 
+/// Identity retained from EventPipe method/module metadata for resolving a
+/// CPU profile frame to its verified source definition (#833).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct CpuFrameSourceIdentity {
+    pub module_id: u64,
+    pub method_token: u32,
+    pub method_signature: String,
+    pub module_load_generation: u64,
+}
+
+/// Explicit reason a CPU frame could not be resolved to a source location.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CpuFrameSourceUnavailableReason {
+    ExternalCode,
+    UnresolvedFrame,
+    MissingIdentity,
+    SessionUnavailable,
+    ModuleUnavailable,
+    ModuleReloaded,
+    ModuleIdentityMismatch,
+    PdbUnavailable,
+    PdbMismatch,
+    MethodUnavailable,
+    AmbiguousSource,
+    SourceFileUnavailable,
+}
+
+/// Verified source definition for one CPU profile frame.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CpuFrameSourceLocation {
+    pub file_path: String,
+    pub line: u32,
+    pub column: Option<u32>,
+    pub module_mvid: String,
+    pub is_async_state_machine: bool,
+}
+
+/// Result of resolving one CPU profile frame source off the UI thread.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CpuFrameSourceResolution {
+    pub session_id: u64,
+    pub resolved: bool,
+    pub location: Option<CpuFrameSourceLocation>,
+    pub unavailable_reason: Option<CpuFrameSourceUnavailableReason>,
+    pub message: String,
+}
+
 /// One node in the CPU profiler call tree.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct CpuProfileNode {
@@ -578,6 +625,7 @@ pub struct CpuProfileNode {
     pub is_unresolved: bool,
     pub source_file: Option<String>,
     pub source_line: Option<u32>,
+    pub source_identity: Option<CpuFrameSourceIdentity>,
     pub children: Vec<CpuProfileNode>,
 }
 
