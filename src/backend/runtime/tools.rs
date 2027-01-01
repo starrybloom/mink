@@ -1447,7 +1447,8 @@ impl WorkspaceTools {
         .unwrap_or_default()
     }
 
-    /// Fetches locals and autos for one frame.
+    /// Fetches locals and autos for one frame. `source_text` is the live open
+    /// editor buffer; `None` lets the backend fall back to reading the file.
     pub fn debug_get_variables(
         &self,
         session_id: u64,
@@ -1455,6 +1456,7 @@ impl WorkspaceTools {
         frame_id: i64,
         source_file: Option<String>,
         paused_line: Option<u32>,
+        source_text: Option<String>,
     ) -> Option<DebugVariablesSnapshot> {
         let state = lock(&self.inner).debug.clone();
         let session = state.sessions.get_session(session_id)?;
@@ -1465,6 +1467,7 @@ impl WorkspaceTools {
             frame_id,
             source_file.as_deref(),
             paused_line.unwrap_or(0),
+            source_text.as_deref(),
             &state.change_tracker,
             &inspector,
         )

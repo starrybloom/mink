@@ -885,7 +885,8 @@ fn scope_slug(kind: ScopeKind) -> &'static str {
 }
 
 /// Fetches Locals/Arguments/Return Value variables and builds Autos from
-/// source references while tracking value changes across stops.
+/// source references while tracking value changes across stops. `source_text`
+/// is the live editor buffer when the file is open; `None` falls back to disk.
 #[allow(clippy::too_many_arguments)]
 pub fn fetch_variables(
     session_id: u64,
@@ -893,6 +894,7 @@ pub fn fetch_variables(
     frame_id: i64,
     source_file: Option<&str>,
     paused_line: u32,
+    source_text: Option<&str>,
     tracker: &VariableChangeTracker,
     inspector: &dyn DapInspector,
 ) -> Result<DebugVariablesSnapshot, String> {
@@ -949,10 +951,14 @@ pub fn fetch_variables(
         }
     }
 
-    let extracted = source_file
-        .and_then(|path| fs::read_to_string(path).ok())
-        .map(|text| extract_autos_expressions(&text, paused_line))
-        .unwrap_or_default();
+    let extracted = match source_text {
+        // Any live buffer, including an empty one, supersedes the disk copy.
+        Some(text) => extract_autos_expressions(text, paused_line),
+        None => source_file
+            .and_then(|path| fs::read_to_string(path).ok())
+            .map(|text| extract_autos_expressions(&text, paused_line))
+            .unwrap_or_default(),
+    };
     let extracted_set: HashSet<&str> = extracted.iter().map(String::as_str).collect();
     let in_scope_roots: HashSet<String> = candidates
         .iter()

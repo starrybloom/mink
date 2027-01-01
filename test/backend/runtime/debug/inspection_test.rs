@@ -40,7 +40,7 @@ struct MockDapInspector {
     supports_set_variable: Arc<AtomicBool>,
     threads: Arc<Mutex<Vec<RawDapThread>>>,
     stack_traces: Arc<Mutex<HashMap<i64, Result<Vec<RawDapStackFrame>, String>>>>,
-    scopes: Arc<Mutex<HashMap<i64, Vec<RawDapScope>>>>,
+    scopes: Arc<Mutex<HashMap<i64, Result<Vec<RawDapScope>, String>>>>,
     variables: Arc<Mutex<HashMap<u64, Result<Vec<RawDapVariable>, String>>>>,
     evaluate_results: Arc<Mutex<HashMap<String, Result<RawDapEvaluateResult, String>>>>,
     exception_info: Arc<Mutex<Result<Option<RawDapExceptionInfo>, String>>>,
@@ -108,7 +108,14 @@ impl MockDapInspector {
     }
 
     fn set_scopes(&self, frame_id: i64, scopes: Vec<RawDapScope>) {
-        self.scopes.lock().unwrap().insert(frame_id, scopes);
+        self.scopes.lock().unwrap().insert(frame_id, Ok(scopes));
+    }
+
+    fn set_scopes_error(&self, frame_id: i64, error: &str) {
+        self.scopes
+            .lock()
+            .unwrap()
+            .insert(frame_id, Err(error.to_string()));
     }
 
     fn set_variables(&self, variables_reference: u64, variables: Vec<RawDapVariable>) {
@@ -226,13 +233,12 @@ impl DapInspector for MockDapInspector {
     }
 
     fn scopes(&self, frame_id: i64) -> Result<Vec<RawDapScope>, String> {
-        Ok(self
-            .scopes
+        self.scopes
             .lock()
             .unwrap()
             .get(&frame_id)
             .cloned()
-            .unwrap_or_default())
+            .unwrap_or_else(|| Ok(Vec::new()))
     }
 
     fn variables(
@@ -629,6 +635,7 @@ fn fetch_variables_builds_locals_autos_and_tracks_changed_values() {
         7,
         Some(&source_file),
         2,
+        None,
         &tracker,
         &mock,
     )
@@ -681,6 +688,7 @@ fn fetch_variables_builds_locals_autos_and_tracks_changed_values() {
         7,
         Some(&source_file),
         2,
+        None,
         &tracker,
         &mock,
     )
@@ -706,8 +714,164 @@ fn fetch_variables_rejects_stale_generation_mid_call() {
         hook_mock.bump_generation();
     });
     let tracker = VariableChangeTracker::new();
-    let error = fetch_variables(1, 5, 7, None, 0, &tracker, &mock).unwrap_err();
+    let error = fetch_variables(1, 5, 7, None, 0, None, &tracker, &mock).unwrap_err();
     assert!(error.to_lowercase().contains("stale"));
+}
+
+#[test]
+fn fetch_variables_reads_autos_from_live_buffer_after_unsaved_line_insertions() {
+    let workspace = temp_dir("vars-live-insert");
+    let source_file = write_file(
+        &workspace,
+        "Program.cs",
+        "var before = alpha.One;\nvar paused = beta.Two;\nvar tail = gamma.Three;\n",
+    );
+    let live_text = "var before = alpha.One;\nvar inserted = insertedVar.Value;\nvar paused = beta.Two;\nvar tail = gamma.Three;\n";
+    let mock = MockDapInspector::new(2);
+    mock.set_scopes(7, vec![raw_scope("Locals", 100)]);
+    mock.set_variables(
+        100,
+        vec![
+            raw_var("alpha", "a", Some("Alpha"), 0),
+            raw_var("beta", "b", Some("Beta"), 0),
+            raw_var("gamma", "g", Some("Gamma"), 0),
+            raw_var("insertedVar", "i", Some("Inserted"), 0),
+        ],
+    );
+    mock.set_evaluate_ok("beta.Two", "2", Some("int"), 0);
+    mock.set_evaluate_ok("insertedVar.Value", "1", Some("int"), 0);
+    mock.set_evaluate_ok("gamma.Three", "3", Some("int"), 0);
+    mock.set_evaluate_ok("alpha.One", "0", Some("int"), 0);
+
+    let tracker = VariableChangeTracker::new();
+    let snapshot = fetch_variables(
+        1,
+        2,
+        7,
+        Some(&source_file),
+        3,
+        Some(live_text),
+        &tracker,
+        &mock,
+    )
+    .unwrap();
+
+    let auto = |name: &str| snapshot.autos.iter().find(|node| node.name == name);
+    assert_eq!(auto("beta.Two").unwrap().value, "2");
+    assert_eq!(auto("insertedVar.Value").unwrap().value, "1");
+    assert!(auto("gamma").is_none());
+    assert!(auto("gamma.Three").is_none());
+    assert!(auto("alpha").is_none());
+}
+
+#[test]
+fn fetch_variables_treats_empty_live_buffer_as_authoritative() {
+    let workspace = temp_dir("vars-empty-live");
+    let source_file = write_file(&workspace, "Program.cs", "var summary = order.Name;\n");
+    let mock = MockDapInspector::new(2);
+    mock.set_scopes(7, vec![raw_scope("Locals", 100)]);
+    mock.set_variables(
+        100,
+        vec![
+            raw_var("order", "Order#1", Some("Order"), 0),
+            raw_var("summary", "Hello", Some("string"), 0),
+        ],
+    );
+    mock.set_evaluate_ok("order.Name", "Alice", Some("string"), 0);
+
+    let tracker = VariableChangeTracker::new();
+    let snapshot = fetch_variables(
+        1,
+        2,
+        7,
+        Some(&source_file),
+        1,
+        Some(""),
+        &tracker,
+        &mock,
+    )
+    .unwrap();
+
+    assert!(snapshot.autos.is_empty());
+    assert!(mock.evaluate_calls().is_empty());
+}
+
+#[test]
+fn fetch_variables_falls_back_to_disk_when_live_buffer_is_absent() {
+    let workspace = temp_dir("vars-closed-disk");
+    let source_file = write_file(&workspace, "Program.cs", "var summary = order.Name;\n");
+    let mock = MockDapInspector::new(2);
+    mock.set_scopes(7, vec![raw_scope("Locals", 100)]);
+    mock.set_variables(
+        100,
+        vec![
+            raw_var("order", "Order#1", Some("Order"), 0),
+            raw_var("summary", "Hello", Some("string"), 0),
+        ],
+    );
+    mock.set_evaluate_ok("order.Name", "Alice", Some("string"), 0);
+
+    let tracker = VariableChangeTracker::new();
+    let snapshot = fetch_variables(
+        1,
+        2,
+        7,
+        Some(&source_file),
+        1,
+        None,
+        &tracker,
+        &mock,
+    )
+    .unwrap();
+
+    let auto = |name: &str| snapshot.autos.iter().find(|node| node.name == name).unwrap();
+    assert_eq!(auto("order").value, "Order#1");
+    assert_eq!(auto("order.Name").value, "Alice");
+}
+
+#[test]
+fn fetch_variables_rejects_stale_generation_when_evaluate_responds_late() {
+    let mock = MockDapInspector::new(3);
+    mock.set_scopes(7, vec![raw_scope("Locals", 100)]);
+    mock.set_variables(100, vec![raw_var("order", "Order#1", Some("Order"), 0)]);
+    mock.set_evaluate_ok("order.Customer.Name", "Alice", Some("string"), 0);
+    let hook_mock = mock.clone();
+    mock.on_evaluate(move |_| {
+        hook_mock.bump_generation();
+    });
+    let tracker = VariableChangeTracker::new();
+    let live_text = "var name = order.Customer.Name;\n";
+    let error = fetch_variables(
+        1,
+        3,
+        7,
+        None,
+        1,
+        Some(live_text),
+        &tracker,
+        &mock,
+    )
+    .unwrap_err();
+    assert!(error.to_lowercase().contains("stale"));
+}
+
+#[test]
+fn fetch_variables_rejects_stale_frame_scope_error() {
+    let mock = MockDapInspector::new(4);
+    mock.set_scopes_error(9, "stale frame 9");
+    let tracker = VariableChangeTracker::new();
+    let error = fetch_variables(1, 4, 9, None, 1, None, &tracker, &mock).unwrap_err();
+    assert!(error.to_lowercase().contains("stale frame"));
+}
+
+#[test]
+fn fetch_variables_rejects_unknown_stale_session() {
+    let workspace = temp_dir("vars-stale-session");
+    let tools = mink_runtime::tools::WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        workspace.join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.debug_get_variables(99, 1, 7, None, Some(1), None).is_none());
 }
 
 #[test]
