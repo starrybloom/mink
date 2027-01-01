@@ -502,6 +502,11 @@ public struct DebugSidebarView: View {
                             .padding(.vertical, 6)
                     } else {
                         ForEach(controller.breakpoints, id: \.id) { bp in
+                            let glyphKind = DebugGutterOverlayHelpers.glyphKind(
+                                for: bp,
+                                atLine: bp.boundLine ?? bp.requestedLine,
+                                isSessionActive: controller.hasLiveSession
+                            )
                             HStack(spacing: 6) {
                                 Toggle(isOn: Binding(
                                     get: { bp.enabled },
@@ -514,14 +519,18 @@ public struct DebugSidebarView: View {
                                 .accessibilityLabel("Toggle breakpoint \(breakpointTitle(bp))")
                                 .accessibilityIdentifier("debug.sidebar.breakpoint.\(bp.id).toggle")
 
+                                DebugBreakpointGlyphView(
+                                    kind: glyphKind,
+                                    isConditional: DebugBreakpointsWindowSupport.hasConditionOrHitCount(bp),
+                                    isSessionActive: controller.hasLiveSession,
+                                    size: 11
+                                )
+                                .help(DebugBreakpointsWindowSupport.tooltipText(for: bp))
+
                                 Button {
                                     controller.navigateToBreakpoint(bp)
                                 } label: {
                                     HStack(spacing: 5) {
-                                        Circle()
-                                            .fill(bp.enabled ? MinkPalette.breakpointFill.color : MinkPalette.sub.color.opacity(0.4))
-                                            .frame(width: 7, height: 7)
-                                            .accessibilityHidden(true)
                                         Text(breakpointTitle(bp))
                                             .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
                                             .foregroundStyle(bp.enabled ? MinkPalette.ink.color : MinkPalette.sub.color)
@@ -565,22 +574,63 @@ public struct DebugSidebarView: View {
                             .padding(.vertical, 6)
                     } else {
                         ForEach(controller.watches) { watch in
+                            let isStale = watch.isStale
+                            let hasError = !(watch.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                            let displayValue = DebugWatchSupport.displayValue(
+                                for: watch,
+                                hexadecimal: controller.hexadecimalDisplay
+                            )
+                            let valueText = displayValue.isEmpty ? "—" : displayValue
                             HStack(spacing: 6) {
                                 Text(watch.expression)
                                     .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))
-                                    .foregroundStyle(MinkPalette.ink.color)
+                                    .foregroundStyle(isStale ? MinkPalette.muted.color : MinkPalette.ink.color)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                 Spacer(minLength: 4)
-                                Text(watch.errorMessage ?? (watch.value.isEmpty ? "—" : watch.value))
-                                    .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
-                                    .foregroundStyle(watch.errorMessage != nil ? MinkPalette.fail.color : MinkPalette.sub.color)
+                                if watch.changed && !isStale {
+                                    Text("Changed")
+                                        .font(MinkTypography.font(for: .badge))
+                                        .foregroundStyle(MinkPalette.fail.color)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 3)
+                                                .fill(MinkPalette.fail.color.opacity(0.14))
+                                        )
+                                }
+                                if let stale = DebugWatchSupport.staleStatusLabel(for: watch) {
+                                    Text(stale)
+                                        .font(MinkTypography.font(for: .badge))
+                                        .foregroundStyle(MinkPalette.muted.color)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 3)
+                                                .fill(MinkPalette.controlInactiveFill.color)
+                                        )
+                                }
+                                Text(valueText)
+                                    .font(MinkTypography.font(
+                                        size: 11.5,
+                                        weight: watch.changed && !isStale ? .semibold : .regular,
+                                        family: .monospaced
+                                    ))
+                                    .foregroundStyle(
+                                        isStale
+                                            ? MinkPalette.muted.color
+                                            : (hasError || watch.changed ? MinkPalette.fail.color : MinkPalette.sub.color)
+                                    )
+                                    .opacity(isStale ? 0.72 : 1)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 3)
-                            .accessibilityElement(children: .combine)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(
+                                Text(verbatim: "\(watch.expression), \(valueText)\(watch.changed && !isStale ? ", Changed" : "")\(isStale ? ", Stale" : "")")
+                            )
                             .accessibilityIdentifier("debug.sidebar.watch.\(watch.id)")
                         }
                     }
