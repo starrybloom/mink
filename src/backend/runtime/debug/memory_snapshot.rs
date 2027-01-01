@@ -620,15 +620,13 @@ fn is_system_type_with_module(
     module_path: Option<&str>,
     shared_root: Option<&str>,
 ) -> bool {
-    if let Some(path) = module_path.map(str::trim).filter(|path| !path.is_empty()) {
-        if module_is_system(path, shared_root) {
-            return true;
-        }
-        if shared_root.is_some() {
-            // A module outside the shared framework is application/package code,
-            // even when its type names look like framework names.
-            return false;
-        }
+    // The defining shared-framework module catches unnamespaced framework
+    // types; the name rule keeps hiding System.*/Microsoft.* types from app-folder
+    // packages (for example Microsoft.Extensions.*).
+    if let Some(path) = module_path.map(str::trim).filter(|path| !path.is_empty())
+        && module_is_system(path, shared_root)
+    {
+        return true;
     }
     is_system_type_name(type_name)
 }
@@ -1305,11 +1303,19 @@ mod tests {
             "GlobalThing",
             "GlobalThing[]",
             "Box`1[System.Int32]",
-            "System.AppOwnedType",
         ] {
             assert!(
                 !is_system_type_with_module(name, app, Some(&root)),
                 "{name} should stay visible from an app module"
+            );
+        }
+        for name in [
+            "System.AppOwnedType",
+            "Microsoft.Extensions.DependencyInjection.ServiceProvider",
+        ] {
+            assert!(
+                is_system_type_with_module(name, app, Some(&root)),
+                "{name} should stay hidden by the name rule from an app module"
             );
         }
 
