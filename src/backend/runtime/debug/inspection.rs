@@ -2108,6 +2108,8 @@ struct PinnedAnchor {
     offset_x: f64,
     offset_y: f64,
     collapsed: bool,
+    /// Frame name the pin belongs to; `None` until the pin is bound.
+    method: Option<String>,
 }
 
 #[derive(Debug)]
@@ -2156,6 +2158,7 @@ fn persist_pinned(inner: &PinnedStoreInner) {
                 "offset_x": anchor.offset_x,
                 "offset_y": anchor.offset_y,
                 "collapsed": anchor.collapsed,
+                "method": anchor.method,
             })
         })
         .collect();
@@ -2223,6 +2226,11 @@ impl PinnedDataTipStore {
                             .get("collapsed")
                             .and_then(Value::as_bool)
                             .unwrap_or(false),
+                        method: item
+                            .get("method")
+                            .and_then(Value::as_str)
+                            .filter(|method| !method.is_empty())
+                            .map(str::to_string),
                     });
                 }
             }
@@ -2236,11 +2244,14 @@ impl PinnedDataTipStore {
         }
     }
 
+    /// `method` is the frame name when pinning while paused in that file;
+    /// without it the pin binds at the first stop on its line.
     pub fn pin(
         &self,
         path: &str,
         line: u32,
         expression: &str,
+        method: Option<&str>,
     ) -> Result<PinnedDataTipRecord, String> {
         let path = path.trim();
         if path.is_empty() {
@@ -2268,6 +2279,7 @@ impl PinnedDataTipStore {
             offset_x: 0.0,
             offset_y: 0.0,
             collapsed: false,
+            method: method.filter(|method| !method.is_empty()).map(str::to_string),
         };
         let record = pinned_record_from_anchor(&anchor);
         inner.anchors.push(anchor);
@@ -2361,8 +2373,11 @@ impl PinnedDataTipStore {
             .unwrap_or(false)
     }
 
-    /// Refreshes pinned DataTip values when paused and in scope. When running
-    /// or out of scope every anchor is preserved with `is_available = false`.
+    /// Refreshes pinned DataTip values when paused. A pin is in scope only when
+    /// both its file and its method match the selected frame; an out-of-scope
+    /// pin is not evaluated and is returned with `is_available = false`, as is
+    /// every pin while running. `current_line` is the stop line, used to bind
+    /// pins that have no method yet.
     #[allow(clippy::too_many_arguments)]
     pub fn refresh_pinned_datatips(
         &self,
@@ -2370,6 +2385,8 @@ impl PinnedDataTipStore {
         stop_generation: u64,
         frame_id: i64,
         current_file: Option<&str>,
+        current_method: Option<&str>,
+        current_line: Option<u32>,
         is_paused: bool,
         tracker: &VariableChangeTracker,
         inspector: &dyn DapInspector,
@@ -2380,6 +2397,7 @@ impl PinnedDataTipStore {
             return Vec::new();
         }
         let current_file_canonical = current_file.map(canonicalize_path);
+        let current_method = current_method.filter(|method| !method.is_empty());
         if !is_paused
             || !inspector.is_paused()
             || inspector.current_stop_generation() != stop_generation
@@ -2399,6 +2417,22 @@ impl PinnedDataTipStore {
             let file_matches = current_file_canonical
                 .as_deref()
                 .is_some_and(|file| file == anchor.canonical_path);
+            let in_scope = file_matches
+                && current_method.is_some_and(|method| match anchor.method.as_deref() {
+                    Some(bound) => bound == method,
+                    None => {
+                        current_line == Some(anchor.line)
+                            && self.mutate_anchor(&anchor.id, |stored| {
+                                stored.method = Some(method.to_string());
+                            })
+                    }
+                });
+            if !in_scope {
+                if self.contains_anchor(&anchor.id) {
+                    records.push(unavailable(&anchor));
+                }
+                continue;
+            }
             let evaluation =
                 evaluate_formatted(inspector, &anchor.expression, frame_id, "watch");
             if inspector.current_stop_generation() != stop_generation {
@@ -2431,7 +2465,7 @@ impl PinnedDataTipStore {
                 }
                 Err(error) => {
                     record.is_available = false;
-                    record.error_message = if file_matches { Some(error) } else { None };
+                    record.error_message = Some(error);
                 }
             }
             records.push(record);

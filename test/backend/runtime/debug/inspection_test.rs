@@ -1394,16 +1394,16 @@ fn pinned_datatip_store_persists_anchors_and_supports_operations() {
     let source = write_file(&dir, "Program.cs", "class Program {}");
     let canonical = fs::canonicalize(&source).unwrap().to_string_lossy().into_owned();
     let store = PinnedDataTipStore::new(&dir);
-    assert!(store.pin(&source, 12, "   ").is_err());
-    assert!(store.pin(&source, 0, "order.Total").is_err());
+    assert!(store.pin(&source, 12, "   ", None).is_err());
+    assert!(store.pin(&source, 0, "order.Total", None).is_err());
 
-    let first = store.pin(&source, 12, "order.Total").unwrap();
+    let first = store.pin(&source, 12, "order.Total", Some("Program.Main()")).unwrap();
     assert_eq!(first.canonical_path, canonical);
     assert_eq!(first.line, 12);
     assert_eq!(first.expression, "order.Total");
     assert!(!first.is_available);
     assert_eq!(first.value, "");
-    let second = store.pin(&source, 20, "items.Count").unwrap();
+    let second = store.pin(&source, 20, "items.Count", None).unwrap();
     assert_ne!(first.id, second.id);
 
     assert!(store.update_note(&first.id, "watch total"));
@@ -1440,8 +1440,8 @@ fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
     let file_a = write_file(&dir, "A.cs", "class A {}");
     let file_b = write_file(&dir, "B.cs", "class B {}");
     let store = PinnedDataTipStore::new(&dir);
-    let pin_a = store.pin(&file_a, 10, "order.Total").unwrap();
-    let pin_b = store.pin(&file_b, 5, "items.Count").unwrap();
+    let pin_a = store.pin(&file_a, 10, "order.Total", Some("A.Run()")).unwrap();
+    let pin_b = store.pin(&file_b, 5, "items.Count", Some("B.Run()")).unwrap();
 
     let mock = MockDapInspector::new(2);
     mock.set_evaluate_ok("order.Total", "10", Some("decimal"), 0);
@@ -1453,6 +1453,8 @@ fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
         2,
         7,
         Some(&file_a),
+        Some("A.Run()"),
+        None,
         true,
         &tracker,
         &mock,
@@ -1475,6 +1477,8 @@ fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
         3,
         7,
         Some(&file_a),
+        Some("A.Run()"),
+        None,
         true,
         &tracker,
         &mock,
@@ -1490,6 +1494,8 @@ fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
         3,
         7,
         Some(&file_a),
+        Some("A.Run()"),
+        None,
         false,
         &tracker,
         &mock,
@@ -1514,6 +1520,8 @@ fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
         3,
         7,
         Some(&file_a),
+        Some("A.Run()"),
+        None,
         true,
         &tracker,
         &mock,
@@ -1535,11 +1543,99 @@ fn refresh_pinned_datatips_refreshes_matching_file_and_dims_out_of_scope() {
         6,
         7,
         Some(&file_a),
+        Some("A.Run()"),
+        None,
         true,
         &tracker,
         &stale_mock,
     );
     assert!(rows_stale.iter().all(|record| !record.is_available && record.value.is_empty()));
+}
+
+#[test]
+fn pinned_datatips_evaluate_only_in_their_file_and_method() {
+    let dir = temp_dir("pinned-scope");
+    let file_a = write_file(&dir, "A.cs", "class A {}");
+    let file_b = write_file(&dir, "B.cs", "class B {}");
+    let store = PinnedDataTipStore::new(&dir);
+    // Pinned while not paused there: binds at the first stop on its line.
+    let pin = store.pin(&file_a, 10, "total", None).unwrap();
+    let mock = MockDapInspector::new(2);
+    mock.set_evaluate_ok("total", "1", None, 0);
+    let tracker = VariableChangeTracker::new();
+    let available = |store: &PinnedDataTipStore,
+                     file: Option<&str>,
+                     method: &str,
+                     line: Option<u32>| {
+        let rows = store.refresh_pinned_datatips(
+            1,
+            2,
+            7,
+            file,
+            Some(method),
+            line,
+            true,
+            &tracker,
+            &mock,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, pin.id);
+        assert!(rows[0].error_message.is_none());
+        rows[0].is_available
+    };
+
+    // Another line, a caller frame (no stop line) and another file do not bind.
+    assert!(!available(&store, Some(&file_a), "A.First()", Some(3)));
+    assert!(!available(&store, Some(&file_a), "A.First()", None));
+    assert!(!available(&store, Some(&file_b), "A.First()", Some(10)));
+    assert!(mock.evaluate_calls().is_empty());
+    assert!(available(&store, Some(&file_a), "A.First()", Some(10)));
+
+    let calls = mock.evaluate_calls().len();
+    assert!(!available(&store, Some(&file_a), "A.Second()", Some(10)));
+    assert!(!available(&store, Some(&file_b), "A.First()", Some(10)));
+    assert!(!available(&store, None, "A.First()", Some(10)));
+    assert_eq!(mock.evaluate_calls().len(), calls);
+
+    // The binding is saved, and holds for any line of the method.
+    let reloaded = PinnedDataTipStore::new(&dir);
+    assert!(available(&reloaded, Some(&file_a), "A.First()", Some(12)));
+    assert!(!available(&reloaded, Some(&file_a), "A.Second()", Some(10)));
+}
+
+#[test]
+fn pinned_datatips_saved_without_a_method_still_load_and_bind() {
+    let dir = temp_dir("pinned-legacy");
+    let file = write_file(&dir, "A.cs", "class A {}");
+    let canonical = PinnedDataTipStore::new(&dir)
+        .pin(&file, 4, "x", None)
+        .unwrap()
+        .canonical_path;
+    fs::write(
+        dir.join("debug-pinned-datatips.json"),
+        serde_json::json!({
+            "version": 1,
+            "anchors": [{"id": "pin-1", "canonical_path": canonical, "line": 4, "expression": "x"}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let store = PinnedDataTipStore::new(&dir);
+    let mock = MockDapInspector::new(2);
+    mock.set_evaluate_ok("x", "5", None, 0);
+    let rows = store.refresh_pinned_datatips(
+        1,
+        2,
+        7,
+        Some(&file),
+        Some("A.Run()"),
+        Some(4),
+        true,
+        &VariableChangeTracker::new(),
+        &mock,
+    );
+    assert!(rows[0].is_available);
+    assert_eq!(rows[0].value, "5");
 }
 
 // ---------------------------------------------------------------------------
