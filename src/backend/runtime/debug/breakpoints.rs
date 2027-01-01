@@ -451,15 +451,29 @@ impl BreakpointStore {
         records
     }
 
-    pub fn toggle_source_breakpoint(&mut self, path: &str, line: u32) -> BreakpointToggleResult {
+    /// Removes the breakpoint requested on `line`, else the one the active
+    /// session relocated to `line`; adds one when neither exists.
+    pub fn toggle_source_breakpoint(
+        &mut self,
+        path: &str,
+        line: u32,
+        active_session_id: Option<u64>,
+    ) -> BreakpointToggleResult {
         let canonical = canonicalize_or_normalize(path);
-        let existing = self
-            .records
-            .values()
-            .find(|record| {
+        let in_file = || {
+            self.records.values().filter(|record| {
                 record.kind == BreakpointKind::Source
                     && record.canonical_path.as_deref() == Some(canonical.as_str())
-                    && record.requested_line == Some(line)
+            })
+        };
+        let existing = in_file()
+            .find(|record| record.requested_line == Some(line))
+            .or_else(|| {
+                let session_id = active_session_id?;
+                in_file().find(|record| {
+                    self.binding(session_id, &record.id)
+                        .is_some_and(|binding| binding.bound_line == Some(line))
+                })
             })
             .map(|record| record.id.clone());
         if let Some(id) = existing {

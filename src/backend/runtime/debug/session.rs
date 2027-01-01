@@ -1571,9 +1571,11 @@ impl DebugSessionManager {
     }
 
     pub fn toggle_source_breakpoint(&self, path: &str, line: u32) -> BreakpointToggleResult {
+        // Read before locking the store: the two locks are never nested here.
+        let active_session_id = self.active_session_id();
         let result = {
             let mut store = lock(&self.breakpoints);
-            store.toggle_source_breakpoint(path, line)
+            store.toggle_source_breakpoint(path, line, active_session_id)
         };
         let record = result.clone().into_record();
         let warning = record.validation_error.clone();
