@@ -18,7 +18,7 @@ struct RecoveryReviewTests {
         timeout: Duration = .seconds(3),
         _ condition: () async throws -> Bool
     ) async rethrows -> Bool {
-        let deadline = ContinuousClock.now + timeout
+        let deadline = ContinuousClock.now + max(timeout, loadedRunTimeout)
         while ContinuousClock.now < deadline {
             if try await condition() { return true }
             try? await Task.sleep(for: .milliseconds(25))

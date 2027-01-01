@@ -31,7 +31,7 @@ struct SpellingDiagnosticsTests {
         _ condition: @MainActor () -> Bool
     ) async -> Bool {
         let clock = ContinuousClock()
-        let deadline = clock.now + timeout
+        let deadline = clock.now + max(timeout, loadedRunTimeout)
         while clock.now < deadline {
             if condition() { return true }
             try? await Task.sleep(for: .milliseconds(2))

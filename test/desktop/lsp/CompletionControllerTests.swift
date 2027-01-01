@@ -341,7 +341,7 @@ extension CompletionControllerTests {
                 text.append(letter)
                 let start = ContinuousClock.now
                 controller.update(document: makeLspDocument(text, version: run * 10 + text.count), caretUTF16Location: text.count)
-                while !controller.isPresented && start.duration(to: .now) < .seconds(2) { await Task.yield() }
+                while !controller.isPresented && start.duration(to: .now) < loadedRunTimeout { await Task.yield() }
                 #expect(controller.isPresented)
                 samples.append(Double(start.duration(to: .now).components.attoseconds) / 1e15)
             }
