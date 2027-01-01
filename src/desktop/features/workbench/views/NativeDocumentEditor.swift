@@ -2465,14 +2465,20 @@ final class LineNumberRulerView: NSRulerView {
         let y = lineTop + max(0, (lineHeight - side) / 2)
         let glyphRect = NSRect(x: baseX, y: y, width: side, height: side)
         if let glyph = state.breakpointGlyph {
-            DebugGutterAppKitDrawing.drawBreakpointGlyph(glyph, in: glyphRect)
+            let conditional = state.breakpointRecord.map(DebugGutterOverlayHelpers.hasConditionOrHitCount) ?? glyph.isConditional
+            DebugGutterAppKitDrawing.drawBreakpointGlyph(glyph, in: glyphRect, isConditional: conditional)
         }
         let hasMarker = state.showExceptionBadge
             || state.showNextStatementArrow
             || state.showCallerArrow
         guard hasMarker else { return }
-        let markerX = state.breakpointGlyph != nil ? baseX + ceil(1 * scale) : baseX
-        let markerRect = NSRect(x: markerX, y: y, width: side, height: side)
+        let markerRect: NSRect
+        if state.breakpointGlyph != nil {
+            let inset = ceil(side * 0.20)
+            markerRect = glyphRect.insetBy(dx: inset, dy: inset)
+        } else {
+            markerRect = glyphRect
+        }
         if state.showExceptionBadge {
             DebugGutterAppKitDrawing.drawExceptionBadge(in: markerRect)
         } else if state.showNextStatementArrow {

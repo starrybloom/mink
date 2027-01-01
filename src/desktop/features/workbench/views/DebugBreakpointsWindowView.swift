@@ -24,7 +24,7 @@ public enum DebugBreakpointsWindowSupport {
         }
     }
 
-    public static func glyphState(for record: SessionBreakpoint) -> BreakpointGlyphState {
+    public static func glyphState(for record: SessionBreakpoint, isSessionActive: Bool = true) -> BreakpointGlyphState {
         if !record.enabled || record.verificationState == .disabled {
             return .disabled
         }
@@ -33,7 +33,7 @@ public enum DebugBreakpointsWindowSupport {
         case .warning: return .warning
         case .rejected: return .rejected
         case .unbound: return .unbound
-        case .pending: return .pending
+        case .pending: return isSessionActive ? .pending : .verified
         case .disabled: return .disabled
         }
     }
@@ -120,6 +120,14 @@ public enum DebugBreakpointsWindowSupport {
     public static func areAllEnabled(_ records: [SessionBreakpoint]) -> Bool {
         !records.isEmpty && records.allSatisfy(\.enabled)
     }
+
+    public static func canEnableAll(_ records: [SessionBreakpoint]) -> Bool {
+        records.contains { !$0.enabled }
+    }
+
+    public static func canDisableAll(_ records: [SessionBreakpoint]) -> Bool {
+        records.contains { $0.enabled }
+    }
 }
 
 /// Visual Studio–fidelity Breakpoints tool window (`Fccdq` / `eiyFg`, #821, #118–#120).
@@ -132,10 +140,6 @@ public struct DebugBreakpointsWindowView: View {
 
     public init(controller: DebugController) {
         self.controller = controller
-    }
-
-    private var allEnabled: Bool {
-        DebugBreakpointsWindowSupport.areAllEnabled(controller.breakpoints)
     }
 
     private var hasSelection: Bool {
@@ -224,13 +228,23 @@ public struct DebugBreakpointsWindowView: View {
             }
 
             toolbarIconButton(
-                icon: allEnabled ? .circleMinus : .circleCheck,
-                label: allEnabled ? "Disable All Breakpoints" : "Enable All Breakpoints",
-                tooltip: allEnabled ? "Disable All Breakpoints" : "Enable All Breakpoints",
-                identifier: "debug.breakpoints.toggleAll",
-                isDisabled: controller.breakpoints.isEmpty
+                icon: .circleCheck,
+                label: "Enable All Breakpoints",
+                tooltip: "Enable All Breakpoints",
+                identifier: "debug.breakpoints.enableAll",
+                isDisabled: !DebugBreakpointsWindowSupport.canEnableAll(controller.breakpoints)
             ) {
-                controller.setAllBreakpointsEnabled(!allEnabled)
+                controller.setAllBreakpointsEnabled(true)
+            }
+
+            toolbarIconButton(
+                icon: .circleMinus,
+                label: "Disable All Breakpoints",
+                tooltip: "Disable All Breakpoints",
+                identifier: "debug.breakpoints.disableAll",
+                isDisabled: !DebugBreakpointsWindowSupport.canDisableAll(controller.breakpoints)
+            ) {
+                controller.setAllBreakpointsEnabled(false)
             }
 
             Rectangle()
@@ -425,7 +439,15 @@ public struct DebugBreakpointsWindowView: View {
     private func breakpointRow(_ record: SessionBreakpoint) -> some View {
         let isSelected = selectedBreakpointID == record.id
         let isHovered = hoveredBreakpointID == record.id
-        let glyphState = DebugBreakpointsWindowSupport.glyphState(for: record)
+        let glyphState = DebugBreakpointsWindowSupport.glyphState(
+            for: record,
+            isSessionActive: controller.hasLiveSession
+        )
+        let glyphKind = DebugGutterOverlayHelpers.glyphKind(
+            for: record,
+            atLine: record.boundLine ?? record.requestedLine,
+            isSessionActive: controller.hasLiveSession
+        )
         let location = DebugBreakpointsWindowSupport.locationDisplay(for: record)
         let conditionText = DebugBreakpointsWindowSupport.conditionSummary(for: record)
 
@@ -444,9 +466,11 @@ public struct DebugBreakpointsWindowView: View {
                 .accessibilityLabel("Enable breakpoint \(location)")
                 .accessibilityIdentifier("debug.breakpoints.toggle.\(record.id)")
 
-                breakpointGlyph(
-                    state: glyphState,
-                    isConditional: DebugBreakpointsWindowSupport.hasConditionOrHitCount(record)
+                DebugBreakpointGlyphView(
+                    kind: glyphKind,
+                    isConditional: DebugBreakpointsWindowSupport.hasConditionOrHitCount(record),
+                    isSessionActive: controller.hasLiveSession,
+                    size: 12
                 )
 
                 VStack(alignment: .leading, spacing: 1) {
@@ -563,41 +587,6 @@ public struct DebugBreakpointsWindowView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.breakpoints.row.\(record.id)")
-    }
-
-    @ViewBuilder
-    private func breakpointGlyph(
-        state: DebugBreakpointsWindowSupport.BreakpointGlyphState,
-        isConditional: Bool
-    ) -> some View {
-        ZStack {
-            switch state {
-            case .verified:
-                Circle()
-                    .fill(MinkPalette.breakpointFill.color)
-                    .frame(width: 11, height: 11)
-            case .disabled:
-                Circle()
-                    .stroke(MinkPalette.breakpointStroke.color, lineWidth: 1.5)
-                    .frame(width: 11, height: 11)
-            case .warning:
-                MinkIcon(.triangleAlert, size: 12, tint: MinkPalette.warn.color)
-            case .rejected:
-                MinkIcon(.circleX, size: 12, tint: MinkPalette.fail.color)
-            case .unbound, .pending:
-                Circle()
-                    .strokeBorder(MinkPalette.breakpointStroke.color, style: StrokeStyle(lineWidth: 1.5, dash: [2, 1.5]))
-                    .frame(width: 11, height: 11)
-            }
-
-            if isConditional && (state == .verified || state == .disabled || state == .pending || state == .unbound) {
-                Text("+")
-                    .font(MinkTypography.font(size: 8, weight: .bold, family: .ui))
-                    .foregroundStyle(state == .verified ? MinkPalette.onPrimary.color : MinkPalette.breakpointFill.color)
-            }
-        }
-        .frame(width: 14, height: 14)
-        .accessibilityLabel(state.accessibilityLabel)
     }
 
     private var emptyState: some View {

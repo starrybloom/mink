@@ -81,12 +81,21 @@ public struct DebugBreakpointSettingsPeekView: View {
         if let record = editedRecord {
             return DebugGutterOverlayHelpers.glyphKind(
                 for: record,
-                atLine: controller.editingBreakpointLocation?.line
+                atLine: controller.editingBreakpointLocation?.line,
+                isSessionActive: controller.hasLiveSession
             )
         }
         let hasCond = !controller.editingCondition.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || controller.editingHitCountOperator != nil
         return hasCond ? .conditionalVerified : .verified
+    }
+
+    private var isConditionalGlyph: Bool {
+        if let record = editedRecord {
+            return DebugGutterOverlayHelpers.hasConditionOrHitCount(record)
+        }
+        return !controller.editingCondition.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || controller.editingHitCountOperator != nil
     }
 
     private var locationCaption: String {
@@ -146,7 +155,12 @@ public struct DebugBreakpointSettingsPeekView: View {
 
     private var headerBar: some View {
         HStack(spacing: 8) {
-            DebugBreakpointGlyphView(kind: glyphKind, size: 12)
+            DebugBreakpointGlyphView(
+                kind: glyphKind,
+                isConditional: isConditionalGlyph,
+                isSessionActive: controller.hasLiveSession,
+                size: 12
+            )
 
             Text("Breakpoint Settings")
                 .font(MinkTypography.font(size: 12.5, weight: .semibold, family: .ui))
