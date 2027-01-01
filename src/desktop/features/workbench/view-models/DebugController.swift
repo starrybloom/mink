@@ -3014,7 +3014,7 @@ public final class DebugController {
         activeDiagnosticTab = .events
         defer { onRequestDiagnosticTools?(id) }
         let retained = backend.queryTimeline(sessionID: id, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil)
-        timelineBySession[id] = retained.events
+        updateCache(id) { $0.timeline = retained.events.sorted { $0.id < $1.id } }
         guard let snapshot = backend.listHistoricalSnapshots(sessionID: id).first(where: { $0.stopGeneration == stop }),
               let event = retained.events.first(where: { $0.sessionId == id && $0.snapshotId == snapshot.snapshotID }),
               let elapsed = event.elapsedMs else {
