@@ -133,6 +133,44 @@ fn events_timeline_bounds_eviction_filters_and_sessions() {
 }
 
 #[test]
+fn timeline_links_snapshots_and_clears_evicted_links() {
+    let mut store = EventsTimelineStore::new(10);
+    store.start_session(4, 1_000);
+    let stop = store.record_event(
+        4,
+        1_100,
+        DiagnosticEventCategory::Breakpoint,
+        "Breakpoint hit",
+        "Paused",
+    );
+    assert_eq!(stop.snapshot_id, None);
+    let other = store.record_event(
+        4,
+        1_200,
+        DiagnosticEventCategory::Step,
+        "Step",
+        "Next",
+    );
+    assert!(store.link_snapshot(4, stop.id, 9));
+    assert!(!store.link_snapshot(4, 999, 9));
+    let linked = store.query(4, None, None, None);
+    assert_eq!(
+        linked
+            .events
+            .iter()
+            .find(|event| event.id == stop.id)
+            .unwrap()
+            .snapshot_id,
+        Some(9)
+    );
+    assert_eq!(store.clear_snapshot_links(4, 9), 1);
+    assert_eq!(store.clear_snapshot_links(4, 9), 0);
+    let cleared = store.query(4, None, None, None);
+    assert!(cleared.events.iter().all(|event| event.snapshot_id.is_none()));
+    assert!(cleared.events.iter().any(|event| event.id == other.id));
+}
+
+#[test]
 fn timeline_preserves_chronological_order_for_late_events_and_all_categories() {
     let mut store = EventsTimelineStore::new(10);
     store.start_session(9, 1_000);

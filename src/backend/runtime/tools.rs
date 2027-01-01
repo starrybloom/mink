@@ -1435,19 +1435,22 @@ impl WorkspaceTools {
             return Vec::new();
         };
         let inspector = crate::debug::SessionDapInspector::new(session);
-        crate::debug::inspection::fetch_call_stack(
-            session_id,
-            stop_generation,
-            thread_id,
-            Path::new(&state.workspace_path),
-            just_my_code,
-            show_external_code,
-            &inspector,
-        )
-        .unwrap_or_default()
+        state
+            .stop_cache
+            .fetch_call_stack(
+                session_id,
+                stop_generation,
+                thread_id,
+                Path::new(&state.workspace_path),
+                just_my_code,
+                show_external_code,
+                &inspector,
+            )
+            .unwrap_or_default()
     }
 
-    /// Fetches locals and autos for one frame.
+    /// Fetches locals and autos for one frame. `source_text` is the live open
+    /// editor buffer; `None` lets the backend fall back to reading the file.
     pub fn debug_get_variables(
         &self,
         session_id: u64,
@@ -1455,20 +1458,34 @@ impl WorkspaceTools {
         frame_id: i64,
         source_file: Option<String>,
         paused_line: Option<u32>,
+        source_text: Option<String>,
     ) -> Option<DebugVariablesSnapshot> {
         let state = lock(&self.inner).debug.clone();
         let session = state.sessions.get_session(session_id)?;
+        let thread_id = session.snapshot().active_thread_id.unwrap_or(0);
         let inspector = crate::debug::SessionDapInspector::new(session);
-        let mut snapshot = crate::debug::inspection::fetch_variables(
+        let mut snapshot = state
+            .stop_cache
+            .load_variables(
+                session_id,
+                stop_generation,
+                thread_id,
+                frame_id,
+                source_file.as_deref(),
+                paused_line.unwrap_or(0),
+                source_text.as_deref(),
+                &state.change_tracker,
+                &inspector,
+            )
+            .ok()?;
+        // Keep the saved historical snapshot aligned with a live-buffer read
+        // so live and historical Autos/locals show the same values.
+        crate::tools::lock(&state.history_store).update_snapshot_variables(
             session_id,
             stop_generation,
-            frame_id,
-            source_file.as_deref(),
-            paused_line.unwrap_or(0),
-            &state.change_tracker,
-            &inspector,
-        )
-        .ok()?;
+            &snapshot.locals,
+            &snapshot.autos,
+        );
         crate::debug::inspection::enrich_variables_snapshot(
             session_id,
             stop_generation,
@@ -1552,6 +1569,7 @@ impl WorkspaceTools {
         ) {
             Ok(node) => {
                 state.virtual_variables.invalidate_values(session_id);
+                state.stop_cache.invalidate_stop(session_id, stop_generation);
                 node
             }
             Err(message) => error_node(message),
@@ -1574,7 +1592,9 @@ impl WorkspaceTools {
             return None;
         }
         let thread_id = snapshot.active_thread_id?;
-        let frame_id = snapshot.active_frame_id.unwrap_or(0);
+        let frame_id = snapshot
+            .active_frame_id
+            .unwrap_or(crate::debug::inspection::NO_FRAME_ID);
         let inspector = crate::debug::SessionDapInspector::new(session);
         let mut helper = crate::debug::inspection::build_exception_helper(
             session_id,
@@ -1655,7 +1675,7 @@ impl WorkspaceTools {
             return error_result(format!("Debug session {session_id} was not found."));
         };
         let inspector = crate::debug::SessionDapInspector::new(session);
-        match crate::debug::inspection::evaluate_quick_watch(
+        let result = match crate::debug::inspection::evaluate_quick_watch(
             session_id,
             stop_generation,
             frame_id,
@@ -1673,7 +1693,9 @@ impl WorkspaceTools {
                 result
             }
             Err(message) => error_result(message),
-        }
+        };
+        state.stop_cache.invalidate_stop(session_id, stop_generation);
+        result
     }
 
     /// Evaluates a hover DataTip expression bound to the active stop.
@@ -1687,7 +1709,7 @@ impl WorkspaceTools {
         let state = lock(&self.inner).debug.clone();
         let session = state.sessions.get_session(session_id)?;
         let inspector = crate::debug::SessionDapInspector::new(session);
-        let mut result = crate::debug::inspection::evaluate_hover_datatip(
+        let result = crate::debug::inspection::evaluate_hover_datatip(
             session_id,
             stop_generation,
             frame_id,
@@ -1695,7 +1717,9 @@ impl WorkspaceTools {
             &inspector,
         )
         .ok()
-        .flatten()?;
+        .flatten();
+        state.stop_cache.invalidate_stop(session_id, stop_generation);
+        let mut result = result?;
         crate::debug::inspection::enrich_evaluate_result(
             session_id,
             stop_generation,
@@ -1721,9 +1745,11 @@ impl WorkspaceTools {
             && let Some(session) = state.sessions.get_session(session_id)
         {
             let snapshot = session.snapshot();
-            let resolved_frame = frame_id.or(snapshot.active_frame_id).unwrap_or(0);
+            let resolved_frame = frame_id
+                .or(snapshot.active_frame_id)
+                .unwrap_or(crate::debug::inspection::NO_FRAME_ID);
             let inspector = crate::debug::SessionDapInspector::new(session);
-            state.pinned_datatips.refresh_pinned_datatips(
+            let records = state.pinned_datatips.refresh_pinned_datatips(
                 session_id,
                 stop_generation,
                 resolved_frame,
@@ -1731,7 +1757,9 @@ impl WorkspaceTools {
                 snapshot.stage == DebugSessionStage::Paused,
                 &state.change_tracker,
                 &inspector,
-            )
+            );
+            state.stop_cache.invalidate_stop(session_id, stop_generation);
+            records
         } else if let Some(file) = current_file.as_deref().filter(|file| !file.trim().is_empty()) {
             state.pinned_datatips.list_for_file(file)
         } else {
@@ -1864,6 +1892,7 @@ impl WorkspaceTools {
             }
             None => Err(format!("Debug session {session_id} was not found.")),
         };
+        state.stop_cache.invalidate_stop(session_id, stop_generation);
         let appended: Vec<DebugConsoleEntry> = store
             .query(session_id, None, None)
             .into_iter()
@@ -1956,7 +1985,13 @@ impl WorkspaceTools {
     /// Updates the per-session historical snapshot budget.
     pub fn debug_set_historical_budget(&self, limit: u32) {
         let state = lock(&self.inner).debug.clone();
-        crate::tools::lock(&state.history_store).set_budget(limit as usize);
+        let evicted = crate::tools::lock(&state.history_store).set_budget(limit as usize);
+        if !evicted.is_empty() {
+            let mut timeline = crate::tools::lock(&state.timeline_store);
+            for (session_id, snapshot_id) in evicted {
+                timeline.clear_snapshot_links(session_id, snapshot_id);
+            }
+        }
     }
 
     /// Queries one session's Diagnostic Tools timeline.
@@ -2175,7 +2210,7 @@ fn debug_watch_rows(
     {
         let resolved_frame = frame_id
             .or_else(|| session.snapshot().active_frame_id)
-            .unwrap_or(0);
+            .unwrap_or(crate::debug::inspection::NO_FRAME_ID);
         let inspector = crate::debug::SessionDapInspector::new(session);
         let mut rows = crate::debug::inspection::evaluate_watches(
             session_id,
@@ -2199,6 +2234,11 @@ fn debug_watch_rows(
             {
                 row.value = summary;
             }
+        }
+        if !rows.is_empty() {
+            state
+                .stop_cache
+                .invalidate_stop(session_id, stop_generation);
         }
         return rows;
     }
