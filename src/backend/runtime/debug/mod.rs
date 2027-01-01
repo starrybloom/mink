@@ -23,6 +23,7 @@ pub mod hot_reload;
 pub mod inspection;
 pub mod memory_snapshot;
 pub mod model;
+pub mod output;
 pub mod processes;
 pub mod profiler;
 pub mod resolver;
@@ -42,6 +43,7 @@ use inspection::{
     StopInspectionCache, VariableChangeTracker, VirtualVariableStore, WatchStore,
 };
 use memory_snapshot::MemorySnapshotManager;
+use output::DebugOutputBatcher;
 use profiler::CpuProfiler;
 use session::{DebugSession, DebugSessionManager, SessionLifecycleEvent};
 
@@ -328,8 +330,10 @@ pub(crate) struct DebugState {
     pub(crate) hot_reload: Arc<HotReloadSession>,
     pub(crate) exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
     pub(crate) stop_cache: Arc<StopInspectionCache>,
+    pub(crate) output_batcher: DebugOutputBatcher,
     /// Ended sessions still kept for review, oldest first.
     ended_sessions: Arc<Mutex<VecDeque<u64>>>,
+    finish_lock: Arc<Mutex<()>>,
     telemetry_pids: Arc<Mutex<HashMap<u64, u32>>>,
 }
 
@@ -337,6 +341,10 @@ impl DebugState {
     pub(crate) fn new(workspace_path: String, storage_dir: PathBuf) -> Self {
         let sessions = Arc::new(DebugSessionManager::new(&workspace_path, &storage_dir));
         let exception_settings = sessions.exception_settings();
+        let console_store = new_shared(DebugConsoleStore::new());
+        let timeline_store = new_shared(EventsTimelineStore::default());
+        let output_batcher =
+            DebugOutputBatcher::new(Arc::clone(&console_store), Arc::clone(&timeline_store));
         let state = Self {
             workspace_path,
             storage_dir: storage_dir.clone(),
@@ -345,17 +353,19 @@ impl DebugState {
             virtual_variables: Arc::new(VirtualVariableStore::new()),
             watch_store: WatchStore::new(&storage_dir),
             pinned_datatips: PinnedDataTipStore::new(&storage_dir),
-            console_store: new_shared(DebugConsoleStore::new()),
+            console_store,
             perftip_tracker: new_shared(PerfTipTracker::new()),
             history_store: new_shared(HistoricalSnapshotStore::new()),
-            timeline_store: new_shared(EventsTimelineStore::default()),
+            timeline_store,
             telemetry: Arc::new(TelemetryCollector::new()),
             profiler: Arc::new(CpuProfiler::new()),
             memory_snapshots: Arc::new(MemorySnapshotManager::new()),
             hot_reload: Arc::new(HotReloadSession::new()),
             exception_settings,
             stop_cache: Arc::new(StopInspectionCache::new()),
+            output_batcher,
             ended_sessions: new_shared(VecDeque::new()),
+            finish_lock: new_shared(()),
             telemetry_pids: new_shared(HashMap::new()),
         };
         let sink = Arc::new(state.sink());
@@ -385,9 +395,11 @@ impl DebugState {
             hot_reload: Arc::clone(&self.hot_reload),
             exception_settings: Arc::clone(&self.exception_settings),
             stop_cache: Arc::clone(&self.stop_cache),
+            output_batcher: self.output_batcher.clone(),
             sessions: Arc::downgrade(&self.sessions),
             memory_snapshots: Arc::clone(&self.memory_snapshots),
             ended_sessions: Arc::clone(&self.ended_sessions),
+            finish_lock: Arc::clone(&self.finish_lock),
             telemetry_pids: Arc::clone(&self.telemetry_pids),
         }
     }
@@ -711,8 +723,10 @@ struct DebugEventSink {
     hot_reload: Arc<HotReloadSession>,
     exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
     stop_cache: Arc<StopInspectionCache>,
+    output_batcher: DebugOutputBatcher,
     /// Ended sessions still kept for review, oldest first.
     ended_sessions: Arc<Mutex<VecDeque<u64>>>,
+    finish_lock: Arc<Mutex<()>>,
     telemetry_pids: Arc<Mutex<HashMap<u64, u32>>>,
 }
 
@@ -1093,6 +1107,7 @@ impl DebugEventSink {
     }
 
     fn finish_session(&self, session: &DebugSession, kind: &str) {
+        let _finish_guard = lock(&self.finish_lock);
         let session_id = session.session_id();
         if !session.claim_finished() {
             return;
@@ -1114,6 +1129,7 @@ impl DebugEventSink {
             None,
             snapshot.elapsed_since_resume_ms,
         );
+        self.output_batcher.flush_all();
         self.retain_ended(session_id);
     }
 
@@ -1131,6 +1147,7 @@ impl DebugEventSink {
     }
 
     fn evict_session(&self, session_id: u64) {
+        self.output_batcher.evict_session(session_id);
         lock(&self.console_store).evict_session(session_id);
         lock(&self.timeline_store).evict_session(session_id);
         lock(&self.history_store).evict_session(session_id);
@@ -1163,7 +1180,7 @@ impl DebugEventSink {
         has_children: bool,
         type_name: Option<String>,
     ) {
-        let entry = lock(&self.console_store).append(DebugConsoleEntry {
+        let _ = self.output_batcher.append_console(DebugConsoleEntry {
             session_id,
             seq: 0,
             timestamp_ms: now_ms(),
@@ -1173,9 +1190,6 @@ impl DebugEventSink {
             has_children,
             type_name,
         });
-        if entry.seq != 0 {
-            crate::events::dispatch(entry);
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1190,9 +1204,8 @@ impl DebugEventSink {
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
     ) -> DiagnosticTimelineEvent {
-        let event = lock(&self.timeline_store).record_event_with_context(
+        self.output_batcher.record_timeline_event(
             session_id,
-            now_ms(),
             category,
             title,
             detail,
@@ -1200,11 +1213,7 @@ impl DebugEventSink {
             source_line,
             snapshot_id,
             elapsed_ms,
-        );
-        if event.id != 0 {
-            crate::events::dispatch(event.clone());
-        }
-        event
+        )
     }
 }
 
@@ -1288,15 +1297,11 @@ mod stop_inspection_tests {
     use serde_json::{Value, json};
     use std::fs;
     use std::io::{Read, Write, pipe};
-    use std::sync::OnceLock;
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     fn test_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        super::output::debug_test_lock()
     }
 
     fn write_frame(writer: &Arc<Mutex<Box<dyn Write + Send>>>, value: &Value) {

@@ -663,11 +663,11 @@ class Program {
     assert!(
         captured
             .iter()
-            .any(|event| matches!(event, Event::DebugConsoleAppended(_)))
+            .any(|event| matches!(event, Event::DebugConsoleBatchAppended(_)))
     );
     assert!(
         captured
             .iter()
-            .any(|event| matches!(event, Event::DebugTimelineEventAppended(_)))
+            .any(|event| matches!(event, Event::DebugTimelineBatchAppended(_)))
     );
 }

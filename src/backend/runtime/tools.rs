@@ -1856,10 +1856,11 @@ impl WorkspaceTools {
         }
     }
 
-    /// Clears the Debug Console for one session.
-    pub fn debug_clear_console(&self, session_id: u64) {
+    /// Clears the Debug Console for one session and returns the last cleared
+    /// console sequence number (0 for an unknown/empty session).
+    pub fn debug_clear_console(&self, session_id: u64) -> u64 {
         let state = lock(&self.inner).debug.clone();
-        crate::tools::lock(&state.console_store).clear(session_id);
+        state.output_batcher.clear_console(session_id)
     }
 
     /// Evaluates an Immediate Window expression and records console rows.
@@ -1901,9 +1902,9 @@ impl WorkspaceTools {
         match outcome {
             Ok(entry) => {
                 drop(store);
-                for appended_entry in appended {
-                    crate::events::dispatch(appended_entry);
-                }
+                state
+                    .output_batcher
+                    .dispatch_appended_console_entries(session_id, appended);
                 entry
             }
             Err(message) => {
@@ -1918,10 +1919,11 @@ impl WorkspaceTools {
                     type_name: None,
                 });
                 drop(store);
-                for appended_entry in appended {
-                    crate::events::dispatch(appended_entry);
-                }
-                crate::events::dispatch(error_entry.clone());
+                let mut entries = appended;
+                entries.push(error_entry.clone());
+                state
+                    .output_batcher
+                    .dispatch_appended_console_entries(session_id, entries);
                 error_entry
             }
         }
@@ -2036,6 +2038,8 @@ impl WorkspaceTools {
         DebugTimelineEvictionInfo {
             evicted_count: result.evicted_count,
             retained_from_ms: result.retained_from_ms,
+            output_retained_from_ms: result.output_retained_from_ms,
+            output_evicted_count: result.output_evicted_count,
         }
     }
 

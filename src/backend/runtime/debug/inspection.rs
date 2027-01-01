@@ -2759,6 +2759,7 @@ const COMMAND_HISTORY_LIMIT: usize = 500;
 struct SessionConsole {
     entries: VecDeque<DebugConsoleEntry>,
     next_seq: u64,
+    evicted_count: u64,
     history: Vec<String>,
     history_cursor: Option<usize>,
 }
@@ -2768,6 +2769,7 @@ impl SessionConsole {
         Self {
             entries: VecDeque::new(),
             next_seq: 1,
+            evicted_count: 0,
             history: Vec::new(),
             history_cursor: None,
         }
@@ -2822,9 +2824,25 @@ impl DebugConsoleStore {
         }
         if session.entries.len() >= max_entries {
             session.entries.pop_front();
+            session.evicted_count = session.evicted_count.saturating_add(1);
         }
         session.entries.push_back(entry.clone());
         entry
+    }
+
+    /// Number of console entries evicted by the per-session ring buffer.
+    pub fn evicted_count(&self, session_id: u64) -> u64 {
+        self.sessions
+            .get(&session_id)
+            .map(|session| session.evicted_count)
+            .unwrap_or(0)
+    }
+
+    /// Oldest console sequence number still retained for a session.
+    pub fn oldest_seq(&self, session_id: u64) -> Option<u64> {
+        self.sessions
+            .get(&session_id)
+            .and_then(|session| session.entries.front().map(|entry| entry.seq))
     }
 
     pub fn query(
@@ -2855,11 +2873,18 @@ impl DebugConsoleStore {
             .collect()
     }
 
-    pub fn clear(&mut self, session_id: u64) {
-        if let Some(session) = self.sessions.get_mut(&session_id) {
-            session.entries.clear();
-            session.history_cursor = None;
-        }
+    /// Clears retained entries and returns the last cleared sequence number
+    /// (0 for an unknown/empty session). Sequence numbers keep increasing so a
+    /// late batch at or below the returned value can be ignored (#858).
+    pub fn clear(&mut self, session_id: u64) -> u64 {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return 0;
+        };
+        let cleared_seq = session.next_seq.saturating_sub(1);
+        session.entries.clear();
+        session.evicted_count = 0;
+        session.history_cursor = None;
+        cleared_seq
     }
 
     pub fn remove_session(&mut self, session_id: u64) {

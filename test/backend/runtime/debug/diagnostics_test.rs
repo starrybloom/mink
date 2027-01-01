@@ -174,6 +174,30 @@ fn timeline_links_snapshots_and_clears_evicted_links() {
 }
 
 #[test]
+fn timeline_reports_the_retained_output_range_apart_from_other_events() {
+    let mut store = EventsTimelineStore::with_budgets(2, 2);
+    store.start_session(1, 0);
+    store.record_event(1, 5, DiagnosticEventCategory::Lifecycle, "start", "");
+    for at in [10, 20] {
+        store.record_event(1, at, DiagnosticEventCategory::Output, "line", "");
+    }
+    assert_eq!(store.query(1, None, None, None).output_retained_from_ms, None);
+
+    store.record_event(1, 30, DiagnosticEventCategory::Output, "line", "");
+    let result = store.query(1, None, None, None);
+    assert_eq!(result.output_retained_from_ms, Some(20));
+    assert_eq!((result.evicted_count, result.output_evicted_count), (1, 1));
+    assert_eq!(result.retained_from_ms, Some(5));
+
+    for at in [40, 50] {
+        store.record_event(1, at, DiagnosticEventCategory::Lifecycle, "stop", "");
+    }
+    let result = store.query(1, None, None, None);
+    assert_eq!((result.evicted_count, result.output_evicted_count), (2, 1));
+    assert_eq!(result.retained_from_ms, Some(20));
+}
+
+#[test]
 fn timeline_preserves_chronological_order_for_late_events_and_all_categories() {
     let mut store = EventsTimelineStore::new(10);
     store.start_session(9, 1_000);

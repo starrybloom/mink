@@ -1135,9 +1135,10 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugAttach(request: DebugAttachRequest)  -> DebugStartResult
     
     /**
-     * Clears the Debug Console for one session.
+     * Clears the Debug Console for one session and returns the last cleared
+     * console sequence number (0 for an unknown/empty session).
      */
-    func debugClearConsole(sessionId: UInt64) 
+    func debugClearConsole(sessionId: UInt64)  -> UInt64
     
     /**
      * Removes all pinned DataTips.
@@ -1829,15 +1830,17 @@ open func debugAttach(request: DebugAttachRequest) -> DebugStartResult  {
 }
     
     /**
-     * Clears the Debug Console for one session.
+     * Clears the Debug Console for one session and returns the last cleared
+     * console sequence number (0 for an unknown/empty session).
      */
-open func debugClearConsole(sessionId: UInt64)  {try! rustCall() {
+open func debugClearConsole(sessionId: UInt64) -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_clear_console(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(sessionId),uniffiCallStatus
     )
-}
+})
 }
     
     /**
@@ -3973,7 +3976,68 @@ public func FfiConverterTypeDebugAttachRequest_lift(_ buf: RustBuffer) throws ->
 
 
 /**
- * Payload for [`crate::events::Event::DebugConsoleAppended`] (#824).
+ * Payload for [`crate::events::Event::DebugConsoleBatchAppended`] (#858).
+ */
+public struct DebugConsoleBatchAppended: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var entries: [DebugConsoleEntry]
+    public var evictedCount: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, entries: [DebugConsoleEntry], evictedCount: UInt64) {
+        self.sessionId = sessionId
+        self.entries = entries
+        self.evictedCount = evictedCount
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DebugConsoleBatchAppended: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugConsoleBatchAppended: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugConsoleBatchAppended {
+        return
+            try DebugConsoleBatchAppended(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                entries: FfiConverterSequenceTypeDebugConsoleEntry.read(from: &buf), 
+                evictedCount: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DebugConsoleBatchAppended, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterSequenceTypeDebugConsoleEntry.write(value.entries, into: &buf)
+        FfiConverterUInt64.write(value.evictedCount, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugConsoleBatchAppended_lift(_ buf: RustBuffer) throws -> DebugConsoleBatchAppended {
+    return try FfiConverterTypeDebugConsoleBatchAppended.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugConsoleBatchAppended_lower(_ value: DebugConsoleBatchAppended) -> RustBuffer {
+    return FfiConverterTypeDebugConsoleBatchAppended.lower(value)
+}
+
+
+/**
+ * One Debug Console row carried in a batch (#824, #858).
  */
 public struct DebugConsoleEntry: Equatable, Hashable {
     public var sessionId: UInt64
@@ -4901,17 +4965,98 @@ public func FfiConverterTypeDebugThreadInfo_lift(_ buf: RustBuffer) throws -> De
 
 
 /**
+ * Payload for [`crate::events::Event::DebugTimelineBatchAppended`] (#858).
+ */
+public struct DebugTimelineBatchAppended: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var entries: [DiagnosticTimelineEvent]
+    public var evictedCount: UInt64
+    /**
+     * The output events included in `evicted_count`.
+     */
+    public var outputEvictedCount: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, entries: [DiagnosticTimelineEvent], evictedCount: UInt64, 
+        /**
+         * The output events included in `evicted_count`.
+         */outputEvictedCount: UInt64 = UInt64(0)) {
+        self.sessionId = sessionId
+        self.entries = entries
+        self.evictedCount = evictedCount
+        self.outputEvictedCount = outputEvictedCount
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DebugTimelineBatchAppended: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugTimelineBatchAppended: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugTimelineBatchAppended {
+        return
+            try DebugTimelineBatchAppended(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                entries: FfiConverterSequenceTypeDiagnosticTimelineEvent.read(from: &buf), 
+                evictedCount: FfiConverterUInt64.read(from: &buf), 
+                outputEvictedCount: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DebugTimelineBatchAppended, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterSequenceTypeDiagnosticTimelineEvent.write(value.entries, into: &buf)
+        FfiConverterUInt64.write(value.evictedCount, into: &buf)
+        FfiConverterUInt64.write(value.outputEvictedCount, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugTimelineBatchAppended_lift(_ buf: RustBuffer) throws -> DebugTimelineBatchAppended {
+    return try FfiConverterTypeDebugTimelineBatchAppended.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugTimelineBatchAppended_lower(_ value: DebugTimelineBatchAppended) -> RustBuffer {
+    return FfiConverterTypeDebugTimelineBatchAppended.lower(value)
+}
+
+
+/**
  * Eviction metadata for one session's retained Diagnostic Tools timeline.
  */
 public struct DebugTimelineEvictionInfo: Equatable, Hashable {
     public var evictedCount: UInt64
     public var retainedFromMs: UInt64?
+    public var outputRetainedFromMs: UInt64?
+    /**
+     * The output events included in `evicted_count`.
+     */
+    public var outputEvictedCount: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(evictedCount: UInt64, retainedFromMs: UInt64?) {
+    public init(evictedCount: UInt64, retainedFromMs: UInt64?, outputRetainedFromMs: UInt64? = nil, 
+        /**
+         * The output events included in `evicted_count`.
+         */outputEvictedCount: UInt64 = UInt64(0)) {
         self.evictedCount = evictedCount
         self.retainedFromMs = retainedFromMs
+        self.outputRetainedFromMs = outputRetainedFromMs
+        self.outputEvictedCount = outputEvictedCount
     }
 
     
@@ -4931,13 +5076,17 @@ public struct FfiConverterTypeDebugTimelineEvictionInfo: FfiConverterRustBuffer 
         return
             try DebugTimelineEvictionInfo(
                 evictedCount: FfiConverterUInt64.read(from: &buf), 
-                retainedFromMs: FfiConverterOptionUInt64.read(from: &buf)
+                retainedFromMs: FfiConverterOptionUInt64.read(from: &buf), 
+                outputRetainedFromMs: FfiConverterOptionUInt64.read(from: &buf), 
+                outputEvictedCount: FfiConverterUInt64.read(from: &buf)
         )
     }
 
     public static func write(_ value: DebugTimelineEvictionInfo, into buf: inout [UInt8]) {
         FfiConverterUInt64.write(value.evictedCount, into: &buf)
         FfiConverterOptionUInt64.write(value.retainedFromMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.outputRetainedFromMs, into: &buf)
+        FfiConverterUInt64.write(value.outputEvictedCount, into: &buf)
     }
 }
 
@@ -12604,11 +12753,11 @@ public enum Event: Equatable, Hashable {
     )
     case debugBreakpointsUpdated(BreakpointUpdateEvent
     )
-    case debugConsoleAppended(DebugConsoleEntry
+    case debugConsoleBatchAppended(DebugConsoleBatchAppended
     )
     case debugExceptionPaused(ExceptionHelperInfo
     )
-    case debugTimelineEventAppended(DiagnosticTimelineEvent
+    case debugTimelineBatchAppended(DebugTimelineBatchAppended
     )
     case debugHistoricalSnapshotRecorded(DebugHistoricalSnapshotRecorded
     )
@@ -12696,13 +12845,13 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         case 19: return .debugBreakpointsUpdated(try FfiConverterTypeBreakpointUpdateEvent.read(from: &buf)
         )
         
-        case 20: return .debugConsoleAppended(try FfiConverterTypeDebugConsoleEntry.read(from: &buf)
+        case 20: return .debugConsoleBatchAppended(try FfiConverterTypeDebugConsoleBatchAppended.read(from: &buf)
         )
         
         case 21: return .debugExceptionPaused(try FfiConverterTypeExceptionHelperInfo.read(from: &buf)
         )
         
-        case 22: return .debugTimelineEventAppended(try FfiConverterTypeDiagnosticTimelineEvent.read(from: &buf)
+        case 22: return .debugTimelineBatchAppended(try FfiConverterTypeDebugTimelineBatchAppended.read(from: &buf)
         )
         
         case 23: return .debugHistoricalSnapshotRecorded(try FfiConverterTypeDebugHistoricalSnapshotRecorded.read(from: &buf)
@@ -12820,9 +12969,9 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
             FfiConverterTypeBreakpointUpdateEvent.write(v1, into: &buf)
             
         
-        case let .debugConsoleAppended(v1):
+        case let .debugConsoleBatchAppended(v1):
             writeInt(&buf, Int32(20))
-            FfiConverterTypeDebugConsoleEntry.write(v1, into: &buf)
+            FfiConverterTypeDebugConsoleBatchAppended.write(v1, into: &buf)
             
         
         case let .debugExceptionPaused(v1):
@@ -12830,9 +12979,9 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
             FfiConverterTypeExceptionHelperInfo.write(v1, into: &buf)
             
         
-        case let .debugTimelineEventAppended(v1):
+        case let .debugTimelineBatchAppended(v1):
             writeInt(&buf, Int32(22))
-            FfiConverterTypeDiagnosticTimelineEvent.write(v1, into: &buf)
+            FfiConverterTypeDebugTimelineBatchAppended.write(v1, into: &buf)
             
         
         case let .debugHistoricalSnapshotRecorded(v1):

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use mink_runtime::debug::breakpoints::canonicalize_or_normalize;
 use mink_runtime::debug::dap::{
     DapClient, DapError, DapEvent, DapExceptionFilterOption, DapFunctionBreakpoint,
-    DapSourceBreakpoint,
+    DapSourceBreakpoint, MAX_QUEUED_OUTPUT_EVENTS,
 };
 use mink_runtime::debug::model::{
     BreakpointUpdateEvent, DebugAttachRequest, DebugEnvVar, DebugLaunchRequest,
@@ -251,6 +251,107 @@ fn dap_framing_supports_crlf_lf_large_body_and_partial_reads() {
     ));
     assert_eq!(outputs.lock().unwrap()[0].len(), 150_000);
     server.join().expect("server join");
+}
+
+#[test]
+fn dap_output_flood_drops_oldest_lines_and_still_delivers_responses() {
+    let (client_reader, mut server_writer) = io::pipe().expect("pipe");
+    let (mut server_reader, client_writer) = io::pipe().expect("pipe");
+    let client = DapClient::from_streams(client_reader, client_writer);
+    let outputs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let first_output = Arc::new(Mutex::new(true));
+    let outputs_cb = Arc::clone(&outputs);
+    let gate_cb = Arc::clone(&gate);
+    let first_cb = Arc::clone(&first_output);
+    client.on_event(move |event| {
+        if let DapEvent::Output(output) = event {
+            let block = {
+                let mut first = first_cb.lock().unwrap();
+                std::mem::take(&mut *first)
+            };
+            if block {
+                let (lock, cv) = &*gate_cb;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = cv.wait(released).unwrap();
+                }
+            }
+            outputs_cb.lock().unwrap().push(output.output);
+        }
+    });
+    let flood_lines = MAX_QUEUED_OUTPUT_EVENTS + 25;
+    let server = thread::spawn(move || {
+        for index in 0..flood_lines {
+            write_frame(
+                &mut server_writer,
+                &json!({
+                    "seq": index + 1,
+                    "type": "event",
+                    "event": "output",
+                    "body": {"category": "stdout", "output": format!("line {index}\n")}
+                }),
+                "\r\n\r\n",
+            )
+            .unwrap();
+        }
+        let request = read_frame(&mut server_reader).expect("initialize request");
+        assert_eq!(request["command"], "initialize");
+        write_frame(
+            &mut server_writer,
+            &mock_response(&request, json!({"capabilities": {}})),
+            "\r\n\r\n",
+        )
+        .unwrap();
+    });
+    client.set_request_timeout(Duration::from_secs(5));
+    // The response arrives while the dispatcher callback is blocked and the
+    // output backlog is full; the non-blocking queue must not deadlock it.
+    let capabilities = client.initialize("coreclr").expect("response during output flood");
+    assert!(!capabilities.supports_configuration_done);
+    server.join().expect("server join");
+
+    let (lock, cv) = &*gate;
+    *lock.lock().unwrap() = true;
+    cv.notify_all();
+    assert!(wait_until(
+        || {
+            outputs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.contains("lines omitted"))
+        },
+        Duration::from_secs(2),
+    ));
+    let outputs = outputs.lock().unwrap();
+    let first_line = outputs
+        .iter()
+        .find(|line| line.starts_with("line "))
+        .expect("at least one real output line");
+    assert_eq!(first_line, "line 0\n");
+    let omitted_index = outputs
+        .iter()
+        .position(|line| line.contains("lines omitted"))
+        .unwrap();
+    let last_line_index = outputs
+        .iter()
+        .rposition(|line| line.starts_with("line "))
+        .unwrap();
+    assert!(
+        omitted_index < last_line_index,
+        "omission marker should precede retained later lines: {outputs:?}"
+    );
+    assert!(
+        outputs.len() <= MAX_QUEUED_OUTPUT_EVENTS + 2,
+        "queued output must stay bounded, got {}",
+        outputs.len()
+    );
+    assert!(
+        outputs
+            .iter()
+            .any(|line| line.trim() == format!("line {}\n", flood_lines - 1).trim())
+    );
 }
 
 #[test]
