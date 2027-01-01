@@ -28,6 +28,7 @@ pub mod processes;
 pub mod profiler;
 pub mod resolver;
 pub mod session;
+mod web_launch;
 
 pub use model::*;
 
@@ -46,6 +47,7 @@ use memory_snapshot::MemorySnapshotManager;
 use output::DebugOutputBatcher;
 use profiler::CpuProfiler;
 use session::{DebugSession, DebugSessionManager, SessionLifecycleEvent};
+use web_launch::WebLaunchManager;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -331,6 +333,7 @@ pub(crate) struct DebugState {
     pub(crate) exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
     pub(crate) stop_cache: Arc<StopInspectionCache>,
     pub(crate) output_batcher: DebugOutputBatcher,
+    web_launch: Arc<WebLaunchManager>,
     /// Ended sessions still kept for review, oldest first.
     ended_sessions: Arc<Mutex<VecDeque<u64>>>,
     finish_lock: Arc<Mutex<()>>,
@@ -339,6 +342,30 @@ pub(crate) struct DebugState {
 
 impl DebugState {
     pub(crate) fn new(workspace_path: String, storage_dir: PathBuf) -> Self {
+        let web_launch = Arc::new(WebLaunchManager::new_native(PathBuf::from(
+            &workspace_path,
+        )));
+        Self::new_with_web_launch(workspace_path, storage_dir, web_launch)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_web_host(
+        workspace_path: String,
+        storage_dir: PathBuf,
+        host: Arc<dyn web_launch::WebLaunchHost>,
+    ) -> Self {
+        let web_launch = Arc::new(WebLaunchManager::new(
+            PathBuf::from(&workspace_path),
+            host,
+        ));
+        Self::new_with_web_launch(workspace_path, storage_dir, web_launch)
+    }
+
+    fn new_with_web_launch(
+        workspace_path: String,
+        storage_dir: PathBuf,
+        web_launch: Arc<WebLaunchManager>,
+    ) -> Self {
         let sessions = Arc::new(DebugSessionManager::new(&workspace_path, &storage_dir));
         let exception_settings = sessions.exception_settings();
         let console_store = new_shared(DebugConsoleStore::new());
@@ -364,6 +391,7 @@ impl DebugState {
             exception_settings,
             stop_cache: Arc::new(StopInspectionCache::new()),
             output_batcher,
+            web_launch,
             ended_sessions: new_shared(VecDeque::new()),
             finish_lock: new_shared(()),
             telemetry_pids: new_shared(HashMap::new()),
@@ -377,6 +405,12 @@ impl DebugState {
             .sessions
             .set_launch_preparer(move |request, session_id| {
                 prepare_hot_reload_launch(&hot_reload, request, session_id)
+            });
+        let web_launch_observer = Arc::clone(&state.web_launch);
+        state
+            .sessions
+            .set_launch_observer(move |request, session_id| {
+                web_launch_observer.begin(session_id, request);
             });
         state
     }
@@ -396,6 +430,7 @@ impl DebugState {
             exception_settings: Arc::clone(&self.exception_settings),
             stop_cache: Arc::clone(&self.stop_cache),
             output_batcher: self.output_batcher.clone(),
+            web_launch: Arc::clone(&self.web_launch),
             sessions: Arc::downgrade(&self.sessions),
             memory_snapshots: Arc::clone(&self.memory_snapshots),
             ended_sessions: Arc::clone(&self.ended_sessions),
@@ -554,6 +589,26 @@ impl DebugState {
             None,
         );
         summary
+    }
+
+    pub(crate) fn web_launch_snapshot(&self, session_id: u64) -> Option<DebugWebLaunchSnapshot> {
+        self.web_launch.snapshot(session_id)
+    }
+
+    pub(crate) fn recheck_web_launch_certificate(
+        &self,
+        session_id: u64,
+    ) -> Option<DebugWebLaunchSnapshot> {
+        let current = self.sessions.get_session(session_id).is_some_and(|session| {
+            !matches!(
+                session.stage(),
+                DebugSessionStage::Exited | DebugSessionStage::Failed
+            )
+        });
+        if !current {
+            return self.web_launch.snapshot(session_id);
+        }
+        self.web_launch.recheck_certificate(session_id)
     }
 
     pub(crate) fn set_cpu_profiling(&self, session_id: u64, enabled: bool) -> bool {
@@ -724,6 +779,7 @@ struct DebugEventSink {
     exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
     stop_cache: Arc<StopInspectionCache>,
     output_batcher: DebugOutputBatcher,
+    web_launch: Arc<WebLaunchManager>,
     /// Ended sessions still kept for review, oldest first.
     ended_sessions: Arc<Mutex<VecDeque<u64>>>,
     finish_lock: Arc<Mutex<()>>,
@@ -1007,13 +1063,6 @@ impl DebugEventSink {
 
     fn on_output(&self, session: &DebugSession, output: DapOutputEvent) {
         let session_id = session.session_id();
-        let message = output
-            .output
-            .trim_end_matches(['\r', '\n'])
-            .to_string();
-        if message.is_empty() {
-            return;
-        }
         let category = match output
             .category
             .as_deref()
@@ -1026,6 +1075,23 @@ impl DebugEventSink {
             Some("module") => DebugConsoleCategory::Module,
             _ => DebugConsoleCategory::Stdout,
         };
+        if matches!(
+            category,
+            DebugConsoleCategory::Stdout | DebugConsoleCategory::Stderr
+        ) {
+            self.web_launch.feed_output(
+                session_id,
+                category == DebugConsoleCategory::Stderr,
+                &output.output,
+            );
+        }
+        let message = output
+            .output
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        if message.is_empty() {
+            return;
+        }
         self.append_console(session_id, category, message.clone(), 0, false, None);
         let is_debug_write = category == DebugConsoleCategory::DebugWrite
             || message.to_ascii_lowercase().contains("debug.writeline");
@@ -1113,6 +1179,7 @@ impl DebugEventSink {
             return;
         }
         self.stop_session_services(session_id);
+        self.web_launch.finish_session(session_id);
         let snapshot = session.snapshot();
         let detail = snapshot
             .error_message
@@ -1148,6 +1215,7 @@ impl DebugEventSink {
 
     fn evict_session(&self, session_id: u64) {
         self.output_batcher.evict_session(session_id);
+        self.web_launch.evict_session(session_id);
         lock(&self.console_store).evict_session(session_id);
         lock(&self.timeline_store).evict_session(session_id);
         lock(&self.history_store).evict_session(session_id);
@@ -1533,6 +1601,18 @@ mod stop_inspection_tests {
             panic!("timed out waiting for held variables request");
         }
 
+        fn emit_output(&self, category: &str, output: &str) {
+            write_frame(
+                &self.writer,
+                &json!({
+                    "seq": 900002,
+                    "type": "event",
+                    "event": "output",
+                    "body": {"category": category, "output": output},
+                }),
+            );
+        }
+
         fn count(&self, command: &str) -> usize {
             self.requests
                 .lock()
@@ -1573,6 +1653,9 @@ mod stop_inspection_tests {
             diagnostic_tools_enabled: false,
             bundled_debugger_dir: None,
             bundled_hot_reload_dir: None,
+            application_url: None,
+            launch_browser: false,
+            launch_url: None,
         }
     }
 
@@ -1997,4 +2080,257 @@ mod stop_inspection_tests {
             DebugSessionStage::Running
         );
     }
+
+    struct TestWebHost {
+        statuses: Mutex<VecDeque<crate::debug::web_launch::DevCertStatus>>,
+        default_status: crate::debug::web_launch::DevCertStatus,
+        opened: Mutex<Vec<String>>,
+        checks: std::sync::atomic::AtomicUsize,
+    }
+
+    impl TestWebHost {
+        fn new(default_status: crate::debug::web_launch::DevCertStatus) -> Arc<Self> {
+            Arc::new(Self {
+                statuses: Mutex::new(VecDeque::new()),
+                default_status,
+                opened: Mutex::new(Vec::new()),
+                checks: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+
+        fn opened_urls(&self) -> Vec<String> {
+            self.opened.lock().unwrap().clone()
+        }
+
+        fn checks(&self) -> usize {
+            self.checks.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl crate::debug::web_launch::WebLaunchHost for TestWebHost {
+        fn open_browser(&self, url: &str) -> Result<(), String> {
+            self.opened.lock().unwrap().push(url.to_string());
+            Ok(())
+        }
+
+        fn check_https_cert(&self, _workspace: &Path) -> crate::debug::web_launch::DevCertStatus {
+            self.checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.statuses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(self.default_status)
+        }
+    }
+
+    fn web_launch_request(
+        workspace: &Path,
+        application_url: Option<&str>,
+        launch_browser: bool,
+        launch_url: Option<&str>,
+    ) -> DebugLaunchRequest {
+        let mut request = launch_request(workspace);
+        request.application_url = application_url.map(str::to_string);
+        request.launch_browser = launch_browser;
+        request.launch_url = launch_url.map(str::to_string);
+        request
+    }
+
+    fn start_web_state(
+        server: &MockDapServer,
+        client: DapClient,
+        host: Arc<TestWebHost>,
+        application_url: Option<&str>,
+        launch_browser: bool,
+        launch_url: Option<&str>,
+    ) -> (DebugState, u64) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "mink-web-launch-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let workspace = root.join("workspace");
+        let storage = root.join("storage");
+        fs::create_dir_all(&workspace).unwrap();
+        let source = workspace.join("Program.cs");
+        fs::write(&source, "class Program {}\n").unwrap();
+        server.model.lock().unwrap().source_file = source.to_string_lossy().into_owned();
+        let state = DebugState::new_with_web_host(
+            workspace.to_string_lossy().into_owned(),
+            storage,
+            host,
+        );
+        let queue = Mutex::new(vec![client]);
+        state.sessions.set_launch_launcher(move |_request, _cwd| {
+            queue
+                .lock()
+                .unwrap()
+                .pop()
+                .ok_or_else(|| "mock client unavailable".to_string())
+        });
+        let request = web_launch_request(
+            &workspace,
+            application_url,
+            launch_browser,
+            launch_url,
+        );
+        let result = state.launch(request);
+        assert!(result.started, "launch failed: {}", result.message);
+        let session_id = result.session_id.expect("session id");
+        let session = state.sessions.get_session(session_id).unwrap();
+        assert!(
+            session
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Running,
+                    Duration::from_secs(3)
+                )
+                .is_some(),
+            "session did not reach Running"
+        );
+        (state, session_id)
+    }
+
+    #[test]
+    fn web_launch_readiness_event_opens_once_and_ignores_disabled_and_stopped_sessions() {
+        let _guard = test_lock();
+        // HTTP readiness across output chunks opens the resolved relative URL once.
+        let (server, client) = MockDapServer::spawn("");
+        let host = TestWebHost::new(crate::debug::web_launch::DevCertStatus::Trusted);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let capture = Arc::clone(&events);
+        let subscription = subscribe(move |event| {
+            if let Event::DebugWebLaunchUpdated(snapshot) = event {
+                capture.lock().unwrap().push(snapshot.clone());
+            }
+        });
+        let (state, session_id) = start_web_state(
+            &server,
+            client,
+            Arc::clone(&host),
+            Some("http://localhost:5080"),
+            true,
+            Some("swagger"),
+        );
+        assert_eq!(
+            state.web_launch_snapshot(session_id).unwrap().phase,
+            DebugWebLaunchPhase::Waiting
+        );
+        server.emit_output("stdout", "Now lis");
+        server.emit_output("stdout", "tening on: http://localhost:5080\n");
+        wait_until(Duration::from_secs(3), || {
+            state
+                .web_launch_snapshot(session_id)
+                .is_some_and(|snapshot| snapshot.phase == DebugWebLaunchPhase::Opened)
+        });
+        assert_eq!(host.opened_urls(), vec!["http://localhost:5080/swagger"]);
+        server.emit_output("stdout", "Now listening on: http://localhost:5080\n");
+        thread::sleep(Duration::from_millis(40));
+        assert_eq!(host.opened_urls().len(), 1);
+        assert_eq!(host.checks(), 0);
+        assert!(events.lock().unwrap().iter().any(|snapshot| {
+            snapshot.session_id == session_id && snapshot.phase == DebugWebLaunchPhase::Opened
+        }));
+        unsubscribe(subscription);
+
+        // launchBrowser:false reports Disabled and never opens/checks.
+        let (server_disabled, client_disabled) = MockDapServer::spawn("");
+        let disabled_host = TestWebHost::new(crate::debug::web_launch::DevCertStatus::Trusted);
+        let (disabled_state, disabled_id) = start_web_state(
+            &server_disabled,
+            client_disabled,
+            Arc::clone(&disabled_host),
+            Some("http://localhost:5080"),
+            false,
+            None,
+        );
+        assert_eq!(
+            disabled_state.web_launch_snapshot(disabled_id).unwrap().phase,
+            DebugWebLaunchPhase::Disabled
+        );
+        server_disabled.emit_output("stdout", "Now listening on: http://localhost:5080\n");
+        thread::sleep(Duration::from_millis(40));
+        assert!(disabled_host.opened_urls().is_empty());
+        assert_eq!(disabled_host.checks(), 0);
+
+        // Stop before readiness transitions to Failed and ignores late output.
+        let (server_stopped, client_stopped) = MockDapServer::spawn("");
+        let stopped_host = TestWebHost::new(crate::debug::web_launch::DevCertStatus::Trusted);
+        let (stopped_state, stopped_id) = start_web_state(
+            &server_stopped,
+            client_stopped,
+            Arc::clone(&stopped_host),
+            Some("http://localhost:5080"),
+            true,
+            None,
+        );
+        stopped_state.stop(stopped_id);
+        wait_until(Duration::from_secs(3), || {
+            stopped_state
+                .web_launch_snapshot(stopped_id)
+                .is_some_and(|snapshot| snapshot.phase == DebugWebLaunchPhase::Failed)
+        });
+        let stopped_snapshot = stopped_state.web_launch_snapshot(stopped_id).unwrap();
+        assert!(stopped_snapshot.message.contains("ended before"));
+        server_stopped.emit_output("stdout", "Now listening on: http://localhost:5080\n");
+        thread::sleep(Duration::from_millis(40));
+        assert!(stopped_host.opened_urls().is_empty());
+    }
+
+    #[test]
+    fn web_launch_https_untrusted_and_missing_cert_surfaces_recovery_and_rechecks() {
+        let _guard = test_lock();
+        let (server, client) = MockDapServer::spawn("");
+        let host = TestWebHost::new(crate::debug::web_launch::DevCertStatus::Untrusted);
+        let (state, session_id) = start_web_state(
+            &server,
+            client,
+            Arc::clone(&host),
+            Some("https://localhost:7080;http://localhost:5080"),
+            true,
+            Some("/status"),
+        );
+        server.emit_output(
+            "stdout",
+            "Now listening on: http://localhost:5080\nNow listening on: https://localhost:7080\n",
+        );
+        wait_until(Duration::from_secs(3), || {
+            state
+                .web_launch_snapshot(session_id)
+                .is_some_and(|snapshot| {
+                    snapshot.phase == DebugWebLaunchPhase::UntrustedCertificate
+                        && snapshot.url.as_deref() == Some("https://localhost:7080/status")
+                })
+        });
+        let untrusted = state.web_launch_snapshot(session_id).unwrap();
+        assert_eq!(
+            untrusted.recovery_command.as_deref(),
+            Some(crate::debug::web_launch::HTTPS_TRUST_RECOVERY_COMMAND)
+        );
+        assert!(host.opened_urls().is_empty());
+
+        host.statuses.lock().unwrap().push_back(crate::debug::web_launch::DevCertStatus::Missing);
+        state.recheck_web_launch_certificate(session_id);
+        wait_until(Duration::from_secs(3), || {
+            state
+                .web_launch_snapshot(session_id)
+                .is_some_and(|snapshot| snapshot.phase == DebugWebLaunchPhase::MissingCertificate)
+        });
+        assert!(host.opened_urls().is_empty());
+        host.statuses
+            .lock()
+            .unwrap()
+            .push_back(crate::debug::web_launch::DevCertStatus::Trusted);
+        state.recheck_web_launch_certificate(session_id);
+        wait_until(Duration::from_secs(3), || {
+            state
+                .web_launch_snapshot(session_id)
+                .is_some_and(|snapshot| snapshot.phase == DebugWebLaunchPhase::Opened)
+        });
+        assert_eq!(host.opened_urls(), vec!["https://localhost:7080/status"]);
+        assert_eq!(host.checks(), 3);
+    }
+
 }

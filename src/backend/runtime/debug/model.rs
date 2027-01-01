@@ -45,6 +45,13 @@ pub struct DebugLaunchRequest {
     pub diagnostic_tools_enabled: bool,
     pub bundled_debugger_dir: Option<String>,
     pub bundled_hot_reload_dir: Option<String>,
+    /// Immutable launch profile metadata used for web debugging (#825).
+    #[uniffi(default = None)]
+    pub application_url: Option<String>,
+    #[uniffi(default = false)]
+    pub launch_browser: bool,
+    #[uniffi(default = None)]
+    pub launch_url: Option<String>,
 }
 
 /// Request to attach the debugger to an already running local .NET process.
@@ -65,6 +72,31 @@ pub struct DebugStartResult {
     pub session_id: Option<u64>,
     pub error_state: Option<String>,
     pub message: String,
+}
+
+/// Phase of browser launch and HTTPS certificate recovery for a web debug
+/// session (#825).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DebugWebLaunchPhase {
+    Waiting,
+    Opened,
+    Disabled,
+    Failed,
+    UntrustedCertificate,
+    MissingCertificate,
+}
+
+/// One session-scoped web debugging readiness/HTTPS recovery snapshot (#825).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugWebLaunchSnapshot {
+    pub session_id: u64,
+    pub phase: DebugWebLaunchPhase,
+    /// Resolved, validated HTTP(S) URL when one is selected.
+    pub url: Option<String>,
+    /// Clear non-blocking status/recovery text for inline display.
+    pub message: String,
+    /// Manual recovery command for missing/untrusted certificates.
+    pub recovery_command: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
