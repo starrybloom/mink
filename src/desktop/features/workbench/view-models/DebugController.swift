@@ -317,6 +317,20 @@ public final class DebugController {
     public private(set) var timelineEvents: [DiagnosticTimelineEvent] = []
     public private(set) var timelineEvictedCount: UInt64 = 0
     public private(set) var timelineRetainedFromMs: UInt64?
+    public private(set) var timelineOutputEvictedCount: UInt64 = 0
+
+    /// What was trimmed, by kind. Reads the unfiltered cache, so filters do not change it.
+    public var timelineRetentionNotice: String? {
+        guard timelineEvictedCount > 0, let sessionID = activeSessionID else { return nil }
+        let events = sessionCaches[sessionID]?.timeline ?? timelineEvents
+        let fallback = timelineRetainedFromMs ?? 0
+        return DiagnosticFormatting.retentionNotice(
+            outputRemoved: timelineOutputEvictedCount,
+            outputFromMs: events.first { $0.category == .output }?.relativeMs ?? fallback,
+            otherRemoved: timelineEvictedCount - min(timelineOutputEvictedCount, timelineEvictedCount),
+            otherFromMs: events.first { $0.category != .output }?.relativeMs ?? fallback
+        )
+    }
     public var timelineCategoryFilters: Set<DiagnosticEventCategory> = [] {
         didSet {
             guard oldValue != timelineCategoryFilters, !suppressDiagnosticRefresh else { return }
@@ -590,6 +604,7 @@ public final class DebugController {
         timelineEvents = []
         timelineEvictedCount = 0
         timelineRetainedFromMs = nil
+        timelineOutputEvictedCount = 0
         selectedTimelineEventID = nil
         telemetrySamples = []
         isTelemetryRecording = false
@@ -673,8 +688,13 @@ public final class DebugController {
             appendConsoleEntries(entries, sessionID: sessionID)
         case .exceptionPaused(let info):
             handleExceptionPaused(info)
-        case .timelineBatchAppended(let sessionID, let entries, let evictedCount):
-            appendTimelineEvents(entries, sessionID: sessionID, evictedCount: evictedCount)
+        case .timelineBatchAppended(let sessionID, let entries, let evictedCount, let outputEvictedCount):
+            appendTimelineEvents(
+                entries,
+                sessionID: sessionID,
+                evictedCount: evictedCount,
+                outputEvictedCount: outputEvictedCount
+            )
         case .telemetrySampled(let sample):
             handleTelemetrySampled(sample)
         case .hotReloadUpdated(let result):
@@ -894,7 +914,12 @@ public final class DebugController {
     static let telemetryLimit = 3_600
 
     /// IDs only increase, so anything at or below the last one is already known or evicted.
-    private func appendTimelineEvents(_ events: [DiagnosticTimelineEvent], sessionID: UInt64, evictedCount: UInt64) {
+    private func appendTimelineEvents(
+        _ events: [DiagnosticTimelineEvent],
+        sessionID: UInt64,
+        evictedCount: UInt64,
+        outputEvictedCount: UInt64
+    ) {
         updateCache(sessionID) { cache in
             var lastID = cache.timeline.last?.id ?? 0
             for event in events where event.id > lastID {
@@ -905,6 +930,7 @@ public final class DebugController {
         }
         guard sessionID == activeSessionID else { return }
         timelineEvictedCount = evictedCount
+        timelineOutputEvictedCount = outputEvictedCount
         applyTimelineFilters(sessionID: sessionID)
     }
 
@@ -2881,6 +2907,8 @@ public final class DebugController {
             timelineEvents = []
             timelineEvictedCount = 0
             timelineRetainedFromMs = nil
+            timelineOutputEvictedCount = 0
+        timelineOutputEvictedCount = 0
             selectedTimelineEventID = nil
             return
         }
@@ -2897,6 +2925,7 @@ public final class DebugController {
         updateCache(sessionID) { $0.timeline = result.events.sorted { $0.id < $1.id } }
         timelineEvictedCount = result.evictedCount
         timelineRetainedFromMs = result.retainedFromMs
+        timelineOutputEvictedCount = result.outputEvictedCount
         applyTimelineFilters(sessionID: sessionID)
     }
 

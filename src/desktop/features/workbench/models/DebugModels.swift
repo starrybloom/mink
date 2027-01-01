@@ -988,10 +988,13 @@ public struct HistoricalNavigationState: Sendable, Equatable, Hashable {
 public struct DebugTimelineEvictionInfo: Sendable, Equatable, Hashable {
     public var evictedCount: UInt64
     public var retainedFromMs: UInt64?
+    /// The output events included in `evictedCount`.
+    public var outputEvictedCount: UInt64
 
-    public init(evictedCount: UInt64 = 0, retainedFromMs: UInt64? = nil) {
+    public init(evictedCount: UInt64 = 0, retainedFromMs: UInt64? = nil, outputEvictedCount: UInt64 = 0) {
         self.evictedCount = evictedCount
         self.retainedFromMs = retainedFromMs
+        self.outputEvictedCount = outputEvictedCount
     }
 }
 
@@ -999,15 +1002,18 @@ public struct DebugTimelineQueryResult: Sendable, Equatable, Hashable {
     public var events: [DiagnosticTimelineEvent]
     public var evictedCount: UInt64
     public var retainedFromMs: UInt64?
+    public var outputEvictedCount: UInt64
 
     public init(
         events: [DiagnosticTimelineEvent] = [],
         evictedCount: UInt64 = 0,
-        retainedFromMs: UInt64? = nil
+        retainedFromMs: UInt64? = nil,
+        outputEvictedCount: UInt64 = 0
     ) {
         self.events = events
         self.evictedCount = evictedCount
         self.retainedFromMs = retainedFromMs
+        self.outputEvictedCount = outputEvictedCount
     }
 }
 
@@ -1227,7 +1233,12 @@ public enum DebugBackendEvent: Sendable, Equatable {
     )
     case consoleBatchAppended(sessionID: UInt64, entries: [DebugConsoleEntry], evictedCount: UInt64)
     case exceptionPaused(ExceptionHelperInfo)
-    case timelineBatchAppended(sessionID: UInt64, entries: [DiagnosticTimelineEvent], evictedCount: UInt64)
+    case timelineBatchAppended(
+        sessionID: UInt64,
+        entries: [DiagnosticTimelineEvent],
+        evictedCount: UInt64,
+        outputEvictedCount: UInt64 = 0
+    )
     case telemetrySampled(DiagnosticTelemetrySample)
     case hotReloadUpdated(HotReloadApplyResult)
 }

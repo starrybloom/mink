@@ -196,7 +196,8 @@ public extension DebugBackend {
         return DebugTimelineQueryResult(
             events: events,
             evictedCount: eviction.evictedCount,
-            retainedFromMs: eviction.retainedFromMs
+            retainedFromMs: eviction.retainedFromMs,
+            outputEvictedCount: eviction.outputEvictedCount
         )
     }
 }
@@ -727,7 +728,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         let raw = tools.debugTimelineEvictionInfo(sessionId: sessionID)
         return DebugTimelineEvictionInfo(
             evictedCount: raw.evictedCount,
-            retainedFromMs: raw.retainedFromMs
+            retainedFromMs: raw.retainedFromMs,
+            outputEvictedCount: raw.outputEvictedCount
         )
     }
 
@@ -860,7 +862,10 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         case let .debugTimelineBatchAppended(payload):
             guard ownsSession(payload.sessionId) else { return }
             deliver(.timelineBatchAppended(
-                sessionID: payload.sessionId, entries: payload.entries, evictedCount: payload.evictedCount
+                sessionID: payload.sessionId,
+                entries: payload.entries,
+                evictedCount: payload.evictedCount,
+                outputEvictedCount: payload.outputEvictedCount
             ))
         case let .debugTelemetrySampled(payload):
             guard ownsSession(payload.sessionId) else { return }
