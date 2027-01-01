@@ -964,6 +964,7 @@ public enum DebugInlineValuesResolver {
     /// `locals` and `autos` with zero additional DAP traffic.
     public static func resolve(
         sourceText: String,
+        lineStarts: [Int]? = nil,
         pausedLine: UInt32,
         locals: [DebugVariableNode],
         autos: [DebugVariableNode],
@@ -991,14 +992,19 @@ public enum DebugInlineValuesResolver {
         }
         guard !byName.isEmpty else { return [:] }
 
-        let lines = sourceText.components(separatedBy: .newlines)
+        // CRLF is one break here, and only the lines near the pause are read.
+        let text = sourceText as NSString
+        let starts = lineStarts ?? DocumentEditorText.lineStarts(in: text)
         let startLine = max(1, Int(pausedLine) - max(0, maxLinesAbove))
-        let endLine = min(Int(pausedLine), lines.count)
+        let endLine = min(Int(pausedLine), starts.count)
         guard startLine <= endLine else { return [:] }
 
         var result: [UInt32: DebugInlineLineAnnotation] = [:]
         for lineNumber in startLine...endLine {
-            let rawLine = lines[lineNumber - 1]
+            let start = min(starts[lineNumber - 1], text.length)
+            let next = lineNumber < starts.count ? min(starts[lineNumber], text.length) : text.length
+            let rawLine = text.substring(with: NSRange(location: start, length: max(0, next - start)))
+                .trimmingCharacters(in: .newlines)
             let stripped = stripCommentsAndLiterals(from: rawLine)
             let identifiers = extractIdentifiers(from: stripped)
             var seen = Set<String>()
@@ -1105,5 +1111,33 @@ public enum DebugInlineValuesResolver {
             result.append(current)
         }
         return result
+    }
+}
+
+/// Remembers inline values until the text, paused line or variables change (#859).
+@MainActor
+public final class DebugInlineValuesCache {
+    public struct Key: Equatable {
+        let textRevision: Int
+        let filePath: String
+        let pausedLine: UInt32
+        let locals: [DebugVariableNode]
+        let autos: [DebugVariableNode]
+    }
+
+    private var key: Key?
+    private var value: [UInt32: DebugInlineLineAnnotation] = [:]
+    public private(set) var resolveCount = 0
+
+    public init() {}
+
+    func annotations(
+        for key: Key, resolve: () -> [UInt32: DebugInlineLineAnnotation]
+    ) -> [UInt32: DebugInlineLineAnnotation] {
+        if key == self.key { return value }
+        self.key = key
+        value = resolve()
+        resolveCount += 1
+        return value
     }
 }

@@ -822,11 +822,53 @@ public final class DocumentEditorSession {
 
 // MARK: - Native text view
 
+/// One line-start index per text view, rebuilt only after the characters change (#859).
+@MainActor
+final class DocumentLineIndex: NSObject {
+    private(set) var revision = 0
+    private(set) var buildCount = 0
+    private var starts: [Int]?
+
+    func observe(_ storage: NSTextStorage) {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(textDidProcessEditing(_:)),
+            name: NSTextStorage.didProcessEditingNotification, object: storage
+        )
+    }
+
+    func lineStarts(in text: NSString) -> [Int] {
+        if let starts { return starts }
+        let built = DocumentEditorText.lineStarts(in: text)
+        starts = built
+        buildCount += 1
+        return built
+    }
+
+    @objc private func textDidProcessEditing(_ notification: Notification) {
+        guard let storage = notification.object as? NSTextStorage,
+              storage.editedMask.contains(.editedCharacters) else { return }
+        starts = nil
+        revision &+= 1
+    }
+}
+
 /// NSTextView subclass that owns its per-session undo manager, inserts the
 /// document's exact line ending on Return, and gives undo/redo shortcuts a
 /// direct responder target without depending on the window's shared manager.
 @MainActor
 final class NativeDocumentTextView: NSTextView {
+    private var observedLineIndex: DocumentLineIndex?
+    var lineIndex: DocumentLineIndex {
+        if let observedLineIndex { return observedLineIndex }
+        let index = DocumentLineIndex()
+        if let textStorage { index.observe(textStorage) }
+        observedLineIndex = index
+        return index
+    }
+    func cachedLineStarts() -> [Int] {
+        lineIndex.lineStarts(in: textStorage?.mutableString ?? "")
+    }
+
     let sessionUndoManager = UndoManager()
     var lineEnding: String = "\n"
     // Display language for line-comment toggling (`#50`).
@@ -870,7 +912,7 @@ final class NativeDocumentTextView: NSTextView {
     weak var debugController: DebugController?
     var debugFilePath: String = ""
     var debugHoveredLine: UInt32?
-    var debugLineStateProvider: (@MainActor (UInt32) -> DebugGutterLineState?)?
+    var debugHighlights: [UInt32: DebugLineHighlightKind] = [:]
     var onDebugHoverTargetPresented: ((CGRect?) -> Void)?
     var onDebugHoveredEditorLineChange: ((UInt32?) -> Void)?
     var onDebugControlModifierChange: ((Bool) -> Void)?
@@ -1130,17 +1172,18 @@ final class NativeDocumentTextView: NSTextView {
         controller: DebugController,
         filePath: String,
         hoveredLine: UInt32?,
-        lineStateProvider: (@MainActor (UInt32) -> DebugGutterLineState?)?,
+        highlights: [UInt32: DebugLineHighlightKind],
         renderSignature: DebugEditorRenderSignature? = nil
     ) {
         let stateChanged = debugController !== controller
             || debugFilePath != filePath
             || debugHoveredLine != hoveredLine
             || debugRenderSignature != renderSignature
+            || debugHighlights != highlights
         debugController = controller
         debugFilePath = filePath
         debugHoveredLine = hoveredLine
-        debugLineStateProvider = lineStateProvider
+        debugHighlights = highlights
         debugRenderSignature = renderSignature
         if stateChanged {
             needsDisplay = true
@@ -1189,7 +1232,7 @@ final class NativeDocumentTextView: NSTextView {
         }
 
         let text = string
-        let starts = DocumentEditorText.lineStarts(in: text)
+        let starts = cachedLineStarts()
 
         // Update Visual Studio editor-line-hover Run to Click target (#822).
         let eligibleEditorLine = eligibleRunToClickLine(atViewY: point.y, text: text, lineStarts: starts, controller: controller)
@@ -1412,7 +1455,7 @@ final class NativeDocumentTextView: NSTextView {
     }
 
     private func drawDebugLineHighlights(in rect: NSRect) {
-        guard let provider = debugLineStateProvider,
+        guard !debugHighlights.isEmpty,
               let layoutManager,
               let textContainer,
               let textStorage else { return }
@@ -1423,8 +1466,7 @@ final class NativeDocumentTextView: NSTextView {
         let containerRect = rect.offsetBy(dx: -origin.x, dy: -origin.y)
         let glyphRange = layoutManager.glyphRange(forBoundingRect: containerRect, in: textContainer)
         guard glyphRange.length > 0 else { return }
-        let text = textStorage.string
-        let starts = DocumentEditorText.lineStarts(in: text)
+        let starts = cachedLineStarts()
         var glyphIndex = glyphRange.location
         let glyphEnd = NSMaxRange(glyphRange)
         while glyphIndex < glyphEnd {
@@ -1442,7 +1484,7 @@ final class NativeDocumentTextView: NSTextView {
                 forUTF16Location: characterRange.location,
                 lineStarts: starts
             )
-            if let state = provider(UInt32(lineNumber)), state.highlight != .none {
+            if let highlight = debugHighlights[UInt32(lineNumber)] {
                 let glyphRect = layoutManager.boundingRect(
                     forGlyphRange: NSRange(location: effectiveRange.location, length: 1),
                     in: textContainer
@@ -1455,7 +1497,7 @@ final class NativeDocumentTextView: NSTextView {
                     height: highlightRect.height
                 ).intersection(rect)
                 if !washRect.isEmpty {
-                    DebugGutterAppKitDrawing.drawLineHighlight(state.highlight, in: washRect)
+                    DebugGutterAppKitDrawing.drawLineHighlight(highlight, in: washRect)
                 }
             }
             let nextIndex = NSMaxRange(effectiveRange)
@@ -1532,7 +1574,7 @@ final class NativeDocumentTextView: NSTextView {
         }
         let point = convert(event.locationInWindow, from: nil)
         let text = string
-        let starts = DocumentEditorText.lineStarts(in: text)
+        let starts = cachedLineStarts()
         let offset = debugCharacterOffset(atViewPoint: point) ?? selectedRange().location
         debugContextMenuLine = UInt32(
             DocumentEditorText.lineNumber(forUTF16Location: offset, lineStarts: starts)
@@ -2078,6 +2120,7 @@ final class LineNumberRulerView: NSRulerView {
     private(set) var font: NSFont
     private(set) var scale: CGFloat
     private(set) var lineStarts: [Int] = [0]
+    private var syncedRevision = -1
     private var cachedCharacterLength = 0
     private var hasCachedCharacterLength = false
 
@@ -2131,8 +2174,15 @@ final class LineNumberRulerView: NSRulerView {
         needsDisplay = true
     }
 
+    private func startsFromClient(or text: String) -> [Int] {
+        if let textView = clientView as? NativeDocumentTextView, textView.string.utf16.count == text.utf16.count {
+            return textView.cachedLineStarts()
+        }
+        return DocumentEditorText.lineStarts(in: text)
+    }
+
     func refreshLineStarts(for text: String) {
-        lineStarts = DocumentEditorText.lineStarts(in: text)
+        lineStarts = startsFromClient(or: text)
         cachedCharacterLength = (text as NSString).length
         hasCachedCharacterLength = true
         updateRuleThickness()
@@ -2144,11 +2194,26 @@ final class LineNumberRulerView: NSRulerView {
     /// notification refreshes the ruler, so this guards cursor mapping from
     /// using stale offsets from a longer document.
     func lineStarts(matching text: String) -> [Int] {
+        if let textView = clientView as? NativeDocumentTextView {
+            syncLineStarts(with: textView)
+            return lineStarts
+        }
         let length = (text as NSString).length
         if !hasCachedCharacterLength || cachedCharacterLength != length {
             refreshLineStarts(for: text)
         }
         return lineStarts
+    }
+
+    /// Keyed by the edit revision, so a same-length edit that moves a newline is seen.
+    private func syncLineStarts(with textView: NativeDocumentTextView) {
+        let starts = textView.cachedLineStarts()
+        guard syncedRevision != textView.lineIndex.revision || !hasCachedCharacterLength else { return }
+        syncedRevision = textView.lineIndex.revision
+        lineStarts = starts
+        cachedCharacterLength = textView.textStorage?.length ?? 0
+        hasCachedCharacterLength = true
+        updateRuleThickness()
     }
 
     func lineNumber(atUTF16Location location: Int) -> Int {
@@ -2428,12 +2493,7 @@ final class LineNumberRulerView: NSRulerView {
 
         let text = textStorage.string
         let characterLength = (text as NSString).length
-        if !hasCachedCharacterLength || cachedCharacterLength != characterLength {
-            lineStarts = DocumentEditorText.lineStarts(in: text)
-            cachedCharacterLength = characterLength
-            hasCachedCharacterLength = true
-            updateRuleThickness()
-        }
+        _ = lineStarts(matching: text)
 
         let relativePoint = convert(NSPoint.zero, from: textView)
         let containerOrigin = textView.textContainerOrigin
@@ -2615,6 +2675,9 @@ struct DebugEditorRenderSignature: Equatable {
 final class DebugEditorGeometryModel {
     @ObservationIgnored weak var coordinator: DocumentEditorCoordinator?
     var revision: Int = 0
+    @ObservationIgnored var isOverlayShown = false
+    @ObservationIgnored let inlineValues = DebugInlineValuesCache()
+
     var hoveredGutterLine: UInt32?
     var hoveredEditorLine: UInt32?
     var hoverDataTipTokenRect: CGRect?
@@ -3185,7 +3248,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         oldTextView.onAssistancePointerExited = nil
         oldTextView.onCommandClickAtViewPoint = nil
         oldTextView.debugController = nil
-        oldTextView.debugLineStateProvider = nil
+        oldTextView.debugHighlights = [:]
         oldTextView.onDebugHoverTargetPresented = nil
         oldTextView.onDebugHoveredEditorLineChange = nil
         oldTextView.onDebugControlModifierChange = nil
@@ -3230,7 +3293,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             textView.onAssistancePointerExited = nil
             textView.onCommandClickAtViewPoint = nil
             textView.debugController = nil
-            textView.debugLineStateProvider = nil
+            textView.debugHighlights = [:]
             textView.onDebugHoverTargetPresented = nil
             textView.onDebugHoveredEditorLineChange = nil
             textView.onDebugControlModifierChange = nil
@@ -3849,7 +3912,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                 controller: controller,
                 filePath: filePath,
                 hoveredLine: debugHoveredGutterLine,
-                lineStateProvider: provider,
+                highlights: isDebugActive ? Self.debugHighlights(controller: controller, filePath: filePath) : [:],
                 renderSignature: resolvedSignature
             )
         }
@@ -4129,8 +4192,30 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         }
     }
 
+    /// Only the paused, caller and exception lines are ever washed.
+    private static func debugHighlights(
+        controller: DebugController, filePath: String
+    ) -> [UInt32: DebugLineHighlightKind] {
+        guard !filePath.isEmpty else { return [:] }
+        let frame = controller.activeExecutionFrame
+        let caller = controller.selectedCallerFrame
+        let exception = controller.activeExceptionHelper
+        var result: [UInt32: DebugLineHighlightKind] = [:]
+        for line in [frame?.sourceLine, caller?.sourceLine, exception?.sourceLine].compactMap({ $0 }) {
+            let kind = DebugGutterOverlayHelpers.lineHighlight(
+                for: filePath, line: line, activeExecutionFrame: frame,
+                selectedCallerFrame: caller, activeException: exception
+            )
+            if kind != .none { result[line] = kind }
+        }
+        return result
+    }
+
+    var debugTextRevision: Int { session?.textView.lineIndex.revision ?? 0 }
+    var debugLineStarts: [Int]? { session?.textView.cachedLineStarts() }
+
     private func notifyDebugGeometryChanged() {
-        guard debugGeometry != nil, !debugGeometryNotifyScheduled else { return }
+        guard debugGeometry?.isOverlayShown == true, !debugGeometryNotifyScheduled else { return }
         debugGeometryNotifyScheduled = true
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -4146,7 +4231,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
               let textContainer = textView.textContainer else { return nil }
         let text = textView.string
         let ns = text as NSString
-        let starts = DocumentEditorText.lineStarts(in: text)
+        let starts = textView.cachedLineStarts()
         let index = Int(line) - 1
         guard index >= 0, index < starts.count else { return nil }
         layoutManager.ensureLayout(for: textContainer)
@@ -4474,7 +4559,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         lastReportedSelection = targetRange
         rulerView?.currentLine = DocumentEditorText.lineNumber(
             forUTF16Location: targetLocation,
-            lineStarts: DocumentEditorText.lineStarts(in: text)
+            lineStarts: textView.cachedLineStarts()
         )
         lastReportedCursor = (cursorLine, cursorColumn)
         let visibleSize = Self.visibleViewportSize(of: scrollView.contentView)
@@ -4557,6 +4642,18 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     }
 }
 
+/// Re-evaluates its content, and nothing above it, when editor geometry moves.
+private struct DebugGeometryReadingView<Content: View>: View {
+    let geometry: DebugEditorGeometryModel
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let _ = geometry.revision
+        content()
+            .onAppear { Task { @MainActor in geometry.revision &+= 1 } }
+    }
+}
+
 // MARK: - SwiftUI wrapper
 
 @MainActor
@@ -4625,7 +4722,6 @@ public struct NativeDocumentEditor: View {
         let _ = debugController.editingBreakpointLocation?.line
         let _ = debugController.isHistoricalMode
         let _ = debugController.isNewFunctionBreakpointOpen
-        let _ = debugGeometry.revision
         let hoveredGutterLine = debugGeometry.hoveredGutterLine
         let hoveredEditorLine = debugGeometry.hoveredEditorLine
         let sourceText = DocumentEditorText.resolvedText(for: document).text
@@ -4644,6 +4740,7 @@ public struct NativeDocumentEditor: View {
             filePinnedDataTips: filePinnedDataTips,
             hoveredGutterLine: hoveredGutterLine
         )
+        let _ = (debugGeometry.isOverlayShown = showsDebugOverlay)
         ZStack(alignment: .topLeading) {
             NativeDocumentEditorRepresentable(
                 viewModel: viewModel,
@@ -4662,53 +4759,60 @@ public struct NativeDocumentEditor: View {
                 debugRenderSignature: debugRenderSignature
             )
             if showsDebugOverlay {
-                DebugEditorOverlayHostView(
-                    controller: debugController,
-                    filePath: documentPath,
-                    lineYPosition: { line in debugGeometry.lineYPosition(line) },
-                    lineHeight: debugGeometry.lineHeight,
-                    lineEndX: { line in debugGeometry.lineEndX(line) },
-                    gutterWidth: debugGeometry.gutterWidth,
-                    hoveredGutterLine: hoveredGutterLine,
-                    hoveredEditorLine: hoveredEditorLine,
-                    hoverDataTipTokenRect: debugGeometry.hoverDataTipTokenRect,
-                    isControlTransparent: debugGeometry.isControlKeyHeld,
-                    sourceText: sourceText,
-                    showModalSheets: false,
-                    onDataTipHoverChange: { inside in
-                        debugGeometry.setPointerInDebugPopover(inside)
-                    },
-                    onDataTipFrameChange: { frame in
-                        debugGeometry.setHoverDataTipPopoverFrame(frame)
-                    },
-                    onDataTipInteractionLockChange: { locked in
-                        debugGeometry.setDataTipInteractionLocked(locked)
-                    },
-                    onGutterHoverBarHoverChange: { inside in
-                        debugGeometry.setPointerInDebugGutterHoverBar(inside)
-                    },
-                    onGutterHoverBarFrameChange: { frame in
-                        debugGeometry.setGutterHoverBarFrame(frame)
-                    },
-                    onRunToClickHoverChange: { inside in
-                        debugGeometry.setPointerInRunToClick(inside)
-                    },
-                    onRunToClickFrameChange: { frame in
-                        debugGeometry.setRunToClickFrame(frame)
-                    },
-                    onInspectInlineValue: { expr, line, pillRect in
-                        debugController.requestHoverDataTip(
-                            expression: expr,
-                            filePath: documentPath,
-                            line: line,
-                            suppressErrors: true,
-                            onPresented: {
-                                debugGeometry.hoverDataTipTokenRect = pillRect
-                                debugGeometry.coordinator?.session?.textView.activeDataTipTokenRect = pillRect
-                            }
-                        )
-                    }
-                )
+                // Geometry changes on every scroll frame, so only this subtree reads it.
+                DebugGeometryReadingView(geometry: debugGeometry) {
+                    DebugEditorOverlayHostView(
+                        controller: debugController,
+                        filePath: documentPath,
+                        lineYPosition: { line in debugGeometry.lineYPosition(line) },
+                        lineHeight: debugGeometry.lineHeight,
+                        lineEndX: { line in debugGeometry.lineEndX(line) },
+                        gutterWidth: debugGeometry.gutterWidth,
+                        hoveredGutterLine: hoveredGutterLine,
+                        hoveredEditorLine: hoveredEditorLine,
+                        hoverDataTipTokenRect: debugGeometry.hoverDataTipTokenRect,
+                        isControlTransparent: debugGeometry.isControlKeyHeld,
+                        sourceText: sourceText,
+                        showModalSheets: false,
+                        inlineValues: debugGeometry.inlineValues,
+                        textRevision: debugGeometry.coordinator?.debugTextRevision ?? 0,
+                        lineStarts: { debugGeometry.coordinator?.debugLineStarts },
+                        onDataTipHoverChange: { inside in
+                            debugGeometry.setPointerInDebugPopover(inside)
+                        },
+                        onDataTipFrameChange: { frame in
+                            debugGeometry.setHoverDataTipPopoverFrame(frame)
+                        },
+                        onDataTipInteractionLockChange: { locked in
+                            debugGeometry.setDataTipInteractionLocked(locked)
+                        },
+                        onGutterHoverBarHoverChange: { inside in
+                            debugGeometry.setPointerInDebugGutterHoverBar(inside)
+                        },
+                        onGutterHoverBarFrameChange: { frame in
+                            debugGeometry.setGutterHoverBarFrame(frame)
+                        },
+                        onRunToClickHoverChange: { inside in
+                            debugGeometry.setPointerInRunToClick(inside)
+                        },
+                        onRunToClickFrameChange: { frame in
+                            debugGeometry.setRunToClickFrame(frame)
+                        },
+                        onInspectInlineValue: { expr, line, pillRect in
+                            debugController.requestHoverDataTip(
+                                expression: expr,
+                                filePath: documentPath,
+                                line: line,
+                                suppressErrors: true,
+                                onPresented: {
+                                    debugGeometry.hoverDataTipTokenRect = pillRect
+                                    debugGeometry.coordinator?.session?.textView.activeDataTipTokenRect = pillRect
+                                }
+                            )
+                        }
+                    )
+                
+                }
             }
             if language == .csharp, viewModel.isLanguagePluginEnabled(.csharp) {
                 CodeLensOverlayView(model: viewModel, document: document)
