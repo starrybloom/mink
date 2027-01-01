@@ -744,7 +744,9 @@ struct DebugEditorViewsTests {
         hosting.frame = NSRect(x: 0, y: 0, width: 360, height: 200)
         window.contentView = hosting
         window.setFrameOrigin(NSPoint(x: -3000, y: -3000))
+        NSApplication.shared.setActivationPolicy(.accessory)
         window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
         defer { window.orderOut(nil); window.close() }
         window.layoutIfNeeded()
         hosting.layoutSubtreeIfNeeded()
@@ -777,6 +779,68 @@ struct DebugEditorViewsTests {
         let updated = try #require(controller.pinnedDataTipsForFile("/workspace/OrderService.cs").first)
         #expect(abs(updated.offsetX - 100) < 1.5, "card moved \(updated.offsetX) pt for 100 pt pointer travel")
         #expect(abs(updated.offsetY) < 1.5)
+    }
+
+    @Test("CodeLens spacing refreshes debug line geometry so PerfTip and inline values stay on their lines (#994)")
+    func codeLensSpacingRefreshesDebugGeometry() async throws {
+        _ = NSApplication.shared
+        let file = "/ws/CodeLensTest.cs"
+        let text = """
+        using System;
+        // class lens
+        class Foo
+        {
+            // method lens
+            public void Greet(int i)
+            {
+                Console.WriteLine(i);
+            }
+        }
+        """
+        let ns = text as NSString
+        let starts = DocumentEditorText.lineStarts(in: ns)
+        let sessionSnapshot = Self.makeSession(stage: .paused, currentFile: file, currentLine: 6)
+        let frame = Self.makeFrame(frameID: 100, file: file, line: 6)
+        let locals = [DebugVariableNode(id: "i", name: "i", value: "12", typeName: "int")]
+        let (controller, _) = makePausedController(session: sessionSnapshot, frames: [frame], locals: locals)
+        let hosted = hostEditorForTest(filePath: file, text: text, controller: controller, cursorLine: 6)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+        hosted.geometry.isOverlayShown = true
+        let beforeY = try #require(hosted.geometry.lineYPosition(6))
+        let beforeRevision = hosted.geometry.revision
+        let lm = try #require(hosted.session.textView.layoutManager)
+        let editorLM = try #require(lm as? DocumentEditorLayoutManager)
+
+        // Two CodeLens rows above line 6 add 42 pt of paragraph spacing.
+        editorLM.setLensSpacing(at: [starts[2], starts[5]], height: 21)
+        for _ in 0..<8 { await Task.yield() }
+
+        let afterY = try #require(hosted.geometry.lineYPosition(6))
+        #expect(afterY >= beforeY + 40)
+        #expect(hosted.geometry.revision > beforeRevision)
+        let origin = hosted.session.textView.textContainerOrigin
+        let glyphIndex = lm.glyphIndexForCharacter(at: starts[5])
+        let glyphRect = lm.boundingRect(
+            forGlyphRange: NSRange(location: glyphIndex, length: 1),
+            in: hosted.session.textView.textContainer!
+        )
+        let expectedY = hosted.session.textView.convert(
+            CGRect(x: 0, y: origin.y + glyphRect.minY, width: 1, height: glyphRect.height),
+            to: hosted.scrollView
+        ).minY
+        #expect(abs(afterY - expectedY) < 0.5)
+
+        let inline = DebugInlineValuesResolver.resolve(
+            sourceText: text,
+            lineStarts: starts,
+            pausedLine: 6,
+            locals: locals,
+            autos: []
+        )
+        #expect(inline[6]?.formattedText == "i: 12")
     }
 
     // MARK: - 9. AI Context Preview & Agent Context Host (#142)
@@ -1944,6 +2008,34 @@ struct DebugEditorViewsTests {
         #expect(controller.activeHoverDataTip?.expression == "developers")
     }
 
+    @Test("A short DataTip hugs its content and a long one stays within the limit (#1000)")
+    func dataTipHugsContent() throws {
+        let (controller, _) = makePausedController()
+        func width(value: String) throws -> CGFloat {
+            let result = DebugEvaluateResult(sessionID: 1, stopGeneration: 1, frameID: 100, expression: "total",
+                value: value, typeName: "int", variablesReference: 0, hasChildren: false)
+            let renderer = ImageRenderer(content: DebugDataTipPopoverView(controller: controller, result: result, anchor: ("/workspace/OrderService.cs", 42)))
+            renderer.proposedSize = ProposedViewSize(width: 800, height: 400)
+            return CGFloat(try #require(renderer.cgImage).width)
+        }
+        let short = try width(value: "5")
+        #expect(short < 340)
+        #expect(short >= DebugDataTipPopoverView.compactMinWidth)
+        #expect(try width(value: String(repeating: "long ", count: 80)) == DebugDataTipPopoverView.compactMaxWidth)
+    }
+
+    @Test("The variable grid leaves keys to a field that is being typed in (#999)")
+    func gridYieldsKeysToFields() {
+        let editing = NSTextView()
+        editing.isEditable = true
+        let readOnly = NSTextView()
+        readOnly.isEditable = false
+        #expect(DebugVariableTreeSupport.isTyping(editing))
+        #expect(!DebugVariableTreeSupport.isTyping(readOnly))
+        #expect(!DebugVariableTreeSupport.isTyping(NSView()))
+        #expect(!DebugVariableTreeSupport.isTyping(nil))
+    }
+
     @Test("DebugDataTipPopoverView renders compact, expanded with search, and transparent Ctrl-peek states")
     func dataTipPopoverVariantsRender() {
         let locals = (1...8).map { i in
@@ -2508,6 +2600,19 @@ struct DebugEditorViewsTests {
         // The outer scroll view holds the rows that do not fit, so the last one stays reachable.
         let outer = try #require(scrollViews(in: host).first)
         #expect(try #require(outer.documentView).frame.height > outer.frame.height)
+    }
+
+    @Test("QuickWatch is a 720 pt sheet in a large window, not the whole window (#1005)")
+    func quickWatchIsASheet() throws {
+        _ = NSApplication.shared
+        let (controller, _) = makePausedController()
+        controller.openQuickWatch(expression: "orders")
+        let elements = AccessibilityAuditHelper.audit(DebugQuickWatchDialogView(controller: controller),
+            size: CGSize(width: 1440, height: 1124))
+        let dialog = try #require(elements.first { $0.identifier == "debug.quickWatch.dialog" })
+        // The accessibility frame includes the 1 pt border.
+        #expect(abs(dialog.frame.width - 720) <= 2, "width is \(dialog.frame.width)")
+        #expect(dialog.frame.height <= 402, "height is \(dialog.frame.height)")
     }
 
     @Test("Breakpoint peek with error near bottom edge flips above its line and pins footer (#868)")

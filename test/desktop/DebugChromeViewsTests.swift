@@ -194,6 +194,27 @@ extension DesktopAppKitTestSuite {
             #expect(container.frame.height < 400, "peek is \(container.frame.height) pt tall")
         }
 
+        @Test("A filter with no matches says so, not that nothing was collected (#997)")
+        func eventsFilterWithNoMatches() {
+            let (controller, backend) = makeControllerWithBackend()
+            activateSession(makeChromeSession(id: 1), in: controller, backend: backend)
+            backend.setTimelineEvents([DiagnosticTimelineEvent(id: 1, sessionId: 1, timestampMs: 10, relativeMs: 10, elapsedMs: nil, category: .output, title: "line", detail: "", sourceFile: nil, sourceLine: nil, snapshotId: nil, stopGeneration: 1)], for: 1)
+            controller.refreshTimeline()
+            controller.timelineCategoryFilters = [.step]
+            #expect(controller.timelineEvents.isEmpty)
+            #expect(controller.diagnosticEventsEmptyState == .noFilterMatch)
+        }
+
+        @Test("A divider under the pointer holds the window still (#988)")
+        func dividerLocksWindowMovement() {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+            let lock = WorkbenchWindowMoveLock()
+            lock.setPointerInside(true, window: window)
+            #expect(!window.isMovable)
+            lock.release()
+            #expect(window.isMovable)
+        }
+
         @Test("A short Debug Console folds Application Input into one row (#542)")
         func shortConsoleCompactsApplicationInput() async {
             let (controller, backend) = makeControllerWithBackend()

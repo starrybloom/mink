@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import MinkFeatures
 import Testing
@@ -5196,6 +5197,15 @@ struct DebugControllerAdvancedTests {
         #expect(banner.frame.maxX <= left + width + 1, "banner ends at \(banner.frame.maxX - left)")
     }
 
+    @Test("The heap table leaves room for an always-visible scroll bar (#1011, #996)")
+    func memoryHeapTableMakesRoomForScroller() {
+        let overlay = DebugDiagnosticToolsView.memoryHeapTableWidth(scrollerStyle: .overlay)
+        let legacy = DebugDiagnosticToolsView.memoryHeapTableWidth(scrollerStyle: .legacy)
+        #expect(overlay == 448)
+        #expect(legacy == overlay + NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
+        #expect(legacy <= 482, "the table must fit the narrow panel")
+    }
+
     @Test("failed memory captures stay out of the history and keep the selection (#834, #835)")
     func memoryCaptureFailures() async {
         let backend = MockDebugBackend()
@@ -5274,6 +5284,38 @@ struct DebugControllerAdvancedTests {
         #expect(backend.webRechecks == [1])
         #expect(controller.webLaunch == opened)
         #expect(!controller.isRecheckingWebCertificate)
+    }
+
+    @Test("Web launch status leaves output visible on a short panel and offers a retry (#1013 #1014)")
+    func webLaunchOnShortPanel() async throws {
+        let backend = MockDebugBackend()
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(running)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        let failed = DebugWebLaunchSnapshot(
+            sessionId: 1, phase: .failed, url: "https://localhost:7281",
+            message: "Timed out checking for the ASP.NET Core HTTPS development certificate. Retry the check.", recoveryCommand: nil
+        )
+        backend.emit(.webLaunchUpdated(failed))
+        backend.emit(.consoleAppended(DebugConsoleEntry(
+            sessionId: 1, seq: 1, timestampMs: 1000, category: .stdout, message: "Now listening",
+            variablesReference: 0, hasChildren: false, typeName: nil)))
+        await settleMainActor()
+
+        #expect(DebugWebLaunchView.offersCheckAgain(failed))
+        var ended = failed
+        ended.message = "The debug session ended before the HTTPS development certificate check finished."
+        #expect(!DebugWebLaunchView.offersCheckAgain(ended))
+
+        let elements = AccessibilityAuditHelper.audit(DebugConsoleImmediateView(controller: controller),
+            size: CGSize(width: 700, height: 200))
+        let stream = try #require(elements.first { $0.identifier == "debug.console.stream" })
+        #expect(stream.frame.height >= 20, "output is \(stream.frame.height) pt tall")
+        #expect(elements.contains { $0.identifier == "debug.console.webLaunch.checkAgain" })
+        #expect(elements.contains { $0.identifier == "debug.console.webLaunch.disclosure" })
     }
 
     @Test("application input goes to the viewed process only and is dropped on exit (#542)")

@@ -110,6 +110,7 @@ public enum DiagnosticEmptyState: Sendable, Equatable {
     case notCollecting
     case nothingCollectedYet
     case nothingInInterval
+    case noFilterMatch
 }
 
 /// User-facing copy for one Diagnostic Tools empty state.
@@ -266,6 +267,11 @@ public enum DiagnosticFormatting {
             return DiagnosticEmptyStateCopy(
                 title: "No diagnostic events in this interval",
                 detail: "No events were recorded in the selected interval. Choose Show Full Session to view the full session."
+            )
+        case (_, .noFilterMatch):
+            return DiagnosticEmptyStateCopy(
+                title: "No events match the filter",
+                detail: "Events were recorded, but none match the selected categories and search text."
             )
         case (.cpuUsage, .notCollecting):
             return DiagnosticEmptyStateCopy(
@@ -1070,7 +1076,14 @@ public struct DebugDiagnosticToolsView: View {
             }
             Spacer(minLength: 8)
             if let range = controller.selectedTimeRangeMs {
-                Text(DiagnosticFormatting.scopedIntervalLabel(for: range))
+                let full = DiagnosticFormatting.scopedIntervalLabel(for: range)
+                // A narrow panel keeps the interval and shortens the sentence (#996).
+                ViewThatFits(in: .horizontal) {
+                    Text(full).fixedSize()
+                    Text("Scoped to \(range.upperBound - range.lowerBound) ms")
+                }
+                    .help(full)
+                    .accessibilityLabel(full)
                     .font(MinkTypography.font(size: 11.5, weight: .regular, family: .ui))
                     .foregroundStyle(MinkPalette.sub.color)
                     .lineLimit(1)
@@ -1177,10 +1190,18 @@ public struct DebugDiagnosticToolsView: View {
                         .font(MinkTypography.font(for: .meta))
                         .foregroundStyle(MinkPalette.sub.color)
                         .multilineTextAlignment(.center)
+                    if controller.diagnosticEventsEmptyState == .noFilterMatch {
+                        Button("Show All") {
+                            controller.timelineCategoryFilters = []
+                            controller.timelineSearchQuery = ""
+                        }
+                        .controlSize(.small)
+                        .accessibilityIdentifier("debug.diagnostics.events.empty.showAll")
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(20)
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("debug.diagnostics.events.empty")
             } else {
                 // The pane stays beside the list at every width; a narrow panel shows it
@@ -1548,6 +1569,8 @@ public struct DebugDiagnosticToolsView: View {
 
                 if let totalSamples = snapshot?.totalSamples, totalSamples > 0 {
                     Text("\(totalSamples) samples")
+                        .lineLimit(1)
+                        .fixedSize()
                         .font(MinkTypography.font(for: .meta))
                         .foregroundStyle(MinkPalette.sub.color)
                 }
@@ -1617,7 +1640,7 @@ public struct DebugDiagnosticToolsView: View {
                                 .font(MinkTypography.font(for: .sectionHeader))
                                 .foregroundStyle(MinkPalette.sub.color)
                                 .padding(.horizontal, 10)
-                                .frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+                                .frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
                             Text("Total CPU")
                                 .font(MinkTypography.font(for: .sectionHeader))
                                 .foregroundStyle(MinkPalette.sub.color)
@@ -1720,7 +1743,7 @@ public struct DebugDiagnosticToolsView: View {
             }
             .padding(.leading, 10 + CGFloat(row.depth) * 14)
             .padding(.trailing, 8)
-            .frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
 
             Text(String(format: "%.1f%% · %.0f ms", locale: Locale(identifier: "en_US_POSIX"), row.node.totalCpuPercent, row.node.totalCpuMs))
                 .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
@@ -1969,7 +1992,8 @@ public struct DebugDiagnosticToolsView: View {
                             }
                             .accessibilityIdentifier("debug.diagnostics.memory.table")
                         }
-                        .frame(width: max(proxy.size.width, Self.memoryHeapTableMinWidth), height: proxy.size.height)
+                        .frame(width: max(proxy.size.width, Self.memoryHeapTableWidth(
+                            scrollerStyle: NSScroller.preferredScrollerStyle)), height: proxy.size.height)
                     }
                     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 }
@@ -2108,8 +2132,15 @@ public struct DebugDiagnosticToolsView: View {
         controller.compareMemorySnapshots(snapshotID: id, baselineID: baseline)
     }
 
-    /// The type column's minimum and the five number columns.
-    private static let memoryHeapTableMinWidth: CGFloat = 180 + 68 + 82 + 82 + 74 + 86
+    /// An always-visible scroll bar takes its width from the rows (#1011).
+    static func memoryHeapScrollerInset(scrollerStyle: NSScroller.Style) -> CGFloat {
+        scrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+    }
+
+    /// The type column's minimum, the five number columns and the scroll bar.
+    static func memoryHeapTableWidth(scrollerStyle: NSScroller.Style) -> CGFloat {
+        90 + 56 + 74 + 74 + 74 + 80 + memoryHeapScrollerInset(scrollerStyle: scrollerStyle)
+    }
 
     private var memoryHeapTableHeader: some View {
         HStack(spacing: 0) {
@@ -2117,22 +2148,22 @@ public struct DebugDiagnosticToolsView: View {
                 .font(MinkTypography.font(for: .sectionHeader))
                 .foregroundStyle(MinkPalette.sub.color)
                 .padding(.horizontal, 8)
-                .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 90, maxWidth: .infinity, alignment: .leading)
             Text("Count")
                 .font(MinkTypography.font(for: .sectionHeader))
                 .foregroundStyle(MinkPalette.sub.color)
                 .padding(.horizontal, 6)
-                .frame(width: 68, alignment: .trailing)
+                .frame(width: 56, alignment: .trailing)
             Text("Size")
                 .font(MinkTypography.font(for: .sectionHeader))
                 .foregroundStyle(MinkPalette.sub.color)
                 .padding(.horizontal, 6)
-                .frame(width: 82, alignment: .trailing)
+                .frame(width: 74, alignment: .trailing)
             Text("Inclusive")
                 .font(MinkTypography.font(for: .sectionHeader))
                 .foregroundStyle(MinkPalette.sub.color)
                 .padding(.horizontal, 6)
-                .frame(width: 82, alignment: .trailing)
+                .frame(width: 74, alignment: .trailing)
             Text("Count Diff")
                 .font(MinkTypography.font(for: .sectionHeader))
                 .foregroundStyle(MinkPalette.sub.color)
@@ -2142,8 +2173,10 @@ public struct DebugDiagnosticToolsView: View {
                 .font(MinkTypography.font(for: .sectionHeader))
                 .foregroundStyle(MinkPalette.sub.color)
                 .padding(.horizontal, 6)
-                .frame(width: 86, alignment: .trailing)
+                .frame(width: 80, alignment: .trailing)
         }
+        // Keeps the headings over their columns when the rows give up room to the scroll bar.
+        .padding(.trailing, Self.memoryHeapScrollerInset(scrollerStyle: NSScroller.preferredScrollerStyle))
         .frame(height: 24)
         .background(MinkPalette.bar.color)
     }
@@ -2157,7 +2190,7 @@ public struct DebugDiagnosticToolsView: View {
         .foregroundStyle(MinkPalette.sub.color)
         .lineLimit(1)
         .padding(.horizontal, 6)
-        .frame(width: 82, alignment: .trailing)
+        .frame(width: 74, alignment: .trailing)
 
         if row.inclusiveIsPartial {
             cell
@@ -2219,19 +2252,19 @@ public struct DebugDiagnosticToolsView: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 90, maxWidth: .infinity, alignment: .leading)
 
                 Text("\(row.count)")
                     .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
                     .foregroundStyle(MinkPalette.ink.color)
                     .padding(.horizontal, 6)
-                    .frame(width: 68, alignment: .trailing)
+                    .frame(width: 56, alignment: .trailing)
 
                 Text(DiagnosticFormatting.formatBytes(row.shallowSizeBytes))
                     .font(MinkTypography.font(size: 11.5, weight: .regular, family: .monospaced))
                     .foregroundStyle(MinkPalette.ink.color)
                     .padding(.horizontal, 6)
-                    .frame(width: 82, alignment: .trailing)
+                    .frame(width: 74, alignment: .trailing)
 
                 inclusiveSizeCell(row)
 
@@ -2245,7 +2278,7 @@ public struct DebugDiagnosticToolsView: View {
                     .font(MinkTypography.font(size: 11.5, weight: .medium, family: .monospaced))
                     .foregroundStyle(diffColor(row.sizeDiff))
                     .padding(.horizontal, 6)
-                    .frame(width: 86, alignment: .trailing)
+                    .frame(width: 80, alignment: .trailing)
             }
             .frame(minHeight: 24)
             .background(isHovered ? MinkPalette.hoverHighlightFill.color : Color.clear)

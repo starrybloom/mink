@@ -800,6 +800,24 @@ private struct DebugCompactVariableRowItemView: View {
     }
 }
 
+/// Sizes the DataTip to its content within the limits, instead of taking all the width offered.
+private nonisolated struct DebugDataTipWidthLayout: Layout {
+    let minWidth: CGFloat
+    let maxWidth: CGFloat
+    let fills: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let ideal = fills ? maxWidth : content.sizeThatFits(.unspecified).width
+        let width = min(max(ideal.rounded(.up), minWidth), maxWidth)
+        return CGSize(width: width, height: content.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
 // MARK: - Editor Hover DataTip Popover (`xkDDK` / `tZgLm`, #823, #242)
 
 /// Visual Studio–style compact non-modal hover DataTip bar anchored directly
@@ -910,6 +928,7 @@ public struct DebugDataTipPopoverView: View {
 
     public var body: some View {
         let maxWidth = isExpanded ? Self.expandedMaxWidth : Self.compactMaxWidth
+        DebugDataTipWidthLayout(minWidth: Self.compactMinWidth, maxWidth: maxWidth, fills: isExpanded) {
         VStack(alignment: .leading, spacing: 0) {
             primaryRow
 
@@ -939,7 +958,8 @@ public struct DebugDataTipPopoverView: View {
                 expandedMembersSection
             }
         }
-        .frame(minWidth: Self.compactMinWidth, maxWidth: maxWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        }
         .fixedSize(horizontal: false, vertical: true)
         .background(MinkPalette.popoverSurface.color)
         .overlay {

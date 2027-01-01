@@ -928,6 +928,35 @@ public final class WorkbenchDividerCoordinator {
     }
 }
 
+/// Holds the window still while the pointer is on a divider, so a drag that starts
+/// there resizes the panel and can never move the window (#988).
+@MainActor
+final class WorkbenchWindowMoveLock {
+    private weak var window: NSWindow?
+    private var pointerInside = false
+
+    func setPointerInside(_ inside: Bool, window: NSWindow?) {
+        pointerInside = inside
+        if inside {
+            guard self.window == nil, let window, window.isMovable else { return }
+            window.isMovable = false
+            self.window = window
+        } else if NSEvent.pressedMouseButtons == 0 {
+            release()
+        }
+    }
+
+    /// A drag can end with the pointer off the divider.
+    func releaseIfOutside() {
+        if !pointerInside { release() }
+    }
+
+    func release() {
+        window?.isMovable = true
+        window = nil
+    }
+}
+
 /// A divider tracks the rendered start for pointer movement and the preferred size for cancellation.
 @MainActor
 struct WorkbenchPanelDivider: View {
@@ -948,6 +977,7 @@ struct WorkbenchPanelDivider: View {
 
     @State private var session: Session?
     @State private var cancelledDrag = false
+    @State private var windowLock = WorkbenchWindowMoveLock()
     @GestureState private var dragging = false
     @FocusState private var focused: Bool
     @Environment(\.controlActiveState) private var activity
@@ -992,6 +1022,7 @@ struct WorkbenchPanelDivider: View {
             .workbenchResizeCursor(vertical ? .resizeUpDown : .resizeLeftRight)
             .onHover { inside in
                 if session == nil { properties?.resizeState = inside ? .hoveringDivider : .idle }
+                windowLock.setPointerInside(inside, window: NSApp.keyWindow)
             }
             .focusable()
             .focused($focused)
@@ -1009,7 +1040,10 @@ struct WorkbenchPanelDivider: View {
                         let delta = vertical ? -value.translation.height : value.translation.width
                         adjust(from: session?.dragStart ?? size, by: delta)
                     }
-                    .onEnded { _ in finish(cancel: false) }
+                    .onEnded { _ in
+                        finish(cancel: false)
+                        windowLock.releaseIfOutside()
+                    }
             )
             .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .escape]) { key in
                 if key.key == .escape || key.key == .return {
@@ -1037,7 +1071,10 @@ struct WorkbenchPanelDivider: View {
             .onChange(of: activity) { _, state in
                 if state != .key { finish(cancel: true) }
             }
-            .onDisappear { finish(cancel: true) }
+            .onDisappear {
+                finish(cancel: true)
+                windowLock.release()
+            }
             .accessibilityRepresentation {
                 Slider(value: Binding(get: { min(max(size, range.lowerBound), range.upperBound) }, set: { applySize($0) }),
                        in: range, step: 1) { Text(kind.accessibilityLabel) }
