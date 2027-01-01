@@ -10,4 +10,5 @@ public enum EditorAssistanceKey: Sendable, Equatable {
     case quickActions
     case formatSelection
     case showQuickInfo
+    case renameSymbol
 }

@@ -142,6 +142,21 @@ public final class DebugController {
             && !isHistoricalMode && activeSession?.stage == .paused && toolbarDisplayState == .paused
     }
 
+    private var isToolbarTransitioning: Bool {
+        toolbarDisplayState == .starting || toolbarDisplayState == .stopping || toolbarDisplayState == .stepping
+    }
+
+    public var canStepBackward: Bool {
+        guard hasLiveSession, !isToolbarTransitioning else { return false }
+        guard let navigation = historicalNavigationState, navigation.totalSnapshots > 0 else { return false }
+        if let activeIndex = navigation.activeSnapshotIndex { return activeIndex > 0 }
+        return true
+    }
+
+    public var canStepForward: Bool {
+        isHistoricalMode && !isToolbarTransitioning
+    }
+
     public var toolbarDisplayState: DebugToolbarDisplayState {
         if isStoppingLaunch { return .stopping }
         if let session = activeSession, !session.stage.isTerminal,

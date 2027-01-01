@@ -687,7 +687,7 @@ public struct DebugToolbarClusterView: View {
                     icon: .link,
                     tint: MinkPalette.stop.color,
                     label: "Detach",
-                    help: "Detach from Process (⌃⇧F5)",
+                    help: "Detach from Process",
                     identifier: "debug.toolbar.detach",
                     isEnabled: canDisconnect
                 ) {

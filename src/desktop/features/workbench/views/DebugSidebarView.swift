@@ -385,7 +385,7 @@ public struct DebugSidebarView: View {
                 .disabled(isAttached
                     ? !controller.canDetachSession(sessionID: session.sessionId)
                     : !controller.canStopSession(sessionID: session.sessionId))
-                .help(isAttached ? "Detach from \(title) (⌃⇧F5)" : "Stop \(title) (Shift+F5)")
+                .help(isAttached ? "Detach from \(title)" : "Stop \(title) (Shift+F5)")
                 .accessibilityLabel(isAttached ? "Detach \(title)" : "Stop \(title)")
                 .accessibilityIdentifier(
                     "debug.sidebar.session.\(session.sessionId).\(isAttached ? "detach" : "stop")"
