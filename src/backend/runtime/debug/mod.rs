@@ -1051,6 +1051,7 @@ impl DebugEventSink {
             None,
             elapsed_ms,
             Some(stop_generation),
+            snapshot.active_thread_id,
         );
 
         self.spawn_snapshot_capture(

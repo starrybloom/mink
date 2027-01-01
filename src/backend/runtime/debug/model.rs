@@ -573,6 +573,9 @@ pub struct DiagnosticTimelineEvent {
     /// Stop that wrote this event; `None` for events that are not a stop.
     #[uniffi(default = None)]
     pub stop_generation: Option<u64>,
+    /// Thread that was active at the stop; `None` for events that are not a stop.
+    #[uniffi(default = None)]
+    pub thread_id: Option<i64>,
 }
 
 /// Payload for [`crate::events::Event::DebugTimelineBatchAppended`] (#858).
