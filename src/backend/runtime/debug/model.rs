@@ -525,6 +525,9 @@ pub struct DebugTimelineBatchAppended {
     pub session_id: u64,
     pub entries: Vec<DiagnosticTimelineEvent>,
     pub evicted_count: u64,
+    /// The output events included in `evicted_count`.
+    #[uniffi(default = 0)]
+    pub output_evicted_count: u64,
 }
 
 /// Eviction metadata for one session's retained Diagnostic Tools timeline.
@@ -534,6 +537,9 @@ pub struct DebugTimelineEvictionInfo {
     pub retained_from_ms: Option<u64>,
     #[uniffi(default = None)]
     pub output_retained_from_ms: Option<u64>,
+    /// The output events included in `evicted_count`.
+    #[uniffi(default = 0)]
+    pub output_evicted_count: u64,
 }
 
 /// One Diagnostic Tools telemetry sample.

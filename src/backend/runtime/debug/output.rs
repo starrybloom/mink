@@ -184,12 +184,19 @@ impl BatcherInner {
                 }));
             }
             if !session.timeline.is_empty() {
-                let evicted_count = lock(&self.timeline_store).session_evicted_count(session_id);
+                let (evicted_count, output_evicted_count) = {
+                    let store = lock(&self.timeline_store);
+                    (
+                        store.session_evicted_count(session_id),
+                        store.session_output_evicted_count(session_id),
+                    )
+                };
                 let entries = std::mem::take(&mut session.timeline);
                 batches.push(OutboundBatch::Timeline(DebugTimelineBatchAppended {
                     session_id,
                     entries,
                     evicted_count,
+                    output_evicted_count,
                 }));
             }
         }
@@ -353,11 +360,18 @@ impl BatcherInner {
             .evicted_sessions
             .contains(&event.session_id);
         if !evicted {
-            let evicted_count = lock(&self.timeline_store).session_evicted_count(event.session_id);
+            let (evicted_count, output_evicted_count) = {
+                let store = lock(&self.timeline_store);
+                (
+                    store.session_evicted_count(event.session_id),
+                    store.session_output_evicted_count(event.session_id),
+                )
+            };
             batches.push(OutboundBatch::Timeline(DebugTimelineBatchAppended {
                 session_id: event.session_id,
                 entries: vec![event],
                 evicted_count,
+                output_evicted_count,
             }));
         }
         self.enqueue_outbound(batches);
