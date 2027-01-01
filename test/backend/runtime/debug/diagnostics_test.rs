@@ -12,14 +12,18 @@ use mink_runtime::debug::diagnostics_ipc::{
     DecodedCounterSample, DecodedGcEvent, EVENTPIPE_COLLECT_TRACING2, EVENTPIPE_COMMAND_SET,
     EVENTPIPE_STOP_TRACING, EventPipeProviderConfig, GcEventKind, IpcResponse,
     NETTRACE_FORMAT, NettraceStreamParser, TelemetryCollector, build_collect_tracing2_payload,
-    build_ipc_header, build_stop_tracing_payload, decode_event_counter_payload, decode_event_counters, decode_gc_events,
+    build_ipc_header, build_stop_tracing_payload, connect_and_start_eventpipe_for_pid_in,
+    decode_event_counter_payload, decode_event_counters, decode_gc_events,
     find_diagnostic_socket, find_diagnostic_socket_in, parse_nettrace, read_ipc_response,
+    send_stop_tracing,
 };
 use mink_runtime::debug::events_timeline::{EventsTimelineStore, TimelineQueryResult};
 use mink_runtime::debug::memory_snapshot::{
     HeapSnapshotEdge, HeapSnapshotObject, HeapSnapshotRoot, MemorySnapshotManager,
 };
-use mink_runtime::debug::model::{DiagnosticEventCategory, DiagnosticTelemetrySample};
+use mink_runtime::debug::model::{
+    CpuFrameSourceUnavailableReason, DiagnosticEventCategory, DiagnosticTelemetrySample,
+};
 use mink_runtime::debug::profiler::{
     CpuProfiler, RawCpuSample, RawProfileFrame, UNRESOLVED_FRAME_LABEL,
 };
@@ -51,6 +55,18 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+fn leave_stale_socket(path: &Path) {
+    for _ in 0..100 {
+        let _ = fs::remove_file(path);
+        drop(UnixListener::bind(path).unwrap());
+        if UnixStream::connect(path).is_err() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    panic!("could not leave a stale socket at {}", path.display());
 }
 
 #[test]
@@ -133,6 +149,68 @@ fn events_timeline_bounds_eviction_filters_and_sessions() {
     store.clear_session(1);
     assert_eq!(store.query(1, None, None, None), TimelineQueryResult::default());
     assert_eq!(store.query(2, None, None, None).events.len(), 1);
+}
+
+#[test]
+fn timeline_links_snapshots_and_clears_evicted_links() {
+    let mut store = EventsTimelineStore::new(10);
+    store.start_session(4, 1_000);
+    let stop = store.record_event(
+        4,
+        1_100,
+        DiagnosticEventCategory::Breakpoint,
+        "Breakpoint hit",
+        "Paused",
+    );
+    assert_eq!(stop.snapshot_id, None);
+    let other = store.record_event(
+        4,
+        1_200,
+        DiagnosticEventCategory::Step,
+        "Step",
+        "Next",
+    );
+    assert!(store.link_snapshot(4, stop.id, 9));
+    assert!(!store.link_snapshot(4, 999, 9));
+    let linked = store.query(4, None, None, None);
+    assert_eq!(
+        linked
+            .events
+            .iter()
+            .find(|event| event.id == stop.id)
+            .unwrap()
+            .snapshot_id,
+        Some(9)
+    );
+    assert_eq!(store.clear_snapshot_links(4, 9), 1);
+    assert_eq!(store.clear_snapshot_links(4, 9), 0);
+    let cleared = store.query(4, None, None, None);
+    assert!(cleared.events.iter().all(|event| event.snapshot_id.is_none()));
+    assert!(cleared.events.iter().any(|event| event.id == other.id));
+}
+
+#[test]
+fn timeline_reports_the_retained_output_range_apart_from_other_events() {
+    let mut store = EventsTimelineStore::with_budgets(2, 2);
+    store.start_session(1, 0);
+    store.record_event(1, 5, DiagnosticEventCategory::Lifecycle, "start", "");
+    for at in [10, 20] {
+        store.record_event(1, at, DiagnosticEventCategory::Output, "line", "");
+    }
+    assert_eq!(store.query(1, None, None, None).output_retained_from_ms, None);
+
+    store.record_event(1, 30, DiagnosticEventCategory::Output, "line", "");
+    let result = store.query(1, None, None, None);
+    assert_eq!(result.output_retained_from_ms, Some(20));
+    assert_eq!((result.evicted_count, result.output_evicted_count), (1, 1));
+    assert_eq!(result.retained_from_ms, Some(5));
+
+    for at in [40, 50] {
+        store.record_event(1, at, DiagnosticEventCategory::Lifecycle, "stop", "");
+    }
+    let result = store.query(1, None, None, None);
+    assert_eq!((result.evicted_count, result.output_evicted_count), (2, 1));
+    assert_eq!(result.retained_from_ms, Some(20));
 }
 
 #[test]
@@ -269,6 +347,87 @@ fn ipc_framing_payloads_and_response_parsing() {
         Some(socket_file)
     );
     assert_eq!(find_diagnostic_socket_in(9999, &[temp.path().to_path_buf()]), None);
+}
+
+#[test]
+fn eventpipe_start_for_pid_skips_stale_socket_and_stops_live_path() {
+    let temp = TempDir::new("pid-eventpipe");
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let stale_path = temp.path().join(format!("dotnet-diagnostic-{pid}-0000000000-socket"));
+    leave_stale_socket(&stale_path);
+    let live_path = temp.path().join(format!("dotnet-diagnostic-{pid}-1111111111-socket"));
+    let listener = UnixListener::bind(&live_path).unwrap();
+    let server = thread::spawn(move || {
+        let (probe, _) = listener.accept().unwrap();
+        drop(probe);
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_ipc_response(&mut stream).unwrap();
+        assert_eq!(
+            (request.command_set, request.command_id),
+            (EVENTPIPE_COMMAND_SET, EVENTPIPE_COLLECT_TRACING2)
+        );
+        let mut reply = build_ipc_header(0xff, 0, 8).unwrap().to_vec();
+        reply.extend_from_slice(&4242u64.to_le_bytes());
+        stream.write_all(&reply).unwrap();
+        let (mut stop_stream, _) = listener.accept().unwrap();
+        let stop = read_ipc_response(&mut stop_stream).unwrap();
+        assert_eq!(
+            (stop.command_set, stop.command_id),
+            (EVENTPIPE_COMMAND_SET, EVENTPIPE_STOP_TRACING)
+        );
+        assert_eq!(stop.payload, 4242u64.to_le_bytes());
+    });
+    let providers = vec![EventPipeProviderConfig::new(
+        "Microsoft-DotNETCore-SampleProfiler",
+        0,
+        4,
+        "",
+    )];
+    let (stream, session_id, path) = connect_and_start_eventpipe_for_pid_in(
+        pid,
+        &[temp.path().to_path_buf()],
+        &providers,
+        64,
+        true,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(session_id, 4242);
+    assert_eq!(path, live_path);
+    drop(stream);
+    send_stop_tracing(&path, session_id).unwrap();
+    server.join().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn eventpipe_start_for_pid_reports_error_when_only_stale_socket_exists() {
+    let temp = TempDir::new("pid-stale-only");
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let stale_path = temp.path().join(format!("dotnet-diagnostic-{pid}-0000000000-socket"));
+    leave_stale_socket(&stale_path);
+    let providers = vec![EventPipeProviderConfig::new(
+        "Microsoft-DotNETCore-SampleProfiler",
+        0,
+        4,
+        "",
+    )];
+    let error = connect_and_start_eventpipe_for_pid_in(
+        pid,
+        &[temp.path().to_path_buf()],
+        &providers,
+        64,
+        false,
+        Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(error.contains(&pid.to_string()), "{error}");
+    assert!(error.to_lowercase().contains("refused"), "{error}");
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn write_varuint(out: &mut Vec<u8>, mut value: u64) {
@@ -555,6 +714,22 @@ fn build_synthetic_nettrace() -> Vec<u8> {
     out
 }
 
+fn first_thread_id(pid: u32) -> u64 {
+    let mut ids = [0u64; 8];
+    // SAFETY: the kernel writes at most the size of `ids` into it.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            28, // PROC_PIDLISTTHREADIDS, absent from `libc`.
+            0,
+            ids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&ids) as libc::c_int,
+        )
+    };
+    assert!(written > 0, "no thread ids for {pid}");
+    ids[0]
+}
+
 struct TelemetrySocketFixture {
     child: Child,
     path: PathBuf,
@@ -564,7 +739,11 @@ struct TelemetrySocketFixture {
 
 impl TelemetrySocketFixture {
     fn new() -> Self {
-        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        Self::running(Command::new("sleep").arg("30"))
+    }
+
+    fn running(command: &mut Command) -> Self {
+        let child = command.spawn().unwrap();
         let path =
             std::env::temp_dir().join(format!("dotnet-diagnostic-{}-m19-socket", child.id()));
         Self {
@@ -610,6 +789,16 @@ impl TelemetrySocketFixture {
                 }
                 Err(error) => panic!("accept: {error}"),
             }
+        }
+    }
+
+    /// Accepts the connect-only liveness check made before a handshake.
+    fn accept_probe(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Err(error) = self.listener.as_ref().unwrap().accept() {
+            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+            assert!(Instant::now() < deadline, "timed out accepting probe");
+            thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -1150,6 +1339,65 @@ fn telemetry_attaching_late_uses_the_shared_session_origin() {
 }
 
 #[test]
+fn cpu_recording_started_late_offsets_samples_to_the_session_origin() {
+    let mut fixture = TelemetrySocketFixture::running(Command::new("yes").stdout(Stdio::null()));
+    fixture.publish();
+    let profiler = CpuProfiler::with_capacity(16);
+    let session_age_ms = 60_000;
+    let pid = fixture.child.id();
+    // Start blocks on the handshake (#977), so serve the socket from this thread.
+    let mut stream = thread::scope(|scope| {
+        let starter = scope.spawn(|| {
+            profiler.start_recording_with_origin(1, pid, unix_now_ms() - session_age_ms)
+        });
+        fixture.accept_probe();
+        let stream = fixture.attach(77);
+        starter.join().unwrap().unwrap();
+        stream
+    });
+
+    let mut trace = Vec::new();
+    trace.extend_from_slice(b"Nettrace");
+    let fast_header = b"!FastSerialization.1";
+    trace.extend_from_slice(&(fast_header.len() as i32).to_le_bytes());
+    trace.extend_from_slice(fast_header);
+    write_trace_object(&mut trace);
+    let block_header = [&20u16.to_le_bytes()[..], &1u16.to_le_bytes(), &[0; 16]].concat();
+    let mut metadata_block = block_header.clone();
+    let provider = "Microsoft-DotNETCore-SampleProfiler";
+    let payload = metadata_payload(1, provider, 0, "ThreadSample", 0, 0, 0);
+    write_compressed_event(&mut metadata_block, &mut 0, 0, 0, 0, 0, &payload);
+    write_block_object(&mut trace, 2, "MetadataBlock", &metadata_block);
+    // One sample 400 ms after the trace's sync point, from a thread that is using
+    // CPU: samples of idle or unknown threads are not counted (#998).
+    let mut event_block = block_header;
+    let thread_id = first_thread_id(pid);
+    write_compressed_event(&mut event_block, &mut 0, 1, thread_id, 0, 1_400_000_000, &[]);
+    write_block_object(&mut trace, 2, "EventBlock", &event_block);
+    trace.push(1);
+    // The profiler needs readings of the thread around the sample to weigh it.
+    thread::sleep(Duration::from_millis(600));
+    stream.write_all(&trace).unwrap();
+    drop(stream);
+    fixture.assert_stop(77);
+
+    let samples_in = |start, end| {
+        profiler
+            .build_snapshot(1, start, end, false, true, &|_, _| None)
+            .total_samples
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while samples_in(0, u64::MAX) == 0 {
+        assert!(Instant::now() < deadline, "no CPU sample arrived");
+        thread::sleep(Duration::from_millis(5));
+    }
+    profiler.stop_recording(1);
+    // Without the recording offset the sample would sit at 400 ms.
+    assert_eq!(samples_in(0, session_age_ms - 1), 0);
+    assert_eq!(samples_in(session_age_ms, u64::MAX), 1);
+}
+
+#[test]
 fn telemetry_collector_ring_bounds_ranges_pause_gaps_and_sessions() {
     let collector = TelemetryCollector::with_interval(Duration::from_millis(50), 4);
     assert_eq!(collector.max_samples(), 4);
@@ -1301,6 +1549,9 @@ fn cpu_profiler_call_tree_self_inclusive_range_external_and_unresolved() {
     assert_eq!(snapshot.range_start_ms, 0);
     assert_eq!(snapshot.range_end_ms, 100);
     assert_eq!(snapshot.total_samples, 4);
+    assert_eq!(snapshot.session_sample_count, 5);
+    let outside = profiler.build_snapshot(1, 500, 600, false, true, &no_resolver);
+    assert_eq!((outside.total_samples, outside.session_sample_count), (0, 5));
 
     let main_node = find_node(&snapshot.call_tree, "MyApp.Main").expect("Main node");
     assert!((main_node.total_cpu_ms - 100.0).abs() < 1e-9);
@@ -1406,6 +1657,74 @@ fn cpu_profiler_call_tree_self_inclusive_range_external_and_unresolved() {
     assert_eq!(empty.total_samples, 0);
     assert!(empty.hot_paths.is_empty());
     assert!(empty.call_tree.is_empty());
+}
+
+#[test]
+fn cpu_profiler_failed_start_keeps_recording_off_and_records_nothing() {
+    let profiler = CpuProfiler::with_capacity(16);
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let error = profiler
+        .start_recording_with_origin(1, child.id(), 0)
+        .unwrap_err();
+    assert!(!error.is_empty());
+    assert!(!profiler.is_recording(1));
+    let snapshot = profiler.build_snapshot(1, 0, u64::MAX, false, true, &|_, _| None);
+    assert_eq!(snapshot.total_samples, 0);
+    assert!(snapshot.hot_paths.is_empty());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn cpu_profiler_stop_during_start_cancels_and_sends_stop_tracing_to_live_path() {
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let socket_path = PathBuf::from("/tmp").join(format!("dotnet-diagnostic-{pid}-977-socket"));
+    let _ = fs::remove_file(&socket_path);
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let (request_seen_tx, request_seen_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (probe, _) = listener.accept().unwrap();
+        drop(probe);
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_ipc_response(&mut stream).unwrap();
+        assert_eq!(
+            (request.command_set, request.command_id),
+            (EVENTPIPE_COMMAND_SET, EVENTPIPE_COLLECT_TRACING2)
+        );
+        request_seen_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let mut reply = build_ipc_header(0xff, 0, 8).unwrap().to_vec();
+        reply.extend_from_slice(&88u64.to_le_bytes());
+        stream.write_all(&reply).unwrap();
+        let (mut stop_stream, _) = listener.accept().unwrap();
+        let stop = read_ipc_response(&mut stop_stream).unwrap();
+        assert_eq!(
+            (stop.command_set, stop.command_id),
+            (EVENTPIPE_COMMAND_SET, EVENTPIPE_STOP_TRACING)
+        );
+        assert_eq!(stop.payload, 88u64.to_le_bytes());
+    });
+    let profiler = std::sync::Arc::new(CpuProfiler::with_capacity(16));
+    let starter = std::sync::Arc::clone(&profiler);
+    let start = thread::spawn(move || starter.start_recording_with_origin(1, pid, 0));
+    request_seen_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("handshake request received");
+    profiler.stop_recording(1);
+    assert!(!profiler.is_recording(1));
+    release_tx.send(()).unwrap();
+    let result = start.join().unwrap();
+    assert!(result.is_err(), "cancelled start must fail: {result:?}");
+    server.join().unwrap();
+    assert!(!profiler.is_recording(1));
+    let snapshot = profiler.build_snapshot(1, 0, u64::MAX, false, true, &|_, _| None);
+    assert_eq!(snapshot.total_samples, 0);
+    assert!(snapshot.hot_paths.is_empty());
+    let _ = fs::remove_file(&socket_path);
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn row_for<'a>(
@@ -1648,6 +1967,85 @@ fn memory_snapshots_graph_cycles_paths_diffs_and_incompatibility() {
     assert!(failed_self.rows.is_empty());
     assert!(failed_self.error_message.is_some());
     assert_eq!(manager.list_snapshots(1).len(), 4);
+}
+
+#[test]
+fn memory_snapshot_capture_does_not_block_listing_and_refuses_a_second_one() {
+    let manager = MemorySnapshotManager::new();
+    let outer = manager.take_snapshot_with(1, 7, 10, || {
+        // Both calls would deadlock if the capture held the snapshot list.
+        assert!(manager.list_snapshots(1).is_empty());
+        let refused = manager.take_snapshot_with(1, 7, 11, || panic!("must not capture"));
+        assert_eq!(refused.snapshot_id, 0);
+        assert_eq!(refused.status, "failed");
+        assert!(refused.error_message.unwrap().contains("already in progress"));
+        // Another session is unaffected.
+        let other = manager.take_snapshot_with(2, 8, 12, || Err("no heap".to_string()));
+        assert_eq!(other.snapshot_id, 1);
+        Ok((
+            vec![HeapSnapshotObject::new(1, "App.A", 8)],
+            Vec::new(),
+            Vec::new(),
+        ))
+    });
+    assert_eq!(outer.status, "complete");
+    assert_eq!(manager.list_snapshots(1).len(), 1);
+    let next = manager.take_snapshot_with(1, 7, 13, || Err("no heap".to_string()));
+    assert_eq!(next.snapshot_id, 2, "the capture slot is released");
+}
+
+#[test]
+fn memory_snapshot_cap_keeps_the_compared_pair_and_reports_the_removed_one() {
+    let manager = MemorySnapshotManager::new();
+    let take = || manager.record_parsed_heap_snapshot(1, 7, 0, Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..10 {
+        assert_eq!(take().removed_snapshot_id, None);
+    }
+    // Snapshot 2 against baseline 1: both outlive older unprotected ones.
+    assert_eq!(manager.compare_snapshots(1, 2, Some(1), None, false).error_message, None);
+
+    assert_eq!(take().removed_snapshot_id, Some(3));
+    assert_eq!(take().removed_snapshot_id, Some(4));
+
+    let listed = manager.list_snapshots(1);
+    let ids: Vec<u64> = listed.iter().map(|summary| summary.snapshot_id).collect();
+    assert_eq!(ids, [1, 2, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert!(listed.iter().all(|summary| summary.removed_snapshot_id.is_none()));
+}
+
+#[test]
+fn memory_snapshot_paths_are_distinct_and_traversal_is_bounded_across_types() {
+    let manager = MemorySnapshotManager::new();
+    const CHAIN: u64 = 100_000;
+    const HEADS: u64 = 12;
+    let mut objects: Vec<_> = (0..CHAIN)
+        .map(|index| HeapSnapshotObject::new(1_000 + index, "App.Link", 1))
+        .collect();
+    let mut edges: Vec<_> = (0..CHAIN - 1)
+        .map(|index| HeapSnapshotEdge::new(1_000 + index, 1_001 + index))
+        .collect();
+    let mut roots = Vec::new();
+    // Each head type reaches the whole chain; head 0 has many twin objects.
+    for head in 0..HEADS {
+        objects.push(HeapSnapshotObject::new(head + 1, format!("App.Head{head:02}"), 100));
+        edges.push(HeapSnapshotEdge::new(head + 1, 1_000));
+        roots.push(HeapSnapshotRoot::new(head + 1, "Stack"));
+    }
+    for twin in 0..10 {
+        let address = 500 + twin;
+        objects.push(HeapSnapshotObject::new(address, "App.Twin", 1));
+        roots.push(HeapSnapshotRoot::new(address, "Handle"));
+    }
+    let snapshot = manager.record_parsed_heap_snapshot(1, 7, 0, objects, edges, roots);
+    let comparison = manager.compare_snapshots(1, snapshot.snapshot_id, None, None, false);
+
+    let twin = row_for(&comparison, "App.Twin").unwrap();
+    assert_eq!(twin.paths_to_root, vec!["Root(Handle) -> App.Twin".to_string()]);
+    let partial = comparison.rows.iter().filter(|row| row.inclusive_is_partial).count();
+    assert!(partial > 1, "the shared budget runs out");
+    for row in &comparison.rows {
+        assert!(row.inclusive_size_bytes >= row.shallow_size_bytes);
+    }
 }
 
 struct DotnetFixture {
@@ -1980,6 +2378,12 @@ fn live_dotnet_process_socket_telemetry_profiler_and_memory_snapshot() {
     );
     assert!(fixture.is_alive(), "stopping collector must never kill target");
 
+    let stale_path = std::env::temp_dir().join(format!(
+        "dotnet-diagnostic-{pid}-0000000000-socket"
+    ));
+    leave_stale_socket(&stale_path);
+    fixture.stale_path = Some(stale_path);
+
     // Live CPU profiler capture over the diagnostic socket.
     let profiler = CpuProfiler::with_capacity(10_000);
     profiler
@@ -2031,6 +2435,9 @@ fn live_dotnet_process_socket_telemetry_profiler_and_memory_snapshot() {
         comparison.rows
     );
     assert!(fixture.is_alive(), "heap snapshot must never kill target");
+    if let Some(path) = &fixture.stale_path {
+        assert!(path.exists(), "stale socket must not be deleted");
+    }
     fixture.stop();
 }
 
@@ -2064,7 +2471,478 @@ fn live_cpu_profile_counts_cpu_time_and_not_sleep() {
     };
     let (busy, idle) = (total_ms("Program.Spin"), total_ms("Program.Idle"));
     eprintln!("busy {busy} ms, sleeping {idle} ms");
-    // One spinning thread for 3 s; a loaded machine gives it less than all of it.
-    assert!((1_000.0..=3_300.0).contains(&busy), "busy thread: {busy} ms");
+    // One spinning thread for 3 s. Beside the rest of the suite it can get far
+    // less than a whole core, so the floor only has to stand clear of sleeping.
+    assert!((300.0..=3_300.0).contains(&busy), "busy thread: {busy} ms");
     assert!(idle < 100.0, "sleeping thread: {idle} ms");
+}
+
+// ---------------------------------------------------------------------------
+// #833 CPU frame source navigation live fixture
+// ---------------------------------------------------------------------------
+
+struct CpuNavigationFixture {
+    temp: TempDir,
+    child: Child,
+    start_file: PathBuf,
+    twin_a: PathBuf,
+    twin_b: PathBuf,
+    twin_a_dll: PathBuf,
+    twin_b_dll: PathBuf,
+    twin_a_pdb: PathBuf,
+    twin_b_pdb: PathBuf,
+    pick_int_line_a: u32,
+    pick_string_line_a: u32,
+    kickoff_start_line_a: u32,
+    kickoff_end_line_a: u32,
+    pick_int_line_b: u32,
+    pick_string_line_b: u32,
+    kickoff_start_line_b: u32,
+    kickoff_end_line_b: u32,
+}
+
+impl Drop for CpuNavigationFixture {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn line_containing(path: &Path, needle: &str) -> u32 {
+    fs::read_to_string(path)
+        .expect("read fixture source")
+        .lines()
+        .position(|line| line.contains(needle))
+        .map(|index| index as u32 + 1)
+        .unwrap_or_else(|| panic!("missing {needle} in {}", path.display()))
+}
+
+fn method_range(path: &Path, signature: &str) -> (u32, u32) {
+    let text = fs::read_to_string(path).expect("read fixture source");
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| line.contains(signature))
+        .expect("method signature line");
+    let mut end = start;
+    let mut braces = 0i32;
+    let mut saw_open = false;
+    for (index, line) in lines.iter().enumerate().skip(start) {
+        for character in line.chars() {
+            if character == '{' {
+                braces += 1;
+                saw_open = true;
+            } else if character == '}' {
+                braces -= 1;
+            }
+        }
+        end = index;
+        if saw_open && braces <= 0 {
+            break;
+        }
+    }
+    (start as u32 + 1, end as u32 + 1)
+}
+
+fn build_csharp_debug_project(
+    dir: &Path,
+    project_name: &str,
+    csproj: &str,
+    source_name: &str,
+    source: &str,
+) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(project_name), csproj).unwrap();
+    fs::write(
+        dir.join("NuGet.config"),
+        "<configuration><packageSources><clear /></packageSources></configuration>",
+    )
+    .unwrap();
+    fs::write(dir.join(source_name), source).unwrap();
+    let build = Command::new("dotnet")
+        .args([
+            "build",
+            "-c",
+            "Debug",
+            "--nologo",
+            "-v:q",
+            "-p:RestoreIgnoreFailedSources=true",
+        ])
+        .current_dir(dir)
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")
+        .output()
+        .expect("run dotnet build");
+    assert!(
+        build.status.success(),
+        "dotnet build in {} failed:\nstdout:\n{}\nstderr:\n{}",
+        dir.display(),
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+}
+
+fn twin_project(assembly_name: &str) -> String {
+    format!(
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>{assembly_name}</AssemblyName>
+  </PropertyGroup>
+</Project>
+"#
+    )
+}
+
+fn twin_source(extra_leading_lines: usize) -> String {
+    format!(
+        "{}namespace Twin;\npublic class Worker\n{{\n    public int Pick(int x) {{ int sum = 0; for (int i = 0; i < 120000; i++) {{ sum += (i ^ x) * 3; }} return sum; }}\n    public int Pick(string x) {{ int sum = x.Length; for (int i = 0; i < 100000; i++) {{ sum += (i + x.Length) * 5; }} return sum; }}\n    public async Task<int> KickoffAsync(int x)\n    {{\n        int sum = 0;\n        for (int i = 0; i < 12000; i++) {{ sum += (i ^ x) * 7; }}\n        await Task.Yield();\n        for (int i = 0; i < 12000; i++) {{ sum += i * 3; }}\n        return sum;\n    }}\n}}\n",
+        "\n".repeat(extra_leading_lines)
+    )
+}
+
+fn build_cpu_navigation_fixture() -> CpuNavigationFixture {
+    let temp = TempDir::new("cpu-nav");
+    let twin_a_dir = temp.path().join("TwinA");
+    let twin_b_dir = temp.path().join("TwinB");
+    let app_dir = temp.path().join("App");
+    build_csharp_debug_project(
+        &twin_a_dir,
+        "Twin.csproj",
+        &twin_project("Twin"),
+        "Twin.cs",
+        &twin_source(0),
+    );
+    build_csharp_debug_project(
+        &twin_b_dir,
+        "Twin.csproj",
+        &twin_project("Twin"),
+        "Twin.cs",
+        &twin_source(4),
+    );
+    let twin_a_dll = twin_a_dir.join("bin/Debug/net9.0/Twin.dll");
+    let twin_b_dll = twin_b_dir.join("bin/Debug/net9.0/Twin.dll");
+    let twin_a_pdb = twin_a_dir.join("bin/Debug/net9.0/Twin.pdb");
+    let twin_b_pdb = twin_b_dir.join("bin/Debug/net9.0/Twin.pdb");
+    let twin_a = twin_a_dir.join("Twin.cs");
+    let twin_b = twin_b_dir.join("Twin.cs");
+    assert!(twin_a_dll.is_file() && twin_a_pdb.is_file());
+    assert!(twin_b_dll.is_file() && twin_b_pdb.is_file());
+
+    build_csharp_debug_project(
+        &app_dir,
+        "App.csproj",
+        &twin_project("App").replace("<TargetFramework>", "<OutputType>Exe</OutputType><TargetFramework>"),
+        "Program.cs",
+        r#"using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Threading.Tasks;
+
+sealed class TwinContext : AssemblyLoadContext
+{
+    public TwinContext(string name) : base(name, false) { }
+    protected override Assembly Load(AssemblyName name) => null;
+}
+
+class Program
+{
+    static void Main(string[] args)
+    {
+        var workers = new (object Worker, MethodInfo PickInt, MethodInfo PickString, MethodInfo Kickoff)[args.Length];
+        for (int index = 0; index < args.Length; index++)
+        {
+            var context = new TwinContext("twin-" + index);
+            var assembly = context.LoadFromAssemblyPath(Path.GetFullPath(args[index]));
+            var type = assembly.GetType("Twin.Worker");
+            workers[index] = (
+                Activator.CreateInstance(type),
+                type.GetMethod("Pick", new[] { typeof(int) }),
+                type.GetMethod("Pick", new[] { typeof(string) }),
+                type.GetMethod("KickoffAsync", new[] { typeof(int) }));
+        }
+        Console.WriteLine("READY");
+        Console.Out.Flush();
+        while (!File.Exists("start")) Thread.Sleep(5);
+        long accumulator = 0;
+        int counter = 0;
+        while (true)
+        {
+            foreach (var worker in workers)
+            {
+                accumulator += (int)worker.PickInt.Invoke(worker.Worker, new object[] { counter + 1 });
+                accumulator += (int)worker.PickString.Invoke(worker.Worker, new object[] { "abc" });
+                var task = (Task<int>)worker.Kickoff.Invoke(worker.Worker, new object[] { counter + 2 });
+                accumulator += task.GetAwaiter().GetResult();
+            }
+            counter++;
+            if (accumulator == long.MinValue) Console.WriteLine(accumulator);
+        }
+    }
+}
+"#,
+    );
+    let app_dll = app_dir.join("bin/Debug/net9.0/App.dll");
+    assert!(app_dll.is_file());
+    let mut child = Command::new("dotnet")
+        .arg(&app_dll)
+        .arg(&twin_a_dll)
+        .arg(&twin_b_dll)
+        .current_dir(&app_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn CPU navigation fixture");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        use std::io::BufRead;
+        let reader = std::io::BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) if line.contains("READY") => {
+                ready = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert!(ready, "CPU navigation fixture did not become ready");
+    let start_file = app_dir.join("start");
+    let kickoff_a = method_range(&twin_a, "KickoffAsync");
+    let kickoff_b = method_range(&twin_b, "KickoffAsync");
+    CpuNavigationFixture {
+        temp,
+        child,
+        start_file,
+        twin_a,
+        twin_b,
+        twin_a_dll,
+        twin_b_dll,
+        twin_a_pdb,
+        twin_b_pdb,
+        pick_int_line_a: line_containing(&twin_a_dir.join("Twin.cs"), "Pick(int x)"),
+        pick_string_line_a: line_containing(&twin_a_dir.join("Twin.cs"), "Pick(string x)"),
+        kickoff_start_line_a: kickoff_a.0,
+        kickoff_end_line_a: kickoff_a.1,
+        pick_int_line_b: line_containing(&twin_b_dir.join("Twin.cs"), "Pick(int x)"),
+        pick_string_line_b: line_containing(&twin_b_dir.join("Twin.cs"), "Pick(string x)"),
+        kickoff_start_line_b: kickoff_b.0,
+        kickoff_end_line_b: kickoff_b.1,
+    }
+}
+
+fn collect_cpu_nodes<'a>(
+    nodes: &'a [mink_runtime::debug::model::CpuProfileNode],
+    out: &mut Vec<&'a mink_runtime::debug::model::CpuProfileNode>,
+) {
+    for node in nodes {
+        out.push(node);
+        collect_cpu_nodes(&node.children, out);
+    }
+}
+
+#[test]
+fn cpu_frame_source_navigation_resolves_live_identity_async_overloads_and_rejects_mismatch() {
+    let fixture = build_cpu_navigation_fixture();
+    let profiler = CpuProfiler::with_capacity(40_000);
+    profiler
+        .start_recording(833, fixture.child.id())
+        .expect("start CPU profiler");
+    thread::sleep(Duration::from_millis(150));
+    fs::write(&fixture.start_file, "go").unwrap();
+    thread::sleep(Duration::from_millis(900));
+    profiler.stop_recording(833);
+    let no_resolver = |_: &str, _: &str| None;
+    let snapshot = profiler.build_snapshot(833, 0, u64::MAX, false, true, &no_resolver);
+    assert!(snapshot.total_samples > 0, "expected live CPU samples");
+
+    let mut call_tree_nodes = Vec::new();
+    collect_cpu_nodes(&snapshot.call_tree, &mut call_tree_nodes);
+    let mut hot_path_nodes = Vec::new();
+    collect_cpu_nodes(&snapshot.hot_paths, &mut hot_path_nodes);
+    for surface in [&call_tree_nodes, &hot_path_nodes] {
+        assert!(
+            surface.iter().any(|node| node.source_identity.is_some()
+                && (node.function_name.contains("Pick")
+                    || node.function_name.contains("KickoffAsync")
+                    || node.function_name.contains("MoveNext"))),
+            "expected identity-bearing Twin worker nodes, got {:?}",
+            surface
+                .iter()
+                .map(|node| (&node.function_name, &node.module_name, &node.source_identity))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    let canonical_a = fs::canonicalize(&fixture.twin_a).unwrap();
+    let canonical_b = fs::canonicalize(&fixture.twin_b).unwrap();
+    let resolve = |node: &mink_runtime::debug::model::CpuProfileNode| {
+        profiler.resolve_cpu_frame_source(
+            833,
+            node.source_identity.clone(),
+            node.is_external_code,
+            node.is_unresolved,
+        )
+    };
+    let mut resolved_pick_paths = std::collections::BTreeSet::new();
+    let mut resolved_pick_lines_a = std::collections::BTreeSet::new();
+    let mut resolved_pick_lines_b = std::collections::BTreeSet::new();
+    let mut async_resolved = 0usize;
+    let mut resolved_call_tree = 0usize;
+    let mut resolved_hot_path = 0usize;
+    let mut mismatch_node = None;
+    for node in call_tree_nodes.iter().chain(hot_path_nodes.iter()) {
+        if node.is_external_code {
+            let resolution = resolve(node);
+            assert_eq!(
+                resolution.unavailable_reason,
+                Some(CpuFrameSourceUnavailableReason::ExternalCode),
+                "external node should return explicit external reason: {resolution:?}"
+            );
+            continue;
+        }
+        if node.is_unresolved {
+            let resolution = resolve(node);
+            assert_eq!(
+                resolution.unavailable_reason,
+                Some(CpuFrameSourceUnavailableReason::UnresolvedFrame),
+                "unresolved node should return explicit unresolved reason: {resolution:?}"
+            );
+            continue;
+        }
+        if node.function_name.contains(".Pick") && node.source_identity.is_some() {
+            let resolution = resolve(node);
+            let location = resolution.location.as_ref().unwrap_or_else(|| {
+                panic!("Pick node should resolve: {node:?} -> {resolution:?}")
+            });
+            let path = PathBuf::from(&location.file_path);
+            if path == canonical_a {
+                resolved_pick_paths.insert("A");
+                resolved_pick_lines_a.insert(location.line);
+                if mismatch_node.is_none() {
+                    mismatch_node = Some(node.source_identity.clone().unwrap());
+                }
+            } else if path == canonical_b {
+                resolved_pick_paths.insert("B");
+                resolved_pick_lines_b.insert(location.line);
+            } else {
+                panic!("unexpected Pick source path {}", location.file_path);
+            }
+            assert!(!location.module_mvid.is_empty());
+        }
+        if node.source_identity.is_some()
+            && node.function_name.contains("<KickoffAsync>")
+            && node.function_name.ends_with(".MoveNext")
+        {
+            let resolution = resolve(node);
+            let location = resolution
+                .location
+                .as_ref()
+                .unwrap_or_else(|| panic!("async node should resolve: {node:?} -> {resolution:?}"));
+            let path = PathBuf::from(&location.file_path);
+            let (start, end) = if path == canonical_a {
+                (fixture.kickoff_start_line_a, fixture.kickoff_end_line_a)
+            } else if path == canonical_b {
+                (fixture.kickoff_start_line_b, fixture.kickoff_end_line_b)
+            } else {
+                panic!("unexpected async source path {}", location.file_path);
+            };
+            assert!(
+                location.is_async_state_machine,
+                "async state machine mapping expected: {resolution:?}"
+            );
+            assert!(
+                (start..=end).contains(&location.line),
+                "async frame mapped to {} line {} outside KickoffAsync [{start}, {end}]",
+                location.file_path,
+                location.line
+            );
+            async_resolved += 1;
+        }
+        if node.source_identity.is_some() && !node.is_external_code && !node.is_unresolved {
+            let resolution = resolve(node);
+            if resolution.resolved {
+                if call_tree_nodes.iter().any(|candidate| std::ptr::eq(*candidate, *node)) {
+                    resolved_call_tree += 1;
+                } else {
+                    resolved_hot_path += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        resolved_pick_paths.len(),
+        2,
+        "both same-named Twin assemblies should resolve to their own source: lines A={resolved_pick_lines_a:?} B={resolved_pick_lines_b:?}"
+    );
+    assert!(resolved_pick_lines_a.contains(&fixture.pick_int_line_a));
+    assert!(resolved_pick_lines_a.contains(&fixture.pick_string_line_a));
+    assert!(resolved_pick_lines_b.contains(&fixture.pick_int_line_b));
+    assert!(resolved_pick_lines_b.contains(&fixture.pick_string_line_b));
+    assert!(async_resolved > 0, "expected resolved async state machine node");
+    assert!(resolved_call_tree > 0, "expected resolved call-tree node");
+    assert!(resolved_hot_path > 0, "expected resolved hot-path node");
+
+    let mock_unresolved =
+        profiler.resolve_cpu_frame_source(833, None, false, true);
+    assert_eq!(
+        mock_unresolved.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::UnresolvedFrame)
+    );
+    let mock_external = profiler.resolve_cpu_frame_source(833, None, true, false);
+    assert_eq!(
+        mock_external.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::ExternalCode)
+    );
+    let missing_identity = profiler.resolve_cpu_frame_source(833, None, false, false);
+    assert_eq!(
+        missing_identity.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::MissingIdentity)
+    );
+
+    let identity = mismatch_node.expect("TwinA Pick identity");
+    let a_source_node_identity = identity.clone();
+    let resolve_identity = |identity: &mink_runtime::debug::model::CpuFrameSourceIdentity| {
+        profiler.resolve_cpu_frame_source(833, Some(identity.clone()), false, false)
+    };
+    let original_resolution = resolve_identity(&identity);
+    assert!(original_resolution.resolved, "{original_resolution:?}");
+    let backup_pdb = fixture.temp.path().join("TwinA.pdb.backup");
+    fs::copy(&fixture.twin_a_pdb, &backup_pdb).unwrap();
+    thread::sleep(Duration::from_millis(25));
+    fs::copy(&fixture.twin_b_pdb, &fixture.twin_a_pdb).unwrap();
+    let mismatched_pdb = resolve_identity(&a_source_node_identity);
+    assert_eq!(
+        mismatched_pdb.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::PdbMismatch),
+        "mismatched sidecar PDB must be rejected: {mismatched_pdb:?}"
+    );
+    thread::sleep(Duration::from_millis(25));
+    fs::copy(&backup_pdb, &fixture.twin_a_pdb).unwrap();
+    let restored_pdb = resolve_identity(&a_source_node_identity);
+    assert!(restored_pdb.resolved, "restored PDB should resolve: {restored_pdb:?}");
+    thread::sleep(Duration::from_millis(25));
+    fs::copy(&fixture.twin_b_dll, &fixture.twin_a_dll).unwrap();
+    let replaced_module = resolve_identity(&a_source_node_identity);
+    assert_eq!(
+        replaced_module.unavailable_reason,
+        Some(CpuFrameSourceUnavailableReason::ModuleIdentityMismatch),
+        "replaced module PE identity must be rejected: {replaced_module:?}"
+    );
 }

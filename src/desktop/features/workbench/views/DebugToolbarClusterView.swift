@@ -6,6 +6,26 @@ import SwiftUI
 /// `z5LOA`/`bgpzU`, `GXaTP`/`efIqy`): Paused, Running, Starting, Stepping,
 /// Stopping, Attached, Unavailable, and Historical (#116, #117, #122, #126,
 /// #259, #490).
+/// Width-based layout for the debug toolbar (#868).
+public struct DebugToolbarLayout: Equatable, Sendable {
+    /// Below this width Restart and Hot Reload move to the overflow menu.
+    public static let compactWidthThreshold: CGFloat = 920
+    /// Below this compact width the thread selector also moves to overflow.
+    public static let inlineThreadSelectorMinWidth: CGFloat = 820
+
+    public let isCompact: Bool
+    public let showsInlineThreadSelector: Bool
+    public let usesShortThreadLabel: Bool
+
+    public init(availableWidth: CGFloat, hasThreadSelector: Bool) {
+        let width = availableWidth.isFinite ? availableWidth : .greatestFiniteMagnitude
+        self.isCompact = width <= Self.compactWidthThreshold
+        self.usesShortThreadLabel = isCompact
+        self.showsInlineThreadSelector = hasThreadSelector
+            && (!isCompact || width >= Self.inlineThreadSelectorMinWidth)
+    }
+}
+
 @MainActor
 public struct DebugToolbarClusterView: View {
     @Bindable private var controller: DebugController
@@ -16,6 +36,8 @@ public struct DebugToolbarClusterView: View {
 
     @State private var isSessionSwitcherOpen = false
     @State private var isHotReloadMenuOpen = false
+    @State private var isThreadMenuOpen = false
+    @State private var isOverflowMenuOpen = false
 
     public init(
         controller: DebugController,
@@ -66,11 +88,7 @@ public struct DebugToolbarClusterView: View {
 
     private var canContinue: Bool { controller.canContinueDebugging }
 
-    private var canPause: Bool {
-        guard !isTransitionInFlight, !controller.isHistoricalMode else { return false }
-        guard let session = activeSession else { return false }
-        return session.stage == .running && displayState.allowsPause
-    }
+    private var canPause: Bool { controller.canPause }
 
     private var canDisconnect: Bool {
         if !isAttachedSession { return controller.canStopDebugging }
@@ -81,9 +99,7 @@ public struct DebugToolbarClusterView: View {
     private var canRestart: Bool { controller.canRestartDebugging }
 
     private var canStepExecution: Bool {
-        guard !isTransitionInFlight, !controller.isHistoricalMode else { return false }
-        guard let session = activeSession else { return false }
-        return session.stage == .paused && displayState.allowsStepping
+        !isTransitionInFlight && controller.canStepExecution
     }
 
     private var canShowNextStatement: Bool {
@@ -95,12 +111,7 @@ public struct DebugToolbarClusterView: View {
     }
 
     private var canStepBackward: Bool {
-        guard let session = activeSession, !session.stage.isTerminal, !isTransitionInFlight else { return false }
-        guard let nav = controller.historicalNavigationState, nav.totalSnapshots > 0 else { return false }
-        if let activeIndex = nav.activeSnapshotIndex {
-            return activeIndex > 0
-        }
-        return true
+        !isTransitionInFlight && controller.canStepBackward
     }
 
     private var canStepForward: Bool {
@@ -110,8 +121,13 @@ public struct DebugToolbarClusterView: View {
 
     private var canApplyHotReload: Bool {
         guard !isTransitionInFlight, !controller.isHistoricalMode else { return false }
-        guard let session = activeSession, !session.stage.isTerminal else { return false }
-        return session.hotReloadSupported && (session.stage == .running || session.stage == .paused)
+        return controller.canApplyHotReload
+    }
+
+    private var restartHelpText: String {
+        isAttachedSession
+            ? "Restart (⇧⌘F5) — Disabled for attached sessions. Detach and attach again instead."
+            : "Restart Debugging (⇧⌘F5)"
     }
 
     // MARK: - Action helpers (invoked by controls & tests)
@@ -152,19 +168,49 @@ public struct DebugToolbarClusterView: View {
 
     // MARK: - Body
 
+    /// The layout for the width given, or a narrower one when a long session or
+    /// thread name would still spill past it.
     public var body: some View {
+        GeometryReader { proxy in
+            ViewThatFits(in: .horizontal) {
+                toolbarRow(width: proxy.size.width)
+                toolbarRow(width: min(proxy.size.width, DebugToolbarLayout.compactWidthThreshold))
+                // Narrow frames `XMmt9`/`baDkN`: the session shows by name alone.
+                toolbarRow(width: DebugToolbarLayout.compactWidthThreshold, shortSession: true)
+                toolbarRow(width: DebugToolbarLayout.inlineThreadSelectorMinWidth - 1, shortSession: true)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        }
+    }
+
+    private func toolbarRow(width: CGFloat, shortSession: Bool = false) -> some View {
+        let layout = DebugToolbarLayout(availableWidth: width, hasThreadSelector: showsThreadSelector)
+        return HStack(spacing: 8) {
+            cluster(layout: layout, shortSession: shortSession)
+            if layout.showsInlineThreadSelector {
+                threadSelector(isCompact: layout.usesShortThreadLabel)
+            }
+            if layout.isCompact {
+                overflowMenuButton(layout: layout)
+            }
+        }
+    }
+
+    private func cluster(layout: DebugToolbarLayout, shortSession: Bool) -> some View {
         HStack(spacing: 6) {
-            sessionSwitcherMenu
+            sessionSwitcherMenu(isShort: shortSession)
             toolbarDivider
             statusPill
             toolbarDivider
-            executionCluster
+            executionCluster(isCompact: layout.isCompact)
             toolbarDivider
             steppingCluster
             toolbarDivider
             historicalStepCluster
-            toolbarDivider
-            hotReloadCluster
+            if !layout.isCompact {
+                toolbarDivider
+                hotReloadCluster
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: MinkMetrics.toolbarPillHeight + 6)
@@ -188,14 +234,123 @@ public struct DebugToolbarClusterView: View {
             .accessibilityHidden(true)
     }
 
+    // MARK: - Thread Selector (#123, #881)
+
+    /// Only for a paused live session whose threads are loaded for this stop.
+    var showsThreadSelector: Bool {
+        !controller.isHistoricalMode && !isTransitionInFlight
+            && activeSession?.stage == .paused && !controller.threads.isEmpty
+    }
+
+    private var selectedThread: Int64? {
+        controller.selectedThreadID ?? activeSession?.activeThreadId
+    }
+
+    static func threadLabel(id: Int64, name: String?) -> String {
+        // netcoredbg sends the literal "<No name>" for an unnamed thread.
+        guard let name, !name.isEmpty, name != "<No name>" else { return "#\(id)" }
+        return "#\(id) · \(name)"
+    }
+
+    var threadSelectorTitle: String {
+        guard let id = selectedThread else { return "Select Thread" }
+        return Self.threadLabel(id: id, name: controller.threads.first { $0.id == id }?.name)
+    }
+
+    /// Caps a long name; a narrow window truncates it further.
+    var threadSelectorShortTitle: String {
+        let title = threadSelectorTitle
+        return title.count > 28 ? "\(title.prefix(27))…" : title
+    }
+
+    /// Narrow layout shows only the thread id, e.g. `#12` (#868).
+    var threadSelectorCompactTitle: String {
+        guard let id = selectedThread else { return "Select Thread" }
+        return "#\(id)"
+    }
+
+    /// The flat pill of design `L4biU`. Reads and writes the controller's selection,
+    /// so the Threads window stays in step.
+    private func threadSelector(isCompact: Bool) -> some View {
+        let displayedTitle = isCompact ? threadSelectorCompactTitle : threadSelectorShortTitle
+        return Button {
+            isThreadMenuOpen.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                MinkIcon(.gitFork, size: 12, tint: MinkPalette.sub.color)
+                    .accessibilityHidden(true)
+                Text(displayedTitle)
+                    .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                    .foregroundStyle(MinkPalette.ink.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                MinkIcon(.chevronDown, size: 12, tint: MinkPalette.sub.color)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(MinkPalette.toolbarPillBackground.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(MinkPalette.controlBorder.color, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(threadSelectorTitle)
+        .accessibilityLabel("Thread")
+        .accessibilityValue(isCompact ? threadSelectorCompactTitle : threadSelectorTitle)
+        .accessibilityIdentifier("debug.toolbar.threadSelector")
+        .popover(isPresented: $isThreadMenuOpen, arrowEdge: .bottom) {
+            threadSelectorPopover
+        }
+    }
+
+    private var threadSelectorPopover: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(controller.threads) { thread in
+                    let isSelected = selectedThread == thread.id
+                    Button {
+                        isThreadMenuOpen = false
+                        controller.selectThread(thread.id)
+                    } label: {
+                        HStack(spacing: 6) {
+                            MinkIcon(.check, size: 12, tint: MinkPalette.ink.color)
+                                .opacity(isSelected ? 1 : 0)
+                                .accessibilityHidden(true)
+                            Text(Self.threadLabel(id: thread.id, name: thread.name))
+                                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                                .foregroundStyle(MinkPalette.ink.color)
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+            .padding(6)
+        }
+        .frame(width: 260)
+        .frame(maxHeight: 320)
+        .fixedSize(horizontal: false, vertical: controller.threads.count <= 12)
+    }
+
     // MARK: - Session Switcher (#126)
 
-    private var sessionSwitcherMenu: some View {
+    private func sessionSwitcherMenu(isShort: Bool) -> some View {
         HStack(spacing: 4) {
             Button {
                 isSessionSwitcherOpen.toggle()
             } label: {
-                sessionSwitcherLabel
+                sessionSwitcherLabel(isShort: isShort)
             }
             .buttonStyle(.plain)
             .help(sessionSwitcherHelpText)
@@ -369,7 +524,7 @@ public struct DebugToolbarClusterView: View {
         .accessibilityIdentifier("debug.toolbar.sessionSwitcher.unseenBadge")
     }
 
-    private var sessionSwitcherLabel: some View {
+    private func sessionSwitcherLabel(isShort: Bool) -> some View {
         HStack(spacing: 6) {
             if let session = activeSession {
                 MinkIcon(
@@ -387,7 +542,7 @@ public struct DebugToolbarClusterView: View {
                     .truncationMode(.tail)
                     .frame(maxWidth: 150, alignment: .leading)
 
-                if let pid = session.pid {
+                if !isShort, let pid = session.pid {
                     Text("PID \(String(pid))")
                         .font(MinkTypography.font(size: 11, weight: .regular, family: .monospaced))
                         .foregroundStyle(MinkPalette.sub.color)
@@ -395,7 +550,9 @@ public struct DebugToolbarClusterView: View {
                         .lineLimit(1)
                 }
 
-                ownershipPill(session.ownership)
+                if !isShort {
+                    ownershipPill(session.ownership)
+                }
             } else {
                 MinkIcon(.bug, size: 12, appliesBakedRotation: false, tint: MinkPalette.sub.color)
                     .accessibilityHidden(true)
@@ -594,7 +751,7 @@ public struct DebugToolbarClusterView: View {
 
     // MARK: - Execution Cluster (Continue / Break All, Stop / Detach, Restart)
 
-    private var executionCluster: some View {
+    private func executionCluster(isCompact: Bool) -> some View {
         HStack(spacing: 3) {
             if showsPauseInsteadOfContinue {
                 toolbarIconButton(
@@ -629,7 +786,7 @@ public struct DebugToolbarClusterView: View {
                     icon: .link,
                     tint: MinkPalette.stop.color,
                     label: "Detach",
-                    help: "Detach from Process (⌃⇧F5)",
+                    help: "Detach from Process",
                     identifier: "debug.toolbar.detach",
                     isEnabled: canDisconnect
                 ) {
@@ -648,17 +805,17 @@ public struct DebugToolbarClusterView: View {
                 }
             }
 
-            toolbarIconButton(
-                icon: .rotateCcw,
-                tint: MinkPalette.pass.color,
-                label: "Restart",
-                help: isAttachedSession
-                    ? "Restart (⇧⌘F5) — Disabled for attached sessions. Detach and attach again instead."
-                    : "Restart Debugging (⇧⌘F5)",
-                identifier: "debug.toolbar.restart",
-                isEnabled: canRestart
-            ) {
-                controller.restartActiveSession()
+            if !isCompact {
+                toolbarIconButton(
+                    icon: .rotateCcw,
+                    tint: MinkPalette.pass.color,
+                    label: "Restart",
+                    help: restartHelpText,
+                    identifier: "debug.toolbar.restart",
+                    isEnabled: canRestart
+                ) {
+                    controller.restartActiveSession()
+                }
             }
         }
     }
@@ -828,6 +985,134 @@ public struct DebugToolbarClusterView: View {
                 .accessibilityIdentifier("debug.toolbar.hotReloadMenu.popover")
             }
         }
+    }
+
+    // MARK: - Narrow Overflow Menu (#868)
+
+    private func overflowMenuButton(layout: DebugToolbarLayout) -> some View {
+        Button {
+            isOverflowMenuOpen.toggle()
+        } label: {
+            MinkIcon(.ellipsis, size: 14, appliesBakedRotation: false, tint: MinkPalette.ink.color)
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("More debug commands")
+        .accessibilityLabel("More debug commands")
+        .accessibilityIdentifier("debug.toolbar.overflow")
+        .popover(isPresented: $isOverflowMenuOpen, arrowEdge: .bottom) {
+            overflowMenuContent(layout: layout)
+        }
+    }
+
+    private func overflowMenuContent(layout: DebugToolbarLayout) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                isOverflowMenuOpen = false
+                controller.restartActiveSession()
+            } label: {
+                popoverActionRow(icon: .rotateCcw, title: "Restart", shortcut: "⇧⌘F5")
+            }
+            .buttonStyle(.plain)
+            .disabled(!canRestart)
+            .opacity(canRestart ? 1 : 0.45)
+            .help(restartHelpText)
+            .accessibilityLabel("Restart")
+            .accessibilityIdentifier("debug.toolbar.overflow.restart")
+
+            Divider().overlay(MinkPalette.popoverSeparator.color)
+
+            Button {
+                isOverflowMenuOpen = false
+                performHotReloadAction()
+            } label: {
+                popoverActionRow(icon: .localFireDepartment, title: "Apply Code Changes", shortcut: "⌥F10")
+            }
+            .buttonStyle(.plain)
+            .disabled(!canApplyHotReload)
+            .opacity(canApplyHotReload ? 1 : 0.45)
+            .help("Apply Code Changes (⌥F10)")
+            .accessibilityLabel("Apply Code Changes")
+            .accessibilityIdentifier("debug.toolbar.overflow.hotReload")
+
+            Button {
+                controller.hotReloadOnFileSave.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    MinkIcon(
+                        controller.hotReloadOnFileSave ? .check : .circle,
+                        size: 12,
+                        appliesBakedRotation: false,
+                        tint: controller.hotReloadOnFileSave ? MinkPalette.link.color : MinkPalette.popoverTextSecondary.color
+                    )
+                    .frame(width: 14)
+                    .accessibilityHidden(true)
+                    Text("Hot Reload on File Save")
+                        .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                        .foregroundStyle(MinkPalette.popoverTextPrimary.color)
+                    Spacer(minLength: 8)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Hot Reload on File Save")
+            .accessibilityIdentifier("debug.toolbar.overflow.hotReloadOnSave")
+
+            Divider().overlay(MinkPalette.popoverSeparator.color)
+
+            Button {
+                isOverflowMenuOpen = false
+                performOpenDebuggerSettings()
+            } label: {
+                popoverActionRow(icon: .settings, title: "Debugger Settings…")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Debugger Settings")
+            .accessibilityIdentifier("debug.toolbar.overflow.settings")
+
+            if !layout.showsInlineThreadSelector && showsThreadSelector {
+                Divider().overlay(MinkPalette.popoverSeparator.color)
+                ForEach(controller.threads) { thread in
+                    let label = Self.threadLabel(id: thread.id, name: thread.name)
+                    Button {
+                        isOverflowMenuOpen = false
+                        controller.selectThread(thread.id)
+                    } label: {
+                        HStack(spacing: 8) {
+                            MinkIcon(
+                                selectedThread == thread.id ? .check : .circle,
+                                size: 12,
+                                appliesBakedRotation: false,
+                                tint: selectedThread == thread.id ? MinkPalette.link.color : MinkPalette.popoverTextSecondary.color
+                            )
+                            .frame(width: 14)
+                            .accessibilityHidden(true)
+                            Text("Thread \(label)")
+                                .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                                .foregroundStyle(MinkPalette.popoverTextPrimary.color)
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Thread \(label)")
+                    .accessibilityIdentifier("debug.toolbar.overflow.thread.\(thread.id)")
+                }
+            }
+        }
+        .padding(8)
+        .frame(width: 220, alignment: .leading)
+        .background(MinkPalette.popoverSurface.color)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("debug.toolbar.overflow.popover")
     }
 
     // MARK: - Shared Icon Button

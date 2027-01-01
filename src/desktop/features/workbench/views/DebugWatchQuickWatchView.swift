@@ -98,7 +98,15 @@ public struct DebugWatchView: View {
                     if row.depth == 0, let entry = byID[row.node.id] { beginEditExpression(for: entry) }
                 }, remove: { row in
                     if !controller.isHistoricalMode { controller.removeWatch(id: row.node.id) }
-                }) { columns in
+                },
+                quickWatch: { row in
+                    if row.depth == 0, let entry = byID[row.node.id] {
+                        controller.openQuickWatch(expression: entry.expression)
+                    } else {
+                        controller.openQuickWatch(expression: DebugVariableTreeSupport.copyableExpression(for: row.node))
+                    }
+                },
+                onQuickWatchTargetChange: { controller.setVariableGridQuickWatchExpression($0) }) { columns in
                 ForEach(rows) { row in
                     if row.depth == 0, let entry = byID[row.node.id] {
                         watchEntryBlock(entry, row: row, columns: columns)
@@ -112,6 +120,7 @@ public struct DebugWatchView: View {
         .background(MinkPalette.canvas.color)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.watch.view")
+        .showsClearedSession(controller)
     }
 
     // MARK: - Header & Columns
@@ -232,6 +241,7 @@ public struct DebugWatchView: View {
                                 tint: MinkPalette.sub.color
                             )
                             .frame(width: 14, height: 14)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isExpanded ? "Collapse \(entry.expression)" : "Expand \(entry.expression)")
@@ -288,10 +298,10 @@ public struct DebugWatchView: View {
                         hasChildren: entry.hasChildren
                     )
                     if hasError {
-                        MinkIcon(.triangleAlert, size: 11, tint: MinkPalette.fail.color)
+                        MinkIcon(.triangleAlert, size: 11, tint: isSelected ? MinkPalette.onSelected.color : MinkPalette.fail.color)
                         DebugVariableSearch.text(DebugWatchSupport.displayValue(for: entry, hexadecimal: controller.hexadecimalDisplay), query: filterQuery)
                             .font(MinkTypography.font(for: .meta))
-                            .foregroundStyle(MinkPalette.fail.color)
+                            .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.fail.color)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     } else {
@@ -302,9 +312,9 @@ public struct DebugWatchView: View {
                                 family: .monospaced
                             ))
                             .foregroundStyle(
-                                entry.changed
-                                    ? MinkPalette.fail.color
-                                    : (isSelected ? MinkPalette.onSelected.color : MinkPalette.code.color)
+                                isSelected
+                                    ? MinkPalette.onSelected.color
+                                    : (entry.changed ? MinkPalette.fail.color : MinkPalette.code.color)
                             )
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -420,14 +430,11 @@ public struct DebugWatchView: View {
             .accessibilityIdentifier("debug.watch.row.\(entry.id)")
 
             if let expansionError, !expansionError.isEmpty {
-                HStack(spacing: 6) {
-                    MinkIcon(.triangleAlert, size: 11, tint: MinkPalette.fail.color)
-                    Text(expansionError)
-                        .font(MinkTypography.font(for: .meta))
-                        .foregroundStyle(MinkPalette.fail.color)
-                }
-                .padding(.leading, 26)
-                .padding(.vertical, 3)
+                DebugVariableInlineErrorView(
+                    message: expansionError,
+                    depth: row.depth + 1,
+                    identifier: "debug.watch.expandError.\(entry.expression)"
+                )
             }
 
         }
@@ -435,95 +442,127 @@ public struct DebugWatchView: View {
 
     private func watchChildRow(_ row: DebugVariableTreeRow, columns: DebugVariableColumns) -> some View {
         let filterQuery = navigation.completed && row.depth >= navigation.depth ? "" : self.filterQuery
-        return HStack(spacing: 0) {
-            HStack(spacing: 4) {
-                if row.isExpanding {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .frame(width: 14, height: 14)
-                } else if row.canExpand {
-                    Button {
-                        if row.isExpanded {
-                            controller.collapseVariable(reference: row.node.variablesReference)
-                        } else {
-                            controller.expandVariable(reference: row.node.variablesReference, ancestors: row.ancestors)
+        let isSelected = navigation.selected == row.id
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    if row.isExpanding {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .frame(width: 14, height: 14)
+                    } else if row.canExpand {
+                        Button {
+                            if row.isExpanded {
+                                controller.collapseVariable(reference: row.node.variablesReference)
+                            } else {
+                                controller.expandVariable(reference: row.node.variablesReference, ancestors: row.ancestors)
+                            }
+                        } label: {
+                            MinkIcon(
+                                row.isExpanded ? .chevronDown : .chevronRight,
+                                size: 11,
+                                tint: isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color
+                            )
+                            .frame(width: 14, height: 14)
+                            .contentShape(Rectangle())
                         }
-                    } label: {
-                        MinkIcon(
-                            row.isExpanded ? .chevronDown : .chevronRight,
-                            size: 11,
-                            tint: MinkPalette.sub.color
-                        )
-                        .frame(width: 14, height: 14)
+                        .buttonStyle(.plain)
+                    } else {
+                        Color.clear
+                            .frame(width: 14, height: 14)
+                            .accessibilityHidden(true)
                     }
-                    .buttonStyle(.plain)
-                } else {
-                    Color.clear
-                        .frame(width: 14, height: 14)
-                        .accessibilityHidden(true)
-                }
 
-                DebugVariableIcon(name: row.node.name, child: true)
-                DebugVariableSearch.text(row.node.name, query: filterQuery)
-                    .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
-                    .foregroundStyle(MinkPalette.symbol.color)
+                    DebugVariableIcon(name: row.node.name, child: true)
+                    DebugVariableSearch.text(row.node.name, query: filterQuery)
+                        .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
+                        .foregroundStyle(isSelected ? MinkPalette.onSelected.color : MinkPalette.symbol.color)
+                        .lineLimit(1)
+                }
+                .padding(.leading, min(8 + CGFloat(row.depth) * 14, max(0, columns.name - 68)))
+                .padding(.trailing, 8)
+                .frame(width: columns.name, alignment: .leading)
+
+                HStack(spacing: 4) {
+                    DebugVariableSearch.text(
+                        row.node.value.isEmpty && row.node.hasChildren ? "" : DebugValueFormatting.formatDisplayValue(
+                            raw: row.node.value,
+                            typeName: row.node.typeName,
+                            hexadecimal: controller.hexadecimalDisplay
+                        ), query: filterQuery
+                    )
+                    .help(row.node.value)
+                    .font(MinkTypography.font(size: 12, weight: row.node.changed ? .semibold : .regular, family: .monospaced))
+                    .foregroundStyle(
+                        isSelected
+                            ? MinkPalette.onSelected.color
+                            : (row.node.changed ? MinkPalette.fail.color : MinkPalette.code.color)
+                    )
                     .lineLimit(1)
-            }
-            .padding(.leading, min(8 + CGFloat(row.depth) * 14, max(0, columns.name - 68)))
-            .padding(.trailing, 8)
-            .frame(width: columns.name, alignment: .leading)
+                    .truncationMode(.tail)
 
-            HStack(spacing: 4) {
-                DebugVariableSearch.text(
-                    row.node.value.isEmpty && row.node.hasChildren ? "" : DebugValueFormatting.formatDisplayValue(
-                        raw: row.node.value,
+                    Spacer(minLength: 2)
+
+                    if let kind = DebugVisualizerSupport.kind(
+                        forValue: row.node.value,
                         typeName: row.node.typeName,
-                        hexadecimal: controller.hexadecimalDisplay
-                    ), query: filterQuery
-                )
-                .help(row.node.value)
-                .font(MinkTypography.font(size: 12, weight: row.node.changed ? .semibold : .regular, family: .monospaced))
-                .foregroundStyle(row.node.changed ? MinkPalette.fail.color : MinkPalette.code.color)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-                Spacer(minLength: 2)
-
-                if let kind = DebugVisualizerSupport.kind(
-                    forValue: row.node.value,
-                    typeName: row.node.typeName,
-                    variablesReference: row.node.variablesReference,
-                    hasChildren: row.node.hasChildren
-                ) {
-                    Button {
-                        controller.openVisualizer(for: row.node)
-                    } label: {
-                        DebugVisualizerLabel(width: columns.value)
+                        variablesReference: row.node.variablesReference,
+                        hasChildren: row.node.hasChildren
+                    ) {
+                        Button {
+                            controller.openVisualizer(for: row.node)
+                        } label: {
+                            DebugVisualizerLabel(width: columns.value)
+                        }
+                        .buttonStyle(.plain)
+                        .help(kind.actionLabel)
+                        .accessibilityLabel(kind.actionLabel)
                     }
-                    .buttonStyle(.plain)
-                    .help(kind.actionLabel)
-                    .accessibilityLabel(kind.actionLabel)
                 }
-            }
-            .padding(.horizontal, 8)
-            .frame(width: columns.value, alignment: .leading)
-
-            DebugVariableSearch.text(DebugValueFormatting.conciseTypeName(row.node.typeName), query: filterQuery)
-                .help(row.node.typeName)
-                .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
-                .foregroundStyle(MinkPalette.type.color)
-                .lineLimit(1)
-                .truncationMode(.tail)
                 .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: columns.value, alignment: .leading)
 
-        }
-        .frame(minHeight: 20)
-        .overlay(alignment: .bottom) { MinkHairlineDivider().opacity(0.5) }
-        .background(navigation.selected == row.id ? MinkPalette.selection.color : Color.clear)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            navigation.selectByClick(row.id)
+                DebugVariableSearch.text(DebugValueFormatting.conciseTypeName(row.node.typeName), query: filterQuery)
+                    .help(row.node.typeName)
+                    .font(MinkTypography.font(size: 12, weight: .regular, family: .monospaced))
+                    .foregroundStyle(isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.type.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: 20)
+            .overlay(alignment: .bottom) { MinkHairlineDivider().opacity(0.5) }
+            .background(isSelected ? MinkPalette.selection.color : Color.clear)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                navigation.selectByClick(row.id)
+            }
+            .contextMenu {
+                DebugVariableRowContextMenu(
+                    row: row,
+                    canEdit: false,
+                    allowsAddWatch: !controller.isHistoricalMode,
+                    hexadecimalDisplay: controller.hexadecimalDisplay,
+                    onInspectVisualizer: { controller.openVisualizer(for: $0) },
+                    onAddWatch: { controller.addWatch($0) },
+                    onCopy: DebugVariableTreeSupport.copyToPasteboard,
+                    onToggleHexadecimalDisplay: { controller.hexadecimalDisplay.toggle() },
+                    onSetValue: nil,
+                    onQuickWatch: { controller.openQuickWatch(expression: $0) },
+                    objectIDLimitation: controller.objectIDLimitation
+                )
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("debug.watch.child.\(row.id)")
+
+            if let expansionError = row.expansionError, !expansionError.isEmpty {
+                DebugVariableInlineErrorView(
+                    message: expansionError,
+                    depth: row.depth + 1,
+                    identifier: "debug.watch.childExpandError.\(row.node.name)"
+                )
+            }
         }
     }
 
@@ -570,6 +609,11 @@ public struct DebugWatchView: View {
             }
             Divider()
         }
+
+        DebugObjectIDMenuItems(
+            limitation: controller.objectIDLimitation,
+            variablesReference: entry.variablesReference
+        )
 
         Button("Edit Expression") {
             beginEditExpression(for: entry)
@@ -627,6 +671,7 @@ public struct DebugWatchView: View {
 @MainActor
 public struct DebugQuickWatchDialogView: View {
     @Bindable private var controller: DebugController
+    @FocusState private var expressionFocused: Bool
 
     public init(controller: DebugController) {
         self.controller = controller
@@ -676,6 +721,8 @@ public struct DebugQuickWatchDialogView: View {
                             RoundedRectangle(cornerRadius: MinkMetrics.searchFieldCornerRadius)
                                 .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
                         )
+                        .focused($expressionFocused)
+                        .onAppear { expressionFocused = true }
                         .onSubmit {
                             controller.reevaluateQuickWatch()
                         }
@@ -686,6 +733,7 @@ public struct DebugQuickWatchDialogView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .keyboardShortcut(.defaultAction)
                     .disabled(controller.quickWatchExpression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("debug.quickWatch.reevaluate")
                 }
@@ -725,6 +773,7 @@ public struct DebugQuickWatchDialogView: View {
                             expandingRefs: controller.expandingVariableRefs,
                             expansionErrors: controller.variableExpansionErrors,
                             isReadOnly: true,
+                            allowsAddWatch: !controller.isHistoricalMode,
                             accessibilityPrefix: "debug.quickWatch",
                             hexadecimalDisplay: controller.hexadecimalDisplay,
                             onExpand: { ref, ancestors in
@@ -736,12 +785,16 @@ public struct DebugQuickWatchDialogView: View {
                             onAddWatch: { expr in
                                 controller.addWatch(expr)
                             },
+                            onQuickWatch: { expr in
+                                controller.openQuickWatch(expression: expr)
+                            },
                             onInspectVisualizer: { node in
                                 controller.openVisualizer(for: node)
                             },
                             onToggleHexadecimalDisplay: {
                                 controller.hexadecimalDisplay.toggle()
-                            }
+                            },
+                            objectIDLimitation: controller.objectIDLimitation
                         )
                         .frame(minHeight: 160)
                     }
@@ -780,7 +833,9 @@ public struct DebugQuickWatchDialogView: View {
                 Button("Close") {
                     controller.dismissQuickWatch()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.plain)
+                .font(MinkTypography.font(size: 12, weight: .medium, family: .ui))
+                .foregroundStyle(MinkPalette.ink.color)
                 .controlSize(.small)
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("debug.quickWatch.close")

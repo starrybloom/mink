@@ -20,13 +20,19 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::debug::model::{DebugEnvVar, HotReloadApplyResult, HotReloadRudeEdit};
+use crate::debug::model::{
+    DebugEnvVar, DebugSessionStage, HotReloadApplyOutcome, HotReloadApplyResult,
+    HotReloadModuleResult, HotReloadModuleStatus, HotReloadRudeEdit,
+};
 
 const HOOK_DLL: &str = "MinkHotReloadHook.dll";
 const DELTA_DLL: &str = "MinkHotReloadDelta.dll";
 const HOOK_READY_TIMEOUT: Duration = Duration::from_secs(3);
 const HOOK_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const DELTA_TIMEOUT: Duration = Duration::from_secs(30);
+/// Validation of all modified modules together must finish within this.
+const BATCH_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 
 static NEXT_SOCKET_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -84,22 +90,170 @@ impl HookConnection {
     }
 }
 
+/// One editable module: its built assembly and the sources it was built from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotReloadModule {
+    pub assembly_path: PathBuf,
+    pub project_dir: PathBuf,
+    pub sources: Vec<HotReloadSourceFile>,
+}
+
+struct ModuleState {
+    module: HotReloadModule,
+    /// Files changed by each applied generation, replayed by the delta helper.
+    history: Vec<Vec<HotReloadSourceFile>>,
+}
+
+impl ModuleState {
+    fn name(&self) -> String {
+        self.module
+            .assembly_path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// Text of a source as of the last applied generation.
+    fn committed_text(&self, path: &str) -> Option<&str> {
+        self.history
+            .iter()
+            .rev()
+            .flatten()
+            .chain(&self.module.sources)
+            .find(|source| source.file_path == path)
+            .map(|source| source.text.as_str())
+    }
+
+    /// Files in `updated` that differ from what the process currently runs.
+    fn changes(
+        &self,
+        updated: &[HotReloadSourceFile],
+        owners: &HashMap<&str, PathBuf>,
+    ) -> Vec<HotReloadSourceFile> {
+        updated
+            .iter()
+            .filter(|file| match self.committed_text(&file.file_path) {
+                Some(text) => text != file.text,
+                // A new file belongs to the closest project; the helper rejects it.
+                None => owners
+                    .get(file.file_path.as_str())
+                    .is_some_and(|owner| *owner == self.module.project_dir),
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The full source set after `changed`, without files deleted from disk.
+    fn sources_with(&self, changed: &[HotReloadSourceFile]) -> Vec<HotReloadSourceFile> {
+        let mut sources: Vec<HotReloadSourceFile> = self
+            .module
+            .sources
+            .iter()
+            .filter(|source| Path::new(&source.file_path).exists())
+            .map(|source| {
+                let text = changed
+                    .iter()
+                    .find(|file| file.file_path == source.file_path)
+                    .map(|file| file.text.as_str())
+                    .or_else(|| self.committed_text(&source.file_path))
+                    .unwrap_or(&source.text);
+                HotReloadSourceFile::new(source.file_path.clone(), text)
+            })
+            .collect();
+        sources.extend(
+            changed
+                .iter()
+                .filter(|file| self.committed_text(&file.file_path).is_none())
+                .cloned(),
+        );
+        sources
+    }
+}
+
+type ModuleLoader = JoinHandle<Result<Vec<HotReloadModule>, String>>;
+
+enum Modules {
+    Loading(Option<ModuleLoader>),
+    Ready(Vec<ModuleState>),
+    Unavailable(String),
+}
+
+impl Modules {
+    /// Waits for the background load started at launch.
+    fn ready(&mut self) -> Result<&mut Vec<ModuleState>, String> {
+        if let Modules::Loading(loader) = self {
+            let loaded = loader
+                .take()
+                .map(ModuleLoader::join)
+                .and_then(Result::ok)
+                .unwrap_or_else(|| Err("project evaluation failed".to_string()));
+            *self = match loaded.and_then(check_source_budget) {
+                Ok(modules) => Modules::Ready(
+                    modules
+                        .into_iter()
+                        .map(|module| ModuleState {
+                            module,
+                            history: Vec::new(),
+                        })
+                        .collect(),
+                ),
+                Err(reason) => Modules::Unavailable(reason),
+            };
+        }
+        match self {
+            Modules::Ready(modules) => Ok(modules),
+            Modules::Unavailable(reason) => Err(reason.clone()),
+            Modules::Loading(_) => Err("project evaluation failed".to_string()),
+        }
+    }
+}
+
+fn check_source_budget(modules: Vec<HotReloadModule>) -> Result<Vec<HotReloadModule>, String> {
+    let bytes: usize = modules
+        .iter()
+        .flat_map(|module| &module.sources)
+        .map(|source| source.text.len())
+        .sum();
+    if bytes > MAX_SOURCE_BYTES {
+        return Err(format!(
+            "the sources of the editable projects exceed the {} MB limit",
+            MAX_SOURCE_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(modules)
+}
+
 struct HotReloadEntry {
     hot_reload_dir: PathBuf,
-    baseline_assembly_path: PathBuf,
-    baseline_sources: Vec<HotReloadSourceFile>,
-    generation: u32,
+    modules: Modules,
+    batch_id: u64,
     next_request_id: u64,
     socket_path: PathBuf,
     connection_slot: Arc<Mutex<Option<UnixStream>>>,
     connection: Option<HookConnection>,
     stop: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
+    disabled: bool,
+}
+
+impl Drop for HotReloadEntry {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.connection.take();
+        if let Ok(mut slot) = self.connection_slot.lock() {
+            slot.take();
+        }
+        if let Some(thread) = self.accept_thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
 }
 
 /// Hot Reload session manager (#259).
 pub struct HotReloadSession {
-    sessions: Mutex<HashMap<u64, HotReloadEntry>>,
+    /// Locked only to find a session; each apply holds just its own entry.
+    sessions: Mutex<HashMap<u64, Arc<Mutex<HotReloadEntry>>>>,
 }
 
 impl Default for HotReloadSession {
@@ -123,6 +277,29 @@ impl HotReloadSession {
         hot_reload_dir: &Path,
         baseline_assembly_path: &Path,
         baseline_sources: Vec<HotReloadSourceFile>,
+    ) -> Result<Vec<DebugEnvVar>, String> {
+        let assembly_path = std::fs::canonicalize(baseline_assembly_path)
+            .unwrap_or_else(|_| baseline_assembly_path.to_path_buf());
+        let project_dir = baseline_sources
+            .first()
+            .and_then(|source| Path::new(&source.file_path).parent())
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let module = HotReloadModule {
+            assembly_path,
+            project_dir,
+            sources: baseline_sources,
+        };
+        self.prepare_launch_modules(session_id, hot_reload_dir, move || Ok(vec![module]))
+    }
+
+    /// Like [`Self::prepare_launch_environment`] for several modules. `load`
+    /// runs on its own thread so that it does not delay the launch.
+    pub fn prepare_launch_modules(
+        &self,
+        session_id: u64,
+        hot_reload_dir: &Path,
+        load: impl FnOnce() -> Result<Vec<HotReloadModule>, String> + Send + 'static,
     ) -> Result<Vec<DebugEnvVar>, String> {
         let hook_dll = hot_reload_dir.join(HOOK_DLL);
         let delta_dll = hot_reload_dir.join(DELTA_DLL);
@@ -211,22 +388,24 @@ impl HotReloadSession {
             },
         ];
 
-        let canonical_assembly = std::fs::canonicalize(baseline_assembly_path)
-            .unwrap_or_else(|_| baseline_assembly_path.to_path_buf());
+        let loader = thread::Builder::new()
+            .name(format!("mink-hot-reload-load-{session_id}"))
+            .spawn(load)
+            .map_err(|error| format!("failed to spawn Hot Reload load thread: {error}"))?;
         let entry = HotReloadEntry {
             hot_reload_dir: std::fs::canonicalize(hot_reload_dir)
                 .unwrap_or_else(|_| hot_reload_dir.to_path_buf()),
-            baseline_assembly_path: canonical_assembly,
-            baseline_sources,
-            generation: 0,
+            modules: Modules::Loading(Some(loader)),
+            batch_id: 0,
             next_request_id: 1,
             socket_path,
             connection_slot,
             connection: None,
             stop,
             accept_thread: Some(accept_thread),
+            disabled: false,
         };
-        self.sessions.lock().unwrap().insert(session_id, entry);
+        self.sessions.lock().unwrap().insert(session_id, Arc::new(Mutex::new(entry)));
         Ok(env_vars)
     }
 
@@ -238,69 +417,136 @@ impl HotReloadSession {
         updated_sources: Vec<HotReloadSourceFile>,
         references: Option<&[PathBuf]>,
     ) -> HotReloadApplyResult {
-        let mut sessions = self.sessions.lock().unwrap();
-        let Some(entry) = sessions.get_mut(&session_id) else {
+        self.apply_code_changes_checked(session_id, updated_sources, references, &|| true)
+    }
+
+    /// Applies code changes while rechecking that the debug session is still
+    /// running before IO and at dispatch boundaries (#836).
+    ///
+    /// All modified modules are validated and emitted before any is applied
+    /// (#837).
+    pub fn apply_code_changes_checked(
+        &self,
+        session_id: u64,
+        updated_sources: Vec<HotReloadSourceFile>,
+        references: Option<&[PathBuf]>,
+        is_running: &dyn Fn() -> bool,
+    ) -> HotReloadApplyResult {
+        if !is_running() {
+            return running_required_result(session_id, None, false);
+        }
+        let Some(entry) = self.sessions.lock().unwrap().get(&session_id).cloned() else {
+            return not_prepared_result(session_id);
+        };
+        let Ok(mut entry) = entry.try_lock() else {
             return failure_result(
                 session_id,
                 false,
-                "Hot Reload was not prepared for this session. Attached processes cannot be hot reloaded unless launched with DOTNET_MODIFIABLE_ASSEMBLIES=debug and MinkHotReloadHook; rebuild and restart the target.",
-                true,
+                "Hot Reload is already applying changes to this process.",
+                false,
             );
         };
+        if entry.disabled {
+            return disabled_result(session_id);
+        }
+        entry.batch_id += 1;
+        let mut result = entry.apply_batch(session_id, updated_sources, references, is_running);
+        result.batch_id = entry.batch_id;
+        result
+    }
 
-        // Wait for the startup hook to connect.
-        if entry.connection.is_none() {
-            let deadline = Instant::now() + HOOK_READY_TIMEOUT;
-            loop {
-                if let Some(stream) = entry.connection_slot.lock().unwrap().take() {
-                    match HookConnection::new(stream) {
-                        Ok(connection) => {
-                            entry.connection = Some(connection);
-                            break;
-                        }
-                        Err(error) => {
-                            return failure_result(
-                                session_id,
-                                false,
-                                &format!(
-                                    "Could not initialize the Hot Reload startup-hook connection: {error}. Rebuild and restart the target."
-                                ),
-                                true,
-                            );
-                        }
-                    }
-                }
-                if Instant::now() >= deadline {
-                    return failure_result(
+    /// Closes the listener/stream and removes the per-session Unix socket. An
+    /// apply still in flight releases them when it returns.
+    pub fn cleanup_session(&self, session_id: u64) {
+        let entry = self.sessions.lock().unwrap().remove(&session_id);
+        drop(entry);
+    }
+}
+
+/// A module whose delta was validated and emitted but not yet applied.
+struct PendingModule {
+    index: usize,
+    name: String,
+    changed: Vec<HotReloadSourceFile>,
+    delta: Value,
+}
+
+impl HotReloadEntry {
+    fn connect(&mut self, session_id: u64, is_running: &dyn Fn() -> bool) -> Result<(), Box<HotReloadApplyResult>> {
+        if self.connection.is_some() {
+            return Ok(());
+        }
+        let deadline = Instant::now() + HOOK_READY_TIMEOUT;
+        loop {
+            if !is_running() {
+                return Err(Box::new(running_required_result(session_id, None, false)));
+            }
+            if let Some(stream) = self.connection_slot.lock().unwrap().take() {
+                let connection = HookConnection::new(stream).map_err(|error| {
+                    Box::new(failure_result(
                         session_id,
                         false,
-                        "MinkHotReloadHook did not connect. Ensure the target was launched with DOTNET_MODIFIABLE_ASSEMBLIES=debug, DOTNET_STARTUP_HOOKS, and MINK_HOT_RELOAD_SOCKET; rebuild and restart the target.",
+                        &format!("Failed to open the Hot Reload hook connection: {error}. Rebuild and restart the target."),
                         true,
-                    );
-                }
-                thread::sleep(Duration::from_millis(10));
+                    ))
+                })?;
+                self.connection = Some(connection);
+                return Ok(());
             }
+            if Instant::now() >= deadline {
+                return Err(Box::new(failure_result(
+                    session_id,
+                    false,
+                    "MinkHotReloadHook has not connected. The process must be launched with DOTNET_STARTUP_HOOKS pointing at MinkHotReloadHook.dll; rebuild and restart the target.",
+                    true,
+                )));
+            }
+            thread::sleep(Duration::from_millis(10));
         }
+    }
 
-        let capabilities_id = next_request_id(entry);
-        let capabilities = match entry
-            .connection
+    fn request(&mut self, mut request: Value) -> Result<Value, String> {
+        request["id"] = json!(self.next_request_id);
+        self.next_request_id += 1;
+        self.connection
             .as_mut()
-            .expect("hook connection present")
-            .request(&json!({ "id": capabilities_id, "command": "capabilities" }))
-        {
+            .ok_or_else(|| "hook connection is closed".to_string())?
+            .request(&request)
+    }
+
+    fn apply_batch(
+        &mut self,
+        session_id: u64,
+        updated_sources: Vec<HotReloadSourceFile>,
+        references: Option<&[PathBuf]>,
+        is_running: &dyn Fn() -> bool,
+    ) -> HotReloadApplyResult {
+        let started = Instant::now();
+        if updated_sources.iter().map(|source| source.text.len()).sum::<usize>() > MAX_SOURCE_BYTES {
+            return failure_result(
+                session_id,
+                false,
+                "Hot Reload rejected the batch: the updated sources exceed the size limit. No changes were applied.",
+                true,
+            );
+        }
+        if let Err(result) = self.connect(session_id, is_running) {
+            return *result;
+        }
+        let capabilities = match self.request(json!({"command": "capabilities"})) {
             Ok(value) => value,
             Err(error) => {
                 return failure_result(
                     session_id,
                     false,
-                    &format!(
-                        "Failed to query Hot Reload capabilities from the startup hook: {error}. Rebuild and restart the target."
-                    ),
+                    &format!("Failed to query Hot Reload capabilities from the startup hook: {error}. Rebuild and restart the target."),
                     true,
                 );
             }
         };
+        if !is_running() {
+            return running_required_result(session_id, None, false);
+        }
         if capabilities.get("ok").and_then(Value::as_bool) != Some(true) {
             let detail = capabilities
                 .get("error")
@@ -313,11 +559,7 @@ impl HotReloadSession {
                 true,
             );
         }
-        if capabilities
-            .get("is_supported")
-            .and_then(Value::as_bool)
-            != Some(true)
-        {
+        if capabilities.get("is_supported").and_then(Value::as_bool) != Some(true) {
             return failure_result(
                 session_id,
                 false,
@@ -326,227 +568,290 @@ impl HotReloadSession {
             );
         }
 
-        let (matched_module_id, matched_assembly_name) = find_assembly_identity(
-            &capabilities,
-            &entry.baseline_assembly_path,
-        );
-
-        let mut delta_request = json!({
-            "baseline_assembly_path": entry.baseline_assembly_path.to_string_lossy(),
-            "baseline_sources": source_files_to_json(&entry.baseline_sources),
-            "updated_sources": source_files_to_json(&updated_sources),
-            "generation": entry.generation + 1,
-        });
-        if let Some(references) = references
-            && !references.is_empty()
-        {
-            delta_request["references"] = Value::Array(
-                references
-                    .iter()
-                    .map(|path| Value::String(path.to_string_lossy().into_owned()))
-                    .collect(),
-            );
-        }
-        if let Some(module_id) = &matched_module_id {
-            delta_request["module_id"] = Value::String(module_id.clone());
-        }
-        if let Some(assembly_name) = &matched_assembly_name {
-            delta_request["assembly_name"] = Value::String(assembly_name.clone());
-        }
-
-        let delta_output = match run_delta_helper(&entry.hot_reload_dir, &delta_request) {
-            Ok(output) => output,
-            Err(error) => {
+        let hot_reload_dir = self.hot_reload_dir.clone();
+        let modules = match self.modules.ready() {
+            Ok(modules) => modules,
+            Err(reason) => {
                 return failure_result(
                     session_id,
                     false,
-                    &format!(
-                        "Hot Reload delta helper failed: {error}. Rebuild and restart the target."
-                    ),
+                    &format!("Hot Reload is unavailable: {reason}. Rebuild and restart the target."),
                     true,
                 );
             }
         };
-        if let Some(error) = delta_output
-            .get("error")
-            .and_then(Value::as_str)
-            .filter(|message| !message.is_empty())
-        {
-            return failure_result(
+        let owners: HashMap<&str, PathBuf> = updated_sources
+            .iter()
+            .filter(|file| file.file_path.ends_with(".cs"))
+            .filter_map(|file| {
+                modules
+                    .iter()
+                    .filter(|state| Path::new(&file.file_path).starts_with(&state.module.project_dir))
+                    .max_by_key(|state| state.module.project_dir.as_os_str().len())
+                    .map(|state| (file.file_path.as_str(), state.module.project_dir.clone()))
+            })
+            .collect();
+
+        let mut pending = Vec::new();
+        let mut failed = Vec::new();
+        let mut rude_edits = Vec::new();
+        for (index, state) in modules.iter().enumerate() {
+            let changed = state.changes(&updated_sources, &owners);
+            if changed.is_empty() {
+                continue;
+            }
+            let name = state.name();
+            if !is_running() {
+                return running_required_result(session_id, None, false);
+            }
+            if started.elapsed() > BATCH_TIMEOUT {
+                failed.push((name, "validating the batch took too long".to_string()));
+                break;
+            }
+            match emit_delta(&hot_reload_dir, &capabilities, state, &changed, references) {
+                Ok(Some(delta)) => pending.push(PendingModule {
+                    index,
+                    name,
+                    changed,
+                    delta,
+                }),
+                Ok(None) => {}
+                Err((reason, edits)) => {
+                    failed.push((name, reason));
+                    rude_edits.extend(edits);
+                }
+            }
+        }
+        if !is_running() {
+            return running_required_result(session_id, None, false);
+        }
+        if !failed.is_empty() {
+            let named = failed
+                .iter()
+                .map(|(name, reason)| format!("{name}: {reason}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let mut result = failure_result(
                 session_id,
                 false,
-                &format!("Hot Reload delta calculation failed: {error}"),
+                &format!("Hot Reload applied no changes. {named}. Rebuild and restart to apply them; source files were left unchanged."),
                 true,
             );
+            result.rude_edits = rude_edits;
+            if !result.rude_edits.is_empty() {
+                result.error_message = None;
+            }
+            result.modules = failed
+                .into_iter()
+                .map(|(name, reason)| module_result(name, HotReloadModuleStatus::Failed, Some(reason)))
+                .chain(pending.into_iter().map(|module| {
+                    module_result(module.name, HotReloadModuleStatus::Unattempted, None)
+                }))
+                .collect();
+            return result;
         }
-        let rude_edits: Vec<HotReloadRudeEdit> = delta_output
-            .get("rude_edits")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|item| HotReloadRudeEdit {
-                        code: item
-                            .get("code")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        message: item
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        file_path: item
-                            .get("file")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        line: item
-                            .get("line")
-                            .and_then(Value::as_u64)
-                            .map(|line| line as u32),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !rude_edits.is_empty() {
-            let first = rude_edits
-                .first()
-                .map(|edit| edit.message.as_str())
-                .unwrap_or("unsupported edit");
+        if pending.is_empty() {
             return HotReloadApplyResult {
-                session_id,
-                applied: false,
-                applied_file_count: 0,
-                summary: format!(
-                    "Hot Reload rejected {} unsupported edit(s) (for example: {first}). Rebuild and restart to apply them; source files were left unchanged.",
-                    rude_edits.len()
-                ),
-                rude_edits,
-                requires_rebuild_and_restart: true,
+                outcome: HotReloadApplyOutcome::NoChanges,
                 error_message: None,
+                ..failure_result(session_id, false, "No supported code changes were detected.", false)
             };
         }
-        let applied_deltas: Vec<&Value> = delta_output
-            .get("applied_deltas")
-            .and_then(Value::as_array)
-            .map(|items| items.iter().collect())
-            .unwrap_or_default();
-        if applied_deltas.is_empty() {
-            return HotReloadApplyResult {
-                session_id,
-                applied: false,
-                applied_file_count: 0,
-                summary: "No supported code changes were detected.".to_string(),
-                rude_edits: Vec::new(),
-                requires_rebuild_and_restart: false,
-                error_message: None,
-            };
-        }
+        self.dispatch_batch(session_id, pending, is_running)
+    }
 
-        for delta in &applied_deltas {
-            let request_id = next_request_id(entry);
-            let apply_request = json!({
-                "id": request_id,
+    fn dispatch_batch(
+        &mut self,
+        session_id: u64,
+        pending: Vec<PendingModule>,
+        is_running: &dyn Fn() -> bool,
+    ) -> HotReloadApplyResult {
+        let mut statuses: Vec<HotReloadModuleResult> = pending
+            .iter()
+            .map(|module| {
+                module_result(module.name.clone(), HotReloadModuleStatus::Unattempted, None)
+            })
+            .collect();
+        for (position, module) in pending.iter().enumerate() {
+            if !is_running() {
+                if position == 0 {
+                    return running_required_result(session_id, None, false);
+                }
+                self.disabled = true;
+                return partial_result(session_id, statuses, "the debuggee stopped running");
+            }
+            let field = |name: &str| module.delta.get(name).and_then(Value::as_str).unwrap_or("");
+            let response = self.request(json!({
                 "command": "apply",
-                "module_id": delta.get("module_id").and_then(Value::as_str).unwrap_or(""),
-                "assembly_name": delta.get("assembly_name").and_then(Value::as_str).unwrap_or(""),
-                "metadata_delta_b64": delta.get("metadata_delta_b64").and_then(Value::as_str).unwrap_or(""),
-                "il_delta_b64": delta.get("il_delta_b64").and_then(Value::as_str).unwrap_or(""),
-                "pdb_delta_b64": delta.get("pdb_delta_b64").and_then(Value::as_str).unwrap_or(""),
-            });
-            let response = match entry
-                .connection
-                .as_mut()
-                .expect("hook connection present")
-                .request(&apply_request)
-            {
-                Ok(value) => value,
-                Err(error) => {
-                    return failure_result(
+                "module_id": field("module_id"),
+                "assembly_name": field("assembly_name"),
+                "metadata_delta_b64": field("metadata_delta_b64"),
+                "il_delta_b64": field("il_delta_b64"),
+                "pdb_delta_b64": field("pdb_delta_b64"),
+            }));
+            // An acknowledged delta is applied even if the debuggee stops right
+            // after; only a lost acknowledgement leaves the outcome unknown.
+            match response {
+                Ok(response) if response.get("ok").and_then(Value::as_bool) == Some(true) => {
+                    statuses[position].status = HotReloadModuleStatus::Acknowledged;
+                }
+                Ok(response) => {
+                    let detail = response
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("the runtime rejected the delta")
+                        .to_string();
+                    statuses[position].status = HotReloadModuleStatus::Failed;
+                    statuses[position].reason = Some(detail.clone());
+                    if position > 0 {
+                        self.disabled = true;
+                        return partial_result(session_id, statuses, &detail);
+                    }
+                    let mut result = failure_result(
                         session_id,
                         false,
-                        &format!(
-                            "Failed to send the Hot Reload delta to the running process: {error}. Rebuild and restart the target."
-                        ),
+                        &format!("The running process rejected the Hot Reload delta: {detail}. Rebuild and restart the target."),
                         true,
                     );
+                    result.modules = statuses;
+                    return result;
                 }
-            };
-            if response.get("ok").and_then(Value::as_bool) != Some(true) {
-                let detail = response
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("the runtime rejected the delta");
-                return failure_result(
-                    session_id,
-                    false,
-                    &format!(
-                        "The running process rejected the Hot Reload delta: {detail}. Rebuild and restart the target."
-                    ),
-                    true,
-                );
+                Err(error) => {
+                    statuses[position].status = HotReloadModuleStatus::Unknown;
+                    statuses[position].reason = Some(error);
+                    self.disabled = true;
+                    let mut result = uncertain_result(session_id);
+                    result.modules = statuses;
+                    return result;
+                }
             }
         }
 
-        entry.generation = entry.generation.saturating_add(1);
-        entry.baseline_sources = updated_sources;
-        let unique_files: std::collections::HashSet<&str> = entry
-            .baseline_sources
-            .iter()
-            .map(|source| source.file_path.as_str())
-            .collect();
-        let applied_file_count = unique_files.len() as u32;
-        HotReloadApplyResult {
+        // Baselines advance only when every module was acknowledged.
+        let mut files = std::collections::HashSet::new();
+        let mut generation = 0;
+        if let Modules::Ready(modules) = &mut self.modules {
+            for module in pending {
+                files.extend(module.changed.iter().map(|file| file.file_path.clone()));
+                let history = &mut modules[module.index].history;
+                history.push(module.changed);
+                generation = generation.max(history.len());
+            }
+        }
+        let applied_file_count = files.len() as u32;
+        let mut result = failure_result(
             session_id,
-            applied: true,
-            applied_file_count,
-            summary: format!(
-                "Applied Hot Reload to {applied_file_count} source file(s) (generation {}).",
-                entry.generation
-            ),
-            rude_edits: Vec::new(),
-            requires_rebuild_and_restart: false,
-            error_message: None,
-        }
-    }
-
-    /// Closes the listener/stream and removes the per-session Unix socket.
-    pub fn cleanup_session(&self, session_id: u64) {
-        let entry = self.sessions.lock().unwrap().remove(&session_id);
-        if let Some(mut entry) = entry {
-            cleanup_entry(&mut entry);
-        }
+            true,
+            &format!("Applied Hot Reload to {applied_file_count} source file(s) (generation {generation})."),
+            false,
+        );
+        result.outcome = HotReloadApplyOutcome::Applied;
+        result.applied_file_count = applied_file_count;
+        result.error_message = None;
+        result.modules = statuses;
+        result
     }
 }
 
-impl Drop for HotReloadSession {
-    fn drop(&mut self) {
-        let entries: Vec<(u64, HotReloadEntry)> = {
-            let mut sessions = self.sessions.lock().unwrap();
-            sessions.drain().collect()
-        };
-        for (_session_id, mut entry) in entries {
-            cleanup_entry(&mut entry);
-        }
+/// Validates and emits one module's delta; `None` when nothing changed in it.
+fn emit_delta(
+    hot_reload_dir: &Path,
+    capabilities: &Value,
+    state: &ModuleState,
+    changed: &[HotReloadSourceFile],
+    references: Option<&[PathBuf]>,
+) -> Result<Option<Value>, (String, Vec<HotReloadRudeEdit>)> {
+    let path = &state.module.assembly_path;
+    let (module_id, assembly_name) = find_assembly_identity(capabilities, path);
+    let any_loaded = capabilities
+        .get("assemblies")
+        .and_then(Value::as_array)
+        .is_some_and(|assemblies| !assemblies.is_empty());
+    if module_id.is_none() && any_loaded {
+        return Err(("the module is not loaded by the process yet".to_string(), Vec::new()));
+    }
+    let mut request = json!({
+        "baseline_assembly_path": path.to_string_lossy(),
+        "baseline_sources": source_files_to_json(&state.module.sources),
+        "history": Value::Array(state.history.iter().map(|step| source_files_to_json(step)).collect()),
+        "updated_sources": source_files_to_json(&state.sources_with(changed)),
+        "generation": state.history.len() + 1,
+    });
+    if let Some(references) = references.filter(|references| !references.is_empty()) {
+        request["references"] = json!(references);
+    }
+    if let Some(module_id) = module_id {
+        request["module_id"] = json!(module_id);
+    }
+    if let Some(assembly_name) = assembly_name {
+        request["assembly_name"] = json!(assembly_name);
+    }
+    let output = run_delta_helper(hot_reload_dir, &request)
+        .map_err(|error| (format!("delta helper failed: {error}"), Vec::new()))?;
+    if let Some(error) = output
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|message| !message.is_empty())
+    {
+        return Err((format!("delta calculation failed: {error}"), Vec::new()));
+    }
+    let rude_edits: Vec<HotReloadRudeEdit> = output
+        .get("rude_edits")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    let text = |name: &str| item.get(name).and_then(Value::as_str);
+                    HotReloadRudeEdit {
+                        code: text("code").unwrap_or("").to_string(),
+                        message: text("message").unwrap_or("").to_string(),
+                        file_path: text("file").map(str::to_string),
+                        line: item.get("line").and_then(Value::as_u64).map(|line| line as u32),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(first) = rude_edits.first() {
+        let reason = format!(
+            "{} unsupported edit(s), for example: {}",
+            rude_edits.len(),
+            first.message
+        );
+        return Err((reason, rude_edits));
+    }
+    Ok(output
+        .get("applied_deltas")
+        .and_then(Value::as_array)
+        .and_then(|deltas| deltas.first())
+        .cloned())
+}
+
+fn module_result(
+    assembly_name: String,
+    status: HotReloadModuleStatus,
+    reason: Option<String>,
+) -> HotReloadModuleResult {
+    HotReloadModuleResult {
+        assembly_name,
+        status,
+        reason,
     }
 }
 
-fn cleanup_entry(entry: &mut HotReloadEntry) {
-    entry.stop.store(true, Ordering::Relaxed);
-    entry.connection.take();
-    if let Some(stream) = entry.connection_slot.lock().unwrap().take() {
-        drop(stream);
-    }
-    if let Some(thread) = entry.accept_thread.take() {
-        let _ = thread.join();
-    }
-    let _ = std::fs::remove_file(&entry.socket_path);
-}
-
-fn next_request_id(entry: &mut HotReloadEntry) -> u64 {
-    let id = entry.next_request_id;
-    entry.next_request_id += 1;
-    id
+fn partial_result(
+    session_id: u64,
+    modules: Vec<HotReloadModuleResult>,
+    detail: &str,
+) -> HotReloadApplyResult {
+    let summary = format!(
+        "Hot Reload applied only some modules because {detail}. Updates cannot be rolled back; Hot Reload is off for this process. Rebuild and restart the target."
+    );
+    let mut result = failure_result(session_id, false, &summary, true);
+    result.outcome = HotReloadApplyOutcome::PartiallyApplied;
+    result.modules = modules;
+    result
 }
 
 fn source_files_to_json(files: &[HotReloadSourceFile]) -> Value {
@@ -734,6 +1039,78 @@ fn parse_delta_response(stdout_text: &str, stderr_text: &str) -> Result<Value, S
     ))
 }
 
+const UNCERTAIN_HOT_RELOAD_SUMMARY: &str = "The Hot Reload update was dispatched but could not be confirmed, so application is uncertain. No further Hot Reload will be attempted for this process; rebuild and restart the target.";
+
+pub(crate) fn not_prepared_result(session_id: u64) -> HotReloadApplyResult {
+    failure_result(
+        session_id,
+        false,
+        "Hot Reload was not prepared for this session. Attached processes cannot be hot reloaded unless launched with DOTNET_MODIFIABLE_ASSEMBLIES=debug and MinkHotReloadHook; rebuild and restart the target.",
+        true,
+    )
+}
+
+pub(crate) fn running_required_result(
+    session_id: u64,
+    stage: Option<DebugSessionStage>,
+    process_closed: bool,
+) -> HotReloadApplyResult {
+    let (summary, requires_rebuild_and_restart) = if process_closed {
+        (
+            "Hot Reload requires a running debug session process. No update was applied or queued; restart the debug session and choose Apply Code Changes again.".to_string(),
+            true,
+        )
+    } else {
+        match stage {
+            Some(DebugSessionStage::Paused) => (
+                "Hot Reload is unavailable while the debug session is paused. No update was applied or queued; resume the debuggee, then choose Apply Code Changes again.".to_string(),
+                false,
+            ),
+            Some(DebugSessionStage::Ready | DebugSessionStage::Starting) => (
+                "Hot Reload requires a running debug session. No update was applied or queued; wait for the debug session to start, then choose Apply Code Changes again.".to_string(),
+                false,
+            ),
+            Some(DebugSessionStage::Stopping | DebugSessionStage::Exited | DebugSessionStage::Failed) => (
+                "Hot Reload requires a running debug session. No update was applied or queued; restart the debug session and choose Apply Code Changes again.".to_string(),
+                true,
+            ),
+            Some(DebugSessionStage::Running) | None => (
+                "Hot Reload requires a running debug session. No update was applied or queued; resume the debug session, then choose Apply Code Changes again.".to_string(),
+                false,
+            ),
+        }
+    };
+    HotReloadApplyResult {
+        session_id,
+        applied: false,
+        applied_file_count: 0,
+        outcome: HotReloadApplyOutcome::RunningRequired,
+        summary,
+        rude_edits: Vec::new(),
+        requires_rebuild_and_restart,
+        error_message: None,
+        batch_id: 0,
+        modules: Vec::new(),
+    }
+}
+
+fn uncertain_result(session_id: u64) -> HotReloadApplyResult {
+    let mut result = failure_result(session_id, false, UNCERTAIN_HOT_RELOAD_SUMMARY, true);
+    result.outcome = HotReloadApplyOutcome::Uncertain;
+    result
+}
+
+fn disabled_result(session_id: u64) -> HotReloadApplyResult {
+    let mut result = failure_result(
+        session_id,
+        false,
+        "Hot Reload is disabled for this process after an uncertain or partial update; rebuild and restart the target.",
+        true,
+    );
+    result.outcome = HotReloadApplyOutcome::Uncertain;
+    result
+}
+
 fn failure_result(
     session_id: u64,
     applied: bool,
@@ -744,9 +1121,12 @@ fn failure_result(
         session_id,
         applied,
         applied_file_count: 0,
+        outcome: HotReloadApplyOutcome::Rejected,
         summary: message.to_string(),
         rude_edits: Vec::new(),
         requires_rebuild_and_restart,
+        batch_id: 0,
+        modules: Vec::new(),
         error_message: Some(message.to_string()),
     }
 }

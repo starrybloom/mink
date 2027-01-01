@@ -1,6 +1,7 @@
 //! Threads, call stacks, variables, watch expressions, data tips, and Debug
 //! Console (#123–#125, #242, #819, #823, #824, Wave 1).
 
+use super::format::ValueFormat;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -78,7 +79,7 @@ pub struct RawDapExceptionInfo {
     pub type_name: Option<String>,
     pub message: Option<String>,
     pub stack_trace: Option<String>,
-    pub inner_exception: Option<Box<RawDapExceptionInfo>>,
+    pub inner_exceptions: Vec<RawDapExceptionInfo>,
 }
 
 /// Low-level debug-adapter operations used by inspection features.
@@ -134,12 +135,12 @@ fn stale_error(session_id: u64, stop_generation: u64) -> String {
     )
 }
 
+/// Sentinel for an absent or synthetic (non-adapter) frame in internal APIs.
+pub(crate) const NO_FRAME_ID: i64 = -1;
+
 fn frame_argument(frame_id: i64) -> Option<i64> {
-    if frame_id > 0 {
-        Some(frame_id)
-    } else {
-        None
-    }
+    // DAP frame IDs are non-negative; negative IDs are synthetic collapsed rows.
+    (frame_id >= 0).then_some(frame_id)
 }
 
 fn persist_json_atomic(dir: &Path, file_name: &str, value: &Value) -> Result<(), String> {
@@ -356,37 +357,27 @@ fn into_stack_frame(
     }
 }
 
-/// Fetches the call stack for `thread_id`, classifying user frames versus
-/// framework/external code and optionally collapsing consecutive external
-/// frames into `[External Code]` rows.
+/// Classifies raw DAP frames and folds consecutive external frames into
+/// `[External Code]` rows when Just My Code hides them.
 #[allow(clippy::too_many_arguments)]
-pub fn fetch_call_stack(
-    session_id: u64,
+fn fold_call_stack(
+    raw_frames: Vec<RawDapStackFrame>,
     stop_generation: u64,
     thread_id: i64,
     workspace_root: &Path,
     just_my_code: bool,
     show_external_code: bool,
-    inspector: &dyn DapInspector,
-) -> Result<Vec<DebugStackFrame>, String> {
-    if inspector.current_stop_generation() != stop_generation {
-        return Err(stale_error(session_id, stop_generation));
-    }
-    let raw_frames = inspector.stack_trace(thread_id, 0, 0)?;
-    if inspector.current_stop_generation() != stop_generation {
-        return Err(stale_error(session_id, stop_generation));
-    }
-
+) -> Vec<DebugStackFrame> {
     let classified: Vec<ClassifiedFrame> = raw_frames
         .into_iter()
         .map(|frame| classify_frame(frame, workspace_root))
         .collect();
 
     if !just_my_code || show_external_code {
-        return Ok(classified
+        return classified
             .into_iter()
             .map(|frame| into_stack_frame(frame, stop_generation, thread_id))
-            .collect());
+            .collect();
     }
 
     let mut used_ids: HashSet<i64> = classified.iter().map(|frame| frame.raw.id).collect();
@@ -432,7 +423,98 @@ pub fn fetch_call_stack(
     if pending_external_count > 0 {
         push_external_row(&mut frames, &mut used_ids, pending_external_count);
     }
-    Ok(frames)
+    frames
+}
+
+/// Fetches the call stack for `thread_id`, classifying user frames versus
+/// framework/external code and optionally collapsing consecutive external
+/// frames into `[External Code]` rows.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_call_stack(
+    session_id: u64,
+    stop_generation: u64,
+    thread_id: i64,
+    workspace_root: &Path,
+    just_my_code: bool,
+    show_external_code: bool,
+    inspector: &dyn DapInspector,
+) -> Result<Vec<DebugStackFrame>, String> {
+    if inspector.current_stop_generation() != stop_generation {
+        return Err(stale_error(session_id, stop_generation));
+    }
+    let raw_frames = inspector.stack_trace(thread_id, 0, 0)?;
+    if inspector.current_stop_generation() != stop_generation {
+        return Err(stale_error(session_id, stop_generation));
+    }
+    Ok(fold_call_stack(
+        raw_frames,
+        stop_generation,
+        thread_id,
+        workspace_root,
+        just_my_code,
+        show_external_code,
+    ))
+}
+
+fn stable_frame_key(raw_frames: &[RawDapStackFrame], thread_id: i64, frame_id: i64) -> String {
+    if let Some(index) = raw_frames.iter().position(|frame| frame.id == frame_id) {
+        let frame = &raw_frames[index];
+        let depth = raw_frames.len().saturating_sub(index + 1);
+        let module = derive_module_name(frame);
+        format!("frame:{thread_id}:{depth}:{module}:{}", frame.name.trim())
+    } else {
+        format!("frame:{thread_id}:missing:{frame_id}")
+    }
+}
+
+fn current_stack_frame_keys(raw_frames: &[RawDapStackFrame], thread_id: i64) -> HashSet<String> {
+    raw_frames
+        .iter()
+        .enumerate()
+        .map(|(index, frame)| {
+            let depth = raw_frames.len().saturating_sub(index + 1);
+            let module = derive_module_name(frame);
+            format!("frame:{thread_id}:{depth}:{module}:{}", frame.name.trim())
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+struct RawFrameVariables {
+    supports_set: bool,
+    scopes: Vec<(ScopeKind, Vec<RawDapVariable>)>,
+}
+
+fn load_raw_frame_variables(
+    session_id: u64,
+    stop_generation: u64,
+    frame_id: i64,
+    inspector: &dyn DapInspector,
+) -> Result<RawFrameVariables, String> {
+    if inspector.current_stop_generation() != stop_generation {
+        return Err(stale_error(session_id, stop_generation));
+    }
+    let scopes = inspector.scopes(frame_id)?;
+    if inspector.current_stop_generation() != stop_generation {
+        return Err(stale_error(session_id, stop_generation));
+    }
+    let supports_set = inspector.supports_set_variable();
+    let mut loaded = Vec::new();
+    for scope in scopes {
+        let kind = classify_scope(&scope.name);
+        if kind == ScopeKind::Other || scope.variables_reference == 0 {
+            continue;
+        }
+        let raw_variables = inspector.variables(scope.variables_reference, None, None)?;
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        loaded.push((kind, raw_variables));
+    }
+    Ok(RawFrameVariables {
+        supports_set,
+        scopes: loaded,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -818,10 +900,20 @@ pub fn extract_autos_expressions(source_text: &str, paused_line: u32) -> Vec<Str
 }
 
 /// Tracks previous variable values across stops so changed values can be
-/// highlighted.
+/// highlighted. The last value from an earlier stop is stored separately from
+/// the current stop's value so repeated reads of one stop are stable.
 #[derive(Debug, Default)]
 pub struct VariableChangeTracker {
-    previous: Mutex<HashMap<(u64, String, String), String>>,
+    values: Mutex<HashMap<(u64, String, String), TrackedVariableValue>>,
+    /// Locked only while `values` is held.
+    ended: Mutex<HashSet<u64>>,
+}
+
+#[derive(Debug)]
+struct TrackedVariableValue {
+    last_stop_generation: u64,
+    previous_stop_value: Option<String>,
+    current_value: String,
 }
 
 impl VariableChangeTracker {
@@ -829,11 +921,13 @@ impl VariableChangeTracker {
         Self::default()
     }
 
-    /// Records `value` for `(session_id, frame_scope_key, variable_path)` and
-    /// returns `true` when a previously seen value changed.
+    /// Records `value` for `(session_id, frame_scope_key, variable_path)` at
+    /// `stop_generation` and returns `true` when it differs from the value seen
+    /// at an earlier stop. Reading the same stop again returns the same result.
     pub fn record_value(
         &self,
         session_id: u64,
+        stop_generation: u64,
         frame_scope_key: &str,
         variable_path: &str,
         value: &str,
@@ -843,17 +937,61 @@ impl VariableChangeTracker {
             frame_scope_key.to_string(),
             variable_path.to_string(),
         );
-        super::lock(&self.previous)
-            .insert(key, value.to_string())
+        let mut values = super::lock(&self.values);
+        if super::lock(&self.ended).contains(&session_id) {
+            return false;
+        }
+        let entry = values.entry(key).or_insert_with(|| TrackedVariableValue {
+            last_stop_generation: stop_generation,
+            previous_stop_value: None,
+            current_value: value.to_string(),
+        });
+        if entry.last_stop_generation == stop_generation {
+            entry.current_value = value.to_string();
+        } else {
+            entry.previous_stop_value =
+                Some(std::mem::replace(&mut entry.current_value, value.to_string()));
+            entry.last_stop_generation = stop_generation;
+        }
+        entry
+            .previous_stop_value
+            .as_deref()
             .is_some_and(|old| old != value)
     }
 
+    /// Drops tracked frame values for `thread_id` whose stable frame key is no
+    /// longer present on the current raw stack. Watch/expand scopes are kept.
+    pub fn retain_frames(&self, session_id: u64, thread_id: i64, frame_keys: &HashSet<String>) {
+        let thread_prefix = format!("frame:{thread_id}:");
+        super::lock(&self.values).retain(|(id, scope_key, _), _| {
+            if *id != session_id {
+                return true;
+            }
+            let frame_key = scope_key
+                .strip_prefix("locals:")
+                .or_else(|| scope_key.strip_prefix("autos:"));
+            match frame_key {
+                Some(frame_key) if frame_key.starts_with(&thread_prefix) => {
+                    frame_keys.contains(frame_key)
+                }
+                _ => true,
+            }
+        });
+    }
+
+    /// Releases the session's values and refuses late writes from it.
+    pub fn end_session(&self, session_id: u64) {
+        let mut values = super::lock(&self.values);
+        super::lock(&self.ended).insert(session_id);
+        values.retain(|(id, _, _), _| *id != session_id);
+    }
+
     pub fn clear_session(&self, session_id: u64) {
-        super::lock(&self.previous).retain(|(id, _, _), _| *id != session_id);
+        super::lock(&self.values).retain(|(id, _, _), _| *id != session_id);
     }
 
     pub fn clear(&self) {
-        super::lock(&self.previous).clear();
+        super::lock(&self.values).clear();
     }
 }
 
@@ -887,88 +1025,83 @@ fn scope_slug(kind: ScopeKind) -> &'static str {
     }
 }
 
-/// Fetches Locals/Arguments/Return Value variables and builds Autos from
-/// source references while tracking value changes across stops. `source_text`
-/// is the live editor buffer when the file is open; `None` falls back to disk.
-#[allow(clippy::too_many_arguments)]
-pub fn fetch_variables(
-    session_id: u64,
-    stop_generation: u64,
-    frame_id: i64,
+fn autos_expressions_for(
     source_file: Option<&str>,
     paused_line: u32,
     source_text: Option<&str>,
+) -> Vec<String> {
+    let source = match source_text {
+        // Any live buffer, including an empty one, supersedes the disk copy.
+        Some(text) => Some(text.to_string()),
+        None => source_file.and_then(|path| fs::read_to_string(path).ok()),
+    };
+    source
+        .map(|text| extract_autos_expressions(&text, paused_line))
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_variables_snapshot(
+    session_id: u64,
+    stop_generation: u64,
+    frame_id: i64,
+    frame_key: &str,
+    raw: &RawFrameVariables,
+    extracted: &[String],
     tracker: &VariableChangeTracker,
     inspector: &dyn DapInspector,
 ) -> Result<DebugVariablesSnapshot, String> {
     if inspector.current_stop_generation() != stop_generation {
         return Err(stale_error(session_id, stop_generation));
     }
-    let scopes = inspector.scopes(frame_id)?;
-    if inspector.current_stop_generation() != stop_generation {
-        return Err(stale_error(session_id, stop_generation));
-    }
-
-    let supports_set = inspector.supports_set_variable();
-    let frame_scope_key = format!("locals:{frame_id}");
+    let supports_set = raw.supports_set;
+    let frame_scope_key = format!("locals:{frame_key}");
     let mut locals_nodes = Vec::new();
     let mut candidates: Vec<(DebugVariableNode, bool)> = Vec::new();
     let mut variable_index = 0usize;
 
-    for scope in scopes {
-        let kind = classify_scope(&scope.name);
-        if kind == ScopeKind::Other || scope.variables_reference == 0 {
-            continue;
-        }
-        let raw_variables = inspector.variables(scope.variables_reference, None, None)?;
-        if inspector.current_stop_generation() != stop_generation {
-            return Err(stale_error(session_id, stop_generation));
-        }
-        let slug = scope_slug(kind);
-        for raw in raw_variables {
-            let variable_path = format!("{slug}:{}", raw.name);
+    for (kind, raw_variables) in &raw.scopes {
+        let slug = scope_slug(*kind);
+        for variable in raw_variables {
+            let variable_path = format!("{slug}:{}", variable.name);
             let changed = tracker.record_value(
                 session_id,
+                stop_generation,
                 &frame_scope_key,
                 &variable_path,
-                &raw.value,
+                &variable.value,
             );
             let node = DebugVariableNode {
                 id: format!(
                     "local:{frame_id}:{slug}:{variable_index}:{}",
-                    raw.name
+                    variable.name
                 ),
-                name: raw.name.clone(),
-                value: raw.value,
-                type_name: raw.type_name.unwrap_or_default(),
-                evaluate_name: raw.evaluate_name.or(Some(raw.name.clone())),
-                variables_reference: raw.variables_reference,
-                has_children: raw.variables_reference != 0,
+                name: variable.name.clone(),
+                value: variable.value.clone(),
+                type_name: variable.type_name.clone().unwrap_or_default(),
+                evaluate_name: variable
+                    .evaluate_name
+                    .clone()
+                    .or_else(|| Some(variable.name.clone())),
+                variables_reference: variable.variables_reference,
+                has_children: variable.variables_reference != 0,
                 changed,
                 error_message: None,
-                can_set_value: supports_set && !raw.name.starts_with('$'),
+                can_set_value: supports_set && !variable.name.starts_with('$'),
             };
             variable_index += 1;
             locals_nodes.push(node.clone());
-            candidates.push((node, kind == ScopeKind::ReturnValue));
+            candidates.push((node, *kind == ScopeKind::ReturnValue));
         }
     }
 
-    let extracted = match source_text {
-        // Any live buffer, including an empty one, supersedes the disk copy.
-        Some(text) => extract_autos_expressions(text, paused_line),
-        None => source_file
-            .and_then(|path| fs::read_to_string(path).ok())
-            .map(|text| extract_autos_expressions(&text, paused_line))
-            .unwrap_or_default(),
-    };
     let extracted_set: HashSet<&str> = extracted.iter().map(String::as_str).collect();
     let in_scope_roots: HashSet<String> = candidates
         .iter()
         .filter(|(_, is_return)| !*is_return)
         .map(|(node, _)| node.name.clone())
         .collect();
-    let autos_scope_key = format!("autos:{frame_id}");
+    let autos_scope_key = format!("autos:{frame_key}");
     let mut autos_nodes = Vec::new();
     let mut seen_autos: HashSet<String> = HashSet::new();
 
@@ -985,6 +1118,7 @@ pub fn fetch_variables(
         }
         let changed = tracker.record_value(
             session_id,
+                stop_generation,
             &autos_scope_key,
             &candidate.name,
             &candidate.value,
@@ -995,13 +1129,12 @@ pub fn fetch_variables(
         autos_nodes.push(node);
     }
 
-    for expression in &extracted {
+    for expression in extracted {
         let root = expression.split('.').next().unwrap_or("");
-        if expression == "this" {
-            // Always safe to evaluate the implicit `this` receiver.
-        } else if !expression.contains('.') {
-            continue;
-        } else if root != "this" && !in_scope_roots.contains(root) {
+        if expression != "this"
+            && (!expression.contains('.')
+                || (root != "this" && !in_scope_roots.contains(root)))
+        {
             continue;
         }
         if seen_autos.contains(expression) {
@@ -1017,6 +1150,7 @@ pub fn fetch_variables(
         if let Ok(raw) = evaluated {
             let changed = tracker.record_value(
                 session_id,
+                stop_generation,
                 &autos_scope_key,
                 expression,
                 &raw.result,
@@ -1047,6 +1181,306 @@ pub fn fetch_variables(
         locals: locals_nodes,
         autos: autos_nodes,
     })
+}
+
+/// Fetches Locals/Arguments/Return Value variables and builds Autos from
+/// source references while tracking value changes across stops. `source_text`
+/// is the live editor buffer when the file is open; `None` falls back to disk.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_variables(
+    session_id: u64,
+    stop_generation: u64,
+    frame_id: i64,
+    source_file: Option<&str>,
+    paused_line: u32,
+    source_text: Option<&str>,
+    tracker: &VariableChangeTracker,
+    inspector: &dyn DapInspector,
+) -> Result<DebugVariablesSnapshot, String> {
+    let raw = load_raw_frame_variables(session_id, stop_generation, frame_id, inspector)?;
+    let frame_key = format!("legacy:{frame_id}");
+    let extracted = autos_expressions_for(source_file, paused_line, source_text);
+    build_variables_snapshot(
+        session_id,
+        stop_generation,
+        frame_id,
+        &frame_key,
+        &raw,
+        &extracted,
+        tracker,
+        inspector,
+    )
+}
+
+#[derive(Debug, Clone)]
+struct CachedFrameVariables {
+    raw: RawFrameVariables,
+    frame_key: String,
+    source_text: Option<String>,
+    paused_line: u32,
+    extracted: Vec<String>,
+    snapshot: DebugVariablesSnapshot,
+}
+
+#[derive(Debug, Default)]
+struct StopInspectionState {
+    raw_stacks: HashMap<(u64, u64, i64), Vec<RawDapStackFrame>>,
+    frame_variables: HashMap<(u64, u64, i64, i64), CachedFrameVariables>,
+}
+
+#[derive(Debug, Default)]
+struct SessionInspectionCache {
+    state: Mutex<StopInspectionState>,
+}
+
+/// Per-stop adapter read cache shared by live inspection and historical
+/// snapshot capture. Holds the raw call stack per `(session, stop, thread)` and
+/// the variable load per `(session, stop, thread, frame)` so both readers get
+/// one adapter load and one result. Each session has its own wait lock so a
+/// slow adapter in one session cannot block inspection in another session.
+#[derive(Debug, Default)]
+pub struct StopInspectionCache {
+    sessions: Mutex<HashMap<u64, Arc<SessionInspectionCache>>>,
+    /// Locked only while `sessions` is held.
+    ended: Mutex<HashSet<u64>>,
+}
+
+impl StopInspectionCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn session_cache(&self, session_id: u64) -> Arc<SessionInspectionCache> {
+        let mut sessions = super::lock(&self.sessions);
+        if super::lock(&self.ended).contains(&session_id) {
+            // A late reader gets a cache that is dropped with it.
+            return Arc::default();
+        }
+        Arc::clone(
+            sessions
+                .entry(session_id)
+                .or_insert_with(|| Arc::new(SessionInspectionCache::default())),
+        )
+    }
+
+    fn raw_stack_locked(
+        state: &mut StopInspectionState,
+        session_id: u64,
+        stop_generation: u64,
+        thread_id: i64,
+        inspector: &dyn DapInspector,
+    ) -> Result<Vec<RawDapStackFrame>, String> {
+        let key = (session_id, stop_generation, thread_id);
+        if let Some(cached) = state.raw_stacks.get(&key) {
+            return Ok(cached.clone());
+        }
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        let frames = match inspector.stack_trace(thread_id, 0, 0) {
+            Ok(frames) => frames,
+            Err(error) => {
+                if inspector.current_stop_generation() != stop_generation {
+                    return Err(stale_error(session_id, stop_generation));
+                }
+                return Err(error);
+            }
+        };
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        state.raw_stacks.insert(key, frames.clone());
+        Ok(frames)
+    }
+
+    /// Fetches and classifies the call stack using the cached raw stack.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fetch_call_stack(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        thread_id: i64,
+        workspace_root: &Path,
+        just_my_code: bool,
+        show_external_code: bool,
+        inspector: &dyn DapInspector,
+    ) -> Result<Vec<DebugStackFrame>, String> {
+        let session = self.session_cache(session_id);
+        let mut state = super::lock(&session.state);
+        let raw = Self::raw_stack_locked(
+            &mut state,
+            session_id,
+            stop_generation,
+            thread_id,
+            inspector,
+        )?;
+        drop(state);
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        Ok(fold_call_stack(
+            raw,
+            stop_generation,
+            thread_id,
+            workspace_root,
+            just_my_code,
+            show_external_code,
+        ))
+    }
+
+    /// Loads or reuses the variables snapshot for one session/stop/thread/frame.
+    /// A live buffer (`source_text: Some`) always wins over a disk-derived
+    /// cached snapshot; history reads (`None`) reuse a cached live result so
+    /// both views show identical Autos.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_variables(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        thread_id: i64,
+        frame_id: i64,
+        source_file: Option<&str>,
+        paused_line: u32,
+        source_text: Option<&str>,
+        tracker: &VariableChangeTracker,
+        inspector: &dyn DapInspector,
+    ) -> Result<DebugVariablesSnapshot, String> {
+        let session = self.session_cache(session_id);
+        let mut state = super::lock(&session.state);
+        if inspector.current_stop_generation() != stop_generation {
+            return Err(stale_error(session_id, stop_generation));
+        }
+        state
+            .raw_stacks
+            .retain(|(id, generation, _), _| *id != session_id || *generation == stop_generation);
+        state
+            .frame_variables
+            .retain(|(id, generation, _, _), _| {
+                *id != session_id || *generation == stop_generation
+            });
+
+        let raw_stack = match Self::raw_stack_locked(
+            &mut state,
+            session_id,
+            stop_generation,
+            thread_id,
+            inspector,
+        ) {
+            Ok(frames) => Some(frames),
+            Err(error) => {
+                if inspector.current_stop_generation() != stop_generation {
+                    return Err(error);
+                }
+                None
+            }
+        };
+        let frame_key = match raw_stack.as_deref() {
+            Some(raw_frames) => {
+                let current_keys = current_stack_frame_keys(raw_frames, thread_id);
+                tracker.retain_frames(session_id, thread_id, &current_keys);
+                stable_frame_key(raw_frames, thread_id, frame_id)
+            }
+            None => format!("frame:{thread_id}:missing:{frame_id}"),
+        };
+        let extracted = autos_expressions_for(source_file, paused_line, source_text);
+        let key = (session_id, stop_generation, thread_id, frame_id);
+        if let Some(cached) = state.frame_variables.get(&key).cloned() {
+            let same_paused_line = cached.paused_line == paused_line;
+            let same_frame_key = cached.frame_key == frame_key;
+            if same_frame_key && same_paused_line {
+                let request_live = source_text.is_some();
+                // History reads reuse a cached live-buffer result; live reads
+                // reuse only when the same text (or same expressions) applies.
+                if !request_live
+                    || cached.source_text == source_text.map(str::to_string)
+                    || cached.extracted == extracted
+                {
+                    return Ok(cached.snapshot);
+                }
+            }
+            let snapshot = build_variables_snapshot(
+                session_id,
+                stop_generation,
+                frame_id,
+                &frame_key,
+                &cached.raw,
+                &extracted,
+                tracker,
+                inspector,
+            )?;
+            state.frame_variables.insert(
+                key,
+                CachedFrameVariables {
+                    raw: cached.raw,
+                    frame_key,
+                    source_text: source_text.map(str::to_string),
+                    paused_line,
+                    extracted,
+                    snapshot: snapshot.clone(),
+                },
+            );
+            return Ok(snapshot);
+        }
+
+        let raw = load_raw_frame_variables(session_id, stop_generation, frame_id, inspector)?;
+        let snapshot = build_variables_snapshot(
+            session_id,
+            stop_generation,
+            frame_id,
+            &frame_key,
+            &raw,
+            &extracted,
+            tracker,
+            inspector,
+        )?;
+        state.frame_variables.insert(
+            key,
+            CachedFrameVariables {
+                raw,
+                frame_key,
+                source_text: source_text.map(str::to_string),
+                paused_line,
+                extracted,
+                snapshot: snapshot.clone(),
+            },
+        );
+        Ok(snapshot)
+    }
+
+    /// Drops cached adapter data for one stop after a mutation (Set Value,
+    /// side-effecting evaluate) so the next read reloads fresh values.
+    pub fn invalidate_stop(&self, session_id: u64, stop_generation: u64) {
+        let session = super::lock(&self.sessions).get(&session_id).cloned();
+        let Some(session) = session else {
+            return;
+        };
+        let mut state = super::lock(&session.state);
+        state
+            .raw_stacks
+            .retain(|(id, generation, _), _| *id != session_id || *generation != stop_generation);
+        state
+            .frame_variables
+            .retain(|(id, generation, _, _), _| {
+                *id != session_id || *generation != stop_generation
+            });
+    }
+
+    /// Drops all cached data for a session without waiting on an in-flight
+    /// adapter request from that session.
+    pub fn invalidate_session(&self, session_id: u64) {
+        super::lock(&self.sessions).remove(&session_id);
+    }
+
+    pub fn clear_session(&self, session_id: u64) {
+        self.invalidate_session(session_id);
+    }
+
+    /// Releases the session's reads and stops caching new ones.
+    pub fn end_session(&self, session_id: u64) {
+        let mut sessions = super::lock(&self.sessions);
+        super::lock(&self.ended).insert(session_id);
+        sessions.remove(&session_id);
+    }
 }
 
 fn cycle_detected_node(variables_reference: u64) -> DebugVariableNode {
@@ -1120,7 +1554,7 @@ pub fn expand_variable_children(
     for (index, raw) in raw_variables.into_iter().enumerate() {
         let changed = tracker.record_value(
             session_id,
-            &scope_key,
+            stop_generation, &scope_key,
             &raw.name,
             &raw.value,
         );
@@ -1482,7 +1916,7 @@ pub fn evaluate_watches(
             stale_detected = true;
             break;
         }
-        let evaluation = inspector.evaluate(&item.expression, frame_argument(frame_id), "watch");
+        let evaluation = evaluate_formatted(inspector, &item.expression, frame_id, "watch");
         if !is_current() {
             stale_detected = true;
             break;
@@ -1499,7 +1933,7 @@ pub fn evaluate_watches(
         let entry = match evaluation {
             Ok(raw) => {
                 let changed =
-                    tracker.record_value(session_id, &scope_key, "value", &raw.result);
+                    tracker.record_value(session_id, stop_generation, &scope_key, "value", &raw.result);
                 DebugWatchEntry {
                     id: item.id.clone(),
                     expression: item.expression.clone(),
@@ -1545,6 +1979,19 @@ pub fn evaluate_watches(
     rows
 }
 
+/// Evaluates an expression that may carry format specifiers (#826).
+fn evaluate_formatted(
+    inspector: &dyn DapInspector,
+    expression: &str,
+    frame_id: i64,
+    context: &str,
+) -> Result<RawDapEvaluateResult, String> {
+    let (base, format) = ValueFormat::parse(expression)?;
+    let mut raw = inspector.evaluate(base, frame_argument(frame_id), context)?;
+    raw.result = format.apply(raw.result, raw.type_name.as_deref().unwrap_or_default());
+    Ok(raw)
+}
+
 /// Evaluates a QuickWatch expression against the active frame. Errors from the
 /// expression itself are returned as `error_message` on the result; stale
 /// responses return `Err`.
@@ -1565,7 +2012,7 @@ pub fn evaluate_quick_watch(
     if !inspector.is_paused() {
         return Err("QuickWatch evaluation requires a paused debug session.".to_string());
     }
-    let evaluation = inspector.evaluate(expression, frame_argument(frame_id), "watch");
+    let evaluation = evaluate_formatted(inspector, expression, frame_id, "watch");
     if inspector.current_stop_generation() != stop_generation {
         return Err(stale_error(session_id, stop_generation));
     }
@@ -1619,7 +2066,7 @@ pub fn evaluate_hover_datatip(
     if !inspector.is_paused() {
         return Ok(None);
     }
-    let evaluation = inspector.evaluate(expression, frame_argument(frame_id), "hover");
+    let evaluation = evaluate_formatted(inspector, expression, frame_id, "hover");
     if inspector.current_stop_generation() != stop_generation {
         return Ok(None);
     }
@@ -1661,6 +2108,8 @@ struct PinnedAnchor {
     offset_x: f64,
     offset_y: f64,
     collapsed: bool,
+    /// Frame name the pin belongs to; `None` until the pin is bound.
+    method: Option<String>,
 }
 
 #[derive(Debug)]
@@ -1709,6 +2158,7 @@ fn persist_pinned(inner: &PinnedStoreInner) {
                 "offset_x": anchor.offset_x,
                 "offset_y": anchor.offset_y,
                 "collapsed": anchor.collapsed,
+                "method": anchor.method,
             })
         })
         .collect();
@@ -1776,6 +2226,11 @@ impl PinnedDataTipStore {
                             .get("collapsed")
                             .and_then(Value::as_bool)
                             .unwrap_or(false),
+                        method: item
+                            .get("method")
+                            .and_then(Value::as_str)
+                            .filter(|method| !method.is_empty())
+                            .map(str::to_string),
                     });
                 }
             }
@@ -1789,11 +2244,14 @@ impl PinnedDataTipStore {
         }
     }
 
+    /// `method` is the frame name when pinning while paused in that file;
+    /// without it the pin binds at the first stop on its line.
     pub fn pin(
         &self,
         path: &str,
         line: u32,
         expression: &str,
+        method: Option<&str>,
     ) -> Result<PinnedDataTipRecord, String> {
         let path = path.trim();
         if path.is_empty() {
@@ -1821,6 +2279,7 @@ impl PinnedDataTipStore {
             offset_x: 0.0,
             offset_y: 0.0,
             collapsed: false,
+            method: method.filter(|method| !method.is_empty()).map(str::to_string),
         };
         let record = pinned_record_from_anchor(&anchor);
         inner.anchors.push(anchor);
@@ -1914,8 +2373,11 @@ impl PinnedDataTipStore {
             .unwrap_or(false)
     }
 
-    /// Refreshes pinned DataTip values when paused and in scope. When running
-    /// or out of scope every anchor is preserved with `is_available = false`.
+    /// Refreshes pinned DataTip values when paused. A pin is in scope only when
+    /// both its file and its method match the selected frame; an out-of-scope
+    /// pin is not evaluated and is returned with `is_available = false`, as is
+    /// every pin while running. `current_line` is the stop line, used to bind
+    /// pins that have no method yet.
     #[allow(clippy::too_many_arguments)]
     pub fn refresh_pinned_datatips(
         &self,
@@ -1923,6 +2385,8 @@ impl PinnedDataTipStore {
         stop_generation: u64,
         frame_id: i64,
         current_file: Option<&str>,
+        current_method: Option<&str>,
+        current_line: Option<u32>,
         is_paused: bool,
         tracker: &VariableChangeTracker,
         inspector: &dyn DapInspector,
@@ -1933,6 +2397,7 @@ impl PinnedDataTipStore {
             return Vec::new();
         }
         let current_file_canonical = current_file.map(canonicalize_path);
+        let current_method = current_method.filter(|method| !method.is_empty());
         if !is_paused
             || !inspector.is_paused()
             || inspector.current_stop_generation() != stop_generation
@@ -1952,8 +2417,24 @@ impl PinnedDataTipStore {
             let file_matches = current_file_canonical
                 .as_deref()
                 .is_some_and(|file| file == anchor.canonical_path);
+            let in_scope = file_matches
+                && current_method.is_some_and(|method| match anchor.method.as_deref() {
+                    Some(bound) => bound == method,
+                    None => {
+                        current_line == Some(anchor.line)
+                            && self.mutate_anchor(&anchor.id, |stored| {
+                                stored.method = Some(method.to_string());
+                            })
+                    }
+                });
+            if !in_scope {
+                if self.contains_anchor(&anchor.id) {
+                    records.push(unavailable(&anchor));
+                }
+                continue;
+            }
             let evaluation =
-                inspector.evaluate(&anchor.expression, frame_argument(frame_id), "watch");
+                evaluate_formatted(inspector, &anchor.expression, frame_id, "watch");
             if inspector.current_stop_generation() != stop_generation {
                 return self
                     .snapshot_anchors()
@@ -1970,7 +2451,7 @@ impl PinnedDataTipStore {
                 Ok(raw) => {
                     let changed = tracker.record_value(
                         session_id,
-                        &format!("pinned:{}", anchor.id),
+                        stop_generation, &format!("pinned:{}", anchor.id),
                         "value",
                         &raw.result,
                     );
@@ -1984,7 +2465,7 @@ impl PinnedDataTipStore {
                 }
                 Err(error) => {
                     record.is_available = false;
-                    record.error_message = if file_matches { Some(error) } else { None };
+                    record.error_message = Some(error);
                 }
             }
             records.push(record);
@@ -2071,25 +2552,182 @@ fn collect_raw_inner_exceptions(
     if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
         return;
     }
-    let Some(inner) = &info.inner_exception else {
-        return;
-    };
-    out.push(InnerExceptionSummary {
-        exception_type: raw_exception_type(inner),
-        message: raw_exception_message(inner),
-        stack_trace: inner
-            .stack_trace
-            .clone()
-            .filter(|stack| !stack.trim().is_empty()),
-        variables_reference: 0,
-    });
-    collect_raw_inner_exceptions(inner, out, depth + 1);
+    for inner in &info.inner_exceptions {
+        if out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
+            break;
+        }
+        out.push(InnerExceptionSummary {
+            exception_type: raw_exception_type(inner),
+            message: raw_exception_message(inner),
+            stack_trace: inner
+                .stack_trace
+                .clone()
+                .filter(|stack| !stack.trim().is_empty()),
+            variables_reference: 0,
+        });
+        // Siblings stay at the same depth; only nested children consume depth.
+        collect_raw_inner_exceptions(inner, out, depth + 1);
+    }
 }
 
 fn is_inner_exception_name(name: &str) -> bool {
     let trimmed = name.trim();
     trimmed.eq_ignore_ascii_case("InnerException")
         || trimmed.eq_ignore_ascii_case("$InnerException")
+}
+
+fn is_inner_exceptions_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.eq_ignore_ascii_case("InnerExceptions")
+        || trimmed.eq_ignore_ascii_case("$InnerExceptions")
+}
+
+fn variable_has_value(variable: &RawDapVariable) -> bool {
+    // netcoredbg gives a `null` member a reference too (#869).
+    if variable.value.trim().eq_ignore_ascii_case("null") {
+        return false;
+    }
+    !variable.value.trim().is_empty() || variable.variables_reference != 0
+}
+
+fn collect_inner_exception_variable(
+    inspector: &dyn DapInspector,
+    variable: &RawDapVariable,
+    depth: usize,
+    visited_containers: &mut HashSet<u64>,
+    out: &mut Vec<InnerExceptionSummary>,
+) {
+    if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
+        return;
+    }
+    if !variable_has_value(variable) {
+        return;
+    }
+    let inner_ref = variable.variables_reference;
+    if inner_ref != 0 && !visited_containers.insert(inner_ref) {
+        // Cycle detected: stop walking this branch.
+        return;
+    }
+    let exception_type = variable
+        .type_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
+    let mut message = unquote_dap_value(&variable.value);
+    let mut stack_trace = None;
+    let mut nested_children: Option<Vec<RawDapVariable>> = None;
+    if inner_ref != 0 {
+        if let Ok(inner_children) = inspector.variables(inner_ref, None, None) {
+            let mut inner_message: Option<String> = None;
+            let mut inner_stack: Option<String> = None;
+            let mut has_nested_inner = false;
+            for child in &inner_children {
+                let child_name = child.name.trim();
+                if child_name.eq_ignore_ascii_case("Message") {
+                    let value = unquote_dap_value(&child.value);
+                    if !value.is_empty() {
+                        inner_message = Some(value);
+                    }
+                } else if child_name.eq_ignore_ascii_case("StackTrace") {
+                    let value = unquote_dap_value(&child.value);
+                    if !value.is_empty() && !value.eq_ignore_ascii_case("null") {
+                        inner_stack = Some(value);
+                    }
+                } else if (is_inner_exception_name(child_name)
+                    || is_inner_exceptions_name(child_name))
+                    && variable_has_value(child)
+                {
+                    has_nested_inner = true;
+                }
+            }
+            if let Some(inner_message) = inner_message {
+                message = inner_message;
+            }
+            stack_trace = inner_stack;
+            if has_nested_inner {
+                nested_children = Some(inner_children);
+            }
+        }
+    }
+    out.push(InnerExceptionSummary {
+        exception_type: exception_type.unwrap_or_else(|| "Exception".to_string()),
+        message,
+        stack_trace,
+        variables_reference: inner_ref,
+    });
+    if let Some(children) = nested_children {
+        walk_inner_exception_children(
+            inspector,
+            &children,
+            depth + 1,
+            visited_containers,
+            out,
+        );
+    }
+}
+
+/// Collects the `[N]` items of an exception collection. netcoredbg also lists
+/// statics, indexers and several views of the same array beside them, so only
+/// one backing member is followed to reach the items (#869).
+fn collect_collection_elements(
+    inspector: &dyn DapInspector,
+    elements: &[RawDapVariable],
+    depth: usize,
+    visited_containers: &mut HashSet<u64>,
+    out: &mut Vec<InnerExceptionSummary>,
+) {
+    let mut found_items = false;
+    for element in elements
+        .iter()
+        .filter(|element| element.name.trim().starts_with('['))
+    {
+        found_items = true;
+        collect_inner_exception_variable(inspector, element, depth, visited_containers, out);
+    }
+    if found_items {
+        return;
+    }
+    let Some(backing) = elements.iter().find(|element| {
+        matches!(
+            element.name.trim(),
+            "list" | "_list" | "items" | "_items" | "Items"
+        ) && element.variables_reference != 0
+    }) else {
+        return;
+    };
+    if !visited_containers.insert(backing.variables_reference) {
+        return;
+    }
+    if let Ok(children) = inspector.variables(backing.variables_reference, None, None) {
+        collect_collection_elements(inspector, &children, depth, visited_containers, out);
+    }
+}
+
+fn collect_inner_exceptions_collection(
+    inspector: &dyn DapInspector,
+    collection: &RawDapVariable,
+    depth: usize,
+    visited_containers: &mut HashSet<u64>,
+    out: &mut Vec<InnerExceptionSummary>,
+) {
+    if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
+        return;
+    }
+    let collection_ref = collection.variables_reference;
+    if collection_ref == 0 || !visited_containers.insert(collection_ref) {
+        return;
+    }
+    let Ok(elements) = inspector.variables(collection_ref, None, None) else {
+        return;
+    };
+    collect_collection_elements(
+        inspector,
+        &elements,
+        depth,
+        visited_containers,
+        out,
+    );
 }
 
 fn walk_inner_exception_children(
@@ -2102,6 +2740,31 @@ fn walk_inner_exception_children(
     if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
         return;
     }
+    let before = out.len();
+    let plural: Vec<&RawDapVariable> = children
+        .iter()
+        .filter(|variable| {
+            is_inner_exceptions_name(&variable.name) && variable_has_value(variable)
+        })
+        .collect();
+    if !plural.is_empty() {
+        for collection in plural {
+            if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
+                break;
+            }
+            collect_inner_exceptions_collection(
+                inspector,
+                collection,
+                depth,
+                visited_containers,
+                out,
+            );
+        }
+        if out.len() > before {
+            // InnerExceptions already contains InnerException (item 0).
+            return;
+        }
+    }
     for variable in children {
         if !is_inner_exception_name(&variable.name) {
             continue;
@@ -2109,72 +2772,7 @@ fn walk_inner_exception_children(
         if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
             break;
         }
-        let value_trimmed = variable.value.trim();
-        if value_trimmed.is_empty() || value_trimmed.eq_ignore_ascii_case("null") {
-            continue;
-        }
-        let inner_ref = variable.variables_reference;
-        if inner_ref != 0 && !visited_containers.insert(inner_ref) {
-            // Cycle detected: stop walking this branch.
-            continue;
-        }
-        let exception_type = variable
-            .type_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_string);
-        let mut message = unquote_dap_value(&variable.value);
-        let mut stack_trace = None;
-        let mut nested_children: Option<Vec<RawDapVariable>> = None;
-        if inner_ref != 0 {
-            if let Ok(inner_children) = inspector.variables(inner_ref, None, None) {
-                let mut inner_message: Option<String> = None;
-                let mut inner_stack: Option<String> = None;
-                let mut has_nested_inner = false;
-                for child in &inner_children {
-                    let child_name = child.name.trim();
-                    if child_name.eq_ignore_ascii_case("Message") {
-                        let value = unquote_dap_value(&child.value);
-                        if !value.is_empty() {
-                            inner_message = Some(value);
-                        }
-                    } else if child_name.eq_ignore_ascii_case("StackTrace") {
-                        let value = unquote_dap_value(&child.value);
-                        if !value.is_empty() && !value.eq_ignore_ascii_case("null") {
-                            inner_stack = Some(value);
-                        }
-                    } else if is_inner_exception_name(child_name) {
-                        let nested_value = child.value.trim();
-                        if !nested_value.is_empty() && !nested_value.eq_ignore_ascii_case("null") {
-                            has_nested_inner = true;
-                        }
-                    }
-                }
-                if let Some(inner_message) = inner_message {
-                    message = inner_message;
-                }
-                stack_trace = inner_stack;
-                if has_nested_inner {
-                    nested_children = Some(inner_children);
-                }
-            }
-        }
-        out.push(InnerExceptionSummary {
-            exception_type: exception_type.unwrap_or_else(|| "Exception".to_string()),
-            message,
-            stack_trace,
-            variables_reference: inner_ref,
-        });
-        if let Some(children) = nested_children {
-            walk_inner_exception_children(
-                inspector,
-                &children,
-                depth + 1,
-                visited_containers,
-                out,
-            );
-        }
+        collect_inner_exception_variable(inspector, variable, depth, visited_containers, out);
     }
 }
 
@@ -2188,7 +2786,7 @@ pub fn build_exception_helper(
     frame_id: i64,
     source_file: Option<&str>,
     source_line: Option<u32>,
-    break_when_thrown_enabled: bool,
+    is_break_when_thrown: &dyn Fn(&str) -> bool,
     inspector: &dyn DapInspector,
 ) -> Result<ExceptionHelperInfo, String> {
     if inspector.current_stop_generation() != stop_generation {
@@ -2231,18 +2829,6 @@ pub fn build_exception_helper(
         return Err("No active exception is available for this stop.".to_string());
     }
 
-    let break_status = raw_info
-        .as_ref()
-        .map(|info| info.break_mode.trim())
-        .filter(|mode| !mode.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if break_when_thrown_enabled {
-                "always".to_string()
-            } else {
-                "userUnhandled".to_string()
-            }
-        });
     let adapter_type = raw_info
         .as_ref()
         .and_then(|info| info.type_name.as_deref())
@@ -2260,6 +2846,19 @@ pub fn build_exception_helper(
         })
         .unwrap_or("Exception")
         .to_string();
+    let break_when_thrown_enabled = is_break_when_thrown(&exception_type);
+    let break_status = raw_info
+        .as_ref()
+        .map(|info| info.break_mode.trim())
+        .filter(|mode| !mode.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if break_when_thrown_enabled {
+                "always".to_string()
+            } else {
+                "userUnhandled".to_string()
+            }
+        });
     let adapter_message = raw_info
         .as_ref()
         .and_then(|info| info.message.as_deref())
@@ -2329,6 +2928,7 @@ const COMMAND_HISTORY_LIMIT: usize = 500;
 struct SessionConsole {
     entries: VecDeque<DebugConsoleEntry>,
     next_seq: u64,
+    evicted_count: u64,
     history: Vec<String>,
     history_cursor: Option<usize>,
 }
@@ -2338,6 +2938,7 @@ impl SessionConsole {
         Self {
             entries: VecDeque::new(),
             next_seq: 1,
+            evicted_count: 0,
             history: Vec::new(),
             history_cursor: None,
         }
@@ -2350,6 +2951,7 @@ impl SessionConsole {
 pub struct DebugConsoleStore {
     max_entries: usize,
     sessions: HashMap<u64, SessionConsole>,
+    evicted_sessions: HashSet<u64>,
 }
 
 impl Default for DebugConsoleStore {
@@ -2366,6 +2968,7 @@ impl DebugConsoleStore {
     pub fn with_capacity(max_entries: usize) -> Self {
         Self {
             max_entries: max_entries.max(1),
+            evicted_sessions: HashSet::new(),
             sessions: HashMap::new(),
         }
     }
@@ -2373,6 +2976,11 @@ impl DebugConsoleStore {
     /// Appends an entry to the session's ring buffer, assigning the next
     /// monotonic `seq` and filling `timestamp_ms` when it is zero.
     pub fn append(&mut self, mut entry: DebugConsoleEntry) -> DebugConsoleEntry {
+        if self.evicted_sessions.contains(&entry.session_id) {
+            // Sequence 0 means nothing was stored.
+            entry.seq = 0;
+            return entry;
+        }
         let max_entries = self.max_entries;
         let session = self
             .sessions
@@ -2385,9 +2993,25 @@ impl DebugConsoleStore {
         }
         if session.entries.len() >= max_entries {
             session.entries.pop_front();
+            session.evicted_count = session.evicted_count.saturating_add(1);
         }
         session.entries.push_back(entry.clone());
         entry
+    }
+
+    /// Number of console entries evicted by the per-session ring buffer.
+    pub fn evicted_count(&self, session_id: u64) -> u64 {
+        self.sessions
+            .get(&session_id)
+            .map(|session| session.evicted_count)
+            .unwrap_or(0)
+    }
+
+    /// Oldest console sequence number still retained for a session.
+    pub fn oldest_seq(&self, session_id: u64) -> Option<u64> {
+        self.sessions
+            .get(&session_id)
+            .and_then(|session| session.entries.front().map(|entry| entry.seq))
     }
 
     pub fn query(
@@ -2418,19 +3042,35 @@ impl DebugConsoleStore {
             .collect()
     }
 
-    pub fn clear(&mut self, session_id: u64) {
-        if let Some(session) = self.sessions.get_mut(&session_id) {
-            session.entries.clear();
-            session.history_cursor = None;
-        }
+    /// Clears retained entries and returns the last cleared sequence number
+    /// (0 for an unknown/empty session). Sequence numbers keep increasing so a
+    /// late batch at or below the returned value can be ignored (#858).
+    pub fn clear(&mut self, session_id: u64) -> u64 {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return 0;
+        };
+        let cleared_seq = session.next_seq.saturating_sub(1);
+        session.entries.clear();
+        session.evicted_count = 0;
+        session.history_cursor = None;
+        cleared_seq
     }
 
     pub fn remove_session(&mut self, session_id: u64) {
         self.sessions.remove(&session_id);
     }
 
+    /// Releases the session and refuses late writes from it.
+    pub fn evict_session(&mut self, session_id: u64) {
+        self.evicted_sessions.insert(session_id);
+        self.remove_session(session_id);
+    }
+
     /// Records a submitted command, collapsing consecutive duplicates.
     pub fn record_command(&mut self, session_id: u64, command: &str) {
+        if self.evicted_sessions.contains(&session_id) {
+            return;
+        }
         let command = command.trim();
         if command.is_empty() {
             return;
@@ -2551,7 +3191,7 @@ pub fn evaluate_immediate(
     if inspector.current_stop_generation() != stop_generation {
         return Err(stale_error(session_id, stop_generation));
     }
-    let evaluation = inspector.evaluate(&expression, frame_argument(frame_id), "repl");
+    let evaluation = evaluate_formatted(inspector, &expression, frame_id, "repl");
     if inspector.current_stop_generation() != stop_generation {
         return Err(stale_error(session_id, stop_generation));
     }
@@ -2628,6 +3268,7 @@ struct VariableCache {
     entries: HashMap<u64, (u64, u64, VirtualVariableEntry)>,
     raw_cache: HashMap<(u64, u64, u64), Vec<RawDapVariable>>,
     array_lengths: HashMap<(u64, u64, u64), usize>,
+    formats: HashMap<(u64, u64, u64), ValueFormat>,
     revision: u64,
 }
 
@@ -2667,7 +3308,44 @@ impl VirtualVariableStore {
         cache
             .array_lengths
             .retain(|(sid, _, _), _| *sid != session_id);
+        cache.formats.retain(|(sid, _, _), _| *sid != session_id);
         Self::invalidate(&mut cache, session_id);
+    }
+
+    /// Keeps a row's format for its expansion. Returns true for `,raw` rows,
+    /// which get no Mink summary.
+    pub(crate) fn remember_format(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        expression: &str,
+        reference: u64,
+    ) -> bool {
+        let Ok((_, format)) = ValueFormat::parse(expression) else {
+            return false;
+        };
+        if reference != 0 && format != ValueFormat::default() {
+            let mut cache = super::lock(&self.inner);
+            cache
+                .formats
+                .retain(|(sid, stop, _), _| *sid != session_id || *stop == stop_generation);
+            cache
+                .formats
+                .insert((session_id, stop_generation, reference), format);
+        }
+        format.raw
+    }
+
+    fn format_of(
+        &self,
+        session_id: u64,
+        stop_generation: u64,
+        reference: u64,
+    ) -> Option<ValueFormat> {
+        super::lock(&self.inner)
+            .formats
+            .get(&(session_id, stop_generation, reference))
+            .copied()
     }
 
     pub fn edit_parent(&self, session: u64, stop: u64, reference: u64, name: &str) -> Option<u64> {
@@ -2954,7 +3632,14 @@ pub fn enrich_evaluate_result(
     virtual_store: &VirtualVariableStore,
     inspector: &dyn DapInspector,
 ) {
-    if result.error_message.is_some() {
+    if result.error_message.is_some()
+        || virtual_store.remember_format(
+            session_id,
+            stop_generation,
+            &result.expression,
+            result.variables_reference,
+        )
+    {
         return;
     }
     if let Some(summary) = compute_summary(
@@ -3073,6 +3758,68 @@ fn indexed_page(
 /// and `Raw View` fallback.
 #[allow(clippy::too_many_arguments)]
 pub fn expand_variable_children_enriched(
+    session_id: u64,
+    stop_generation: u64,
+    parent_variables_ref: u64,
+    ancestor_refs: &[u64],
+    tracker: &VariableChangeTracker,
+    virtual_store: &VirtualVariableStore,
+    inspector: &dyn DapInspector,
+) -> Result<Vec<DebugVariableNode>, String> {
+    let format = virtual_store.format_of(session_id, stop_generation, parent_variables_ref);
+    let expand = match format {
+        Some(format) if format.raw => expand_variable_children,
+        _ => {
+            let mut children = expand_children_proxied(
+                session_id,
+                stop_generation,
+                parent_variables_ref,
+                ancestor_refs,
+                tracker,
+                virtual_store,
+                inspector,
+            )?;
+            if let Some(format) = format {
+                inherit_format(session_id, stop_generation, format, &mut children, virtual_store);
+            }
+            return Ok(children);
+        }
+    };
+    let mut children = expand(
+        session_id,
+        stop_generation,
+        parent_variables_ref,
+        ancestor_refs,
+        tracker,
+        inspector,
+    )?;
+    if let Some(format) = format {
+        inherit_format(session_id, stop_generation, format, &mut children, virtual_store);
+    }
+    Ok(children)
+}
+
+fn inherit_format(
+    session_id: u64,
+    stop_generation: u64,
+    format: ValueFormat,
+    children: &mut [DebugVariableNode],
+    virtual_store: &VirtualVariableStore,
+) {
+    let mut cache = super::lock(&virtual_store.inner);
+    for child in children {
+        child.value = format.apply(std::mem::take(&mut child.value), &child.type_name);
+        if child.variables_reference != 0 {
+            cache.formats.insert(
+                (session_id, stop_generation, child.variables_reference),
+                format,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_children_proxied(
     session_id: u64,
     stop_generation: u64,
     parent_variables_ref: u64,
@@ -3217,7 +3964,7 @@ pub fn expand_variable_children_enriched(
         for (index, raw) in elements.into_iter().enumerate() {
             let index = offset + index;
             let label = format!("[{index}]");
-            let changed = tracker.record_value(session_id, &scope_key, &label, &raw.value);
+            let changed = tracker.record_value(session_id, stop_generation, &scope_key, &label, &raw.value);
             let mut node = debug_node_from_raw(
                 parent_variables_ref,
                 index,
@@ -3338,7 +4085,7 @@ pub fn expand_variable_children_enriched(
                         },
                     );
                     let label = format!("[{emitted}]");
-                    let changed = tracker.record_value(session_id, &scope_key, &label, &summary);
+                    let changed = tracker.record_value(session_id, stop_generation, &scope_key, &label, &summary);
                     nodes.push(DebugVariableNode {
                         id: format!("dict:{parent_variables_ref}:{emitted}"),
                         name: label,
@@ -3355,7 +4102,7 @@ pub fn expand_variable_children_enriched(
                 } else if let Some(val_raw) = value_field {
                     let label = format!("[{emitted}]");
                     let changed =
-                        tracker.record_value(session_id, &scope_key, &label, &val_raw.value);
+                        tracker.record_value(session_id, stop_generation, &scope_key, &label, &val_raw.value);
                     let mut node = debug_node_from_raw(
                         parent_variables_ref,
                         emitted,
@@ -3386,7 +4133,7 @@ pub fn expand_variable_children_enriched(
         let mut nodes = Vec::with_capacity(raw_variables.len());
         for (index, raw) in raw_variables.into_iter().enumerate() {
             let index = offset + index;
-            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            let changed = tracker.record_value(session_id, stop_generation, &scope_key, &raw.name, &raw.value);
             let mut node = debug_node_from_raw(
                 parent_variables_ref,
                 index,
@@ -3421,7 +4168,7 @@ pub fn expand_variable_children_enriched(
             continue;
         }
         if raw.name == "Static members" {
-            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            let changed = tracker.record_value(session_id, stop_generation, &scope_key, &raw.name, &raw.value);
             static_members.push(debug_node_from_raw(
                 parent_variables_ref,
                 index,
@@ -3431,7 +4178,7 @@ pub fn expand_variable_children_enriched(
                 None,
             ));
         } else if is_non_public_or_explicit_interface(&raw) {
-            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            let changed = tracker.record_value(session_id, stop_generation, &scope_key, &raw.name, &raw.value);
             non_public_members.push(debug_node_from_raw(
                 parent_variables_ref,
                 index,
@@ -3441,7 +4188,7 @@ pub fn expand_variable_children_enriched(
                 None,
             ));
         } else {
-            let changed = tracker.record_value(session_id, &scope_key, &raw.name, &raw.value);
+            let changed = tracker.record_value(session_id, stop_generation, &scope_key, &raw.name, &raw.value);
             public_members.push(debug_node_from_raw(
                 parent_variables_ref,
                 index,

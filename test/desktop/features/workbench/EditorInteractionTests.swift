@@ -87,6 +87,28 @@ struct EditorInteractionTests {
         #expect(editor.string == "int x=1;")
     }
 
+    @Test func f2RoutesToRenameAndTextFieldsOwnOptionBrackets() throws {
+        let (coordinator, scroll, session) = makeEditor(text: "var total = 1;")
+        defer { coordinator.dismantle(scrollView: scroll) }
+        let editor = session.textView
+        var commands: [EditorAssistanceKey] = []
+        editor.onAssistanceKey = { commands.append($0); return true }
+        let f2 = try keyEvent(characters: "\u{F705}", keyCode: 120, flags: [])
+        #expect(editor.handleEditorShortcut(f2))
+        #expect(commands == [.renameSymbol])
+        editor.onAssistanceKey = { _ in false }
+        #expect(!editor.handleEditorShortcut(f2))
+
+        #expect(!isTextEntryFieldResponder(editor))
+        #expect(isTextEntryFieldResponder(NSTextView()))
+        #expect(isTextEntryFieldResponder(NSTextField()))
+
+        let optionLeft = try keyEvent(characters: "[", keyCode: 33, flags: .option)
+        let optionRight = try keyEvent(characters: "]", keyCode: 30, flags: .option)
+        #expect(optionLeft.modifierFlags.contains(.option))
+        #expect(optionRight.modifierFlags.contains(.option))
+    }
+
     // MARK: - #49 Bracket highlighting
 
     @Test("Bracket highlight marks only the corresponding nested pair without touching selection or undo")

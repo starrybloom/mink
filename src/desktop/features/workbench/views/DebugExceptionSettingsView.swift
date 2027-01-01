@@ -42,23 +42,27 @@ public enum DebugExceptionSettingsSupport {
     }
 
     public static func canToggleThrown(_ capabilities: ExceptionCapabilities?) -> Bool {
-        capabilities?.supportsThrown ?? true
+        guard let capabilities, capabilities.isKnown else { return true }
+        return capabilities.supportsThrown
     }
 
     public static func canToggleUserUnhandled(_ capabilities: ExceptionCapabilities?) -> Bool {
-        capabilities?.supportsUserUnhandled ?? true
+        guard let capabilities, capabilities.isKnown else { return true }
+        return capabilities.supportsUserUnhandled
     }
 
     public static func canTogglePerType(_ capabilities: ExceptionCapabilities?) -> Bool {
-        capabilities?.supportsPerTypeFilters ?? true
+        guard let capabilities, capabilities.isKnown else { return true }
+        return capabilities.supportsPerTypeFilters
     }
 
     public static func canAddCustomExceptions(_ capabilities: ExceptionCapabilities?) -> Bool {
-        capabilities?.supportsPerTypeFilters ?? true
+        guard let capabilities, capabilities.isKnown else { return true }
+        return capabilities.supportsPerTypeFilters
     }
 
     public static func capabilityBannerMessage(for capabilities: ExceptionCapabilities?) -> String? {
-        guard let capabilities else { return nil }
+        guard let capabilities, capabilities.isKnown else { return nil }
         guard !capabilities.supportsThrown || !capabilities.supportsUserUnhandled || !capabilities.supportsPerTypeFilters else {
             return nil
         }
@@ -112,6 +116,16 @@ public struct DebugExceptionSettingsView: View {
 
             if isAddingException {
                 addCustomExceptionBar
+                if let error = controller.exceptionAddError {
+                    Text(error)
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.fail.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 6)
+                        .background(MinkPalette.rail.color)
+                        .accessibilityIdentifier("debug.exceptions.addError")
+                }
                 MinkHairlineDivider()
             }
 
@@ -259,6 +273,7 @@ public struct DebugExceptionSettingsView: View {
             Button("Cancel") {
                 isAddingException = false
                 newExceptionType = ""
+                controller.exceptionAddError = nil
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -271,9 +286,11 @@ public struct DebugExceptionSettingsView: View {
     private func submitCustomException() {
         let trimmed = newExceptionType.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, canAddCustom else { return }
-        controller.addCustomExceptionRule(trimmed)
-        newExceptionType = ""
-        isAddingException = false
+        controller.addCustomExceptionRule(trimmed) { added in
+            guard added else { return }
+            newExceptionType = ""
+            isAddingException = false
+        }
     }
 
     private func capabilityBanner(_ message: String) -> some View {
@@ -336,7 +353,52 @@ public struct DebugExceptionSettingsView: View {
             .accessibilityHidden(true)
     }
 
+    /// Only for adapters that cannot filter per type: one pair of checkboxes sets the category (#846).
+    private var showsCategoryToggles: Bool {
+        !DebugExceptionSettingsSupport.canTogglePerType(capabilities)
+    }
+
     private func categoryHeader(_ group: DebugExceptionSettingsSupport.ExceptionCategoryGroup) -> some View {
+        HStack(spacing: 12) {
+            categoryDisclosure(group)
+            if showsCategoryToggles {
+                categoryToggle(group, title: "Thrown", isOn: group.rules.allSatisfy(\.breakWhenThrown),
+                               enabled: DebugExceptionSettingsSupport.canToggleThrown(capabilities)) { value in
+                    (value, group.rules.allSatisfy(\.breakOnUserUnhandled))
+                }
+                categoryToggle(group, title: "User-unhandled", isOn: group.rules.allSatisfy(\.breakOnUserUnhandled),
+                               enabled: DebugExceptionSettingsSupport.canToggleUserUnhandled(capabilities)) { value in
+                    (group.rules.allSatisfy(\.breakWhenThrown), value)
+                }
+                .padding(.trailing, 8)
+            }
+        }
+        .background(MinkPalette.rail.color)
+    }
+
+    private func categoryToggle(
+        _ group: DebugExceptionSettingsSupport.ExceptionCategoryGroup,
+        title: String,
+        isOn: Bool,
+        enabled: Bool,
+        values: @escaping (Bool) -> (thrown: Bool, userUnhandled: Bool)
+    ) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { isOn },
+            set: {
+                let next = values($0)
+                controller.setExceptionCategory(
+                    group.category, breakWhenThrown: next.thrown, breakOnUserUnhandled: next.userUnhandled)
+            }
+        ))
+        .toggleStyle(.checkbox)
+        .font(MinkTypography.font(for: .meta))
+        .disabled(!enabled)
+        .accessibilityLabel("\(group.category): break when \(title.lowercased())")
+        .accessibilityIdentifier("debug.exceptions.group.\(group.category).\(title.lowercased())")
+    }
+
+    private func categoryDisclosure(_ group: DebugExceptionSettingsSupport.ExceptionCategoryGroup) -> some View {
         let isCollapsed = collapsedCategories.contains(group.category)
         return Button {
             if isCollapsed {

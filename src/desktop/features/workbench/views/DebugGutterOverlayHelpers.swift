@@ -64,7 +64,7 @@ public enum DebugLineHighlightKind: String, Sendable, Equatable, Hashable, CaseI
 public struct DebugGutterLineState: Sendable, Equatable, Hashable {
     public let line: UInt32
     public let breakpointGlyph: DebugGutterGlyphKind?
-    public let breakpointRecord: BreakpointRecord?
+    public let breakpointRecord: SessionBreakpoint?
     public let highlight: DebugLineHighlightKind
     public let showNextStatementArrow: Bool
     public let showCallerArrow: Bool
@@ -75,7 +75,7 @@ public struct DebugGutterLineState: Sendable, Equatable, Hashable {
     public init(
         line: UInt32,
         breakpointGlyph: DebugGutterGlyphKind? = nil,
-        breakpointRecord: BreakpointRecord? = nil,
+        breakpointRecord: SessionBreakpoint? = nil,
         highlight: DebugLineHighlightKind = .none,
         showNextStatementArrow: Bool = false,
         showCallerArrow: Bool = false,
@@ -131,7 +131,7 @@ public enum DebugOverlayPalette {
 
     // PerfTip pill beside paused line (#253)
     public static let perfTipFill = MinkColorToken(lightHex: "#EEF2F7", darkHex: "#2C313B")
-    public static let perfTipBorder = MinkColorToken(lightHex: "#CAD3DF", darkHex: "#454C59")
+    public static let perfTipBorder = MinkColorToken(lightHex: "#647183", darkHex: "#8A95A5")
     public static let perfTipText = MinkColorToken(lightHex: "#465466", darkHex: "#B4BECE")
     public static let perfTipIcon = MinkColorToken(lightHex: "#92520B", darkHex: "#EDAB78")
 }
@@ -139,31 +139,40 @@ public enum DebugOverlayPalette {
 // MARK: - Pure Resolvers & PerfTip Formatter
 
 public enum DebugGutterOverlayHelpers {
-    /// Tooltip explaining wall-clock execution time for PerfTips (#253).
-    public static let perfTipTooltip =
-        "Elapsed wall-clock execution time since the previous pause or launch. Excludes time spent paused in the debugger. Click to open Diagnostic Tools."
+    /// Tooltip explaining wall-clock execution time for PerfTips (#253, #883).
+    public static let perfTipTooltip = "Elapsed ≤ 42 ms wall-clock, including I/O and waits"
 
-    /// Formats elapsed milliseconds into a concise PerfTip label (`#253`).
-    public static func formatPerfTipText(elapsedMs: UInt64) -> String {
+    public static func perfTipTooltip(elapsedMs: UInt64) -> String {
+        "Elapsed \(perfTipBoundText(elapsedMs)) wall-clock, including I/O and waits"
+    }
+
+    /// Formats an elapsed bound as `≤ 42 ms` or `≤ 1.25 s`, saturating without overflow (#883).
+    public static func perfTipBoundText(_ elapsedMs: UInt64) -> String {
         if elapsedMs < 1_000 {
-            return "<= \(elapsedMs) ms elapsed"
+            return "≤ \(elapsedMs) ms"
         }
-        let centiseconds = (elapsedMs + 5) / 10
+        // Quotient/remainder rounding never overflows near UInt64.max.
+        let centiseconds = elapsedMs / 10 + (elapsedMs % 10 >= 5 ? 1 : 0)
         let whole = centiseconds / 100
         let fraction = centiseconds % 100
         return String(
-            format: "<= %llu.%02llu s elapsed",
+            format: "≤ %llu.%02llu s",
             locale: Locale(identifier: "en_US_POSIX"),
             whole,
             fraction
         )
     }
 
-    /// Classifies a `BreakpointRecord` into its gutter glyph kind, taking
+    /// Formats elapsed milliseconds into a concise PerfTip label (`#253`, `#883`).
+    public static func formatPerfTipText(elapsedMs: UInt64) -> String {
+        "\(perfTipBoundText(elapsedMs)) elapsed"
+    }
+
+    /// Classifies a `SessionBreakpoint` into its gutter glyph kind, taking
     /// condition/hit-count settings, enabled state, verification state, and
     /// relocation between `requestedLine` and `boundLine` into account.
     public static func glyphKind(
-        for record: BreakpointRecord,
+        for record: SessionBreakpoint,
         atLine line: UInt32? = nil,
         isSessionActive: Bool = true
     ) -> DebugGutterGlyphKind {
@@ -206,7 +215,7 @@ public enum DebugGutterOverlayHelpers {
     }
 
     /// Returns whether a breakpoint has an active condition or hit count.
-    public static func hasConditionOrHitCount(_ record: BreakpointRecord) -> Bool {
+    public static func hasConditionOrHitCount(_ record: SessionBreakpoint) -> Bool {
         if let condition = record.condition?.trimmingCharacters(in: .whitespacesAndNewlines),
            !condition.isEmpty {
             return true
@@ -259,7 +268,7 @@ public enum DebugGutterOverlayHelpers {
     public static func lineState(
         for filePath: String,
         line: UInt32,
-        breakpoints: [BreakpointRecord],
+        breakpoints: [SessionBreakpoint],
         activeExecutionFrame: DebugStackFrame?,
         selectedCallerFrame: DebugStackFrame?,
         activeException: ExceptionHelperInfo?,
@@ -312,7 +321,7 @@ public enum DebugGutterOverlayHelpers {
     }
 
     private static func buildTooltip(
-        record: BreakpointRecord?,
+        record: SessionBreakpoint?,
         glyph: DebugGutterGlyphKind?,
         highlight: DebugLineHighlightKind,
         activeException: ExceptionHelperInfo?
@@ -381,7 +390,11 @@ public enum DebugGutterAppKitDrawing {
     }
 
     /// Draws any of the 10 breakpoint glyph states into `rect`.
-    public static func drawBreakpointGlyph(_ kind: DebugGutterGlyphKind, in rect: NSRect) {
+    public static func drawBreakpointGlyph(
+        _ kind: DebugGutterGlyphKind,
+        in rect: NSRect,
+        isConditional: Bool = false
+    ) {
         let side = min(rect.width, rect.height)
         guard side > 2 else { return }
         let circleRect = NSRect(
@@ -392,56 +405,41 @@ public enum DebugGutterAppKitDrawing {
         )
         let fillColor = MinkPalette.breakpointFill.dynamicNSColor
         let strokeColor = MinkPalette.breakpointStroke.dynamicNSColor
+        let innerMark = MinkPalette.canvas.dynamicNSColor
+        let showsPlus = isConditional || kind.isConditional
 
         switch kind {
-        case .verified:
+        case .verified, .conditionalVerified:
             fillColor.setFill()
             NSBezierPath(ovalIn: circleRect).fill()
             strokeColor.setStroke()
             let ring = NSBezierPath(ovalIn: circleRect.insetBy(dx: 0.5, dy: 0.5))
             ring.lineWidth = 1
             ring.stroke()
+            if showsPlus { drawPlusMark(in: circleRect, color: innerMark) }
 
-        case .conditionalVerified:
-            fillColor.setFill()
-            NSBezierPath(ovalIn: circleRect).fill()
-            drawPlusMark(in: circleRect, color: .white)
-
-        case .pending:
+        case .pending, .conditionalPending:
             fillColor.withAlphaComponent(0.22).setFill()
             NSBezierPath(ovalIn: circleRect).fill()
             strokeColor.setStroke()
             let ring = NSBezierPath(ovalIn: circleRect.insetBy(dx: 1, dy: 1))
             ring.lineWidth = 1.5
             ring.stroke()
+            if showsPlus { drawPlusMark(in: circleRect, color: strokeColor) }
 
-        case .conditionalPending:
-            fillColor.withAlphaComponent(0.22).setFill()
-            NSBezierPath(ovalIn: circleRect).fill()
+        case .disabled, .conditionalDisabled:
             strokeColor.setStroke()
             let ring = NSBezierPath(ovalIn: circleRect.insetBy(dx: 1, dy: 1))
             ring.lineWidth = 1.5
             ring.stroke()
-            drawPlusMark(in: circleRect, color: strokeColor)
-
-        case .disabled:
-            strokeColor.setStroke()
-            let ring = NSBezierPath(ovalIn: circleRect.insetBy(dx: 1, dy: 1))
-            ring.lineWidth = 1.5
-            ring.stroke()
-
-        case .conditionalDisabled:
-            strokeColor.setStroke()
-            let ring = NSBezierPath(ovalIn: circleRect.insetBy(dx: 1, dy: 1))
-            ring.lineWidth = 1.5
-            ring.stroke()
-            drawPlusMark(in: circleRect, color: strokeColor)
+            if showsPlus { drawPlusMark(in: circleRect, color: strokeColor) }
 
         case .warning:
             strokeColor.setStroke()
             let ring = NSBezierPath(ovalIn: circleRect.insetBy(dx: 1, dy: 1))
             ring.lineWidth = 1.5
             ring.stroke()
+            if showsPlus { drawPlusMark(in: circleRect, color: strokeColor) }
             drawWarningBadge(in: circleRect, isRejected: false)
 
         case .rejected:
@@ -449,6 +447,7 @@ public enum DebugGutterAppKitDrawing {
             let ring = NSBezierPath(ovalIn: circleRect.insetBy(dx: 1, dy: 1))
             ring.lineWidth = 1.5
             ring.stroke()
+            if showsPlus { drawPlusMark(in: circleRect, color: strokeColor) }
             drawWarningBadge(in: circleRect, isRejected: true)
 
         case .relocatedSource:
@@ -458,12 +457,13 @@ public enum DebugGutterAppKitDrawing {
             let pattern: [CGFloat] = [2.2, 1.8]
             ring.setLineDash(pattern, count: pattern.count, phase: 0)
             ring.stroke()
+            if showsPlus { drawPlusMark(in: circleRect, color: strokeColor) }
 
         case .relocatedTarget:
             fillColor.setFill()
             NSBezierPath(ovalIn: circleRect).fill()
             let inner = circleRect.insetBy(dx: side * 0.30, dy: side * 0.30)
-            NSColor.white.setFill()
+            innerMark.setFill()
             NSBezierPath(ovalIn: inner).fill()
         }
     }
@@ -573,7 +573,7 @@ public enum DebugGutterAppKitDrawing {
         fill.setFill()
         tri.fill()
 
-        let ink = isRejected ? NSColor.white : DebugOverlayPalette.warningBadgeInk.dynamicNSColor
+        let ink = isRejected ? MinkPalette.canvas.dynamicNSColor : DebugOverlayPalette.warningBadgeInk.dynamicNSColor
         let mark = NSBezierPath()
         mark.move(to: NSPoint(x: badgeRect.midX, y: badgeRect.minY + badgeSize * 0.34))
         mark.line(to: NSPoint(x: badgeRect.midX, y: badgeRect.minY + badgeSize * 0.64))
@@ -691,63 +691,75 @@ public struct DebugExceptionBoltShape: Shape {
     }
 }
 
-/// SwiftUI view rendering any `DebugGutterGlyphKind` for gutters, peeks, and lists.
+/// Single SwiftUI glyph view shared by the gutter overlays, Breakpoints window and peek (#867).
 @MainActor
 public struct DebugBreakpointGlyphView: View {
     public let kind: DebugGutterGlyphKind
+    public let isConditional: Bool
+    public let isSessionActive: Bool
     public let size: CGFloat
 
-    public init(kind: DebugGutterGlyphKind, size: CGFloat = 12) {
+    public init(
+        kind: DebugGutterGlyphKind,
+        isConditional: Bool = false,
+        isSessionActive: Bool = true,
+        size: CGFloat = 12
+    ) {
         self.kind = kind
+        self.isConditional = isConditional
+        self.isSessionActive = isSessionActive
         self.size = size
     }
 
+    private var effectiveKind: DebugGutterGlyphKind {
+        guard !isSessionActive else { return kind }
+        switch kind {
+        case .pending: return isConditional || kind.isConditional ? .conditionalVerified : .verified
+        case .conditionalPending: return .conditionalVerified
+        default: return kind
+        }
+    }
+
+    private var showsPlus: Bool {
+        isConditional || kind.isConditional
+    }
+
+    private var innerMarkColor: Color { MinkPalette.canvas.color }
+
     public var body: some View {
+        let resolved = effectiveKind
         ZStack {
-            switch kind {
-            case .verified:
+            switch resolved {
+            case .verified, .conditionalVerified:
                 Circle()
                     .fill(MinkPalette.breakpointFill.color)
                     .overlay(Circle().strokeBorder(MinkPalette.breakpointStroke.color, lineWidth: 1))
+                if showsPlus { plusOverlay(color: innerMarkColor) }
 
-            case .conditionalVerified:
-                Circle()
-                    .fill(MinkPalette.breakpointFill.color)
-                    .overlay(plusOverlay(color: .white))
-
-            case .pending:
+            case .pending, .conditionalPending:
                 Circle()
                     .fill(MinkPalette.breakpointFill.color.opacity(0.22))
                     .overlay(Circle().strokeBorder(MinkPalette.breakpointStroke.color, lineWidth: 1.5))
+                if showsPlus { plusOverlay(color: MinkPalette.breakpointStroke.color) }
 
-            case .conditionalPending:
-                Circle()
-                    .fill(MinkPalette.breakpointFill.color.opacity(0.22))
-                    .overlay(Circle().strokeBorder(MinkPalette.breakpointStroke.color, lineWidth: 1.5))
-                    .overlay(plusOverlay(color: MinkPalette.breakpointStroke.color))
-
-            case .disabled:
+            case .disabled, .conditionalDisabled:
                 Circle()
                     .strokeBorder(MinkPalette.breakpointStroke.color, lineWidth: 1.5)
-
-            case .conditionalDisabled:
-                Circle()
-                    .strokeBorder(MinkPalette.breakpointStroke.color, lineWidth: 1.5)
-                    .overlay(plusOverlay(color: MinkPalette.breakpointStroke.color))
+                if showsPlus { plusOverlay(color: MinkPalette.breakpointStroke.color) }
 
             case .warning:
                 Circle()
                     .strokeBorder(MinkPalette.breakpointStroke.color, lineWidth: 1.5)
-                    .overlay(alignment: .bottomTrailing) {
-                        warningTriangle(isRejected: false)
-                    }
+                if showsPlus { plusOverlay(color: MinkPalette.breakpointStroke.color) }
+                warningTriangle(isRejected: false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
 
             case .rejected:
                 Circle()
                     .strokeBorder(MinkPalette.breakpointStroke.color, lineWidth: 1.5)
-                    .overlay(alignment: .bottomTrailing) {
-                        warningTriangle(isRejected: true)
-                    }
+                if showsPlus { plusOverlay(color: MinkPalette.breakpointStroke.color) }
+                warningTriangle(isRejected: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
 
             case .relocatedSource:
                 Circle()
@@ -755,20 +767,21 @@ public struct DebugBreakpointGlyphView: View {
                         DebugOverlayPalette.relocatedAccent.color.opacity(0.8),
                         style: StrokeStyle(lineWidth: 1.25, dash: [2.2, 1.8])
                     )
+                if showsPlus { plusOverlay(color: MinkPalette.breakpointStroke.color) }
 
             case .relocatedTarget:
                 Circle()
                     .fill(MinkPalette.breakpointFill.color)
                     .overlay(
                         Circle()
-                            .fill(Color.white)
+                            .fill(innerMarkColor)
                             .frame(width: size * 0.4, height: size * 0.4)
                     )
             }
         }
         .frame(width: size, height: size)
-        .accessibilityLabel(kind.accessibilityLabel)
-        .accessibilityIdentifier("debug.gutter.bp.\(kind.rawValue)")
+        .accessibilityLabel(resolved.accessibilityLabel)
+        .accessibilityIdentifier("debug.gutter.bp.\(resolved.rawValue)")
     }
 
     private func plusOverlay(color: Color) -> some View {
@@ -784,14 +797,25 @@ public struct DebugBreakpointGlyphView: View {
 
     private func warningTriangle(isRejected: Bool) -> some View {
         ZStack {
-            Circle()
+            Triangle()
                 .fill(isRejected ? MinkPalette.breakpointFill.color : DebugOverlayPalette.warningBadgeFill.color)
-                .frame(width: size * 0.56, height: size * 0.56)
+                .frame(width: size * 0.6, height: size * 0.56)
             Text(isRejected ? "×" : "!")
-                .font(.system(size: max(6.5, size * 0.44), weight: .bold))
-                .foregroundStyle(isRejected ? Color.white : DebugOverlayPalette.warningBadgeInk.color)
+                .font(.system(size: max(6, size * 0.4), weight: .bold))
+                .foregroundStyle(isRejected ? innerMarkColor : DebugOverlayPalette.warningBadgeInk.color)
         }
-        .offset(x: size * 0.16, y: size * 0.16)
+        .offset(x: size * 0.12, y: size * 0.12)
+    }
+}
+
+private struct Triangle: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
 }
 
@@ -836,14 +860,14 @@ public struct DebugRunToClickGlyphView: View {
 /// Settings gear (opens inline peek) and Disable/Enable toggle.
 @MainActor
 public struct DebugGutterHoverBarView: View {
-    public let record: BreakpointRecord
+    public let record: SessionBreakpoint
     public let onOpenSettings: () -> Void
     public let onToggleEnabled: () -> Void
 
     @State private var hoveredButton: String?
 
     public init(
-        record: BreakpointRecord,
+        record: SessionBreakpoint,
         onOpenSettings: @escaping () -> Void,
         onToggleEnabled: @escaping () -> Void
     ) {

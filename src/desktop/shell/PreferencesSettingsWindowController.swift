@@ -6,7 +6,7 @@ import SwiftUI
 /// directly when `Notification.Name("MinkShowExtensions")` is posted.
 private final class DebuggerSettingsBridge {
     var resolutionProvider: (() -> DebugAdapterResolution?)?
-    var retry: (() -> Void)?
+    var retry: (() async -> Void)?
 }
 
 @MainActor
@@ -25,7 +25,7 @@ public final class PreferencesSettingsWindowController: NSWindowController {
         get { debuggerBridge.resolutionProvider }
         set { debuggerBridge.resolutionProvider = newValue }
     }
-    public var onRetryDebuggerAdapterCheck: (() -> Void)? {
+    public var onRetryDebuggerAdapterCheck: (() async -> Void)? {
         get { debuggerBridge.retry }
         set { debuggerBridge.retry = newValue }
     }
@@ -38,7 +38,7 @@ public final class PreferencesSettingsWindowController: NSWindowController {
         onRestartServer: (() -> Void)? = nil,
         onOpenSettingsJSON: (() -> Void)? = nil,
         debuggerAdapterResolutionProvider: (() -> DebugAdapterResolution?)? = nil,
-        onRetryDebuggerAdapterCheck: (() -> Void)? = nil
+        onRetryDebuggerAdapterCheck: (() async -> Void)? = nil
     ) {
         self.preferences = preferences
         self.plugins = plugins
@@ -60,7 +60,7 @@ public final class PreferencesSettingsWindowController: NSWindowController {
                 bridge.resolutionProvider?()
             },
             onRetryDebuggerAdapterCheck: {
-                bridge.retry?()
+                await bridge.retry?()
             }
         )
         super.init(window: nil)

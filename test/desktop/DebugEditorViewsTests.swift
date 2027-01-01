@@ -58,8 +58,8 @@ struct DebugEditorViewsTests {
         hitCountValue: UInt32? = nil,
         state: DebugBreakpointVerificationState = .verified,
         message: String? = nil
-    ) -> BreakpointRecord {
-        BreakpointRecord(
+    ) -> SessionBreakpoint {
+        SessionBreakpoint(
             id: id,
             kind: .source,
             canonicalPath: path,
@@ -128,7 +128,7 @@ struct DebugEditorViewsTests {
         session: DebugSessionSnapshot? = nil,
         frames: [DebugStackFrame]? = nil,
         exceptionHelper: ExceptionHelperInfo? = nil,
-        breakpoints: [BreakpointRecord] = [],
+        breakpoints: [SessionBreakpoint] = [],
         locals: [DebugVariableNode] = [],
         watches: [DebugWatchEntry] = [],
         pinned: [PinnedDataTipRecord] = []
@@ -186,11 +186,16 @@ struct DebugEditorViewsTests {
         backend.setWatches(watches)
         backend.setExceptionHelper(exceptionHelper)
         for tip in pinned {
-            _ = backend.pinDatatip(canonicalPath: tip.canonicalPath, line: tip.line, expression: tip.expression)
+            _ = backend.pinDatatip(canonicalPath: tip.canonicalPath, line: tip.line, expression: tip.expression, method: nil)
         }
         let controller = DebugController()
         controller.attachBackend(backend, workspaceRoot: "/workspace")
         controller.selectSession(sessionID: resolvedSession.sessionId)
+        // Bindings reach the app only through update events.
+        controller.applyBreakpointUpdate(makeBreakpointEvent(
+            workspacePath: "/workspace", sessionId: resolvedSession.sessionId,
+            breakpoints: breakpoints, warningMessage: nil
+        ))
         return (controller, backend)
     }
 
@@ -353,19 +358,24 @@ struct DebugEditorViewsTests {
 
     // MARK: - 3. PerfTip Formatting (#253)
 
-    @Test("Formats PerfTip elapsed time for milliseconds and seconds with explanatory tooltip")
+    @Test("Formats PerfTip elapsed time with ≤, checked UInt64 rounding, and I/O tooltip (#253, #883)")
     func perfTipFormatting() {
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 0) == "<= 0 ms elapsed")
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 42) == "<= 42 ms elapsed")
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 999) == "<= 999 ms elapsed")
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 1_000) == "<= 1.00 s elapsed")
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 1_250) == "<= 1.25 s elapsed")
-        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 12_345) == "<= 12.35 s elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 0) == "≤ 0 ms elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 42) == "≤ 42 ms elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 999) == "≤ 999 ms elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 1_000) == "≤ 1.00 s elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 1_250) == "≤ 1.25 s elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: 12_345) == "≤ 12.35 s elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: UInt64.max) == "≤ 18446744073709551.62 s elapsed")
+        #expect(DebugGutterOverlayHelpers.formatPerfTipText(elapsedMs: UInt64.max - 4) == "≤ 18446744073709551.61 s elapsed")
 
-        let tooltip = DebugGutterOverlayHelpers.perfTipTooltip.lowercased()
-        #expect(tooltip.contains("wall-clock"))
-        #expect(tooltip.contains("excludes"))
-        #expect(tooltip.contains("paused"))
+        let exactTooltip = "Elapsed ≤ 42 ms wall-clock, including I/O and waits"
+        #expect(DebugGutterOverlayHelpers.perfTipTooltip == exactTooltip)
+        #expect(DebugGutterOverlayHelpers.perfTipTooltip(elapsedMs: 42) == exactTooltip)
+        #expect(
+            DebugGutterOverlayHelpers.perfTipTooltip(elapsedMs: 1_250)
+                == "Elapsed ≤ 1.25 s wall-clock, including I/O and waits"
+        )
     }
 
     // MARK: - 4. Breakpoint Settings Peek Validation & Actions (#119)
@@ -491,7 +501,14 @@ struct DebugEditorViewsTests {
 
     @Test("DataTip popover supports pin, watch, cycle-safe expansion, and inline editing checks")
     func dataTipPopoverActionsAndCycleSafety() {
-        let (controller, backend) = makePausedController()
+        let editLocal = DebugVariableNode(
+            id: "local-order",
+            name: "order",
+            value: "Order { Id = 42, Total = 199.95 }",
+            typeName: "SampleApp.Order",
+            canSetValue: true
+        )
+        let (controller, backend) = makePausedController(locals: [editLocal])
         let evalResult = DebugEvaluateResult(
             sessionID: 1,
             stopGeneration: 1,
@@ -517,9 +534,51 @@ struct DebugEditorViewsTests {
         #expect(controller.activeHoverDataTip == evalResult)
         #expect(DebugDataTipHelpers.canEditValue(controller: controller, result: evalResult))
 
-        // Cycle detection
+        // Cycle detection and non-blocking possible-cycle warning for rising references (#865)
         #expect(DebugCompactVariableTreeHelpers.isCyclic(reference: 700, ancestors: [700]))
         #expect(!DebugCompactVariableTreeHelpers.isCyclic(reference: 701, ancestors: [700]))
+        let ancestor = DebugVariableAncestorIdentity(typeName: "SampleApp.Order", value: "Order { Id = 42 }")
+        let risingRefChild = DebugVariableNode(
+            id: "next-18",
+            name: "Next",
+            value: "Order { Id = 42 }",
+            typeName: "SampleApp.Order",
+            variablesReference: 18,
+            hasChildren: true
+        )
+        #expect(!DebugCompactVariableTreeHelpers.isCyclic(reference: 18, ancestors: [15]))
+        #expect(DebugCompactVariableTreeHelpers.isPossibleCycle(node: risingRefChild, ancestors: [ancestor]))
+        #expect(DebugCompactVariableTreeHelpers.canExpand(
+            node: risingRefChild, depth: 1, maxDepth: DebugCompactVariableTreeHelpers.maxExpansionDepth, ancestors: [15]
+        ))
+        #expect(!DebugCompactVariableTreeHelpers.canExpand(
+            node: risingRefChild, depth: 10, maxDepth: DebugCompactVariableTreeHelpers.maxExpansionDepth, ancestors: [15]
+        ))
+        let equalSibling = DebugVariableNode(
+            id: "sibling",
+            name: "Other",
+            value: "Order { Id = 42 }",
+            typeName: "SampleApp.Order",
+            variablesReference: 19,
+            hasChildren: true
+        )
+        #expect(!DebugCompactVariableTreeHelpers.isPossibleCycle(node: equalSibling, ancestors: []))
+
+        // Root Set Value only for a current top-level local or argument, never members/computed expressions.
+        #expect(DebugDataTipHelpers.canEditValue(controller: controller, result: evalResult))
+        let memberResult = DebugEvaluateResult(
+            sessionID: 1, stopGeneration: 1, frameID: 100,
+            expression: "order.Total", value: "199.95", typeName: "decimal"
+        )
+        let computedResult = DebugEvaluateResult(
+            sessionID: 1, stopGeneration: 1, frameID: 100,
+            expression: "x + paramValue", value: "3", typeName: "int"
+        )
+        #expect(!DebugDataTipHelpers.canEditValue(controller: controller, result: memberResult))
+        #expect(!DebugDataTipHelpers.canEditValue(controller: controller, result: computedResult))
+        #expect(DebugDataTipHelpers.isEditableTopLevelExpression("order", locals: [editLocal]))
+        #expect(!DebugDataTipHelpers.isEditableTopLevelExpression("order.Total", locals: [editLocal]))
+        #expect(!DebugDataTipHelpers.isEditableTopLevelExpression("x + paramValue", locals: [editLocal]))
 
         // Pin to source & add watch
         controller.pinDataTip(filePath: "/workspace/OrderService.cs", line: 42, expression: evalResult.expression)
@@ -568,6 +627,156 @@ struct DebugEditorViewsTests {
 
         controller.clearAllPinnedDataTips()
         #expect(controller.pinnedDataTips.isEmpty)
+    }
+
+    @Test("Pinned DataTip cards format hex and concise types without mutating raw records and show explicit refresh (#871)")
+    func pinnedDataTipFormattingAndOffsetClamp() {
+        _ = NSApplication.shared
+        let (controller, _) = makePausedController()
+        controller.autoEvaluatePinnedValues = false
+        let record = PinnedDataTipRecord(
+            id: "pin-format",
+            canonicalPath: "/workspace/OrderService.cs",
+            line: 42,
+            expression: "count",
+            value: "65",
+            typeName: "System.Int32",
+            isAvailable: true
+        )
+
+        func auditText() -> String {
+            let elements = AccessibilityAuditHelper.audit(
+                DebugPinnedDataTipCardView(controller: controller, record: record),
+                size: CGSize(width: 340, height: 170)
+            )
+            return (elements.compactMap(\.label) + elements.compactMap(\.title) + elements.compactMap(\.value))
+                .joined(separator: "\n")
+        }
+
+        let rawText = auditText()
+        #expect(rawText.contains("65"))
+        #expect(rawText.contains("int"))
+        #expect(!rawText.contains("System.Int32"))
+        #expect(record.value == "65")
+        #expect(record.typeName == "System.Int32")
+
+        controller.hexadecimalDisplay = true
+        let hexText = auditText()
+        #expect(hexText.contains("0x00000041"))
+        #expect(hexText.contains("int"))
+        #expect(record.value == "65")
+
+        let elements = AccessibilityAuditHelper.audit(
+            DebugPinnedDataTipCardView(controller: controller, record: record),
+            size: CGSize(width: 340, height: 170)
+        )
+        #expect(elements.contains { $0.identifier == "debug.pinnedTip.refresh.pin-format" })
+
+        let baseOrigin = CGPoint(x: 200, y: 100)
+        let viewport = CGSize(width: 800, height: 600)
+        let left = DebugPinnedDataTipPresentation.clampedOffset(
+            proposedOffset: CGPoint(x: -1000, y: 0),
+            baseOrigin: baseOrigin,
+            viewportSize: viewport,
+            collapsed: false
+        )
+        #expect(left.x == 8 - baseOrigin.x)
+        let right = DebugPinnedDataTipPresentation.clampedOffset(
+            proposedOffset: CGPoint(x: 1000, y: 0),
+            baseOrigin: baseOrigin,
+            viewportSize: viewport,
+            collapsed: false
+        )
+        #expect(right.x == viewport.width - DebugPinnedDataTipCardView.preferredWidth - 8 - baseOrigin.x)
+        let top = DebugPinnedDataTipPresentation.clampedOffset(
+            proposedOffset: CGPoint(x: 0, y: -1000),
+            baseOrigin: baseOrigin,
+            viewportSize: viewport,
+            collapsed: false
+        )
+        #expect(top.y == 8 - baseOrigin.y)
+        let bottom = DebugPinnedDataTipPresentation.clampedOffset(
+            proposedOffset: CGPoint(x: 0, y: 1000),
+            baseOrigin: baseOrigin,
+            viewportSize: viewport,
+            collapsed: false
+        )
+        #expect(bottom.y == viewport.height - 96 - 8 - baseOrigin.y)
+        let back = DebugPinnedDataTipPresentation.clampedOffset(
+            proposedOffset: .zero,
+            baseOrigin: baseOrigin,
+            viewportSize: viewport,
+            collapsed: false
+        )
+        #expect(back == .zero)
+    }
+
+    @Test("Dragging a pinned DataTip follows the pointer one-to-one (#985)")
+    func pinnedDataTipDragFollowsPointer() throws {
+        _ = NSApplication.shared
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        let (controller, _) = makePausedController()
+        controller.pinDataTip(filePath: "/workspace/OrderService.cs", line: 42, expression: "order.Total")
+        let record = try #require(controller.pinnedDataTipsForFile("/workspace/OrderService.cs").first)
+        let baseOrigin = CGPoint(x: 200, y: 100)
+        let viewport = CGSize(width: 800, height: 600)
+        let overlaySize = DebugPinnedDataTipPresentation.overlaySize(collapsed: false)
+        let root = ZStack(alignment: .topLeading) {
+            Color.clear
+            DebugPinnedDataTipCardView(
+                controller: controller,
+                record: record,
+                viewportSize: viewport,
+                baseOrigin: baseOrigin,
+                overlaySize: overlaySize
+            )
+        }
+        .frame(width: 360, height: 200, alignment: .topLeading)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 360, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.ignoresMouseEvents = false
+        let hosting = NSHostingView(rootView: root)
+        hosting.frame = NSRect(x: 0, y: 0, width: 360, height: 200)
+        window.contentView = hosting
+        window.setFrameOrigin(NSPoint(x: -3000, y: -3000))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); window.close() }
+        window.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let startViewPoint = NSPoint(x: 16, y: hosting.isFlipped ? 13 : 200 - 13)
+        let startWindowPoint = hosting.convert(startViewPoint, to: nil)
+        func event(_ type: NSEvent.EventType, dx: CGFloat, number: Int) throws -> NSEvent {
+            let location = NSPoint(x: startWindowPoint.x + dx, y: startWindowPoint.y)
+            return try #require(NSEvent.mouseEvent(
+                with: type,
+                location: location,
+                modifierFlags: [],
+                timestamp: Double(number) * 0.01,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: number,
+                clickCount: 1,
+                pressure: 1
+            ))
+        }
+        window.sendEvent(try event(.leftMouseDown, dx: 0, number: 1))
+        for step in 1...10 {
+            window.sendEvent(try event(.leftMouseDragged, dx: CGFloat(step) * 10, number: step + 1))
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
+        }
+        window.sendEvent(try event(.leftMouseUp, dx: 100, number: 12))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let updated = try #require(controller.pinnedDataTipsForFile("/workspace/OrderService.cs").first)
+        #expect(abs(updated.offsetX - 100) < 1.5, "card moved \(updated.offsetX) pt for 100 pt pointer travel")
+        #expect(abs(updated.offsetY) < 1.5)
     }
 
     // MARK: - 9. AI Context Preview & Agent Context Host (#142)
@@ -978,6 +1187,7 @@ struct DebugEditorViewsTests {
             documentPath: filePath,
             documentFileName: (filePath as NSString).lastPathComponent
         )
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
         if !diagnosticMarkers.isEmpty {
             session.textView.diagnosticMarkers = diagnosticMarkers
         }
@@ -1933,5 +2143,435 @@ struct DebugEditorViewsTests {
         coordinator.dismantle(scrollView: scrollView)
         #expect(textView.shouldProtectDebugHoverAtCurrentPointer == nil)
         #expect(textView.onDebugHoverMonitorNeedsUpdate == nil)
+    }
+
+    @Test("Editor context menu availability follows idle, running, paused and historical states (#848)")
+    func editorContextMenuAvailability() throws {
+        _ = NSApplication.shared
+        let file = "/workspace/OrderService.cs"
+        let text = "var total = 42;\nvar next = total;\n"
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/workspace")
+        controller.defaultLaunchRequest = DebugLaunchRequest(
+            projectPath: "/workspace/App.csproj",
+            targetPath: "/workspace/App.csproj",
+            programPath: "/workspace/bin/App",
+            workingDir: "/workspace"
+        )
+        let hosted = hostEditorForTest(filePath: file, text: text, controller: controller, cursorLine: 1)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+        hosted.session.textView.setSelectedRange(NSRange(location: 4, length: 5))
+        let rows1 = try Self.lineYRange(forLine: 1, in: hosted.session.textView, relativeTo: hosted.session.textView)
+        let event = try Self.makeSyntheticMouseEvent(
+            type: .rightMouseDown,
+            pointInView: NSPoint(x: 80, y: CGFloat(rows1.lowerBound + rows1.upperBound) / 2),
+            in: hosted.session.textView,
+            window: hosted.window
+        )
+        func menuItems() throws -> [String: NSMenuItem] {
+            let menu = try #require(hosted.session.textView.menu(for: event))
+            // What AppKit does as the menu opens; it must not re-enable items (#848).
+            menu.update()
+            var items: [String: NSMenuItem] = [:]
+            for item in menu.items where !item.isSeparatorItem {
+                items[item.title] = item
+            }
+            return items
+        }
+
+        let idle = try menuItems()
+        #expect(idle["Toggle Breakpoint"]?.isEnabled == true)
+        #expect(idle["Breakpoint Conditions…"]?.isEnabled == true)
+        #expect(idle["Run to Cursor"]?.isEnabled == true)
+        #expect(idle["Add Watch"]?.isEnabled == true)
+        #expect(idle["QuickWatch…"]?.isEnabled == false)
+        #expect(idle["Pin DataTip"]?.isEnabled == false)
+        #expect(idle["Ask AI about Frame"]?.isEnabled == false)
+
+        let running = Self.makeSession(stage: .running, currentFile: file, currentLine: 1)
+        backend.setSession(running)
+        controller.selectSession(sessionID: 1)
+        let runningItems = try menuItems()
+        #expect(runningItems["Run to Cursor"]?.isEnabled == false)
+        #expect(runningItems["Ask AI about Frame"]?.isEnabled == false)
+        #expect(runningItems["QuickWatch…"]?.isEnabled == false)
+        #expect(runningItems["Toggle Breakpoint"]?.isEnabled == true)
+
+        let paused = Self.makeSession(stage: .paused, currentFile: file, currentLine: 1)
+        backend.setSession(paused)
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main")])
+        backend.setCallStack([Self.makeFrame(file: file, line: 1)], forThread: 10)
+        controller.selectSession(sessionID: 1)
+        let pausedItems = try menuItems()
+        #expect(pausedItems["Run to Cursor"]?.isEnabled == true)
+        #expect(pausedItems["QuickWatch…"]?.isEnabled == true)
+        #expect(pausedItems["Pin DataTip"]?.isEnabled == true)
+        #expect(pausedItems["Ask AI about Frame"]?.isEnabled == true)
+
+        let historical = DebugHistoricalSnapshot(
+            snapshotID: 7,
+            sessionID: 1,
+            stopGeneration: 1,
+            timestampMs: 1_000,
+            reason: .breakpoint,
+            sourceFile: file,
+            sourceLine: 1,
+            elapsedMs: 42,
+            activeThreadID: 10,
+            frames: [Self.makeFrame(file: file, line: 1)]
+        )
+        backend.setHistoricalSnapshots([historical], for: 1)
+        backend.setStepBackwardHandler { _ in historical }
+        controller.stepBackward()
+        #expect(controller.isHistoricalMode)
+        let historicalItems = try menuItems()
+        #expect(historicalItems["Ask AI about Frame"]?.isEnabled == true)
+        #expect(historicalItems["Add Watch"]?.isEnabled == false)
+        #expect(historicalItems["QuickWatch…"]?.isEnabled == false)
+        #expect(historicalItems["Pin DataTip"]?.isEnabled == false)
+        #expect(historicalItems["Run to Cursor"]?.isEnabled == true)
+        #expect(historicalItems["Toggle Breakpoint"]?.isEnabled == true)
+    }
+
+    @Test("AI Context Preview clears on send, keeps open on failure, and Agent host is framed (#852)")
+    func aiContextPreviewAndAgentHostFraming() throws {
+        let locals = [
+            DebugVariableNode(id: "loc-1", name: "order", value: "{ Id = 42 }", typeName: "Order")
+        ]
+        let (controller, _) = makePausedController(locals: locals)
+        controller.configureAIProvider(.available)
+        controller.prepareAIContextForFrame()
+
+        let host = DebugAgentContextHostView(controller: controller)
+        let emptyAudit = AccessibilityAuditHelper.audit(
+            host,
+            size: CGSize(width: 320, height: 420),
+            appearance: .darkAqua
+        )
+        let emptyText = (
+            emptyAudit.compactMap(\.label)
+                + emptyAudit.compactMap(\.title)
+                + emptyAudit.compactMap(\.value)
+                + emptyAudit.compactMap(\.identifier)
+        ).joined(separator: "\n")
+        #expect(emptyText.contains("Agent"))
+        #expect(emptyText.contains("No debug context attached"))
+        #expect(emptyAudit.contains { $0.identifier == "debug.aiContext.agentHost.dismiss" })
+
+        let overlayShowing = DebugEditorOverlayHostView(
+            controller: controller,
+            filePath: "/workspace/OrderService.cs",
+            lineYPosition: { _ in 20 },
+            showModalSheets: true
+        )
+        let showingAudit = AccessibilityAuditHelper.audit(
+            overlayShowing,
+            size: CGSize(width: 800, height: 600),
+            appearance: .darkAqua
+        )
+        #expect(showingAudit.contains { $0.identifier == "debug.aiContext.preview" })
+
+        let overlayHidden = DebugEditorOverlayHostView(
+            controller: controller,
+            filePath: "/workspace/OrderService.cs",
+            lineYPosition: { _ in 20 },
+            showModalSheets: false
+        )
+        let hiddenAudit = AccessibilityAuditHelper.audit(
+            overlayHidden,
+            size: CGSize(width: 800, height: 600),
+            appearance: .darkAqua
+        )
+        #expect(!hiddenAudit.contains { $0.identifier == "debug.aiContext.preview" })
+
+        controller.onRequestAgentHandoff = nil
+        #expect(!controller.sendReviewedAIContextToAgent())
+        #expect(controller.activeAIContextPreview != nil)
+        #expect(controller.aiContextErrorMessage == "Agent handoff is unavailable.")
+
+        var handedOff: [DebugAIContextPreview] = []
+        controller.onRequestAgentHandoff = { handedOff.append($0) }
+        #expect(controller.sendReviewedAIContextToAgent())
+        #expect(handedOff.count == 1)
+        #expect(controller.activeAIContextPreview == nil)
+        #expect(controller.handedOffAgentContext?.id == handedOff[0].id)
+
+        let attachedAudit = AccessibilityAuditHelper.audit(
+            host,
+            size: CGSize(width: 320, height: 420),
+            appearance: .darkAqua
+        )
+        let attachedText = (
+            attachedAudit.compactMap(\.label)
+                + attachedAudit.compactMap(\.title)
+                + attachedAudit.compactMap(\.value)
+        ).joined(separator: "\n")
+        #expect(attachedText.contains("Debug Context Attached"))
+
+        controller.dismissHandedOffAgentContext()
+        #expect(controller.handedOffAgentContext == nil)
+    }
+
+    @Test("Run to Click compares canonical file path and line across files (#848)")
+    func runToClickComparesPathAndLine() throws {
+        _ = NSApplication.shared
+        let activeFile = "/workspace/OrderService.cs"
+        let otherFile = "/workspace/Order.cs"
+        let paused = Self.makeSession(stage: .paused, currentFile: activeFile, currentLine: 5)
+        let (controller, _) = makePausedController(
+            session: paused,
+            frames: [Self.makeFrame(file: activeFile, line: 5)]
+        )
+        #expect(DebugEditorOverlayHostLayout.isRunToClickSuppressed(line: 5, filePath: activeFile, controller: controller))
+        #expect(DebugEditorOverlayHostLayout.isRunToClickSuppressed(line: 5, filePath: "/workspace/./OrderService.cs", controller: controller))
+        #expect(!DebugEditorOverlayHostLayout.isRunToClickSuppressed(line: 5, filePath: otherFile, controller: controller))
+        #expect(!DebugEditorOverlayHostLayout.isRunToClickSuppressed(line: 6, filePath: activeFile, controller: controller))
+
+        let text = [
+            "class Order",
+            "{",
+            "    void Run()",
+            "    {",
+            "        var value = 1;",
+            "    }",
+            "}",
+        ].joined(separator: "\n")
+        let hosted = hostEditorForTest(filePath: otherFile, text: text, controller: controller, cursorLine: 5)
+        defer {
+            hosted.coordinator.dismantle(scrollView: hosted.scrollView)
+            hosted.window.close()
+        }
+        let rows5 = try Self.lineYRange(forLine: 5, in: hosted.session.textView, relativeTo: hosted.session.textView)
+        let hover = try Self.makeSyntheticMouseEvent(
+            type: .mouseMoved,
+            pointInView: NSPoint(x: 80, y: CGFloat(rows5.lowerBound + rows5.upperBound) / 2),
+            in: hosted.session.textView,
+            window: hosted.window
+        )
+        hosted.session.textView.mouseMoved(with: hover)
+        #expect(hosted.geometry.hoveredEditorLine == 5)
+    }
+
+    // MARK: - 11. Narrow editor overlays (#868)
+
+    @Test("Shared clamp-and-flip places measured overlays below or above the anchor line (#868)")
+    func clampedFlippedOverlayPlacement() {
+        let below = DebugEditorOverlayHostLayout.clampedFlippedOrigin(
+            anchorLineY: 100,
+            lineHeight: 20,
+            gap: 4,
+            proposedX: 80,
+            overlaySize: CGSize(width: 400, height: 100),
+            viewportSize: CGSize(width: 800, height: 400),
+            padding: 12
+        )
+        #expect(!below.flippedAbove)
+        #expect(below.origin == CGPoint(x: 80, y: 124))
+        #expect(below.size == CGSize(width: 400, height: 100))
+
+        let above = DebugEditorOverlayHostLayout.clampedFlippedOrigin(
+            anchorLineY: 360,
+            lineHeight: 20,
+            gap: 4,
+            proposedX: 80,
+            overlaySize: CGSize(width: 400, height: 100),
+            viewportSize: CGSize(width: 800, height: 400),
+            padding: 12
+        )
+        #expect(above.flippedAbove)
+        #expect(above.origin.y == 256)
+        #expect(above.origin.y + above.size.height <= 360)
+
+        let clampedHorizontally = DebugEditorOverlayHostLayout.clampedFlippedOrigin(
+            anchorLineY: 100,
+            lineHeight: 20,
+            gap: 4,
+            proposedX: 700,
+            overlaySize: CGSize(width: 400, height: 100),
+            viewportSize: CGSize(width: 800, height: 400),
+            padding: 12
+        )
+        #expect(clampedHorizontally.origin.x == 388)
+
+        let capped = DebugEditorOverlayHostLayout.clampedFlippedOrigin(
+            anchorLineY: 100,
+            lineHeight: 20,
+            gap: 4,
+            proposedX: 80,
+            overlaySize: CGSize(width: 900, height: 700),
+            viewportSize: CGSize(width: 800, height: 400),
+            padding: 12
+        )
+        #expect(capped.size == CGSize(width: 776, height: 376))
+    }
+
+    @Test("Long exception stack trace caps to viewport and keeps actions pinned (#868)")
+    func longStackTraceExceptionHelperCapsAndPinsActions() throws {
+        _ = NSApplication.shared
+        let file = "/workspace/OrderService.cs"
+        let longTrace = (1...40)
+            .map { "at OrderService.ProcessFrame\($0)() in OrderService.cs:line \($0)" }
+            .joined(separator: "\n")
+        let helper = Self.makeExceptionHelper(
+            failureDetail: longTrace,
+            sourceFile: file,
+            sourceLine: 8
+        )
+        let (controller, _) = makePausedController(exceptionHelper: helper)
+        let host = DebugEditorOverlayHostView(
+            controller: controller,
+            filePath: file,
+            lineYPosition: { line in CGFloat(line) * 21 },
+            lineHeight: 21
+        )
+        let viewport = CGSize(width: 900, height: 600)
+        let elements = AccessibilityAuditHelper.audit(host, size: viewport)
+        let hostElement = try #require(elements.first { $0.identifier == "debug.editorOverlayHost" })
+        let hostTop = hostElement.frame.maxY
+        func topInViewport(_ element: AccessibleElementSnapshot) -> CGFloat {
+            hostTop - element.frame.maxY
+        }
+        func bottomInViewport(_ element: AccessibleElementSnapshot) -> CGFloat {
+            hostTop - element.frame.minY
+        }
+
+        let stack = try #require(elements.first { $0.identifier == "debug.exceptionHelper.stackTrace" })
+        let detail = try #require(elements.first { $0.identifier == "debug.exceptionHelper.failureDetail" })
+        // The stack trace content is taller than its capped viewport and scrolls.
+        #expect(detail.frame.height > stack.frame.height)
+        #expect(stack.frame.height <= viewport.height - 24 - 180)
+        let copy = try #require(elements.first { $0.identifier == "debug.exceptionHelper.copyDetails" })
+        let ai = try #require(elements.first { $0.identifier == "debug.exceptionHelper.analyzeAI" })
+        let settings = try #require(elements.first { $0.identifier == "debug.exceptionHelper.settingsToggle" })
+        // Actions remain visible inside the capped card and viewport.
+        #expect(topInViewport(copy) >= 0)
+        #expect(bottomInViewport(copy) <= viewport.height - 12 + 1)
+        #expect(bottomInViewport(ai) <= viewport.height - 12 + 1)
+        #expect(bottomInViewport(settings) <= viewport.height + 1)
+        #expect(topInViewport(stack) >= 0)
+    }
+
+    @Test("Exception Helper is as tall as its content and keeps its last row in a short window (#868)")
+    func exceptionHelperSizesToContent() throws {
+        _ = NSApplication.shared
+        let file = "/workspace/OrderService.cs"
+        func frames(trace: String, height: CGFloat) throws -> (card: CGFloat, settingsBottom: CGFloat) {
+            let helper = Self.makeExceptionHelper(failureDetail: trace, sourceFile: file, sourceLine: 8)
+            let (controller, _) = makePausedController(exceptionHelper: helper)
+            let host = DebugEditorOverlayHostView(
+                controller: controller,
+                filePath: file,
+                lineYPosition: { line in CGFloat(line) * 21 },
+                lineHeight: 21
+            )
+            let elements = AccessibilityAuditHelper.audit(host, size: CGSize(width: 900, height: height))
+            let hostTop = try #require(elements.first { $0.identifier == "debug.editorOverlayHost" }).frame.maxY
+            let close = try #require(elements.first { $0.identifier == "debug.exceptionHelper.close" })
+            let settings = try #require(elements.first { $0.identifier == "debug.exceptionHelper.settingsToggle" })
+            // Header top to last row bottom stands for the card.
+            return (close.frame.maxY - settings.frame.minY, hostTop - settings.frame.minY)
+        }
+        let short = try frames(trace: "at OrderService.Create()", height: 900)
+        #expect(short.card < 500, "card is \(short.card) pt tall")
+        let longTrace = (1...40).map { "at OrderService.Frame\($0)()" }.joined(separator: "\n")
+        let long = try frames(trace: longTrace, height: 500)
+        #expect(long.settingsBottom <= 500 - 12 + 1, "settings row ends at \(long.settingsBottom)")
+    }
+
+    @Test("Exception Helper scrolls its rows when the window is too short for them (#868)")
+    func exceptionHelperScrollsInVeryShortViewport() throws {
+        _ = NSApplication.shared
+        let file = "/workspace/OrderService.cs"
+        let trace = (1...40).map { "at OrderService.Frame\($0)()" }.joined(separator: "\n")
+        let helper = Self.makeExceptionHelper(failureDetail: trace, sourceFile: file, sourceLine: 8)
+        let (controller, _) = makePausedController(exceptionHelper: helper)
+        let card = DebugExceptionHelperCardView(controller: controller, helper: helper, maxHeight: 220)
+        let renderer = ImageRenderer(content: card)
+        renderer.proposedSize = ProposedViewSize(width: 900, height: 900)
+        let height = try #require(renderer.cgImage).height
+        #expect(height <= 220, "card is \(height) pt tall")
+
+        let host = NSHostingView(rootView: card)
+        let window = NSWindow(contentRect: CGRect(x: -4000, y: -4000, width: 460, height: 220),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        // The outer scroll view holds the rows that do not fit, so the last one stays reachable.
+        let outer = try #require(scrollViews(in: host).first)
+        #expect(try #require(outer.documentView).frame.height > outer.frame.height)
+    }
+
+    @Test("Breakpoint peek with error near bottom edge flips above its line and pins footer (#868)")
+    func breakpointPeekFlipsAboveLineNearBottomEdge() throws {
+        _ = NSApplication.shared
+        let file = "/workspace/OrderService.cs"
+        let (controller, _) = makePausedController()
+        controller.openBreakpointSettingsPeek(filePath: file, line: 21)
+        controller.editingHitCountOperator = .equal
+        controller.editingHitCountValueText = "0"
+        controller.saveBreakpointSettings()
+        #expect(controller.editingBreakpointError != nil)
+
+        let lineHeight: CGFloat = 21
+        let lineY: CGFloat = 21 * lineHeight
+        let host = DebugEditorOverlayHostView(
+            controller: controller,
+            filePath: file,
+            lineYPosition: { line in line == 21 ? lineY : CGFloat(line) * lineHeight },
+            lineHeight: lineHeight
+        )
+        let viewport = CGSize(width: 900, height: 500)
+        let elements = AccessibilityAuditHelper.audit(host, size: viewport)
+        let hostElement = try #require(elements.first { $0.identifier == "debug.editorOverlayHost" })
+        let hostTop = hostElement.frame.maxY
+        func topInViewport(_ element: AccessibleElementSnapshot) -> CGFloat {
+            hostTop - element.frame.maxY
+        }
+        func bottomInViewport(_ element: AccessibleElementSnapshot) -> CGFloat {
+            hostTop - element.frame.minY
+        }
+
+        let close = try #require(elements.first { $0.identifier == "debug.bpPeek.close" })
+        let save = try #require(elements.first { $0.identifier == "debug.bpPeek.save" })
+        let cancel = try #require(elements.first { $0.identifier == "debug.bpPeek.cancel" })
+        let error = try #require(elements.first { $0.identifier == "debug.bpPeek.error" })
+        // With no room below the line, the whole card (footer included) sits above it.
+        #expect(bottomInViewport(error) < lineY)
+        #expect(bottomInViewport(save) < lineY)
+        #expect(bottomInViewport(cancel) < lineY)
+        #expect(topInViewport(close) >= 12 - 1)
+        // Content-sized card: the footer ends just above the line, and the card does not
+        // stretch up to the viewport's top.
+        #expect(lineY - bottomInViewport(save) < 32)
+        #expect(topInViewport(close) > 100)
+        #expect(topInViewport(save) >= topInViewport(error))
+        #expect(topInViewport(cancel) >= topInViewport(error))
+        #expect(bottomInViewport(save) >= topInViewport(save))
+    }
+}
+
+@Suite("Editor overlays leave the viewport with their line (#974)")
+struct DebugOverlayVisibilityTests {
+    @Test("A line counts as visible only when it is wholly inside the editor")
+    @MainActor
+    func visibility() {
+        func visible(_ y: CGFloat) -> Bool {
+            DebugEditorOverlayHostLayout.isLineVisible(lineY: y, lineHeight: 20, viewportHeight: 200)
+        }
+        #expect(visible(0))
+        #expect(visible(180))
+        #expect(!visible(-5))
+        #expect(!visible(-400))
+        #expect(!visible(181))
+        #expect(!visible(900))
     }
 }
