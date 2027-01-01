@@ -532,6 +532,8 @@ pub struct DebugTimelineBatchAppended {
 pub struct DebugTimelineEvictionInfo {
     pub evicted_count: u64,
     pub retained_from_ms: Option<u64>,
+    #[uniffi(default = None)]
+    pub output_retained_from_ms: Option<u64>,
 }
 
 /// One Diagnostic Tools telemetry sample.
