@@ -179,6 +179,8 @@ extension DesktopAppKitTestSuite {
             #expect(tall.contains("Return sends one line"))
             #expect(!short.contains("Return sends one line"))
             #expect(short.contains("Send Input"))
+            // Process name and PID stay in the accessibility text of the folded row.
+            #expect(short.contains("PID 1234"))
         }
 
         @Test("Diagnostic Tools shows scoped label and interval-aware empty states across tabs")
