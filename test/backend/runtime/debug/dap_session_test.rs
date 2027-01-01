@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1114,64 +1115,89 @@ fn processes_parse_macos_ps_output_handles_truncated_comm_and_spaces() {
 
 #[test]
 fn processes_detect_dotnet_sockets_heuristics_filters_and_sorting() {
-    let temp = TempDir::new("processes");
-    let dir_one = temp.path().join("tmpdir");
-    let dir_two = temp.path().join("tmp");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    // Unix socket paths are limited to 104 bytes on macOS.
+    let temp_path = PathBuf::from("/tmp").join(format!(
+        "m964-{}-{}",
+        std::process::id(),
+        nanos % 1_000_000_000
+    ));
+    let dir_one = temp_path.join("a");
+    let dir_two = temp_path.join("b");
     std::fs::create_dir_all(&dir_one).unwrap();
     std::fs::create_dir_all(&dir_two).unwrap();
-    let socket_one = dir_one.join("dotnet-diagnostic-200-12345-socket");
-    let socket_two = dir_two.join("dotnet-diagnostic-300-999-socket");
-    std::fs::write(&socket_one, b"").unwrap();
-    std::fs::write(&socket_two, b"").unwrap();
+
+    let current_pid = std::process::id();
+    let live_socket = dir_one.join(format!("dotnet-diagnostic-{current_pid}-12345-socket"));
+    let stale_socket = dir_one.join(format!("dotnet-diagnostic-{current_pid}-0000000000-socket"));
+    drop(UnixListener::bind(&stale_socket).unwrap());
+    let _live_listener = UnixListener::bind(&live_socket).unwrap();
+
+    let mut stale_child = Command::new("sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let child_pid = stale_child.id();
+    let child_stale_socket = dir_two.join(format!("dotnet-diagnostic-{child_pid}-999-socket"));
+    drop(UnixListener::bind(&child_stale_socket).unwrap());
+    assert!(child_stale_socket.exists());
+
+    std::fs::write(dir_one.join("dotnet-diagnostic-450-1-socket"), b"").unwrap();
     std::fs::write(dir_one.join("dotnet-diagnostic-bad-123-socket"), b"").unwrap();
     std::fs::write(dir_one.join("unrelated-diagnostic-400-1-socket"), b"").unwrap();
 
     let sockets = diagnostic_socket_map_in(&[dir_one.clone(), dir_two.clone()]);
-    assert_eq!(sockets.len(), 2);
-    assert_eq!(sockets.get(&200), Some(&socket_one));
-    assert_eq!(sockets.get(&300), Some(&socket_two));
+    assert_eq!(sockets.len(), 1);
+    assert_eq!(sockets.get(&current_pid), Some(&live_socket));
+    assert!(!sockets.contains_key(&child_pid));
 
-    let ps_output = concat!(
-        "  200 islam            myapp           /opt/my app/myapp --serve\n",
-        "  300 islam            dotnet           dotnet /tmp/App.dll\n",
-        "  400 islam            worker           /usr/bin/worker --serve\n",
-        "  500 islam            tool             tool /tmp/Tool.dll\n",
+    let ps_output = format!(
+        "  {current_pid} islam            myapp           /opt/my app/myapp --serve\n  400 islam            worker          /usr/bin/worker --serve\n  450 islam            worker          /usr/bin/worker2 --serve\n  500 islam            tool            tool /tmp/Tool.dll\n  {child_pid} islam            sleep           sleep 30\n"
     );
-    let parsed = parse_ps_output(ps_output);
-    assert_eq!(parsed.len(), 4);
+    let parsed = parse_ps_output(&ps_output);
+    assert_eq!(parsed.len(), 5);
     let processes = build_process_infos(&parsed, &sockets, &|process| match process.pid {
-        200 => ("myapp".to_string(), "arm64".to_string()),
-        300 => ("dotnet".to_string(), "x86_64".to_string()),
-        400 => ("worker".to_string(), "arm64".to_string()),
-        500 => ("tool".to_string(), "arm64".to_string()),
-        _ => ("unknown".to_string(), "arm64".to_string()),
+        pid if pid == current_pid => ("myapp".to_string(), "arm64".to_string()),
+        400 | 450 => ("worker".to_string(), "arm64".to_string()),
+        500 => ("tool".to_string(), "x86_64".to_string()),
+        _ => ("sleep".to_string(), "arm64".to_string()),
     });
     let by_pid = |pid: u32| processes.iter().find(|process| process.pid == pid).unwrap();
 
-    let app = by_pid(200);
+    let app = by_pid(current_pid);
     assert!(
         app.is_dotnet,
-        "diagnostic socket must badge .NET even for apphosts"
+        "live diagnostic socket must badge .NET even for apphosts"
     );
     assert_eq!(
         app.diagnostic_socket_path.as_deref(),
-        Some(socket_one.to_string_lossy().as_ref())
+        Some(live_socket.to_string_lossy().as_ref()),
+        "the stale candidate sorts first but the live socket must be chosen"
     );
     assert_eq!(app.architecture, "arm64");
     assert_eq!(app.command_line, "/opt/my app/myapp --serve");
     assert_eq!(app.name, "myapp");
 
-    let dotnet = by_pid(300);
-    assert!(dotnet.is_dotnet);
-    assert_eq!(
-        dotnet.diagnostic_socket_path.as_deref(),
-        Some(socket_two.to_string_lossy().as_ref())
-    );
-    assert_eq!(dotnet.architecture, "x86_64");
-
     let worker = by_pid(400);
     assert!(!worker.is_dotnet);
     assert!(worker.diagnostic_socket_path.is_none());
+
+    let regular = by_pid(450);
+    assert!(!regular.is_dotnet);
+    assert!(regular.diagnostic_socket_path.is_none());
+
+    let reused = by_pid(child_pid);
+    assert!(
+        !reused.is_dotnet,
+        "a leftover socket matching a reused PID must not badge .NET"
+    );
+    assert!(reused.diagnostic_socket_path.is_none());
 
     let tool = by_pid(500);
     assert!(
@@ -1180,20 +1206,30 @@ fn processes_detect_dotnet_sockets_heuristics_filters_and_sorting() {
     );
     assert!(tool.diagnostic_socket_path.is_none());
 
+    let _ = stale_child.kill();
+    let _ = stale_child.wait();
+
     let dotnet_only = filter_processes(processes.clone(), true, "", ProcessSort::Pid);
+    let mut expected_dotnet = vec![current_pid, 500];
+    expected_dotnet.sort();
     assert_eq!(
         dotnet_only
             .iter()
             .map(|process| process.pid)
             .collect::<Vec<_>>(),
-        vec![200, 300, 500]
+        expected_dotnet
     );
     let searched = filter_processes(processes.clone(), false, "MY APP", ProcessSort::Pid);
     assert_eq!(searched.len(), 1);
-    assert_eq!(searched[0].pid, 200);
-    let by_number = filter_processes(processes.clone(), false, "300", ProcessSort::Pid);
+    assert_eq!(searched[0].pid, current_pid);
+    let by_number = filter_processes(
+        processes.clone(),
+        false,
+        &current_pid.to_string(),
+        ProcessSort::Pid,
+    );
     assert_eq!(by_number.len(), 1);
-    assert_eq!(by_number[0].pid, 300);
+    assert_eq!(by_number[0].pid, current_pid);
     let by_name = filter_processes(processes.clone(), false, "", ProcessSort::Name);
     let names: Vec<&str> = by_name
         .iter()
@@ -1217,6 +1253,7 @@ fn processes_detect_dotnet_sockets_heuristics_filters_and_sorting() {
             .iter()
             .all(|process| !process.is_dotnet)
     );
+    let _ = std::fs::remove_dir_all(&temp_path);
 }
 
 #[test]
