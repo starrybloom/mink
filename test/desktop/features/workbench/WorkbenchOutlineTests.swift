@@ -278,10 +278,13 @@ struct WorkbenchOutlineWorkbenchTests {
         #expect(vm.inspectorWidth == WorkbenchPropertiesModel.defaultWidth)
         vm.selectInspector(.outline)
         #expect(vm.inspectorWidth == 336)
+        let editorSession = vm.editorSession(for: id)
         let openElements = AccessibilityAuditHelper.audit(
             WorkbenchView(viewModel: vm, usesLiveResponsiveLayout: true),
             size: CGSize(width: 1280, height: 900)
         )
+        #expect(editorSession.textView.superview == nil)
+        #expect(editorSession.textView.delegate == nil)
         let openIDs = openElements.compactMap(\.identifier)
         #expect(openIDs.filter { $0 == "workbench.outline.title" }.count == 1)
         #expect(openIDs.filter { $0 == "workbench.outline.close" }.count == 1)
@@ -299,6 +302,8 @@ struct WorkbenchOutlineWorkbenchTests {
             WorkbenchView(viewModel: vm, usesLiveResponsiveLayout: true),
             size: CGSize(width: 1280, height: 900)
         )
+        #expect(editorSession.textView.superview == nil)
+        #expect(editorSession.textView.delegate == nil)
         let hiddenIDs = hiddenElements.compactMap(\.identifier)
         #expect(!hiddenIDs.contains("workbench.outline.title"))
         #expect(!hiddenIDs.contains("workbench.outline.panel"))
@@ -312,6 +317,8 @@ struct WorkbenchOutlineWorkbenchTests {
             WorkbenchView(viewModel: vm, usesLiveResponsiveLayout: true),
             size: CGSize(width: 1280, height: 900)
         )
+        #expect(editorSession.textView.superview == nil)
+        #expect(editorSession.textView.delegate == nil)
         let reopenedIDs = reopenedElements.compactMap(\.identifier)
         #expect(reopenedIDs.filter { $0 == "workbench.outline.title" }.count == 1)
         #expect(reopenedIDs.filter { $0 == "workbench.outline.row.\(root.id)" }.count == 1)
