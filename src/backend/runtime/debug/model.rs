@@ -652,14 +652,48 @@ pub struct HotReloadRudeEdit {
     pub line: Option<u32>,
 }
 
+/// Outcome classification for one Hot Reload attempt (#836).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HotReloadApplyOutcome {
+    Applied,
+    NoChanges,
+    Rejected,
+    RunningRequired,
+    Uncertain,
+    /// Some modules were updated and others were not; updates cannot roll back.
+    PartiallyApplied,
+}
+
+/// What happened to one modified module in a Hot Reload batch (#837).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HotReloadModuleStatus {
+    Acknowledged,
+    Failed,
+    Unknown,
+    Unattempted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HotReloadModuleResult {
+    pub assembly_name: String,
+    pub status: HotReloadModuleStatus,
+    pub reason: Option<String>,
+}
+
 /// Payload for [`crate::events::Event::DebugHotReloadUpdated`] (#259).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HotReloadApplyResult {
     pub session_id: u64,
     pub applied: bool,
     pub applied_file_count: u32,
+    pub outcome: HotReloadApplyOutcome,
     pub summary: String,
     pub rude_edits: Vec<HotReloadRudeEdit>,
     pub requires_rebuild_and_restart: bool,
     pub error_message: Option<String>,
+    #[uniffi(default = 0)]
+    pub batch_id: u64,
+    /// One entry per modified module; empty when none got as far as validation.
+    #[uniffi(default = [])]
+    pub modules: Vec<HotReloadModuleResult>,
 }
