@@ -3264,39 +3264,119 @@ public func FfiConverterTypeWorkspaceTools_lift(_ handle: UInt64) throws -> Work
 
 
 /**
- * Canonical breakpoint record emitted to the UI.
+ * How one debug session bound a breakpoint.
+ */
+public struct BreakpointBinding: Equatable, Hashable {
+    public var breakpointId: String
+    public var sessionId: UInt64
+    public var state: BreakpointVerificationState
+    public var boundLine: UInt32?
+    public var message: String?
+    /**
+     * Source file a function breakpoint resolved to.
+     */
+    public var sourcePath: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(breakpointId: String, sessionId: UInt64, state: BreakpointVerificationState, boundLine: UInt32?, message: String?, 
+        /**
+         * Source file a function breakpoint resolved to.
+         */sourcePath: String?) {
+        self.breakpointId = breakpointId
+        self.sessionId = sessionId
+        self.state = state
+        self.boundLine = boundLine
+        self.message = message
+        self.sourcePath = sourcePath
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BreakpointBinding: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBreakpointBinding: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BreakpointBinding {
+        return
+            try BreakpointBinding(
+                breakpointId: FfiConverterString.read(from: &buf), 
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                state: FfiConverterTypeBreakpointVerificationState.read(from: &buf), 
+                boundLine: FfiConverterOptionUInt32.read(from: &buf), 
+                message: FfiConverterOptionString.read(from: &buf), 
+                sourcePath: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BreakpointBinding, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.breakpointId, into: &buf)
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterTypeBreakpointVerificationState.write(value.state, into: &buf)
+        FfiConverterOptionUInt32.write(value.boundLine, into: &buf)
+        FfiConverterOptionString.write(value.message, into: &buf)
+        FfiConverterOptionString.write(value.sourcePath, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBreakpointBinding_lift(_ buf: RustBuffer) throws -> BreakpointBinding {
+    return try FfiConverterTypeBreakpointBinding.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBreakpointBinding_lower(_ value: BreakpointBinding) -> RustBuffer {
+    return FfiConverterTypeBreakpointBinding.lower(value)
+}
+
+
+/**
+ * Saved breakpoint definition. What an adapter made of it lives in
+ * [`BreakpointBinding`], one per session.
  */
 public struct BreakpointRecord: Equatable, Hashable {
     public var id: String
     public var kind: BreakpointKind
     public var canonicalPath: String?
     public var requestedLine: UInt32?
-    public var boundLine: UInt32?
     public var functionName: String?
     public var enabled: Bool
     public var condition: String?
     public var hitCountOperator: HitCountOperator?
     public var hitCountValue: UInt32?
-    public var verificationState: BreakpointVerificationState
-    public var verificationMessage: String?
-    public var sessionId: UInt64?
+    /**
+     * Why the definition cannot be sent to any adapter.
+     */
+    public var validationError: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, kind: BreakpointKind, canonicalPath: String?, requestedLine: UInt32?, boundLine: UInt32?, functionName: String?, enabled: Bool, condition: String?, hitCountOperator: HitCountOperator?, hitCountValue: UInt32?, verificationState: BreakpointVerificationState, verificationMessage: String?, sessionId: UInt64?) {
+    public init(id: String, kind: BreakpointKind, canonicalPath: String?, requestedLine: UInt32?, functionName: String?, enabled: Bool, condition: String?, hitCountOperator: HitCountOperator?, hitCountValue: UInt32?, 
+        /**
+         * Why the definition cannot be sent to any adapter.
+         */validationError: String?) {
         self.id = id
         self.kind = kind
         self.canonicalPath = canonicalPath
         self.requestedLine = requestedLine
-        self.boundLine = boundLine
         self.functionName = functionName
         self.enabled = enabled
         self.condition = condition
         self.hitCountOperator = hitCountOperator
         self.hitCountValue = hitCountValue
-        self.verificationState = verificationState
-        self.verificationMessage = verificationMessage
-        self.sessionId = sessionId
+        self.validationError = validationError
     }
 
     
@@ -3319,15 +3399,12 @@ public struct FfiConverterTypeBreakpointRecord: FfiConverterRustBuffer {
                 kind: FfiConverterTypeBreakpointKind.read(from: &buf), 
                 canonicalPath: FfiConverterOptionString.read(from: &buf), 
                 requestedLine: FfiConverterOptionUInt32.read(from: &buf), 
-                boundLine: FfiConverterOptionUInt32.read(from: &buf), 
                 functionName: FfiConverterOptionString.read(from: &buf), 
                 enabled: FfiConverterBool.read(from: &buf), 
                 condition: FfiConverterOptionString.read(from: &buf), 
                 hitCountOperator: FfiConverterOptionTypeHitCountOperator.read(from: &buf), 
                 hitCountValue: FfiConverterOptionUInt32.read(from: &buf), 
-                verificationState: FfiConverterTypeBreakpointVerificationState.read(from: &buf), 
-                verificationMessage: FfiConverterOptionString.read(from: &buf), 
-                sessionId: FfiConverterOptionUInt64.read(from: &buf)
+                validationError: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -3336,15 +3413,12 @@ public struct FfiConverterTypeBreakpointRecord: FfiConverterRustBuffer {
         FfiConverterTypeBreakpointKind.write(value.kind, into: &buf)
         FfiConverterOptionString.write(value.canonicalPath, into: &buf)
         FfiConverterOptionUInt32.write(value.requestedLine, into: &buf)
-        FfiConverterOptionUInt32.write(value.boundLine, into: &buf)
         FfiConverterOptionString.write(value.functionName, into: &buf)
         FfiConverterBool.write(value.enabled, into: &buf)
         FfiConverterOptionString.write(value.condition, into: &buf)
         FfiConverterOptionTypeHitCountOperator.write(value.hitCountOperator, into: &buf)
         FfiConverterOptionUInt32.write(value.hitCountValue, into: &buf)
-        FfiConverterTypeBreakpointVerificationState.write(value.verificationState, into: &buf)
-        FfiConverterOptionString.write(value.verificationMessage, into: &buf)
-        FfiConverterOptionUInt64.write(value.sessionId, into: &buf)
+        FfiConverterOptionString.write(value.validationError, into: &buf)
     }
 }
 
@@ -3369,16 +3443,32 @@ public func FfiConverterTypeBreakpointRecord_lift(_ buf: RustBuffer) throws -> B
  */
 public struct BreakpointUpdateEvent: Equatable, Hashable {
     public var workspacePath: String
+    /**
+     * Session whose bindings changed, if the update came from one.
+     */
     public var sessionId: UInt64?
     public var breakpoints: [BreakpointRecord]
+    /**
+     * Bindings of every live session. A breakpoint without an entry for a
+     * session is not bound in it.
+     */
+    public var bindings: [BreakpointBinding]
     public var warningMessage: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(workspacePath: String, sessionId: UInt64?, breakpoints: [BreakpointRecord], warningMessage: String?) {
+    public init(workspacePath: String, 
+        /**
+         * Session whose bindings changed, if the update came from one.
+         */sessionId: UInt64?, breakpoints: [BreakpointRecord], 
+        /**
+         * Bindings of every live session. A breakpoint without an entry for a
+         * session is not bound in it.
+         */bindings: [BreakpointBinding], warningMessage: String?) {
         self.workspacePath = workspacePath
         self.sessionId = sessionId
         self.breakpoints = breakpoints
+        self.bindings = bindings
         self.warningMessage = warningMessage
     }
 
@@ -3401,6 +3491,7 @@ public struct FfiConverterTypeBreakpointUpdateEvent: FfiConverterRustBuffer {
                 workspacePath: FfiConverterString.read(from: &buf), 
                 sessionId: FfiConverterOptionUInt64.read(from: &buf), 
                 breakpoints: FfiConverterSequenceTypeBreakpointRecord.read(from: &buf), 
+                bindings: FfiConverterSequenceTypeBreakpointBinding.read(from: &buf), 
                 warningMessage: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -3409,6 +3500,7 @@ public struct FfiConverterTypeBreakpointUpdateEvent: FfiConverterRustBuffer {
         FfiConverterString.write(value.workspacePath, into: &buf)
         FfiConverterOptionUInt64.write(value.sessionId, into: &buf)
         FfiConverterSequenceTypeBreakpointRecord.write(value.breakpoints, into: &buf)
+        FfiConverterSequenceTypeBreakpointBinding.write(value.bindings, into: &buf)
         FfiConverterOptionString.write(value.warningMessage, into: &buf)
     }
 }
@@ -14962,6 +15054,31 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBreakpointBinding: FfiConverterRustBuffer {
+    typealias SwiftType = [BreakpointBinding]
+
+    public static func write(_ value: [BreakpointBinding], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBreakpointBinding.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BreakpointBinding] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BreakpointBinding]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBreakpointBinding.read(from: &buf))
         }
         return seq
     }

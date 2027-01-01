@@ -20,7 +20,7 @@ use crate::debug::dap::{
     DapFunctionBreakpoint, DapProcessEvent, DapStoppedEvent, DapThreadEvent,
 };
 use crate::debug::model::{
-    BreakpointKind, BreakpointRecord, BreakpointUpdateEvent, DebugAttachRequest, DebugEnvVar,
+    BreakpointBinding, BreakpointKind, BreakpointRecord, DebugAttachRequest, DebugEnvVar,
     DebugLaunchRequest, DebugSessionOwnership, DebugSessionSnapshot, DebugSessionStage,
     DebugSessionStage::*, DebugStartResult, DebugStopReason, ExceptionRule, FunctionBreakpointSpec,
     SourceBreakpointSpec,
@@ -476,7 +476,7 @@ impl DebugSession {
         {
             return None;
         }
-        self.clear_transient_only();
+        let had_bindings = lock(&self.breakpoints).end_session(self.session_id);
         let active = self.active_session_id.load(Ordering::SeqCst);
         if active == self.session_id {
             self.active_session_id.store(0, Ordering::SeqCst);
@@ -501,6 +501,14 @@ impl DebugSession {
             self.snapshot_from(state)
         });
         crate::events::dispatch(snapshot.clone());
+        if had_bindings {
+            let event = lock(&self.breakpoints).update_event(
+                &self.workspace_path,
+                Some(self.session_id),
+                None,
+            );
+            crate::events::dispatch(event);
+        }
         self.spawn_adapter_cleanup();
         Some(snapshot)
     }
@@ -593,26 +601,20 @@ fn sync_source_file(session: &DebugSession, path: &str) -> Option<String> {
         Ok(dap_breakpoints) => {
             let (warning, event) = {
                 let mut store = lock(&session.breakpoints);
-                let records = store.apply_adapter_source_response(
+                store.apply_adapter_source_response(
                     session.session_id,
                     &payload.canonical_path,
                     &dap_breakpoints,
                 );
-                let warning = records.iter().find_map(|record| {
-                    if record.verification_state
-                        == crate::debug::model::BreakpointVerificationState::Rejected
-                    {
-                        record.verification_message.clone()
-                    } else {
-                        None
-                    }
-                });
-                let event = BreakpointUpdateEvent {
-                    workspace_path: session.workspace_path.clone(),
-                    session_id: Some(session.session_id),
-                    breakpoints: store.breakpoints(),
-                    warning_message: warning.clone(),
-                };
+                let warning = store.rejection_message(
+                    session.session_id,
+                    &store.source_breakpoints_for_path(&payload.canonical_path),
+                );
+                let event = store.update_event(
+                    &session.workspace_path,
+                    Some(session.session_id),
+                    warning.clone(),
+                );
                 (warning, event)
             };
             crate::events::dispatch(event);
@@ -627,12 +629,11 @@ fn sync_source_file(session: &DebugSession, path: &str) -> Option<String> {
             ));
             let event = {
                 let store = lock(&session.breakpoints);
-                BreakpointUpdateEvent {
-                    workspace_path: session.workspace_path.clone(),
-                    session_id: Some(session.session_id),
-                    breakpoints: store.breakpoints(),
-                    warning_message: warning.clone(),
-                }
+                store.update_event(
+                    &session.workspace_path,
+                    Some(session.session_id),
+                    warning.clone(),
+                )
             };
             crate::events::dispatch(event);
             warning
@@ -659,12 +660,11 @@ fn sync_function_breakpoints(session: &DebugSession) -> Option<String> {
             store.apply_adapter_function_response(session.session_id, &[], false);
             let warning =
                 Some("The active debug adapter does not support function breakpoints.".to_string());
-            let event = BreakpointUpdateEvent {
-                workspace_path: session.workspace_path.clone(),
-                session_id: Some(session.session_id),
-                breakpoints: store.breakpoints(),
-                warning_message: warning.clone(),
-            };
+            let event = store.update_event(
+                &session.workspace_path,
+                Some(session.session_id),
+                warning.clone(),
+            );
             (warning, event)
         };
         crate::events::dispatch(event);
@@ -673,7 +673,7 @@ fn sync_function_breakpoints(session: &DebugSession) -> Option<String> {
     let requests: Vec<DapFunctionBreakpoint> = {
         let store = lock(&session.breakpoints);
         store
-            .dap_function_payload()
+            .dap_function_payload(session.session_id)
             .into_iter()
             .map(|(_, breakpoint)| breakpoint)
             .collect()
@@ -682,26 +682,14 @@ fn sync_function_breakpoints(session: &DebugSession) -> Option<String> {
         Ok(dap_breakpoints) => {
             let (warning, event) = {
                 let mut store = lock(&session.breakpoints);
-                let records = store.apply_adapter_function_response(
-                    session.session_id,
-                    &dap_breakpoints,
-                    true,
+                store.apply_adapter_function_response(session.session_id, &dap_breakpoints, true);
+                let warning =
+                    store.rejection_message(session.session_id, &store.function_breakpoints());
+                let event = store.update_event(
+                    &session.workspace_path,
+                    Some(session.session_id),
+                    warning.clone(),
                 );
-                let warning = records.iter().find_map(|record| {
-                    if record.verification_state
-                        == crate::debug::model::BreakpointVerificationState::Rejected
-                    {
-                        record.verification_message.clone()
-                    } else {
-                        None
-                    }
-                });
-                let event = BreakpointUpdateEvent {
-                    workspace_path: session.workspace_path.clone(),
-                    session_id: Some(session.session_id),
-                    breakpoints: store.breakpoints(),
-                    warning_message: warning.clone(),
-                };
                 (warning, event)
             };
             if !requests.is_empty() || function_count > 0 {
@@ -719,12 +707,11 @@ fn sync_function_breakpoints(session: &DebugSession) -> Option<String> {
             if function_count > 0 {
                 let event = {
                     let store = lock(&session.breakpoints);
-                    BreakpointUpdateEvent {
-                        workspace_path: session.workspace_path.clone(),
-                        session_id: Some(session.session_id),
-                        breakpoints: store.breakpoints(),
-                        warning_message: warning.clone(),
-                    }
+                    store.update_event(
+                        &session.workspace_path,
+                        Some(session.session_id),
+                        warning.clone(),
+                    )
                 };
                 crate::events::dispatch(event);
             }
@@ -783,12 +770,7 @@ fn clear_transient_and_resync(session: &DebugSession) {
                     &payload.canonical_path,
                     &dap_breakpoints,
                 );
-                BreakpointUpdateEvent {
-                    workspace_path: session.workspace_path.clone(),
-                    session_id: Some(session.session_id),
-                    breakpoints: store.breakpoints(),
-                    warning_message: None,
-                }
+                store.update_event(&session.workspace_path, Some(session.session_id), None)
             };
             crate::events::dispatch(event);
         }
@@ -1042,7 +1024,10 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
                         .source_breakpoints_for_path(file)
                         .into_iter()
                         .filter(|record| {
-                            record.bound_line == Some(line) || record.requested_line == Some(line)
+                            record.requested_line == Some(line)
+                                || store
+                                    .binding(session.session_id, &record.id)
+                                    .is_some_and(|binding| binding.bound_line == Some(line))
                         })
                         .collect(),
                     _ => Vec::new(),
@@ -1113,17 +1098,18 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
                 .iter()
                 .filter(|record| {
                     record.enabled
-                        && (record.bound_line == Some(line) || record.requested_line == Some(line))
+                        && (record.requested_line == Some(line)
+                            || store
+                                .binding(session.session_id, &record.id)
+                                .is_some_and(|binding| binding.bound_line == Some(line)))
                 })
                 .collect();
-            let has_valid = matching.iter().any(|record| {
-                record.verification_state
-                    != crate::debug::model::BreakpointVerificationState::Rejected
-            });
+            let has_valid = matching
+                .iter()
+                .any(|record| !store.is_rejected(session.session_id, record));
             !has_valid
                 && matching.iter().any(|record| {
-                    record.verification_state
-                        == crate::debug::model::BreakpointVerificationState::Rejected
+                    store.is_rejected(session.session_id, record)
                         && (record.condition.is_some() || record.hit_count_value.is_some())
                 })
         };
@@ -1303,31 +1289,21 @@ fn handle_breakpoint_event(session: &Arc<DebugSession>, event: DapBreakpointEven
     let Some(breakpoint) = event.breakpoint else {
         return;
     };
-    let updated = {
-        let mut store = lock(&session.breakpoints);
-        store.apply_adapter_breakpoint_event(session.session_id, &breakpoint)
-    };
-    if updated.is_some() {
-        let event = {
-            let store = lock(&session.breakpoints);
-            let warning = store.breakpoints().into_iter().find_map(|record| {
-                if record.verification_state
-                    == crate::debug::model::BreakpointVerificationState::Rejected
-                {
-                    record.verification_message
-                } else {
-                    None
-                }
-            });
-            BreakpointUpdateEvent {
-                workspace_path: session.workspace_path.clone(),
-                session_id: Some(session.session_id),
-                breakpoints: store.breakpoints(),
-                warning_message: warning,
-            }
-        };
-        crate::events::dispatch(event);
+    if session.is_stopping_or_terminal() {
+        return;
     }
+    let event = {
+        let mut store = lock(&session.breakpoints);
+        if store
+            .apply_adapter_breakpoint_event(session.session_id, &breakpoint)
+            .is_none()
+        {
+            return;
+        }
+        let warning = store.rejection_message(session.session_id, &store.breakpoints());
+        store.update_event(&session.workspace_path, Some(session.session_id), warning)
+    };
+    crate::events::dispatch(event);
 }
 
 fn handle_process_event(session: &Arc<DebugSession>, event: DapProcessEvent) {
@@ -1571,15 +1547,7 @@ impl DebugSessionManager {
     }
 
     fn emit_idle_breakpoints(&self, warning: Option<String>) {
-        let event = {
-            let store = lock(&self.breakpoints);
-            BreakpointUpdateEvent {
-                workspace_path: self.workspace_path.clone(),
-                session_id: None,
-                breakpoints: store.breakpoints(),
-                warning_message: warning,
-            }
-        };
+        let event = lock(&self.breakpoints).update_event(&self.workspace_path, None, warning);
         crate::events::dispatch(event);
     }
 
@@ -1589,13 +1557,7 @@ impl DebugSessionManager {
             store.toggle_source_breakpoint(path, line)
         };
         let record = result.clone().into_record();
-        let warning = if record.verification_state
-            == crate::debug::model::BreakpointVerificationState::Rejected
-        {
-            record.verification_message.clone()
-        } else {
-            None
-        };
+        let warning = record.validation_error.clone();
         self.emit_idle_breakpoints(warning);
         if let Some(path) = record.canonical_path.as_deref() {
             self.sync_path_all_sessions(path);
@@ -1608,13 +1570,7 @@ impl DebugSessionManager {
             let mut store = lock(&self.breakpoints);
             store.upsert_source_breakpoint(spec)
         };
-        let warning = if record.verification_state
-            == crate::debug::model::BreakpointVerificationState::Rejected
-        {
-            record.verification_message.clone()
-        } else {
-            None
-        };
+        let warning = record.validation_error.clone();
         self.emit_idle_breakpoints(warning);
         if let Some(path) = record.canonical_path.as_deref() {
             self.sync_path_all_sessions(path);
@@ -1627,13 +1583,7 @@ impl DebugSessionManager {
             let mut store = lock(&self.breakpoints);
             store.upsert_function_breakpoint(spec)
         };
-        let warning = if record.verification_state
-            == crate::debug::model::BreakpointVerificationState::Rejected
-        {
-            record.verification_message.clone()
-        } else {
-            None
-        };
+        let warning = record.validation_error.clone();
         self.emit_idle_breakpoints(warning);
         self.sync_functions_all_sessions();
         record
@@ -1701,6 +1651,10 @@ impl DebugSessionManager {
 
     pub fn search_breakpoints(&self, query: &str) -> Vec<BreakpointRecord> {
         lock(&self.breakpoints).search_breakpoints(query)
+    }
+
+    pub fn breakpoint_bindings(&self) -> Vec<BreakpointBinding> {
+        lock(&self.breakpoints).bindings()
     }
 
     pub fn list_breakpoints(&self) -> Vec<BreakpointRecord> {
@@ -2363,9 +2317,7 @@ impl DebugSessionManager {
             }
         }
         let mut store = lock(&self.breakpoints);
-        if let Some(transient) = store.transient_stop() {
-            store.clear_transient_stop(transient.session_id);
-        }
+        store.clear_all_transient_stops();
         drop(store);
         let mut snapshots: Vec<DebugSessionSnapshot> = sessions
             .into_iter()
@@ -2547,12 +2499,7 @@ impl DebugSessionManager {
         {
             let mut store = lock(&session.breakpoints);
             store.apply_adapter_source_response(session_id, &canonical, &dap_breakpoints);
-            let event = BreakpointUpdateEvent {
-                workspace_path: session.workspace_path.clone(),
-                session_id: Some(session_id),
-                breakpoints: store.breakpoints(),
-                warning_message: None,
-            };
+            let event = store.update_event(&session.workspace_path, Some(session_id), None);
             drop(store);
             crate::events::dispatch(event);
         }

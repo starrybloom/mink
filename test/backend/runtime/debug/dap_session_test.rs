@@ -1805,9 +1805,15 @@ fn session_mock_lifecycle_running_paused_exited_single_terminal() {
         .into_iter()
         .find(|bp| bp.id == record.id)
         .unwrap();
-    assert_eq!(stored.bound_line, Some(10));
+    let binding = manager
+        .breakpoint_bindings()
+        .into_iter()
+        .find(|binding| binding.breakpoint_id == stored.id)
+        .unwrap();
+    assert_eq!(binding.session_id, session_id);
+    assert_eq!(binding.bound_line, Some(10));
     assert_eq!(
-        stored.verification_state,
+        binding.state,
         mink_runtime::debug::model::BreakpointVerificationState::Verified
     );
 
@@ -2643,7 +2649,7 @@ fn session_transient_run_to_cursor_cleanup_preserves_user_breakpoint_same_line()
             .breakpoint_store()
             .lock()
             .unwrap()
-            .transient_stop()
+            .transient_stop_for_session(session_id)
             .is_none()
     );
     let last_bp = endpoint
@@ -2703,7 +2709,7 @@ fn session_transient_run_to_cursor_cleanup_preserves_user_breakpoint_same_line()
             .breakpoint_store()
             .lock()
             .unwrap()
-            .transient_stop()
+            .transient_stop_for_session(session_id)
             .is_none()
     );
     let after = manager.list_breakpoints();
@@ -2753,7 +2759,7 @@ fn session_transient_run_to_cursor_cleanup_preserves_user_breakpoint_same_line()
             .breakpoint_store()
             .lock()
             .unwrap()
-            .transient_stop()
+            .transient_stop_for_session(session_id)
             .is_none()
     );
     let last_bp = endpoint
@@ -3107,22 +3113,21 @@ Console.WriteLine("done");
     assert!(
         wait_until(
             || {
-                manager.list_breakpoints().iter().any(|bp| {
-                    bp.requested_line == Some(breakpoint_line)
-                        && bp.bound_line == Some(breakpoint_line)
-                })
+                manager
+                    .breakpoint_bindings()
+                    .iter()
+                    .any(|binding| binding.bound_line == Some(breakpoint_line))
             },
             Duration::from_secs(5)
         ),
         "breakpoint should bind to line {breakpoint_line}: {:?}",
-        manager.list_breakpoints()
+        manager.breakpoint_bindings()
     );
-    let bound = manager.list_breakpoints().into_iter().next().unwrap();
+    let bound = manager.breakpoint_bindings().remove(0);
     assert_eq!(
-        bound.verification_state,
+        bound.state,
         mink_runtime::debug::model::BreakpointVerificationState::Verified
     );
-    assert_eq!(bound.requested_line, Some(breakpoint_line));
     assert_eq!(bound.bound_line, Some(breakpoint_line));
 
     let generation = paused.stop_generation;
@@ -3139,7 +3144,7 @@ Console.WriteLine("done");
     assert_eq!(stepped.in_flight_command, None);
 
     // Remove the loop breakpoint so Continue runs to completion.
-    assert!(manager.delete_breakpoint(&bound.id));
+    assert!(manager.delete_breakpoint(&bound.breakpoint_id));
     assert!(manager.continue_session(session_id).unwrap());
     let exited = wait_for_session(
         &manager,
@@ -3352,9 +3357,9 @@ fn exhausted_equal_breakpoints_stop_adapter_loop_and_preserve_other_breakpoints(
         // Unrelated edits must keep the exhausted breakpoint suppressed.
         manager.upsert_source_breakpoint(sample_source_spec(&source, 30));
         let updated_other = manager
-            .list_breakpoints()
+            .breakpoint_bindings()
             .into_iter()
-            .find(|r| r.id == other.id)
+            .find(|binding| binding.breakpoint_id == other.id)
             .unwrap();
         assert_eq!(updated_other.bound_line, Some(20));
         assert_eq!(behavior.lock().unwrap().active_source_lines, vec![20, 30]);

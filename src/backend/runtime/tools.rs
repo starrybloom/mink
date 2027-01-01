@@ -2156,15 +2156,12 @@ fn debug_breakpoint_update(
     state: &crate::debug::DebugState,
     record: Option<&BreakpointRecord>,
 ) -> BreakpointUpdateEvent {
-    let warning_message = record.and_then(|record| {
-        (record.verification_state == BreakpointVerificationState::Rejected)
-            .then(|| record.verification_message.clone())
-            .flatten()
-    });
+    let warning_message = record.and_then(|record| record.validation_error.clone());
     BreakpointUpdateEvent {
         workspace_path: state.workspace_path.clone(),
         session_id: None,
         breakpoints: state.sessions.list_breakpoints(),
+        bindings: state.sessions.breakpoint_bindings(),
         warning_message,
     }
 }
