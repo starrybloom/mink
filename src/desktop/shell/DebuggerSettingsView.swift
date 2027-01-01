@@ -20,6 +20,7 @@ public struct DebuggerSettingsView: View {
         .debuggerStepOverPropertiesAndOperators,
         .debuggerHotReloadOnFileSave,
         .debuggerDiagnosticToolsEnabled,
+        .debuggerAutoEvaluatePinnedValues,
         .debuggerHistoricalSnapshotLimit,
     ]
 
@@ -160,6 +161,19 @@ public struct DebuggerSettingsView: View {
                 isOn: Binding(
                     get: { preferences.debuggerStepOverPropertiesAndOperators },
                     set: { _ = preferences.setDebuggerStepOverPropertiesAndOperators($0) }
+                )
+            )
+
+            cardDivider
+
+            toggleSettingRow(
+                id: .debuggerAutoEvaluatePinnedValues,
+                title: "Auto-evaluate pinned DataTips",
+                description: "Automatically evaluate pinned values at each paused stop. Turn off to send no pinned expressions to the debugger until you explicitly refresh them.",
+                identifierPrefix: "settings.debugger.autoEvaluatePinnedValues",
+                isOn: Binding(
+                    get: { preferences.debuggerAutoEvaluatePinnedValues },
+                    set: { _ = preferences.setDebuggerAutoEvaluatePinnedValues($0) }
                 )
             )
         }

@@ -624,6 +624,88 @@ struct DebugEditorViewsTests {
         #expect(controller.pinnedDataTips.isEmpty)
     }
 
+    @Test("Pinned DataTip cards format hex and concise types without mutating raw records and show explicit refresh (#871)")
+    func pinnedDataTipFormattingAndOffsetClamp() {
+        _ = NSApplication.shared
+        let (controller, _) = makePausedController()
+        controller.autoEvaluatePinnedValues = false
+        let record = PinnedDataTipRecord(
+            id: "pin-format",
+            canonicalPath: "/workspace/OrderService.cs",
+            line: 42,
+            expression: "count",
+            value: "65",
+            typeName: "System.Int32",
+            isAvailable: true
+        )
+
+        func auditText() -> String {
+            let elements = AccessibilityAuditHelper.audit(
+                DebugPinnedDataTipCardView(controller: controller, record: record),
+                size: CGSize(width: 340, height: 170)
+            )
+            return (elements.compactMap(\.label) + elements.compactMap(\.title) + elements.compactMap(\.value))
+                .joined(separator: "\n")
+        }
+
+        let rawText = auditText()
+        #expect(rawText.contains("65"))
+        #expect(rawText.contains("int"))
+        #expect(!rawText.contains("System.Int32"))
+        #expect(record.value == "65")
+        #expect(record.typeName == "System.Int32")
+
+        controller.hexadecimalDisplay = true
+        let hexText = auditText()
+        #expect(hexText.contains("0x00000041"))
+        #expect(hexText.contains("int"))
+        #expect(record.value == "65")
+
+        let elements = AccessibilityAuditHelper.audit(
+            DebugPinnedDataTipCardView(controller: controller, record: record),
+            size: CGSize(width: 340, height: 170)
+        )
+        #expect(elements.contains { $0.identifier == "debug.pinnedTip.refresh.pin-format" })
+
+        let baseOrigin = CGPoint(x: 200, y: 100)
+        let viewport = CGSize(width: 800, height: 600)
+        let left = DebugPinnedDataTipPresentation.clampedOffset(
+            proposedOffset: CGPoint(x: -1000, y: 0),
+            baseOrigin: baseOrigin,
+            viewportSize: viewport,
+            collapsed: false
+        )
+        #expect(left.x == 8 - baseOrigin.x)
+        let right = DebugPinnedDataTipPresentation.clampedOffset(
+            proposedOffset: CGPoint(x: 1000, y: 0),
+            baseOrigin: baseOrigin,
+            viewportSize: viewport,
+            collapsed: false
+        )
+        #expect(right.x == viewport.width - DebugPinnedDataTipCardView.preferredWidth - 8 - baseOrigin.x)
+        let top = DebugPinnedDataTipPresentation.clampedOffset(
+            proposedOffset: CGPoint(x: 0, y: -1000),
+            baseOrigin: baseOrigin,
+            viewportSize: viewport,
+            collapsed: false
+        )
+        #expect(top.y == 8 - baseOrigin.y)
+        let bottom = DebugPinnedDataTipPresentation.clampedOffset(
+            proposedOffset: CGPoint(x: 0, y: 1000),
+            baseOrigin: baseOrigin,
+            viewportSize: viewport,
+            collapsed: false
+        )
+        #expect(bottom.y == viewport.height - 96 - 8 - baseOrigin.y)
+        let back = DebugPinnedDataTipPresentation.clampedOffset(
+            proposedOffset: .zero,
+            baseOrigin: baseOrigin,
+            viewportSize: viewport,
+            collapsed: false
+        )
+        #expect(back == .zero)
+    }
+
     // MARK: - 9. AI Context Preview & Agent Context Host (#142)
 
     @Test("AI Context Preview classifies origin, toggles opt-in locals, disables send when stale or unconfigured, and hands off cleanly")
