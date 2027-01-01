@@ -651,7 +651,11 @@ class Program {
         .expect("input row must be in the console batch");
     let output_index = rows
         .iter()
-        .position(|entry| entry.seq == output.seq)
+        .position(|entry| {
+            entry.seq == output.seq
+                && entry.category == output.category
+                && entry.message == output.message
+        })
         .expect("returned result must be in the console batch");
     assert!(rows[input_index].seq < output.seq, "{rows:?} {output:?}");
     assert!(input_index < output_index, "{rows:?} {output:?}");
@@ -673,8 +677,12 @@ class Program {
         .expect("input row must be in the error console batch");
     let error_index = rows
         .iter()
-        .position(|entry| entry.seq == error.seq)
-        .expect("returned error must be in the console batch");
+        .position(|entry| {
+            entry.seq == error.seq
+                && entry.category == error.category
+                && entry.message == error.message
+        })
+        .expect("returned error must be in the error console batch");
     assert!(rows[input_index].seq < error.seq, "{rows:?} {error:?}");
     assert!(input_index < error_index, "{rows:?} {error:?}");
     let mut expected_history = history_before;
@@ -794,14 +802,24 @@ class Program {
     unsubscribe(subscription);
     let captured = events.lock().unwrap();
     assert!(
-        captured
-            .iter()
-            .any(|event| matches!(event, Event::DebugConsoleBatchAppended(_)))
+        captured.iter().any(|event| match event {
+            Event::DebugConsoleBatchAppended(batch) if batch.session_id == session_id => batch
+                .entries
+                .iter()
+                .any(|entry| {
+                    entry.message.contains("hello-out") || entry.message == "? count"
+                }),
+            _ => false,
+        })
     );
     assert!(
-        captured
-            .iter()
-            .any(|event| matches!(event, Event::DebugTimelineBatchAppended(_)))
+        captured.iter().any(|event| match event {
+            Event::DebugTimelineBatchAppended(batch) if batch.session_id == session_id => batch
+                .entries
+                .iter()
+                .any(|entry| entry.detail.contains("hello-debug")),
+            _ => false,
+        })
     );
 }
 
