@@ -1267,10 +1267,13 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         }
     }
 
-    func clearConsole(sessionID: UInt64) {
-        locked {
+    var clearedConsoleSeqStorage: UInt64 = 0
+
+    func clearConsole(sessionID: UInt64) -> UInt64 {
+        return locked {
             clearConsoleCallsStorage.append(sessionID)
             consoleStorage[sessionID] = []
+            return clearedConsoleSeqStorage
         }
     }
 
@@ -2590,6 +2593,7 @@ struct DebugControllerLifecycleTests {
         #expect(controller.sessions.first(where: { $0.sessionId == 2 })?.stage == .paused)
 
         // Selecting B reveals its buffered console, exception helper and timeline.
+        backend.setTimelineEvents([makeTimelineEvent(id: 9, sessionID: 2, title: "B timeline")], for: 2)
         controller.selectSession(sessionID: 2)
         #expect(controller.activeSessionID == 2)
         #expect(controller.consoleEntries.map(\.message) == ["B boom"])
@@ -3779,11 +3783,11 @@ struct DebugControllerAdvancedTests {
 
         controller.timelineCategoryFilters = [.output]
         #expect(controller.timelineEvents.map(\.id) == [2])
-        #expect(backend.timelineQueryCalls.last?.categories == [.output])
+        #expect(backend.timelineQueryCalls.last?.categories == [], "categories filter the retained events locally")
         controller.timelineCategoryFilters = []
         controller.timelineSearchQuery = "breakpoint"
         #expect(controller.timelineEvents.map(\.id) == [1])
-        #expect(backend.timelineQueryCalls.last?.search == "breakpoint")
+        #expect(backend.timelineQueryCalls.last?.search == nil)
         controller.timelineSearchQuery = ""
 
         controller.selectTimelineEvent(id: 2)
@@ -3802,6 +3806,7 @@ struct DebugControllerAdvancedTests {
         // Selecting Session B restores its cached background timeline event.
         backend.setSession(makeSnapshot(sessionID: 2, projectName: "Worker", processName: "Worker", stage: .paused, stopGeneration: 2, activeThreadID: 30, activeFrameID: 300))
         backend.setHistoricalNavigationState(HistoricalNavigationState(totalSnapshots: 0), for: 2)
+        backend.setTimelineEvents([makeTimelineEvent(id: 4, sessionID: 2, relativeMs: 100, title: "Background")], for: 2)
         controller.selectSession(sessionID: 2)
         #expect(controller.timelineEvents.map(\.id) == [4])
     }
@@ -3868,8 +3873,7 @@ struct DebugControllerAdvancedTests {
         #expect(controller.timelineEvents.map(\.id) == [1])
         #expect(controller.telemetrySamples.map(\.relativeMs) == [150])
         #expect(backend.timelineQueryCalls.count == timelineCallsBefore + 1)
-        #expect(backend.timelineQueryCalls.last?.rangeStartMs == 100)
-        #expect(backend.timelineQueryCalls.last?.rangeEndMs == 200)
+        #expect(backend.timelineQueryCalls.last?.rangeStartMs == nil, "the range filters retained events locally")
         #expect(backend.telemetryQueryCalls.count == telemetryCallsBefore + 1)
         #expect(backend.cpuProfileCalls.count == cpuCallsBefore + 1)
         #expect(backend.cpuProfileCalls.last?.rangeStartMs == 100)
@@ -4810,6 +4814,10 @@ struct DebugSessionCacheTests {
         await settle()
         #expect(controller.timelineEvents.first?.snapshotId == nil)
 
+        // Rust links the stored event before it announces the snapshot.
+        var linked = makeTimelineEvent(id: 7, relativeMs: 100, category: .breakpoint, title: "Stopped")
+        linked.snapshotId = 3
+        backend.setTimelineEvents([linked], for: 1)
         backend.emit(.historicalSnapshotRecorded(
             sessionID: 1,
             snapshotID: 3,
@@ -4820,5 +4828,99 @@ struct DebugSessionCacheTests {
 
         #expect(controller.timelineEvents.first?.snapshotId == 3)
         #expect(controller.historicalNavigationState?.totalSnapshots == 1)
+    }
+}
+
+/// One-entry batches, for tests about a single line or event.
+extension DebugBackendEvent {
+    static func consoleAppended(_ entry: DebugConsoleEntry) -> DebugBackendEvent {
+        .consoleBatchAppended(sessionID: entry.sessionId, entries: [entry], evictedCount: 0)
+    }
+
+    static func timelineEventAppended(_ event: DiagnosticTimelineEvent) -> DebugBackendEvent {
+        .timelineBatchAppended(sessionID: event.sessionId, entries: [event], evictedCount: 0)
+    }
+}
+
+@MainActor
+@Suite("Batched debugger output stays bounded (#858)")
+struct DebugOutputBatchTests {
+    private func settle() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    private func lines(_ range: ClosedRange<UInt64>, session: UInt64 = 1) -> DebugBackendEvent {
+        .consoleBatchAppended(sessionID: session, entries: range.map { seq in
+            DebugConsoleEntry(
+                sessionId: session, seq: seq, timestampMs: seq, category: .stdout, message: "line \(seq)",
+                variablesReference: 0, hasChildren: false, typeName: nil
+            )
+        }, evictedCount: 0)
+    }
+
+    private func running(_ backend: MockDebugBackend) async -> DebugController {
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(makeSnapshot(sessionID: 1, stage: .running)))
+        await settle()
+        return controller
+    }
+
+    @Test("Console lines keep the newest entries up to the backend limit")
+    func consoleIsBounded() async {
+        let backend = MockDebugBackend()
+        let controller = await running(backend)
+        backend.emit(lines(1...4_000))
+        backend.emit(lines(3_999...6_000))
+        await settle()
+
+        #expect(controller.consoleEntries.count == DebugController.consoleLimit)
+        #expect(controller.consoleEntries.first?.seq == 1_001)
+        #expect(controller.consoleEntries.last?.seq == 6_000)
+    }
+
+    @Test("A batch that arrives after Clear cannot restore cleared lines")
+    func clearWinsOverLateBatch() async {
+        let backend = MockDebugBackend()
+        let controller = await running(backend)
+        backend.emit(lines(1...3))
+        await settle()
+        backend.clearedConsoleSeqStorage = 5
+        controller.clearConsole()
+        backend.emit(lines(4...6))
+        await settle()
+
+        #expect(controller.consoleEntries.map(\.seq) == [6])
+    }
+
+    @Test("Output cannot push breakpoints out of the timeline")
+    func outputHasItsOwnBudget() async {
+        let backend = MockDebugBackend()
+        let controller = await running(backend)
+        var events = [makeTimelineEvent(id: 1, category: .breakpoint, title: "Hit")]
+        events += (2...1_500).map { makeTimelineEvent(id: $0, category: .output, title: "line") }
+        backend.emit(.timelineBatchAppended(sessionID: 1, entries: events, evictedCount: 499))
+        await settle()
+
+        #expect(controller.timelineEvents.count == 1 + DebugController.timelineOutputLimit)
+        #expect(controller.timelineEvents.first?.id == 1)
+        #expect(controller.timelineEvictedCount == 499)
+    }
+
+    @Test("Refresh replaces the cache and later batches skip what it covered")
+    func refreshReplacesTimeline() async {
+        let backend = MockDebugBackend()
+        let controller = await running(backend)
+        backend.emit(.timelineEventAppended(makeTimelineEvent(id: 1, title: "Evicted")))
+        await settle()
+        backend.setTimelineEvents([makeTimelineEvent(id: 5, title: "Kept")], for: 1)
+        controller.refreshTimeline()
+        backend.emit(.timelineBatchAppended(sessionID: 1, entries: [
+            makeTimelineEvent(id: 4, title: "Old"),
+            makeTimelineEvent(id: 6, title: "New"),
+        ], evictedCount: 4))
+        await settle()
+
+        #expect(controller.timelineEvents.map(\.id) == [5, 6])
     }
 }

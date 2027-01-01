@@ -406,6 +406,8 @@ public final class DebugController {
     /// Everything cached for one session, dropped together when Rust evicts it.
     private struct SessionCache {
         var console: [DebugConsoleEntry] = []
+        /// Entries at or below this sequence were cleared and must not return.
+        var clearedConsoleSeq: UInt64 = 0
         var timeline: [DiagnosticTimelineEvent] = []
         var telemetry: [DiagnosticTelemetrySample] = []
         var isRecordingTelemetry = false
@@ -521,10 +523,15 @@ public final class DebugController {
         self.workspaceRoot = workspaceRoot
         attachGeneration &+= 1
         let generation = attachGeneration
+        let mailbox = DebugEventMailbox()
         subscriptionToken = backend.subscribe { [weak self] event in
+            guard mailbox.post(event) else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.attachGeneration == generation else { return }
-                self.handleBackendEvent(event)
+                let events = mailbox.take()
+                for event in events {
+                    guard let self, self.attachGeneration == generation else { return }
+                    self.handleBackendEvent(event)
+                }
             }
         }
         self.breakpointDefinitions = backend.listBreakpoints(search: nil)
@@ -655,12 +662,12 @@ public final class DebugController {
             if let id = editingBreakpointID, !breakpoints.contains(where: { $0.id == id }) {
                 dismissBreakpointSettingsPeek()
             }
-        case .consoleAppended(let entry):
-            appendConsoleEntry(entry)
+        case .consoleBatchAppended(let sessionID, let entries, _):
+            appendConsoleEntries(entries, sessionID: sessionID)
         case .exceptionPaused(let info):
             handleExceptionPaused(info)
-        case .timelineEventAppended(let event):
-            handleTimelineEventAppended(event)
+        case .timelineBatchAppended(let sessionID, let entries, let evictedCount):
+            appendTimelineEvents(entries, sessionID: sessionID, evictedCount: evictedCount)
         case .telemetrySampled(let sample):
             handleTelemetrySampled(sample)
         case .hotReloadUpdated(let result):
@@ -865,23 +872,47 @@ public final class DebugController {
         }
     }
 
-    private func handleTimelineEventAppended(_ event: DiagnosticTimelineEvent) {
-        var cached = (sessionCaches[event.sessionId]?.timeline ?? [])
-        if let index = cached.firstIndex(where: { $0.id == event.id }) {
-            cached[index] = event
-        } else {
-            cached.append(event)
+    // Swift keeps as much as the Rust stores do.
+    static let consoleLimit = 5_000
+    static let timelineOutputLimit = 1_000
+    static let timelineOtherLimit = 1_000
+    static let telemetryLimit = 3_600
+
+    /// IDs only increase, so anything at or below the last one is already known or evicted.
+    private func appendTimelineEvents(_ events: [DiagnosticTimelineEvent], sessionID: UInt64, evictedCount: UInt64) {
+        updateCache(sessionID) { cache in
+            var lastID = cache.timeline.last?.id ?? 0
+            for event in events where event.id > lastID {
+                cache.timeline.append(event)
+                lastID = event.id
+            }
+            Self.trimTimeline(&cache.timeline)
         }
-        cached.sort { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
-        updateCache(event.sessionId) { $0.timeline = cached }
-        guard event.sessionId == activeSessionID else { return }
-        guard matchesTimelineFilters(event) else { return }
-        if let index = timelineEvents.firstIndex(where: { $0.id == event.id }) {
-            timelineEvents[index] = event
-        } else {
-            timelineEvents.append(event)
+        guard sessionID == activeSessionID else { return }
+        timelineEvictedCount = evictedCount
+        applyTimelineFilters(sessionID: sessionID)
+    }
+
+    private static func trimTimeline(_ events: inout [DiagnosticTimelineEvent]) {
+        let output = events.count { $0.category == .output }
+        var excessOutput = output - timelineOutputLimit
+        var excessOther = events.count - output - timelineOtherLimit
+        guard excessOutput > 0 || excessOther > 0 else { return }
+        events.removeAll { event in
+            if event.category == .output {
+                defer { excessOutput -= 1 }
+                return excessOutput > 0
+            }
+            defer { excessOther -= 1 }
+            return excessOther > 0
         }
-        timelineEvents.sort { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
+    }
+
+    private func applyTimelineFilters(sessionID: UInt64) {
+        timelineEvents = (sessionCaches[sessionID]?.timeline ?? []).filter { matchesTimelineFilters($0) }
+        if let selected = selectedTimelineEventID, !timelineEvents.contains(where: { $0.id == selected }) {
+            selectedTimelineEventID = nil
+        }
     }
 
     private func handleTelemetrySampled(_ sample: DiagnosticTelemetrySample) {
@@ -2693,28 +2724,39 @@ public final class DebugController {
     // MARK: - Debug Console & Immediate
 
     private func appendConsoleEntry(_ entry: DebugConsoleEntry) {
-        if ((sessionCaches[entry.sessionId]?.console ?? [])).contains(where: { $0.seq == entry.seq }) {
-            return
+        appendConsoleEntries([entry], sessionID: entry.sessionId)
+    }
+
+    /// Appends in sequence order and publishes once. An Immediate result can be
+    /// added before an older batch is drained, so that batch is inserted in place.
+    private func appendConsoleEntries(_ entries: [DebugConsoleEntry], sessionID: UInt64) {
+        updateCache(sessionID) { cache in
+            for entry in entries where entry.seq > cache.clearedConsoleSeq {
+                if entry.seq > (cache.console.last?.seq ?? 0) || cache.console.isEmpty {
+                    cache.console.append(entry)
+                    continue
+                }
+                var low = 0
+                var high = cache.console.count
+                while low < high {
+                    let middle = (low + high) / 2
+                    if cache.console[middle].seq < entry.seq { low = middle + 1 } else { high = middle }
+                }
+                if low == cache.console.count || cache.console[low].seq != entry.seq {
+                    cache.console.insert(entry, at: low)
+                }
+            }
+            if cache.console.count > Self.consoleLimit {
+                cache.console.removeFirst(cache.console.count - Self.consoleLimit)
+            }
         }
-        updateCache(entry.sessionId) { $0.console.append(entry) }
-        if entry.sessionId == activeSessionID {
-            consoleEntries = (sessionCaches[entry.sessionId]?.console ?? [])
+        if sessionID == activeSessionID {
+            consoleEntries = sessionCaches[sessionID]?.console ?? []
         }
     }
 
     private func mergeConsoleEntries(sessionID: UInt64, queried: [DebugConsoleEntry]) {
-        var bySeq: [UInt64: DebugConsoleEntry] = [:]
-        for entry in ((sessionCaches[sessionID]?.console ?? [])) + queried {
-            bySeq[entry.seq] = entry
-        }
-        let merged = bySeq.values.sorted { lhs, rhs in
-            if lhs.seq != rhs.seq { return lhs.seq < rhs.seq }
-            return lhs.timestampMs < rhs.timestampMs
-        }
-        updateCache(sessionID) { $0.console = merged }
-        if activeSessionID == sessionID {
-            consoleEntries = merged
-        }
+        appendConsoleEntries(queried.sorted { $0.seq < $1.seq }, sessionID: sessionID)
     }
 
     public func submitImmediateExpression() {
@@ -2780,8 +2822,11 @@ public final class DebugController {
 
     public func clearConsole() {
         if let sessionID = activeSessionID, let backend {
-            backend.clearConsole(sessionID: sessionID)
-            updateCache(sessionID) { $0.console = [] }
+            let cleared = backend.clearConsole(sessionID: sessionID)
+            updateCache(sessionID) { cache in
+                cache.clearedConsoleSeq = max(cache.clearedConsoleSeq, cleared)
+                cache.console = []
+            }
             consoleEntries = []
         } else {
             consoleEntries = []
@@ -2822,26 +2867,20 @@ public final class DebugController {
             selectedTimelineEventID = nil
             return
         }
+        // Query unfiltered and replace the cache, so evicted events do not come back
+        // and changing a filter cannot lose events.
         let result = backend.queryTimeline(
             sessionID: sessionID,
-            categories: Array(timelineCategoryFilters),
-            search: trimmedOrNil(timelineSearchQuery),
-            rangeStartMs: selectedTimeRangeMs?.lowerBound,
-            rangeEndMs: selectedTimeRangeMs?.upperBound
+            categories: [],
+            search: nil,
+            rangeStartMs: nil,
+            rangeEndMs: nil
         )
         guard activeSessionID == sessionID else { return }
-        var byID: [UInt64: DiagnosticTimelineEvent] = [:]
-        for event in ((sessionCaches[sessionID]?.timeline ?? [])) + result.events {
-            byID[event.id] = event
-        }
-        let all = byID.values.sorted { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
-        updateCache(sessionID) { $0.timeline = all }
+        updateCache(sessionID) { $0.timeline = result.events.sorted { $0.id < $1.id } }
         timelineEvictedCount = result.evictedCount
         timelineRetainedFromMs = result.retainedFromMs
-        timelineEvents = all.filter { matchesTimelineFilters($0) }
-        if let selected = selectedTimelineEventID, !timelineEvents.contains(where: { $0.id == selected }) {
-            selectedTimelineEventID = nil
-        }
+        applyTimelineFilters(sessionID: sessionID)
     }
 
     public func selectTimelineEvent(id: UInt64) {
@@ -2858,7 +2897,8 @@ public final class DebugController {
         for sample in samples {
             byKey["\(sample.timestampMs)|\(sample.relativeMs)"] = sample
         }
-        return byKey.values.sorted { ($0.relativeMs, $0.timestampMs) < ($1.relativeMs, $1.timestampMs) }
+        let sorted = byKey.values.sorted { ($0.relativeMs, $0.timestampMs) < ($1.relativeMs, $1.timestampMs) }
+        return Array(sorted.suffix(Self.telemetryLimit))
     }
 
     public func refreshTelemetry() {
@@ -3622,5 +3662,26 @@ public final class DebugController {
 
     public func selectToolWindowTab(_ tab: DebugToolWindowTab) {
         activeToolWindowTab = tab
+    }
+}
+
+/// Collects backend events from any thread so one main-actor drain handles them in order.
+private final class DebugEventMailbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [DebugBackendEvent] = []
+
+    /// True when the caller has to schedule a drain.
+    func post(_ event: DebugBackendEvent) -> Bool {
+        lock.withLock {
+            pending.append(event)
+            return pending.count == 1
+        }
+    }
+
+    func take() -> [DebugBackendEvent] {
+        lock.withLock {
+            defer { pending.removeAll() }
+            return pending
+        }
     }
 }

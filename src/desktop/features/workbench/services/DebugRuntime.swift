@@ -113,7 +113,8 @@ public protocol DebugBackend: AnyObject, Sendable {
         categories: [DebugConsoleCategory],
         search: String?
     ) -> [DebugConsoleEntry]
-    func clearConsole(sessionID: UInt64)
+    /// Returns the last cleared sequence number, or 0 when there was nothing.
+    func clearConsole(sessionID: UInt64) -> UInt64
     func evaluateImmediate(
         sessionID: UInt64,
         stopGeneration: UInt64,
@@ -648,7 +649,7 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         )
     }
 
-    public func clearConsole(sessionID: UInt64) {
+    public func clearConsole(sessionID: UInt64) -> UInt64 {
         tools.debugClearConsole(sessionId: sessionID)
     }
 
@@ -848,15 +849,19 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         case let .debugBreakpointsUpdated(payload):
             guard workspaceMatches(payload.workspacePath) else { return }
             deliver(.breakpointsUpdated(payload))
-        case let .debugConsoleAppended(payload):
+        case let .debugConsoleBatchAppended(payload):
             guard ownsSession(payload.sessionId) else { return }
-            deliver(.consoleAppended(payload))
+            deliver(.consoleBatchAppended(
+                sessionID: payload.sessionId, entries: payload.entries, evictedCount: payload.evictedCount
+            ))
         case let .debugExceptionPaused(payload):
             guard ownsSession(payload.sessionId) else { return }
             deliver(.exceptionPaused(payload))
-        case let .debugTimelineEventAppended(payload):
+        case let .debugTimelineBatchAppended(payload):
             guard ownsSession(payload.sessionId) else { return }
-            deliver(.timelineEventAppended(payload))
+            deliver(.timelineBatchAppended(
+                sessionID: payload.sessionId, entries: payload.entries, evictedCount: payload.evictedCount
+            ))
         case let .debugTelemetrySampled(payload):
             guard ownsSession(payload.sessionId) else { return }
             deliver(.telemetrySampled(payload))

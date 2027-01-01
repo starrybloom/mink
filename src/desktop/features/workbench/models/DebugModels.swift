@@ -1196,9 +1196,9 @@ public enum DebugBackendEvent: Sendable, Equatable {
         timelineEventID: UInt64,
         navigation: HistoricalNavigationState
     )
-    case consoleAppended(DebugConsoleEntry)
+    case consoleBatchAppended(sessionID: UInt64, entries: [DebugConsoleEntry], evictedCount: UInt64)
     case exceptionPaused(ExceptionHelperInfo)
-    case timelineEventAppended(DiagnosticTimelineEvent)
+    case timelineBatchAppended(sessionID: UInt64, entries: [DiagnosticTimelineEvent], evictedCount: UInt64)
     case telemetrySampled(DiagnosticTelemetrySample)
     case hotReloadUpdated(HotReloadApplyResult)
 }
