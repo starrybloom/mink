@@ -1032,7 +1032,6 @@ struct DebugEditorViewsTests {
             documentPath: filePath,
             documentFileName: (filePath as NSString).lastPathComponent
         )
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
         if !diagnosticMarkers.isEmpty {
             session.textView.diagnosticMarkers = diagnosticMarkers
         }

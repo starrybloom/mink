@@ -2797,8 +2797,6 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private var lastScrollRestoreToken: Int = 0
     private var lastClipContentInsets = NSEdgeInsetsZero
     private var pendingSelectionReveal = false
-    private var pendingDocumentViewSession: DocumentEditorSession?
-    private var documentViewAttachGeneration: UInt64 = 0
 
     // Milestone 19 debugger overlay geometry & hover coordination.
     private weak var debugGeometry: DebugEditorGeometryModel?
@@ -2959,10 +2957,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             newSession.language = language
         }
 
-        let pendingForNewSession = pendingDocumentViewSession === newSession
         let needsAttach = session !== newSession
-            || (scrollView.documentView !== textView && !pendingForNewSession)
-            || (rulerView == nil && session !== newSession)
+            || scrollView.documentView !== textView
+            || rulerView == nil
         if needsAttach {
             if let oldSession = session, oldSession !== newSession {
                 detachTextView(from: scrollView)
@@ -3170,16 +3167,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         session newSession: DocumentEditorSession,
         to scrollView: NativeEditorScrollView
     ) {
-        let alreadyShowing = scrollView.documentView === newSession.textView
-        if alreadyShowing, session === newSession, rulerView != nil {
-            return
-        }
-        pendingDocumentViewSession = newSession
-        documentViewAttachGeneration &+= 1
-        let generation = documentViewAttachGeneration
         session = newSession
         let textView = newSession.textView
         textView.userInterfaceLayoutDirection = .leftToRight
+        if textView.superview != nil {
+            textView.removeFromSuperview()
+        }
         textView.delegate = self
         textView.onFocusGained = { [weak self] in
             self?.textViewDidBecomeFirstResponder()
@@ -3232,6 +3225,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             model.goToDefinition(atUTF16Offset: offset)
             return true
         }
+        scrollView.documentView = textView
+
         let ruler: LineNumberRulerView
         if let existing = rulerView {
             ruler = existing
@@ -3256,35 +3251,6 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         lastReportedCursor = nil
         lastReportedSelection = nil
         lastReportedScrollY = nil
-
-        if alreadyShowing {
-            pendingDocumentViewSession = nil
-            return
-        }
-        RunLoop.main.perform(inModes: [.common]) { [weak self, weak scrollView] in
-            MainActor.assumeIsolated {
-                guard let self, let scrollView,
-                      self.documentViewAttachGeneration == generation,
-                      self.session === newSession else { return }
-                self.pendingDocumentViewSession = nil
-                let previous = scrollView.documentView
-                if let previous, previous !== textView {
-                    previous.removeFromSuperview()
-                }
-                if textView.superview != nil, textView.superview !== scrollView.contentView {
-                    textView.removeFromSuperview()
-                }
-                scrollView.documentView = textView
-                self.isReady = false
-                self.needsScrollRestore = true
-                self.updateDocumentViewSize()
-                self.restoreScrollIfNeeded()
-                self.syncFocusIfNeeded()
-                self.rulerView?.needsDisplay = true
-                self.notifyDebugGeometryChanged()
-                self.updateAssistanceGeometry()
-            }
-        }
     }
 
     private func detachTextView(from scrollView: NativeEditorScrollView) {
@@ -3312,9 +3278,12 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         oldTextView.onDebugHoverMonitorNeedsUpdate = nil
         oldTextView.cancelDebugHover()
         removeHoverPopupEventMonitor()
-        // Leave the old document view in place until the next main-loop turn
-        // swaps in the new session (#862); mutating documentView during a
-        // display/layout pass re-enters NSScrollView constraint updates.
+        if scrollView.documentView === oldTextView {
+            scrollView.documentView = nil
+        }
+        if oldTextView.superview != nil {
+            oldTextView.removeFromSuperview()
+        }
         needsScrollRestore = false
         pendingSelectionReveal = false
         isReady = false
@@ -3322,8 +3291,6 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
     func dismantle(scrollView: NativeEditorScrollView) {
         saveViewState()
-        pendingDocumentViewSession = nil
-        documentViewAttachGeneration &+= 1
         isReady = false
         debugGutterHoverDismissTask?.cancel()
         debugGutterHoverDismissTask = nil
@@ -4552,8 +4519,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     }
 
     private func restoreScrollIfNeeded() {
-        guard needsScrollRestore, let scrollView, let session,
-              scrollView.documentView === session.textView else { return }
+        guard needsScrollRestore, let scrollView, let session else { return }
         let clipView = scrollView.contentView
         let visibleSize = Self.visibleViewportSize(of: clipView)
         guard visibleSize.width > 0 || visibleSize.height > 0 else { return }
