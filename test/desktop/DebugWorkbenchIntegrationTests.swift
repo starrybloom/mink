@@ -1047,6 +1047,38 @@ struct DebugWorkbenchIntegrationTests {
         #expect(bannerIDs.contains("debug.attachedNotice.detach"))
         #expect(bannerIDs.contains("debug.backgroundStop.toast"))
         #expect(bannerIDs.contains("debug.backgroundStop.switch"))
+        let attachedOnlyEditor = try #require(bannerElements.first { $0.identifier == "workbench.region.editor" })
+        let attachedOnlyBanner = try #require(bannerElements.first { $0.identifier == "debug.attachedNotice" })
+        #expect(attachedOnlyBanner.frame.minY >= attachedOnlyEditor.frame.maxY - 2)
+
+        // Adding the historical banner stacks it first and shrinks the editor by 46 pt.
+        let historical = DebugHistoricalSnapshot(
+            snapshotID: 7,
+            sessionID: 11,
+            stopGeneration: attached.stopGeneration,
+            timestampMs: 1_000,
+            reason: .breakpoint,
+            sourceFile: "/work/OrderService.cs",
+            sourceLine: 25,
+            elapsedMs: 42,
+            activeThreadID: 10,
+            frames: []
+        )
+        backend.setHistoricalSnapshots([historical], for: 11)
+        backend.setStepBackwardHandler { _ in historical }
+        model.debugController.stepBackward()
+        #expect(model.debugController.isHistoricalMode)
+        let bothElements = auditIntegrationView(
+            view,
+            size: CGSize(width: 1440, height: 960),
+            appearance: .darkAqua
+        )
+        let historicalBanner = try #require(bothElements.first { $0.identifier == "debug.historical.banner" })
+        let attachedBanner = try #require(bothElements.first { $0.identifier == "debug.attachedNotice" })
+        let editorRegion = try #require(bothElements.first { $0.identifier == "workbench.region.editor" })
+        #expect(historicalBanner.frame.minY >= attachedBanner.frame.maxY - 2)
+        #expect(attachedBanner.frame.minY >= editorRegion.frame.maxY - 2)
+        #expect(abs(attachedOnlyEditor.frame.height - editorRegion.frame.height - WorkbenchEditorBannerLayout.historicalHeight) <= 2)
 
         model.debugController.openAttachProcessDialog()
         let modalElements = auditIntegrationView(
