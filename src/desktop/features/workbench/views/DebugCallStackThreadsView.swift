@@ -134,6 +134,42 @@ public enum DebugCallStackSupport {
         }.joined(separator: "\n")
     }
 
+    /// The row the keyboard is on: the arrowed-to row while it exists, otherwise the selected one.
+    public static func focusedRowID<ID: Equatable>(explicit: ID?, selected: ID?, rows: [ID]) -> ID? {
+        if let explicit, rows.contains(explicit) { return explicit }
+        if let selected, rows.contains(selected) { return selected }
+        return rows.first
+    }
+
+    /// Up/Down move focus only, so they never load frames or variables.
+    public static func movedRowID<ID: Equatable>(from current: ID?, by offset: Int, rows: [ID]) -> ID? {
+        guard let current, let index = rows.firstIndex(of: current) else { return rows.first }
+        return rows[min(max(index + offset, 0), rows.count - 1)]
+    }
+
+    /// Return on a row. An external-code row expands; its frame ID is never selected.
+    @MainActor
+    public static func activate(_ item: CallStackDisplayItem, controller: DebugController) {
+        switch item {
+        case .frame(let frame, _):
+            controller.selectFrame(frame.frameID, navigateToSource: true)
+        case .collapsedExternal:
+            controller.toggleShowExternalCode()
+        }
+    }
+
+    public static func copyText(for item: CallStackDisplayItem) -> String {
+        switch item {
+        case .frame(let frame, _): return formattedCopyLine(for: frame)
+        case .collapsedExternal: return "[External Code]"
+        }
+    }
+
+    public static func formattedCopyLine(for thread: DebugThreadInfo) -> String {
+        let name = thread.name.isEmpty ? "Thread \(thread.id)" : thread.name
+        return "\(thread.id)\t\(name)\t\(thread.topFrameLocation ?? "[External Code]")"
+    }
+
     @MainActor
     public static func copyAllFramesToPasteboard(
         frames: [DebugStackFrame],
@@ -157,6 +193,8 @@ public enum DebugCallStackSupport {
 public struct DebugCallStackView: View {
     @Bindable private var controller: DebugController
     @State private var hoveredItemID: String?
+    @State private var keyboardRowID: String?
+    @FocusState private var isListFocused: Bool
 
     public init(controller: DebugController) {
         self.controller = controller
@@ -164,6 +202,36 @@ public struct DebugCallStackView: View {
 
     private var displayItems: [DebugCallStackSupport.CallStackDisplayItem] {
         DebugCallStackSupport.buildDisplayItems(
+            frames: controller.callStack,
+            activeFrame: controller.activeExecutionFrame,
+            selectedCallerFrame: controller.selectedCallerFrame,
+            showExternalCode: controller.showExternalCode
+        )
+    }
+
+    private var focusedRowID: String? {
+        let items = displayItems
+        let selected = items.first { item in
+            if case .frame(let frame, _) = item { return frame.frameID == controller.selectedFrameID }
+            return false
+        }
+        return DebugCallStackSupport.focusedRowID(explicit: keyboardRowID, selected: selected?.id, rows: items.map(\.id))
+    }
+
+    private var focusedItem: DebugCallStackSupport.CallStackDisplayItem? {
+        displayItems.first { $0.id == focusedRowID }
+    }
+
+    private func moveFocus(by offset: Int, scroll: ScrollViewProxy) -> KeyPress.Result {
+        guard let id = DebugCallStackSupport.movedRowID(from: focusedRowID, by: offset, rows: displayItems.map(\.id))
+        else { return .ignored }
+        keyboardRowID = id
+        scroll.scrollTo(id)
+        return .handled
+    }
+
+    private func copyAllFrames() {
+        DebugCallStackSupport.copyAllFramesToPasteboard(
             frames: controller.callStack,
             activeFrame: controller.activeExecutionFrame,
             selectedCallerFrame: controller.selectedCallerFrame,
@@ -181,18 +249,40 @@ public struct DebugCallStackView: View {
             } else {
                 columnHeader
                 MinkHairlineDivider()
-                ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(displayItems) { item in
-                            switch item {
-                            case .frame(let frame, let indicator):
-                                frameRow(frame, indicator: indicator)
-                            case .collapsedExternal(let id, let count, _):
-                                externalCollapsedRow(id: id, count: count)
+                ScrollViewReader { scroll in
+                    ScrollView(.vertical) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(displayItems) { item in
+                                Group {
+                                    switch item {
+                                    case .frame(let frame, let indicator):
+                                        frameRow(frame, indicator: indicator)
+                                    case .collapsedExternal(let id, let count, _):
+                                        externalCollapsedRow(id: id, count: count)
+                                    }
+                                }
+                                .debugRowFocusRing(isListFocused && focusedRowID == item.id)
                             }
                         }
                     }
+                    .focusable()
+                    .focused($isListFocused)
+                    .focusEffectDisabled()
+                    .onKeyPress(.upArrow) { moveFocus(by: -1, scroll: scroll) }
+                    .onKeyPress(.downArrow) { moveFocus(by: 1, scroll: scroll) }
+                    .onKeyPress(.return) {
+                        guard let focusedItem else { return .ignored }
+                        DebugCallStackSupport.activate(focusedItem, controller: controller)
+                        return .handled
+                    }
+                    .onCopyCommand {
+                        guard let focusedItem else { return [] }
+                        return [NSItemProvider(object: DebugCallStackSupport.copyText(for: focusedItem) as NSString)]
+                    }
                 }
+                // Frame IDs last for one stop, so focus returns to the selection when the list changes.
+                .onChange(of: displayItems.map(\.id)) { keyboardRowID = nil }
+                .onChange(of: controller.selectedThreadID) { keyboardRowID = nil }
                 .accessibilityIdentifier("debug.callStack.list")
             }
         }
@@ -275,7 +365,30 @@ public struct DebugCallStackView: View {
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityValue(controller.showExternalCode ? "On" : "Off")
+            .accessibilityAddTraits(controller.showExternalCode ? .isSelected : [])
             .accessibilityIdentifier("debug.callStack.showExternalCode")
+
+            Button {
+                copyAllFrames()
+            } label: {
+                MinkIcon(.copy, size: 12, tint: MinkPalette.sub.color)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: MinkMetrics.badgeCornerRadius)
+                            .fill(MinkPalette.controlFace.color)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MinkMetrics.badgeCornerRadius)
+                            .stroke(MinkPalette.controlBorder.color, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(controller.callStack.isEmpty)
+            .help("Copy All Frames")
+            .accessibilityLabel("Copy All Frames")
+            .accessibilityIdentifier("debug.callStack.copyAllFrames")
         }
         .padding(.horizontal, 10)
         .frame(height: MinkTypography.toolHeaderHeight + 4)
@@ -315,7 +428,51 @@ public struct DebugCallStackView: View {
         let locationText = DebugCallStackSupport.sourceLocationLabel(for: frame)
         let hasSource = frame.hasSource && frame.sourceFile != nil
 
-        return HStack(spacing: 0) {
+        return frameCells(frame, indicator: indicator, isSelected: isSelected, locationText: locationText, hasSource: hasSource)
+        .padding(.vertical, 4)
+        .frame(minHeight: 28)
+        .background(
+            isSelected
+                ? MinkPalette.selection.color
+                : (isHovered ? MinkPalette.hoverHighlightFill.color : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            hoveredItemID = hovering ? frame.id : (hoveredItemID == frame.id ? nil : hoveredItemID)
+        }
+        .onTapGesture {
+            isListFocused = true
+            keyboardRowID = nil
+            controller.selectFrame(frame.frameID, navigateToSource: true)
+        }
+        .contextMenu {
+            frameContextMenu(for: frame)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(
+            [indicator.accessibilityLabel, frame.methodSignature, frame.moduleName, locationText]
+                .filter { !$0.isEmpty }
+                .joined(separator: ", ")
+        )
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction {
+            controller.selectFrame(frame.frameID, navigateToSource: true)
+        }
+        .accessibilityAction(named: "Copy Frame") {
+            DebugVariableTreeSupport.copyToPasteboard(DebugCallStackSupport.formattedCopyLine(for: frame))
+        }
+        .accessibilityAction(named: "Copy All Frames") { copyAllFrames() }
+        .accessibilityIdentifier("debug.callStack.frame.\(frame.frameID)")
+    }
+
+    private func frameCells(
+        _ frame: DebugStackFrame,
+        indicator: DebugCallStackSupport.FrameIndicator,
+        isSelected: Bool,
+        locationText: String,
+        hasSource: Bool
+    ) -> some View {
+        HStack(spacing: 0) {
             HStack(spacing: 6) {
                 indicatorGlyph(indicator)
 
@@ -361,30 +518,6 @@ public struct DebugCallStackView: View {
                 .padding(.horizontal, 8)
                 .frame(minWidth: 140, maxWidth: 220, alignment: .leading)
         }
-        .padding(.vertical, 4)
-        .frame(minHeight: 28)
-        .background(
-            isSelected
-                ? MinkPalette.selection.color
-                : (isHovered ? MinkPalette.hoverHighlightFill.color : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            hoveredItemID = hovering ? frame.id : (hoveredItemID == frame.id ? nil : hoveredItemID)
-        }
-        .onTapGesture {
-            controller.selectFrame(frame.frameID, navigateToSource: true)
-        }
-        .contextMenu {
-            frameContextMenu(for: frame)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(
-            [indicator.accessibilityLabel, frame.methodSignature, frame.moduleName, locationText]
-                .filter { !$0.isEmpty }
-                .joined(separator: ", ")
-        )
-        .accessibilityIdentifier("debug.callStack.frame.\(frame.frameID)")
     }
 
     @ViewBuilder
@@ -439,6 +572,7 @@ public struct DebugCallStackView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusable(false)
         .onHover { hovering in
             hoveredItemID = hovering ? id : (hoveredItemID == id ? nil : hoveredItemID)
         }
@@ -467,6 +601,8 @@ public struct DebugCallStackView: View {
                 controller.toggleSourceBreakpoint(filePath: file, line: line)
             }
         }
+        // Hints only: the app menu owns F9 and Control-F10.
+        .keyboardShortcut(KeyEquivalent("\u{F70C}"), modifiers: [])
         .disabled(!canOpenSource || controller.isHistoricalMode)
 
         Button("Run to Cursor") {
@@ -474,6 +610,7 @@ public struct DebugCallStackView: View {
                 controller.runToCursor(filePath: file, line: line)
             }
         }
+        .keyboardShortcut(KeyEquivalent("\u{F70D}"), modifiers: .control)
         .disabled(!canOpenSource || controller.isHistoricalMode)
 
         Divider()
@@ -487,15 +624,9 @@ public struct DebugCallStackView: View {
                 DebugCallStackSupport.formattedCopyLine(for: frame)
             )
         }
+        .keyboardShortcut("c", modifiers: .command)
 
-        Button("Copy All Frames") {
-            DebugCallStackSupport.copyAllFramesToPasteboard(
-                frames: controller.callStack,
-                activeFrame: controller.activeExecutionFrame,
-                selectedCallerFrame: controller.selectedCallerFrame,
-                showExternalCode: controller.showExternalCode
-            )
-        }
+        Button("Copy All Frames") { copyAllFrames() }
     }
 
     private var emptyState: some View {
@@ -519,9 +650,28 @@ public struct DebugCallStackView: View {
 public struct DebugThreadsView: View {
     @Bindable private var controller: DebugController
     @State private var hoveredThreadID: Int64?
+    @State private var keyboardThreadID: Int64?
+    @FocusState private var isListFocused: Bool
 
     public init(controller: DebugController) {
         self.controller = controller
+    }
+
+    private var focusedThreadID: Int64? {
+        DebugCallStackSupport.focusedRowID(
+            explicit: keyboardThreadID,
+            selected: controller.selectedThreadID,
+            rows: controller.threads.map(\.id)
+        )
+    }
+
+    private func moveFocus(by offset: Int, scroll: ScrollViewProxy) -> KeyPress.Result {
+        guard let id = DebugCallStackSupport.movedRowID(
+            from: focusedThreadID, by: offset, rows: controller.threads.map(\.id)
+        ) else { return .ignored }
+        keyboardThreadID = id
+        scroll.scrollTo(id)
+        return .handled
     }
 
     public var body: some View {
@@ -534,13 +684,32 @@ public struct DebugThreadsView: View {
             } else {
                 columnHeader
                 MinkHairlineDivider()
-                ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(controller.threads) { thread in
-                            threadRow(thread)
+                ScrollViewReader { scroll in
+                    ScrollView(.vertical) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(controller.threads) { thread in
+                                threadRow(thread)
+                                    .debugRowFocusRing(isListFocused && focusedThreadID == thread.id)
+                            }
                         }
                     }
+                    .focusable()
+                    .focused($isListFocused)
+                    .focusEffectDisabled()
+                    .onKeyPress(.upArrow) { moveFocus(by: -1, scroll: scroll) }
+                    .onKeyPress(.downArrow) { moveFocus(by: 1, scroll: scroll) }
+                    .onKeyPress(.return) {
+                        guard let id = focusedThreadID else { return .ignored }
+                        controller.selectThread(id)
+                        return .handled
+                    }
+                    .onCopyCommand {
+                        guard let thread = controller.threads.first(where: { $0.id == focusedThreadID }) else { return [] }
+                        return [NSItemProvider(object: DebugCallStackSupport.formattedCopyLine(for: thread) as NSString)]
+                    }
                 }
+                .onChange(of: controller.threads.map(\.id)) { keyboardThreadID = nil }
+                .onChange(of: controller.selectedThreadID) { keyboardThreadID = nil }
                 .accessibilityIdentifier("debug.threads.list")
             }
         }
@@ -687,6 +856,8 @@ public struct DebugThreadsView: View {
             hoveredThreadID = hovering ? thread.id : (hoveredThreadID == thread.id ? nil : hoveredThreadID)
         }
         .onTapGesture {
+            isListFocused = true
+            keyboardThreadID = nil
             guard !controller.isHistoricalMode else { return }
             controller.selectThread(thread.id)
         }
@@ -701,6 +872,8 @@ public struct DebugThreadsView: View {
             .compactMap { $0 }
             .joined(separator: ", ")
         )
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { controller.selectThread(thread.id) }
         .accessibilityIdentifier("debug.threads.row.\(thread.id)")
     }
 
@@ -716,5 +889,18 @@ public struct DebugThreadsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)
+    }
+}
+
+private extension View {
+    /// Keyboard focus ring, drawn inside the row so it stays distinct from the selection fill.
+    func debugRowFocusRing(_ visible: Bool) -> some View {
+        overlay {
+            if visible {
+                RoundedRectangle(cornerRadius: MinkMetrics.badgeCornerRadius)
+                    .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }
