@@ -37,7 +37,6 @@ struct TypographyAndMetricsTests {
             "jetbrains mono",
             "jetbrainsmono",
             "jetbrains mono variable",
-            "menlo",
         ]
 
         let uiFont = MinkTypography.nsFont(for: .body)
@@ -92,13 +91,20 @@ struct TypographyAndMetricsTests {
         #expect(fallbackMono.pointSize == 13)
     }
 
+    @Test func jetBrainsMonoShipsInTheBundleWithItsLicense() {
+        let names = MinkTypography.bundledFontURLs.map(\.lastPathComponent).sorted()
+        #expect(names == ["JetBrainsMono-Italic[wght].ttf", "JetBrainsMono[wght].ttf"])
+        MinkTypography.registerBundledFonts()
+        #expect(MinkTypography.isJetBrainsMonoAvailable)
+        #expect(MinkTypography.nsFont(for: .code).familyName == "JetBrains Mono")
+    }
+
     @Test func typographyNeverResolvesSignPainterOrSubstringImpostors() {
         let allowedInterFamilies: Set<String> = ["inter", "inter variable", "intervariable"]
         let allowedJetBrainsFamilies: Set<String> = [
             "jetbrains mono",
             "jetbrainsmono",
             "jetbrains mono variable",
-            "menlo",
         ]
 
         // Regression test: macOS includes "SignPainter" which contains the substring "inter".

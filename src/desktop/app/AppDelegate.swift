@@ -45,6 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private(set) var isTerminating = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // Before any window is built, so code is never laid out in a fallback font.
+        MinkTypography.registerBundledFonts()
         applyApplicationIcon(to: notification.object as? NSApplication ?? .shared)
     }
 
