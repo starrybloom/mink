@@ -1165,11 +1165,57 @@ struct DebugToolWindowsTests {
         #expect(controller.immediateInput == "invalid()")
         #expect(controller.immediatePromptError?.contains("CS0103") == true)
 
-        // Command history recall Up / Down.
+        // Command history includes the failed command and recalls Up / Down.
+        controller.recallPreviousImmediateCommand()
+        #expect(controller.immediateInput == "invalid()")
         controller.recallPreviousImmediateCommand()
         #expect(controller.immediateInput == "? order.Total")
         controller.recallNextImmediateCommand()
+        #expect(controller.immediateInput == "invalid()")
+        controller.recallNextImmediateCommand()
         #expect(controller.immediateInput == "")
+    }
+
+    @Test("Console timestamps fit one 88 pt line and child expansion errors render inline (#863)")
+    func consoleTimestampAndChildErrorLayout() async throws {
+        let (controller, backend) = attachPausedController()
+        let entry = DebugConsoleEntry(
+            sessionId: 1,
+            seq: 1,
+            timestampMs: 3_723_045,
+            category: .replOutput,
+            message: "Order { Id = 7 }",
+            variablesReference: 44,
+            hasChildren: true,
+            typeName: "Order"
+        )
+        backend.emit(.consoleBatchAppended(sessionID: 1, entries: [entry], evictedCount: 0))
+        for _ in 0..<8 { await Task.yield() }
+        #expect(controller.consoleEntries.map(\.seq) == [1])
+        backend.setExpandResult([
+            DebugVariableNode(id: "id", name: "Id", value: "7", typeName: "int"),
+            DebugVariableNode(id: "items", name: "Items", value: "", typeName: "List", variablesReference: 45, hasChildren: true),
+        ], forReference: 44)
+        backend.setExpandResult([
+            DebugVariableNode(id: "err", name: "Items", value: "", errorMessage: "Unable to expand: target unavailable")
+        ], forReference: 45)
+        controller.expandVariable(reference: 44, ancestors: [])
+        for _ in 0..<8 { await Task.yield() }
+        controller.expandVariable(reference: 45, ancestors: [44])
+        for _ in 0..<8 { await Task.yield() }
+        #expect(controller.expandedVariableChildren[44]?.count == 2)
+        #expect(controller.variableExpansionErrors[45] != nil)
+
+        let elements = AccessibilityAuditHelper.audit(
+            DebugConsoleImmediateView(controller: controller),
+            size: CGSize(width: 900, height: 500),
+            appearance: .darkAqua
+        )
+        let timestamp = try #require(elements.first { $0.identifier == "debug.console.entry.1.timestamp" })
+        #expect(DebugConsoleSupport.timestampColumnWidth >= 88)
+        #expect((timestamp.label ?? timestamp.value) == "01:02:03.045")
+        let text = (elements.compactMap(\.label) + elements.compactMap(\.value)).joined(separator: "\n")
+        #expect(text.contains("Unable to expand: target unavailable"))
     }
 
     // MARK: - 8. DebugDiagnosticToolsView & Support (#248, #250, #251, #252)

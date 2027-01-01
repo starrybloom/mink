@@ -4225,6 +4225,7 @@ struct DebugControllerAdvancedTests {
         controller.submitImmediateExpression()
         #expect(controller.immediatePromptError?.contains("CS0103") == true)
         #expect(controller.immediateInput == "missingVar")
+        #expect(controller.immediateHistory.last == "missingVar")
         #expect(controller.consoleEntries.contains(where: { $0.category == .replError }))
 
         // A stale reply tagged for another session is discarded and keeps input.
@@ -4260,6 +4261,102 @@ struct DebugControllerAdvancedTests {
         #expect(backend.evaluateImmediateCalls.count == callsBefore)
         #expect(controller.immediateInput == "order")
         #expect(controller.immediatePromptError != nil)
+    }
+
+    @Test("Immediate ordering keeps input before late result/error batches and retains failed history across sessions")
+    func immediateOrderingAndHistoryAcrossSessions() async {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(sessionID: 1, stage: .paused, stopGeneration: 2, activeFrameID: 100)
+        let other = makeSnapshot(sessionID: 2, stage: .paused, stopGeneration: 1, activeFrameID: 200)
+        backend.setSessions([paused, other])
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([makeFrame(stopGeneration: 2, frameID: 100)], forThread: 10)
+        backend.setVariables(DebugVariablesSnapshot(sessionID: 1, stopGeneration: 2, frameID: 100))
+        backend.setCallStack([makeFrame(stopGeneration: 1, frameID: 200)], forThread: 20)
+        backend.setVariables(DebugVariablesSnapshot(sessionID: 2, stopGeneration: 1, frameID: 200))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+        #expect(controller.isImmediatePromptEnabled)
+
+        backend.setImmediateHandler { session, _, _, expression in
+            if expression == "bad()" {
+                return DebugConsoleEntry(
+                    sessionId: session,
+                    seq: 4,
+                    timestampMs: 4,
+                    category: .replError,
+                    message: "CS0103: bad",
+                    variablesReference: 0,
+                    hasChildren: false,
+                    typeName: nil
+                )
+            }
+            return DebugConsoleEntry(
+                sessionId: session,
+                seq: 2,
+                timestampMs: 2,
+                category: .replOutput,
+                message: "42",
+                variablesReference: 0,
+                hasChildren: false,
+                typeName: "int"
+            )
+        }
+
+        // Result returns synchronously before its input batch arrives; seq ordering inserts input first.
+        controller.immediateInput = "? order.Total"
+        controller.submitImmediateExpression()
+        #expect(controller.consoleEntries.map(\.seq) == [2])
+        backend.emit(.consoleBatchAppended(sessionID: 1, entries: [
+            DebugConsoleEntry(
+                sessionId: 1,
+                seq: 1,
+                timestampMs: 1,
+                category: .replInput,
+                message: "? order.Total",
+                variablesReference: 0,
+                hasChildren: false,
+                typeName: nil
+            )
+        ], evictedCount: 0))
+        await settleMainActor()
+        #expect(controller.consoleEntries.map(\.seq) == [1, 2])
+        #expect(controller.consoleEntries.map(\.category) == [.replInput, .replOutput])
+        #expect(controller.consoleEntries.map(\.message) == ["? order.Total", "42"])
+
+        // Error result also stays after a late input batch, keeps typed text, and records history.
+        controller.immediateInput = "bad()"
+        controller.submitImmediateExpression()
+        #expect(controller.immediatePromptError?.contains("CS0103") == true)
+        #expect(controller.immediateInput == "bad()")
+        #expect(controller.immediateHistory.last == "bad()")
+        backend.emit(.consoleBatchAppended(sessionID: 1, entries: [
+            DebugConsoleEntry(
+                sessionId: 1,
+                seq: 3,
+                timestampMs: 3,
+                category: .replInput,
+                message: "bad()",
+                variablesReference: 0,
+                hasChildren: false,
+                typeName: nil
+            )
+        ], evictedCount: 0))
+        await settleMainActor()
+        #expect(controller.consoleEntries.map(\.seq) == [1, 2, 3, 4])
+        #expect(controller.consoleEntries.suffix(2).map(\.category) == [.replInput, .replError])
+
+        // Failed command history survives switching to another session and back.
+        controller.selectSession(sessionID: 2)
+        await settleMainActor()
+        #expect(controller.activeSessionID == 2)
+        controller.selectSession(sessionID: 1)
+        await settleMainActor()
+        #expect(controller.activeSessionID == 1)
+        #expect(controller.immediateHistory.contains("bad()"))
+        #expect(controller.immediateHistory.contains("? order.Total"))
     }
 
     @Test("PerfTip selects exact execution bounds independent of paused inspection", arguments: [UInt64(8420), UInt64(20)])

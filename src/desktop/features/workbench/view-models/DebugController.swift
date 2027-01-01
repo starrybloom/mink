@@ -2983,6 +2983,11 @@ public final class DebugController {
         }
         pendingImmediateSessionIDs.insert(context.sessionID)
         immediatePromptError = nil
+        if immediateHistory.last != trimmed {
+            immediateHistory.append(trimmed)
+        }
+        let history = immediateHistory
+        updateCache(context.sessionID) { $0.immediateHistory = history }
         perform(.inspection(context.sessionID), {
             $0.evaluateImmediate(
                 sessionID: context.sessionID,
@@ -3007,11 +3012,6 @@ public final class DebugController {
             controller.immediateInput = ""
             controller.immediatePromptError = nil
             controller.immediateHistoryIndex = nil
-            if controller.immediateHistory.last != trimmed {
-                controller.immediateHistory.append(trimmed)
-            }
-            let history = controller.immediateHistory
-            controller.updateCache(context.sessionID) { $0.immediateHistory = history }
         }
     }
 
