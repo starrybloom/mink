@@ -472,6 +472,33 @@ impl DebugOutputBatcher {
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
     ) -> DiagnosticTimelineEvent {
+        self.record_stop_timeline_event(
+            session_id,
+            category,
+            title,
+            detail,
+            source_file,
+            source_line,
+            snapshot_id,
+            elapsed_ms,
+            None,
+        )
+    }
+
+    /// [`Self::record_timeline_event`] for the event of one debugger stop.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_stop_timeline_event(
+        &self,
+        session_id: u64,
+        category: DiagnosticEventCategory,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        source_file: Option<String>,
+        source_line: Option<u32>,
+        snapshot_id: Option<u64>,
+        elapsed_ms: Option<u64>,
+        stop_generation: Option<u64>,
+    ) -> DiagnosticTimelineEvent {
         self.record_and_queue(
             session_id,
             category,
@@ -482,6 +509,7 @@ impl DebugOutputBatcher {
             snapshot_id,
             elapsed_ms,
             None,
+            stop_generation,
         )
     }
 
@@ -502,6 +530,7 @@ impl DebugOutputBatcher {
             None,
             None,
             memory_snapshot_id,
+            None,
         )
     }
 
@@ -517,10 +546,11 @@ impl DebugOutputBatcher {
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
         memory_snapshot_id: Option<u64>,
+        stop_generation: Option<u64>,
     ) -> DiagnosticTimelineEvent {
         let event = {
             let mut store = lock(&self.inner.timeline_store);
-            let mut event = store.record_event_with_context(
+            let mut event = store.record_stop_event(
                 session_id,
                 super::history::now_ms(),
                 category,
@@ -530,6 +560,7 @@ impl DebugOutputBatcher {
                 source_line,
                 snapshot_id,
                 elapsed_ms,
+                stop_generation,
             );
             // Linked under the same lock, so a query never sees it unlinked.
             if let Some(snapshot_id) = memory_snapshot_id {

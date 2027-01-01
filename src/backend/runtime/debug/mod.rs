@@ -1033,9 +1033,9 @@ impl DebugEventSink {
                 (DiagnosticEventCategory::Lifecycle, "Debugger paused")
             }
         };
-        let timeline_event = self.record_timeline(
+        lock(&self.timeline_store).start_session(session_id, session.origin_ms());
+        let timeline_event = self.output_batcher.record_stop_timeline_event(
             session_id,
-            session.origin_ms(),
             category,
             title,
             snapshot.summary_message.clone(),
@@ -1043,6 +1043,7 @@ impl DebugEventSink {
             snapshot.current_line,
             None,
             elapsed_ms,
+            Some(stop_generation),
         );
 
         self.spawn_snapshot_capture(
@@ -2009,6 +2010,7 @@ mod stop_inspection_tests {
             .unwrap()
             .clone();
         assert_eq!(first_stop.snapshot_id, Some(1));
+        assert!(first_stop.stop_generation.is_some());
         let snapshots = lock(&state.history_store).list_snapshots(session_id);
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0].snapshot_id, 1);
@@ -2038,6 +2040,7 @@ mod stop_inspection_tests {
             .unwrap()
             .clone();
         assert_eq!(second_stop.category, DiagnosticEventCategory::Breakpoint);
+        assert!(second_stop.stop_generation > first_stop.stop_generation);
         let snapshots = lock(&state.history_store).list_snapshots(session_id);
         let second_snapshot = snapshots.iter().find(|s| s.snapshot_id == 2).unwrap().clone();
         assert_eq!(second_snapshot.locals[0].value, "130");

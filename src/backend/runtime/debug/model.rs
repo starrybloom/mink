@@ -558,6 +558,9 @@ pub struct DiagnosticTimelineEvent {
     /// `snapshot_id` is the historical (stop) snapshot and is unrelated.
     #[uniffi(default = None)]
     pub memory_snapshot_id: Option<u64>,
+    /// Stop that wrote this event; `None` for events that are not a stop.
+    #[uniffi(default = None)]
+    pub stop_generation: Option<u64>,
 }
 
 /// Payload for [`crate::events::Event::DebugTimelineBatchAppended`] (#858).
