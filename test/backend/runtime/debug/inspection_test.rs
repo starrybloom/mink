@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::time::Duration;
 
 use mink_runtime::debug::inspection::*;
 use mink_runtime::debug::model::*;
@@ -2483,4 +2484,119 @@ fn stop_cache_live_buffer_rebuild_reuses_raw_load_and_updates_history() {
         .load_variables(1, 1, 1, 100, Some(&source), 1, None, &tracker, &mock)
         .unwrap();
     assert_eq!(history_again, live);
+}
+#[test]
+fn stop_cache_isolates_sessions_and_clear_from_a_slow_adapter() {
+    let cache = Arc::new(StopInspectionCache::new());
+    let slow_mock = MockDapInspector::new(1);
+    slow_mock.set_stack_trace(
+        1,
+        vec![raw_frame(100, "Slow.Main()", None, None, Some("Slow"), None)],
+    );
+    slow_mock.set_scopes(100, vec![raw_scope("Locals", 700)]);
+    slow_mock.set_variables(700, vec![raw_var("x", "1", Some("int"), 0)]);
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let started = Arc::new(Mutex::new(Some(mpsc::channel::<()>().0)));
+    let (started_tx, started_rx) = mpsc::channel();
+    *started.lock().unwrap() = Some(started_tx);
+    let started_hook = Arc::clone(&started);
+    let gate_hook = Arc::clone(&gate);
+    slow_mock.on_variables(move |reference| {
+        if reference != 700 {
+            return;
+        }
+        if let Some(tx) = started_hook.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        let (lock, cv) = &*gate_hook;
+        let mut released = lock.lock().unwrap();
+        while !*released {
+            released = cv.wait(released).unwrap();
+        }
+    });
+    let cache_slow = Arc::clone(&cache);
+    let slow_thread = std::thread::spawn(move || {
+        let tracker = VariableChangeTracker::new();
+        cache_slow.load_variables(1, 1, 1, 100, None, 0, None, &tracker, &slow_mock)
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("slow session did not reach variables request");
+
+    // A second session must load despite the blocked first session.
+    let fast_mock = MockDapInspector::new(1);
+    fast_mock.set_stack_trace(
+        1,
+        vec![raw_frame(200, "Fast.Main()", None, None, Some("Fast"), None)],
+    );
+    fast_mock.set_scopes(200, vec![raw_scope("Locals", 800)]);
+    fast_mock.set_variables(800, vec![raw_var("y", "2", Some("int"), 0)]);
+    let cache_fast = Arc::clone(&cache);
+    let (fast_tx, fast_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let tracker = VariableChangeTracker::new();
+        let result = cache_fast
+            .load_variables(2, 1, 1, 200, None, 0, None, &tracker, &fast_mock)
+            .map(|snapshot| snapshot.locals[0].value.clone());
+        let _ = fast_tx.send(result);
+    });
+    let fast_result = fast_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("session 2 was blocked by session 1");
+    assert_eq!(fast_result.unwrap(), "2");
+
+    // Clearing the blocked session must not wait for its adapter request.
+    let cache_clear = Arc::clone(&cache);
+    let (clear_tx, clear_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        cache_clear.clear_session(1);
+        let _ = clear_tx.send(());
+    });
+    clear_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("clear_session was blocked by the slow session");
+
+    let (lock, cv) = &*gate;
+    *lock.lock().unwrap() = true;
+    cv.notify_all();
+    let slow_result = slow_thread.join().unwrap();
+    assert_eq!(slow_result.unwrap().locals[0].value, "1");
+}
+
+#[test]
+fn stop_cache_recovers_after_a_panicking_adapter() {
+    let cache = StopInspectionCache::new();
+    let tracker = VariableChangeTracker::new();
+    let panicking = MockDapInspector::new(1);
+    panicking.set_stack_trace(
+        1,
+        vec![raw_frame(100, "Program.Main()", None, None, Some("Program"), None)],
+    );
+    panicking.set_scopes(100, vec![raw_scope("Locals", 700)]);
+    panicking.set_variables(700, vec![raw_var("x", "1", Some("int"), 0)]);
+    let panicked = Arc::new(AtomicBool::new(false));
+    let panicked_hook = Arc::clone(&panicked);
+    panicking.on_variables(move |reference| {
+        if reference == 700 && !panicked_hook.swap(true, Ordering::SeqCst) {
+            panic!("simulated adapter panic");
+        }
+    });
+    let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cache.load_variables(1, 1, 1, 100, None, 0, None, &tracker, &panicking)
+    }));
+    assert!(first.is_err());
+
+    // The session mutex was poisoned by the panic; the module lock helper must
+    // recover and allow a fresh load.
+    let recovered = MockDapInspector::new(1);
+    recovered.set_stack_trace(
+        1,
+        vec![raw_frame(100, "Program.Main()", None, None, Some("Program"), None)],
+    );
+    recovered.set_scopes(100, vec![raw_scope("Locals", 700)]);
+    recovered.set_variables(700, vec![raw_var("x", "1", Some("int"), 0)]);
+    let snapshot = cache
+        .load_variables(1, 1, 1, 100, None, 0, None, &tracker, &recovered)
+        .expect("cache should recover from a poisoned session lock");
+    assert_eq!(snapshot.locals[0].value, "1");
 }
