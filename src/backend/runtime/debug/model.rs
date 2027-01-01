@@ -519,6 +519,10 @@ pub struct DiagnosticTimelineEvent {
     pub source_file: Option<String>,
     pub source_line: Option<u32>,
     pub snapshot_id: Option<u64>,
+    /// Memory snapshot this event reports; set only for a completed capture.
+    /// `snapshot_id` is the historical (stop) snapshot and is unrelated.
+    #[uniffi(default = None)]
+    pub memory_snapshot_id: Option<u64>,
 }
 
 /// Payload for [`crate::events::Event::DebugTimelineBatchAppended`] (#858).
