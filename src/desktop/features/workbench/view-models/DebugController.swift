@@ -444,6 +444,8 @@ public final class DebugController {
     public private(set) var isTelemetryRecording: Bool = false
     public private(set) var selectedTimeRangeMs: ClosedRange<UInt64>?
 
+    /// Why the last Record request did not start (#977).
+    public private(set) var cpuProfilingError: String?
     public private(set) var isCPUProfilingRecording: Bool = false
     public private(set) var cpuProfileSnapshot: CpuProfileSnapshot?
     public private(set) var cpuFrameNotice: CpuFrameNotice?
@@ -816,6 +818,7 @@ public final class DebugController {
         isCPUProfilingRecording = false
         cpuProfileSnapshot = nil
         cpuFrameNotice = nil
+        cpuProfilingError = nil
         applicationInputStatus = nil
         applicationInputError = nil
         applicationInputDrafts = [:]
@@ -1314,6 +1317,7 @@ public final class DebugController {
         restoreHotReloadState(for: sessionID)
         memorySnapshotFailure = sessionCaches[sessionID]?.memoryFailure
         cpuFrameNotice = nil
+        cpuProfilingError = nil
         cpuFrameRevision &+= 1
         applicationInputStatus = nil
         applicationInputError = nil
@@ -3632,9 +3636,13 @@ public final class DebugController {
     public func toggleCPUProfiling() {
         guard let sessionID = activeSessionID else { return }
         let target = !isCPUProfilingRecording
+        cpuProfilingError = nil
         perform(.inspection(sessionID), { $0.setCPUProfiling(sessionID: sessionID, enabled: target) }) { controller, enabled in
             guard controller.activeSessionID == sessionID else { return }
             controller.isCPUProfilingRecording = enabled && target
+            if target && !enabled {
+                controller.cpuProfilingError = "CPU profiling could not start for this session."
+            }
             let recording = controller.isCPUProfilingRecording
             controller.updateCache(sessionID) { $0.isRecordingCPU = recording }
             controller.refreshCPUProfile(syncRecording: false)

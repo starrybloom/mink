@@ -1173,6 +1173,23 @@ public struct DebugDiagnosticToolsView: View {
 
             MinkHairlineDivider()
 
+            if let error = controller.cpuProfilingError {
+                HStack(spacing: 6) {
+                    MinkIcon(.triangleAlert, size: 12, tint: MinkPalette.fail.color)
+                    Text(error)
+                        .font(MinkTypography.font(for: .meta))
+                        .foregroundStyle(MinkPalette.ink.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("debug.diagnostics.cpu.startError")
+                .onAppear { AccessibilityNotification.Announcement(error).post() }
+                MinkHairlineDivider()
+            }
+
             if let snapshot, (!snapshot.hotPaths.isEmpty || !flattened.isEmpty) {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 10) {

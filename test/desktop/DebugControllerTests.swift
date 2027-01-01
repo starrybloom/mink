@@ -4698,6 +4698,30 @@ struct DebugControllerAdvancedTests {
         #expect(controller.perfTipIntervalMessage == nil)
     }
 
+    @Test("A CPU profile that cannot start says so and stays off (#977)")
+    func cpuProfileStartFailure() {
+        let backend = MockDebugBackend()
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.setSession(makeSnapshot(sessionID: 1))
+        backend.setSession(makeSnapshot(sessionID: 2))
+        controller.selectSession(sessionID: 1)
+        backend.setCPUProfilingResult { _, _ in false }
+
+        controller.toggleCPUProfiling()
+        #expect(!controller.isCPUProfilingRecording)
+        #expect(controller.cpuProfilingError != nil)
+
+        controller.selectSession(sessionID: 2)
+        #expect(controller.cpuProfilingError == nil)
+
+        controller.toggleCPUProfiling()
+        backend.setCPUProfilingResult { _, _ in true }
+        controller.toggleCPUProfiling()
+        #expect(controller.isCPUProfilingRecording)
+        #expect(controller.cpuProfilingError == nil)
+    }
+
     @Test("List arrows move one row and stop at the ends (#882)")
     func diagnosticListArrows() {
         #expect(diagnosticListSelection(from: nil, in: [1, 2, 3], step: 1) == 1)
