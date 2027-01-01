@@ -532,6 +532,8 @@ pub struct DebugTimelineBatchAppended {
 pub struct DebugTimelineEvictionInfo {
     pub evicted_count: u64,
     pub retained_from_ms: Option<u64>,
+    #[uniffi(default = None)]
+    pub output_retained_from_ms: Option<u64>,
 }
 
 /// One Diagnostic Tools telemetry sample.
@@ -609,6 +611,10 @@ pub struct MemorySnapshotSummary {
     pub heap_bytes_diff: i64,
     pub status: String,
     pub error_message: Option<String>,
+    /// Older snapshot removed to keep the session's cap; set only on the
+    /// summary returned by the capture that removed it.
+    #[uniffi(default = None)]
+    pub removed_snapshot_id: Option<u64>,
 }
 
 /// Comparison between a memory snapshot and an optional baseline snapshot.

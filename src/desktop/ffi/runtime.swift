@@ -5031,12 +5031,14 @@ public func FfiConverterTypeDebugTimelineBatchAppended_lift(_ buf: RustBuffer) t
 public struct DebugTimelineEvictionInfo: Equatable, Hashable {
     public var evictedCount: UInt64
     public var retainedFromMs: UInt64?
+    public var outputRetainedFromMs: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(evictedCount: UInt64, retainedFromMs: UInt64?) {
+    public init(evictedCount: UInt64, retainedFromMs: UInt64?, outputRetainedFromMs: UInt64? = nil) {
         self.evictedCount = evictedCount
         self.retainedFromMs = retainedFromMs
+        self.outputRetainedFromMs = outputRetainedFromMs
     }
 
     
@@ -5056,13 +5058,15 @@ public struct FfiConverterTypeDebugTimelineEvictionInfo: FfiConverterRustBuffer 
         return
             try DebugTimelineEvictionInfo(
                 evictedCount: FfiConverterUInt64.read(from: &buf), 
-                retainedFromMs: FfiConverterOptionUInt64.read(from: &buf)
+                retainedFromMs: FfiConverterOptionUInt64.read(from: &buf), 
+                outputRetainedFromMs: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
     public static func write(_ value: DebugTimelineEvictionInfo, into buf: inout [UInt8]) {
         FfiConverterUInt64.write(value.evictedCount, into: &buf)
         FfiConverterOptionUInt64.write(value.retainedFromMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.outputRetainedFromMs, into: &buf)
     }
 }
 
@@ -7762,10 +7766,19 @@ public struct MemorySnapshotSummary: Equatable, Hashable {
     public var heapBytesDiff: Int64
     public var status: String
     public var errorMessage: String?
+    /**
+     * Older snapshot removed to keep the session's cap; set only on the
+     * summary returned by the capture that removed it.
+     */
+    public var removedSnapshotId: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(snapshotId: UInt64, sessionId: UInt64, timestampMs: UInt64, relativeMs: UInt64, totalObjects: UInt64, totalHeapBytes: UInt64, objectsDiff: Int64, heapBytesDiff: Int64, status: String, errorMessage: String?) {
+    public init(snapshotId: UInt64, sessionId: UInt64, timestampMs: UInt64, relativeMs: UInt64, totalObjects: UInt64, totalHeapBytes: UInt64, objectsDiff: Int64, heapBytesDiff: Int64, status: String, errorMessage: String?, 
+        /**
+         * Older snapshot removed to keep the session's cap; set only on the
+         * summary returned by the capture that removed it.
+         */removedSnapshotId: UInt64? = nil) {
         self.snapshotId = snapshotId
         self.sessionId = sessionId
         self.timestampMs = timestampMs
@@ -7776,6 +7789,7 @@ public struct MemorySnapshotSummary: Equatable, Hashable {
         self.heapBytesDiff = heapBytesDiff
         self.status = status
         self.errorMessage = errorMessage
+        self.removedSnapshotId = removedSnapshotId
     }
 
     
@@ -7803,7 +7817,8 @@ public struct FfiConverterTypeMemorySnapshotSummary: FfiConverterRustBuffer {
                 objectsDiff: FfiConverterInt64.read(from: &buf), 
                 heapBytesDiff: FfiConverterInt64.read(from: &buf), 
                 status: FfiConverterString.read(from: &buf), 
-                errorMessage: FfiConverterOptionString.read(from: &buf)
+                errorMessage: FfiConverterOptionString.read(from: &buf), 
+                removedSnapshotId: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -7818,6 +7833,7 @@ public struct FfiConverterTypeMemorySnapshotSummary: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.heapBytesDiff, into: &buf)
         FfiConverterString.write(value.status, into: &buf)
         FfiConverterOptionString.write(value.errorMessage, into: &buf)
+        FfiConverterOptionUInt64.write(value.removedSnapshotId, into: &buf)
     }
 }
 

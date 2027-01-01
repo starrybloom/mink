@@ -171,6 +171,22 @@ fn timeline_links_snapshots_and_clears_evicted_links() {
 }
 
 #[test]
+fn timeline_reports_the_retained_output_range_apart_from_other_events() {
+    let mut store = EventsTimelineStore::with_budgets(2, 2);
+    store.start_session(1, 0);
+    store.record_event(1, 5, DiagnosticEventCategory::Lifecycle, "start", "");
+    for at in [10, 20] {
+        store.record_event(1, at, DiagnosticEventCategory::Output, "line", "");
+    }
+    assert_eq!(store.query(1, None, None, None).output_retained_from_ms, None);
+
+    store.record_event(1, 30, DiagnosticEventCategory::Output, "line", "");
+    let result = store.query(1, None, None, None);
+    assert_eq!(result.output_retained_from_ms, Some(20));
+    assert_eq!(result.retained_from_ms, Some(5));
+}
+
+#[test]
 fn timeline_preserves_chronological_order_for_late_events_and_all_categories() {
     let mut store = EventsTimelineStore::new(10);
     store.start_session(9, 1_000);
@@ -1137,6 +1153,25 @@ fn memory_snapshot_capture_does_not_block_listing_and_refuses_a_second_one() {
     assert_eq!(manager.list_snapshots(1).len(), 1);
     let next = manager.take_snapshot_with(1, 7, 13, || Err("no heap".to_string()));
     assert_eq!(next.snapshot_id, 2, "the capture slot is released");
+}
+
+#[test]
+fn memory_snapshot_cap_keeps_the_compared_pair_and_reports_the_removed_one() {
+    let manager = MemorySnapshotManager::new();
+    let take = || manager.record_parsed_heap_snapshot(1, 7, 0, Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..10 {
+        assert_eq!(take().removed_snapshot_id, None);
+    }
+    // Snapshot 2 against baseline 1: both outlive older unprotected ones.
+    assert_eq!(manager.compare_snapshots(1, 2, Some(1), None, false).error_message, None);
+
+    assert_eq!(take().removed_snapshot_id, Some(3));
+    assert_eq!(take().removed_snapshot_id, Some(4));
+
+    let listed = manager.list_snapshots(1);
+    let ids: Vec<u64> = listed.iter().map(|summary| summary.snapshot_id).collect();
+    assert_eq!(ids, [1, 2, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert!(listed.iter().all(|summary| summary.removed_snapshot_id.is_none()));
 }
 
 #[test]
