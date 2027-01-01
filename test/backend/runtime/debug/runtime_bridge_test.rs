@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mink_runtime::debug::model::{
-    DebugAttachRequest, DebugEnvVar, DebugLaunchRequest, DebugStopReason,
-    ExceptionCapabilities, FunctionBreakpointSpec, SourceBreakpointSpec,
+    DebugAttachRequest, DebugConsoleCategory, DebugEnvVar, DebugLaunchRequest,
+    DebugStopReason, ExceptionCapabilities, FunctionBreakpointSpec, SourceBreakpointSpec,
 };
 use mink_runtime::tools::WorkspaceTools;
 
@@ -548,6 +548,73 @@ class Program {
         assert_eq!(tail[0].value, "100");
     };
     inspect(generation, frames[0].frame_id);
+
+    let console_rows_since = |start: usize| {
+        let captured = events.lock().unwrap();
+        captured[start..]
+            .iter()
+            .filter_map(|event| match event {
+                Event::DebugConsoleBatchAppended(batch) if batch.session_id == session_id => {
+                    Some(batch.entries.clone())
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    let history_before = tools.debug_console_history(session_id);
+
+    // The Immediate result is returned separately from the console event batch.
+    // Its sequence must still follow the input row so a UI that shows the
+    // returned result first sorts the batch behind it.
+    let batch_start = events.lock().unwrap().len();
+    let output = tools.debug_evaluate_immediate(
+        session_id,
+        generation,
+        frames[0].frame_id,
+        "? count".to_string(),
+    );
+    assert_eq!(output.category, DebugConsoleCategory::ReplOutput, "{output:?}");
+    assert!(!output.message.trim().is_empty(), "{output:?}");
+    let rows = console_rows_since(batch_start);
+    let input_index = rows
+        .iter()
+        .position(|entry| {
+            entry.category == DebugConsoleCategory::ReplInput && entry.message == "? count"
+        })
+        .expect("input row must be in the console batch");
+    let output_index = rows
+        .iter()
+        .position(|entry| entry.seq == output.seq)
+        .expect("returned result must be in the console batch");
+    assert!(rows[input_index].seq < output.seq, "{rows:?} {output:?}");
+    assert!(input_index < output_index, "{rows:?} {output:?}");
+
+    let batch_start = events.lock().unwrap().len();
+    let error = tools.debug_evaluate_immediate(
+        session_id,
+        generation,
+        frames[0].frame_id,
+        "unknownSymbol".to_string(),
+    );
+    assert_eq!(error.category, DebugConsoleCategory::ReplError, "{error:?}");
+    let rows = console_rows_since(batch_start);
+    let input_index = rows
+        .iter()
+        .position(|entry| {
+            entry.category == DebugConsoleCategory::ReplInput && entry.message == "unknownSymbol"
+        })
+        .expect("input row must be in the error console batch");
+    let error_index = rows
+        .iter()
+        .position(|entry| entry.seq == error.seq)
+        .expect("returned error must be in the console batch");
+    assert!(rows[input_index].seq < error.seq, "{rows:?} {error:?}");
+    assert!(input_index < error_index, "{rows:?} {error:?}");
+    let mut expected_history = history_before;
+    expected_history.extend(["? count".to_string(), "unknownSymbol".to_string()]);
+    assert_eq!(tools.debug_console_history(session_id), expected_history);
+
     let variables = locals(generation, frames[0].frame_id);
     let variable = |name| variables.iter().find(|v| v.name == name).unwrap();
     let children = |name| {
