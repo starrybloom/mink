@@ -2155,6 +2155,7 @@ impl WorkspaceTools {
                 session_id,
                 applied: false,
                 applied_file_count: 0,
+                outcome: HotReloadApplyOutcome::Rejected,
                 summary: message.clone(),
                 rude_edits: Vec::new(),
                 requires_rebuild_and_restart: false,

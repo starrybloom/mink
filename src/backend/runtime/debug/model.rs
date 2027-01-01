@@ -646,12 +646,23 @@ pub struct HotReloadRudeEdit {
     pub line: Option<u32>,
 }
 
+/// Outcome classification for one Hot Reload attempt (#836).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HotReloadApplyOutcome {
+    Applied,
+    NoChanges,
+    Rejected,
+    RunningRequired,
+    Uncertain,
+}
+
 /// Payload for [`crate::events::Event::DebugHotReloadUpdated`] (#259).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HotReloadApplyResult {
     pub session_id: u64,
     pub applied: bool,
     pub applied_file_count: u32,
+    pub outcome: HotReloadApplyOutcome,
     pub summary: String,
     pub rude_edits: Vec<HotReloadRudeEdit>,
     pub requires_rebuild_and_restart: bool,
