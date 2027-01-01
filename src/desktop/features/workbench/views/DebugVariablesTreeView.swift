@@ -362,7 +362,7 @@ public struct DebugVariablesTreeView: View {
     public let hexadecimalDisplay: Bool
     public let onExpand: (UInt64, [UInt64]) -> Void
     public let onCollapse: (UInt64) -> Void
-    public let onSetValue: ((UInt64, String, String) -> Bool)?
+    public let onSetValue: ((UInt64, String, String, @escaping @MainActor () -> Void) -> Void)?
     public let onAddWatch: ((String) -> Void)?
     public let onInspectVisualizer: ((DebugVariableNode) -> Void)?
     public let onToggleHexadecimalDisplay: (() -> Void)?
@@ -392,7 +392,7 @@ public struct DebugVariablesTreeView: View {
         hexadecimalDisplay: Bool = false,
         onExpand: @escaping (UInt64, [UInt64]) -> Void,
         onCollapse: @escaping (UInt64) -> Void,
-        onSetValue: ((UInt64, String, String) -> Bool)? = nil,
+        onSetValue: ((UInt64, String, String, @escaping @MainActor () -> Void) -> Void)? = nil,
         onAddWatch: ((String) -> Void)? = nil,
         onInspectVisualizer: ((DebugVariableNode) -> Void)? = nil,
         onToggleHexadecimalDisplay: (() -> Void)? = nil,
@@ -755,14 +755,12 @@ public struct DebugVariablesTreeView: View {
             cancelInlineEdit()
             return
         }
-        let succeeded = onSetValue(row.parentReference, row.node.name, editingDraftValue)
-        if succeeded {
+        let rowID = row.id
+        onSetValue(row.parentReference, row.node.name, editingDraftValue) {
+            guard editingRowID == rowID else { return }
             editingRowID = nil
             editingDraftValue = ""
             editingOriginalValue = ""
-        } else {
-            // Roll back value preview on failure while keeping error visible.
-            editingDraftValue = editingOriginalValue
         }
     }
 

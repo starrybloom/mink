@@ -169,13 +169,12 @@ public protocol DebugBackend: AnyObject, Sendable {
     func subscribe(_ handler: @escaping @Sendable (DebugBackendEvent) -> Void) -> AnyObject
     func unsubscribe(_ token: AnyObject)
 
-    /// When true, lifecycle operations that can block on process spawning,
-    /// adapter handshakes, or shutdown should be dispatched off the MainActor.
-    var prefersAsyncBlockingCalls: Bool { get }
+    /// Where every call except `subscribe`/`unsubscribe` runs.
+    var callExecutor: any DebugCallExecutor { get }
 }
 
 public extension DebugBackend {
-    var prefersAsyncBlockingCalls: Bool { false }
+    var callExecutor: any DebugCallExecutor { InlineDebugCallExecutor() }
 
     /// Queries timeline events together with the retained-window eviction
     /// metadata used by Diagnostic Tools.
@@ -203,6 +202,84 @@ public extension DebugBackend {
     }
 }
 
+/// Orders backend calls: calls in one lane run one at a time, in call order.
+public enum DebugCallLane: Hashable, Sendable {
+    /// Continue, step, run to cursor, history navigation and set variable.
+    case control(UInt64)
+    /// Threads, frames, variables, evaluation and diagnostics queries.
+    case inspection(UInt64)
+    /// Breakpoints, exception rules, watches, pins and session bookkeeping.
+    case workspace
+    /// Lifecycle, Pause, Stop and Detach never wait behind another call.
+    case immediate
+}
+
+public protocol DebugCallExecutor: Sendable {
+    /// Delay before a typed filter is applied.
+    var filterDebounce: Duration { get }
+
+    @MainActor
+    func run<Value: Sendable>(
+        _ lane: DebugCallLane,
+        _ work: @escaping @Sendable () -> Value,
+        then apply: @escaping @MainActor (Value) -> Void
+    )
+}
+
+/// Runs everything immediately, for in-memory backends.
+public struct InlineDebugCallExecutor: DebugCallExecutor {
+    public var filterDebounce: Duration { .zero }
+
+    public init() {}
+
+    @MainActor
+    public func run<Value: Sendable>(
+        _ lane: DebugCallLane,
+        _ work: @escaping @Sendable () -> Value,
+        then apply: @escaping @MainActor (Value) -> Void
+    ) {
+        apply(work())
+    }
+}
+
+/// Runs backend calls on dispatch queues and returns results on the main actor.
+public final class QueuedDebugCallExecutor: DebugCallExecutor, @unchecked Sendable {
+    public var filterDebounce: Duration { .milliseconds(150) }
+
+    private let lock = NSLock()
+    private var queues: [DebugCallLane: DispatchQueue] = [:]
+
+    public init() {}
+
+    private func queue(for lane: DebugCallLane) -> DispatchQueue {
+        if lane == .immediate {
+            return .global(qos: .userInitiated)
+        }
+        return lock.withLock {
+            if let queue = queues[lane] {
+                return queue
+            }
+            let queue = DispatchQueue(label: "ide.mink.debugger", qos: .userInitiated)
+            queues[lane] = queue
+            return queue
+        }
+    }
+
+    @MainActor
+    public func run<Value: Sendable>(
+        _ lane: DebugCallLane,
+        _ work: @escaping @Sendable () -> Value,
+        then apply: @escaping @MainActor (Value) -> Void
+    ) {
+        queue(for: lane).async {
+            let value = work()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { apply(value) }
+            }
+        }
+    }
+}
+
 /// Live bridge from the shared `MinkRuntime.WorkspaceTools` handle and the
 /// Rust event bus into the app-facing `DebugBackend` contract.
 public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
@@ -214,7 +291,11 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         }
     }
 
-    private let tools: MinkRuntime.WorkspaceTools
+    private let runtimeTools: MinkRuntime.WorkspaceTools
+    private var tools: MinkRuntime.WorkspaceTools {
+        assert(!Thread.isMainThread, "Debugger calls must not run on the main thread.")
+        return runtimeTools
+    }
     private let workspaceRoot: String
     private let eventService: EventService
     private let lock = NSLock()
@@ -223,19 +304,25 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
     private var subscription: EventService.Subscription?
     private var knownSessionIDs: Set<UInt64>
 
-    public var prefersAsyncBlockingCalls: Bool { true }
+    public let callExecutor: any DebugCallExecutor = QueuedDebugCallExecutor()
 
     public init(
         tools: MinkRuntime.WorkspaceTools,
         workspaceRoot: String,
         eventService: EventService = EventService()
     ) {
-        self.tools = tools
+        self.runtimeTools = tools
         self.workspaceRoot = workspaceRoot
         self.eventService = eventService
-        self.knownSessionIDs = Set(tools.debugListSessions().map(\.sessionId))
+        self.knownSessionIDs = []
         self.subscription = eventService.subscribe { [weak self] event in
             self?.receive(event)
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            for session in self.tools.debugListSessions() {
+                self.recordSessionID(session.sessionId)
+            }
         }
     }
 

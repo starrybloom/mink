@@ -293,10 +293,10 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
     var continueCalls: [UInt64] { locked { continueCallsStorage } }
     var pauseCalls: [UInt64] { locked { pauseCallsStorage } }
     var stepIntoCalls: [UInt64] { locked { stepIntoCallsStorage } }
-    private var prefersAsyncBlockingCallsStorage = false
-    var prefersAsyncBlockingCalls: Bool { locked { prefersAsyncBlockingCallsStorage } }
-    func setPrefersAsyncBlockingCalls(_ value: Bool) {
-        locked { prefersAsyncBlockingCallsStorage = value }
+    private var callExecutorStorage: any DebugCallExecutor = InlineDebugCallExecutor()
+    var callExecutor: any DebugCallExecutor { locked { callExecutorStorage } }
+    func useQueuedCallExecutor() {
+        locked { callExecutorStorage = QueuedDebugCallExecutor() }
     }
 
     var stepOverCalls: [UInt64] { locked { stepOverCallsStorage } }
@@ -381,7 +381,13 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
         locked { detachCallsStorage.append(sessionID) }
     }
 
+    private var continueHandlerStorage: (@Sendable () -> Void)?
+    func setContinueHandler(_ handler: @escaping @Sendable () -> Void) {
+        locked { continueHandlerStorage = handler }
+    }
+
     func continueExecution(sessionID: UInt64) {
+        locked { continueHandlerStorage }?()
         locked { continueCallsStorage.append(sessionID) }
     }
 
@@ -2061,7 +2067,7 @@ struct DebugAutosBufferTests {
                 autos: [DebugVariableNode(id: "auto", name: delayed ? "stale" : "fresh", value: "1")]
             )
         }
-        backend.setPrefersAsyncBlockingCalls(true)
+        backend.useQueuedCallExecutor()
         controller.selectFrame(100, navigateToSource: false)
         var startIterator = started.stream.makeAsyncIterator()
         try #require(await startIterator.next() != nil)
@@ -2086,13 +2092,14 @@ struct DebugAutosBufferTests {
             controller.attachBackend(backend, workspaceRoot: "/work")
             backend.emit(.sessionUpdated(makeSnapshot()))
         }
+        // Inspection calls for one session run in order, so the held one returns first.
+        release.signal()
         for _ in 0..<200 {
             if controller.autos.map(\.name) == ["fresh"] { break }
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(controller.autos.map(\.name) == ["fresh"])
         #expect(backend.getVariablesCalls.last?.sourceText == "new buffer")
-        release.signal()
         var returnIterator = returned.stream.makeAsyncIterator()
         try #require(await returnIterator.next() != nil)
         try await Task.sleep(for: .milliseconds(30))
@@ -2539,7 +2546,7 @@ struct DebugControllerLifecycleTests {
         backend.setSession(makeSnapshot(sessionID: 77, stage: .running))
         controller.selectSession(sessionID: 2)
         controller.selectSession(sessionID: 1)
-        backend.setPrefersAsyncBlockingCalls(true)
+        backend.useQueuedCallExecutor()
         backend.setLaunchResult(DebugStartResult(started: true, sessionID: 77, message: "Started"))
         let gate = DispatchSemaphore(value: 0)
         await withCheckedContinuation { started in
@@ -2588,7 +2595,7 @@ struct DebugControllerLifecycleTests {
     @Test("Stop during adapter connection stops a late created session exactly once")
     func stopLateLaunch() async {
         let backend = MockDebugBackend()
-        backend.setPrefersAsyncBlockingCalls(true)
+        backend.useQueuedCallExecutor()
         backend.setSession(makeSnapshot(sessionID: 77, stage: .starting))
         backend.setLaunchResult(DebugStartResult(started: true, sessionID: 77, message: "Started"))
         let controller = DebugController()
@@ -2698,7 +2705,7 @@ struct DebugControllerLifecycleTests {
 
         controller.processSearchQuery = "WORKER"
         controller.refreshProcesses()
-        #expect(backend.listProcessCalls[2].searchQuery == "WORKER")
+        #expect(backend.listProcessCalls[2].searchQuery == nil, "search filters the scanned list locally")
         #expect(controller.filteredProcesses.map(\.pid) == [12])
 
         backend.setAttachResult(DebugStartResult(started: false, sessionID: nil, errorState: "failed", message: "Cannot attach to process."))
@@ -4112,9 +4119,10 @@ struct DebugControllerAdvancedTests {
         #expect(controller.timelineEvents.map(\.id) == [2])
         #expect(backend.timelineQueryCalls.last?.categories == [], "categories filter the retained events locally")
         controller.timelineCategoryFilters = []
+        let queries = backend.timelineQueryCalls.count
         controller.timelineSearchQuery = "breakpoint"
         #expect(controller.timelineEvents.map(\.id) == [1])
-        #expect(backend.timelineQueryCalls.last?.search == nil)
+        #expect(backend.timelineQueryCalls.count == queries, "search filters retained events")
         controller.timelineSearchQuery = ""
 
         controller.selectTimelineEvent(id: 2)
@@ -4961,10 +4969,10 @@ struct DebugControllerRestorationTests {
         #expect(backend.launchCalls.last?.hotReloadEnabled == true)
     }
 
-    @Test("prefersAsyncBlockingCalls launches off MainActor while exposing starting state")
+    @Test("A queued executor launches off MainActor while exposing starting state")
     func asyncBlockingLaunchUpdatesStartingState() async {
         let backend = MockDebugBackend()
-        backend.setPrefersAsyncBlockingCalls(true)
+        backend.useQueuedCallExecutor()
         let launched = makeSnapshot(sessionID: 77, stage: .running, stopGeneration: 0, activeThreadID: nil, activeFrameID: nil)
         backend.setSession(launched)
         backend.setLaunchResult(DebugStartResult(started: true, sessionID: 77, message: "Started"))
@@ -4992,10 +5000,10 @@ struct DebugControllerRestorationTests {
         #expect(controller.activeSession?.stage == .running)
     }
 
-    @Test("prefersAsyncBlockingCalls loads inspection asynchronously, deduplicates same stop, and clears visualizer on resume")
+    @Test("A queued executor loads inspection asynchronously, deduplicates same stop, and clears visualizer on resume")
     func asyncInspectionLoadsDeduplicatesAndClearsVisualizerOnResume() async {
         let backend = MockDebugBackend()
-        backend.setPrefersAsyncBlockingCalls(true)
+        backend.useQueuedCallExecutor()
         let paused = makeSnapshot(sessionID: 88, stage: .paused, stopGeneration: 3, activeThreadID: 10, activeFrameID: 100)
         backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
         backend.setCallStack([makeFrame(stopGeneration: 3, threadID: 10, frameID: 100)], forThread: 10)
@@ -5318,5 +5326,120 @@ struct DebugOutputBatchTests {
         await settle()
 
         #expect(controller.timelineEvents.map(\.id) == [5, 6])
+    }
+}
+
+@MainActor
+@Suite("Debug controller calls the backend off the main thread (#857)")
+struct DebugControllerOffMainTests {
+    private func wait(_ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func pausedController(_ backend: MockDebugBackend) async -> DebugController {
+        backend.useQueuedCallExecutor()
+        backend.setThreads([DebugThreadInfo(id: 10, name: "Main", isActive: true)])
+        backend.setCallStack([makeFrame(stopGeneration: 3, threadID: 10, frameID: 100)], forThread: 10)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(
+            makeSnapshot(sessionID: 88, stage: .paused, stopGeneration: 3, activeThreadID: 10, activeFrameID: 100)
+        ))
+        await wait { !controller.callStack.isEmpty }
+        return controller
+    }
+
+    @Test("A held Continue clears the paused view at once and does not delay Stop")
+    func stopDoesNotWaitBehindContinue() async {
+        let backend = MockDebugBackend()
+        let controller = await pausedController(backend)
+        let gate = DispatchSemaphore(value: 0)
+        backend.setContinueHandler { gate.wait() }
+
+        controller.continueExecution()
+        #expect(controller.callStack.isEmpty)
+        #expect(controller.selectedFrameID == nil)
+
+        controller.stopSession(sessionID: 88)
+        await wait { backend.stopCalls == [88] }
+        #expect(backend.stopCalls == [88])
+        #expect(backend.continueCalls.isEmpty, "Continue is still held")
+        gate.signal()
+        await wait { backend.continueCalls == [88] }
+    }
+
+    @Test("A failed resume restores the paused view from the next snapshot")
+    func failedResumeReloadsInspection() async {
+        let backend = MockDebugBackend()
+        let controller = await pausedController(backend)
+
+        controller.continueExecution()
+        #expect(controller.callStack.isEmpty)
+        backend.emit(.sessionUpdated(
+            makeSnapshot(sessionID: 88, stage: .paused, stopGeneration: 3, activeThreadID: 10, activeFrameID: 100)
+        ))
+        await wait { !controller.callStack.isEmpty }
+        #expect(controller.selectedFrameID == 100)
+    }
+
+    @Test("Rapid breakpoint edits reach the backend in order")
+    func breakpointEditsKeepOrder() async {
+        let backend = MockDebugBackend()
+        backend.useQueuedCallExecutor()
+        backend.setBreakpoints([makeBreakpoint()])
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        let id = makeBreakpoint().id
+        let edits = (0..<20).map { $0.isMultiple(of: 2) }
+
+        for enabled in edits {
+            controller.setBreakpointEnabled(id: id, enabled: enabled)
+        }
+        await wait { backend.setBreakpointEnabledCalls.count == edits.count }
+        #expect(backend.setBreakpointEnabledCalls.map(\.1) == edits)
+    }
+
+    @Test("Results that arrive after the workspace closes are dropped")
+    func lateResultsAfterDetachAreDropped() async {
+        let backend = MockDebugBackend()
+        backend.useQueuedCallExecutor()
+        backend.setBreakpoints([makeBreakpoint()])
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        controller.detachBackend()
+
+        await wait { !backend.listBreakpointsCalls.isEmpty }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(controller.breakpoints.isEmpty)
+    }
+}
+
+@MainActor
+@Suite("Live debug backend threading (#857)")
+struct LiveDebugBackendThreadingTests {
+    @Test("Attaching, editing breakpoints and querying never calls the runtime on the main thread")
+    func liveBackendStaysOffMain() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("debug-\(UUID().uuidString)")
+        let storage = folder.appendingPathComponent("storage")
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let provider = LiveWorkspaceToolsProvider()
+        let instance = provider.makeWorkspaceTools(path: folder.path, storageDir: storage.path)
+        let backend = try #require(provider.makeDebugBackend(for: instance))
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: folder.path)
+        defer { controller.detachBackend() }
+
+        controller.toggleSourceBreakpoint(filePath: folder.appendingPathComponent("Program.cs").path, line: 3)
+        controller.openAttachProcessDialog()
+        _ = controller.resolveAdapter()
+
+        for _ in 0..<1000 where controller.breakpoints.isEmpty || controller.adapterResolution == nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.breakpoints.count == 1)
+        #expect(controller.adapterResolution != nil)
     }
 }

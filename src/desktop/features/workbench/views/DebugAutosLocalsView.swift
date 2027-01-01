@@ -161,12 +161,13 @@ private struct DebugVariablesWindowContainer: View {
                     onCollapse: { reference in
                         controller.collapseVariable(reference: reference)
                     },
-                    onSetValue: { parentRef, name, value in
+                    onSetValue: { parentRef, name, value, committed in
                         controller.setVariableValue(
                             parentReference: parentRef,
                             name: name,
-                            value: value
-                        ) != nil
+                            value: value,
+                            onCommitted: committed
+                        )
                     },
                     onAddWatch: { expression in
                         controller.addWatch(expression)
