@@ -48,6 +48,8 @@ public final class DebugController {
     @ObservationIgnored public var onRequestBuildForLaunch: ((String, String, String?, @escaping @MainActor (Bool, String?) -> Void) -> Void)?
     @ObservationIgnored public var onCancelBuildForLaunch: (() -> Void)?
     @ObservationIgnored public var onRequestStartDebugging: ((Bool) -> Void)?
+    /// Rebuilds a remembered launch request from what is on disk now; `nil` cancels the launch (#1012).
+    @ObservationIgnored public var onRefreshLaunchRequest: ((DebugLaunchRequest) -> DebugLaunchRequest?)?
     @ObservationIgnored public var onResolveLaunchProgramPath: ((DebugLaunchRequest) -> String?)?
     @ObservationIgnored public var onRunStateChanged: ((DebugSessionStage?) -> Void)?
     /// Nil permits disk fallback; an open empty buffer must return an empty string.
@@ -1611,6 +1613,10 @@ public final class DebugController {
             return false
         }
         var request = base
+        if let onRefreshLaunchRequest {
+            guard let refreshed = onRefreshLaunchRequest(base) else { return false }
+            request = refreshed
+        }
         request.stopAtEntry = stopAtEntry
         return startDebugging(request: request)
     }

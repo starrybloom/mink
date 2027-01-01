@@ -542,6 +542,11 @@ public final class DesktopShellState {
         debug.onRequestStartDebugging = { [weak self] stopAtEntry in
             self?.launchDebugSession(stopAtEntry: stopAtEntry)
         }
+        debug.onRefreshLaunchRequest = { [weak self] remembered in
+            guard let self else { return remembered }
+            guard self.workbenchViewModel.buildRun?.reloadLaunchProfiles() != false else { return nil }
+            return self.makeDebugLaunchRequest() ?? remembered
+        }
         debug.onResolveLaunchProgramPath = { request in
             Self.resolveDebugProgramPath(
                 targetPath: request.targetPath,
@@ -3412,6 +3417,7 @@ public final class DesktopShellState {
         if !prepareDebugAdapterIfNeeded(), debug.lastErrorMessage != nil || debug.isUnavailableDiagnosticOpen {
             return
         }
+        guard workbenchViewModel.buildRun?.reloadLaunchProfiles() != false else { return }
         syncDebugDefaultLaunchRequest()
         if var request = makeDebugLaunchRequest() {
             request.stopAtEntry = stopAtEntry

@@ -1098,6 +1098,53 @@ struct DebugWorkbenchIntegrationTests {
         #expect(modalIDs.contains("debug.attach.overlay"))
     }
 
+    @Test("F5 and Run to Cursor use the launch profile as it is on disk now (#1012)")
+    func debugLaunchRereadsLaunchProfile() async throws {
+        let folder = try makeIntegrationFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let buildBackend = makeIntegrationBuildBackend(workspacePath: folder.path)
+        let provider = DebugIntegrationProvider(debugBackend: MockDebugBackend(), buildBackend: buildBackend)
+        let state = makeIntegrationShellState(provider: provider, storage: folder.path)
+        defer { state.closeWorkspace() }
+
+        #expect(await state.openWorkspaceAsync(at: folder.path, kind: .folder))
+        let debug = state.workbenchViewModel.debugController
+        #expect(await waitForWorkspaceToolsCondition(timeout: .seconds(4)) {
+            debug.defaultLaunchRequest != nil
+        })
+        let target = "/work/Harbor.Api.csproj"
+        func edit(url: String, launchBrowser: Bool, environment: String) {
+            buildBackend.setProfiles(BuildRunLaunchProfilesReport(
+                projectPath: target, settingsFilePath: "/work/Properties/launchSettings.json",
+                settingsFileExists: true,
+                profiles: [BuildRunLaunchProfile(
+                    name: "Development", commandName: "Project", isDefault: true, detail: "Project",
+                    workingDirectory: "/work/Harbor.Api", workingDirectoryDisplay: "Harbor.Api",
+                    rawCommandLineArgs: "", args: [], argsDisplay: "", applicationUrl: url,
+                    launchBrowser: launchBrowser, executablePath: nil,
+                    environment: [BuildRunEnvEntry(key: "STAGE", displayValue: environment, isMasked: false)],
+                    maskedEnvCount: 0, validationError: nil)],
+                errors: [], defaultProfileName: "Development"), for: target)
+        }
+        func expectOnDisk(url: String, launchBrowser: Bool, environment: String) {
+            let request = debug.onRefreshLaunchRequest?(debug.defaultLaunchRequest!)
+            #expect(request?.applicationUrl == url)
+            #expect(request?.launchBrowser == launchBrowser)
+            #expect(request?.env.first { $0.key == "STAGE" }?.value == environment)
+        }
+
+        edit(url: "http://localhost:5080", launchBrowser: true, environment: "one")
+        expectOnDisk(url: "http://localhost:5080", launchBrowser: true, environment: "one")
+        edit(url: "http://localhost:6000", launchBrowser: false, environment: "two")
+        expectOnDisk(url: "http://localhost:6000", launchBrowser: false, environment: "two")
+
+        // F5 itself picks up an edit made since the last launch.
+        edit(url: "http://localhost:7000", launchBrowser: false, environment: "three")
+        state.stepIntoOrLaunchAtEntry()
+        #expect(state.workbenchViewModel.buildRun?.selectedProfile?.applicationUrl == "http://localhost:7000")
+        #expect(debug.defaultLaunchRequest?.applicationUrl == "http://localhost:7000")
+    }
+
     @Test("WorkbenchToolbarView exits debug toolbar after session exits and Clear button clears debug console entries")
     func toolbarExitsAfterSessionExitAndClearClearsDebugConsole() async throws {
         let folder = try makeIntegrationFolder()
