@@ -7240,6 +7240,10 @@ public struct MemoryHeapTypeRow: Equatable, Hashable {
     public var count: UInt64
     public var shallowSizeBytes: UInt64
     public var inclusiveSizeBytes: UInt64
+    /**
+     * The traversal limit was reached, so the inclusive size is a lower bound.
+     */
+    public var inclusiveIsPartial: Bool
     public var countDiff: Int64
     public var sizeDiff: Int64
     public var isNewType: Bool
@@ -7248,11 +7252,15 @@ public struct MemoryHeapTypeRow: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(typeName: String, count: UInt64, shallowSizeBytes: UInt64, inclusiveSizeBytes: UInt64, countDiff: Int64, sizeDiff: Int64, isNewType: Bool, isSystemType: Bool, pathsToRoot: [String]) {
+    public init(typeName: String, count: UInt64, shallowSizeBytes: UInt64, inclusiveSizeBytes: UInt64, 
+        /**
+         * The traversal limit was reached, so the inclusive size is a lower bound.
+         */inclusiveIsPartial: Bool = false, countDiff: Int64, sizeDiff: Int64, isNewType: Bool, isSystemType: Bool, pathsToRoot: [String]) {
         self.typeName = typeName
         self.count = count
         self.shallowSizeBytes = shallowSizeBytes
         self.inclusiveSizeBytes = inclusiveSizeBytes
+        self.inclusiveIsPartial = inclusiveIsPartial
         self.countDiff = countDiff
         self.sizeDiff = sizeDiff
         self.isNewType = isNewType
@@ -7280,6 +7288,7 @@ public struct FfiConverterTypeMemoryHeapTypeRow: FfiConverterRustBuffer {
                 count: FfiConverterUInt64.read(from: &buf), 
                 shallowSizeBytes: FfiConverterUInt64.read(from: &buf), 
                 inclusiveSizeBytes: FfiConverterUInt64.read(from: &buf), 
+                inclusiveIsPartial: FfiConverterBool.read(from: &buf), 
                 countDiff: FfiConverterInt64.read(from: &buf), 
                 sizeDiff: FfiConverterInt64.read(from: &buf), 
                 isNewType: FfiConverterBool.read(from: &buf), 
@@ -7293,6 +7302,7 @@ public struct FfiConverterTypeMemoryHeapTypeRow: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.count, into: &buf)
         FfiConverterUInt64.write(value.shallowSizeBytes, into: &buf)
         FfiConverterUInt64.write(value.inclusiveSizeBytes, into: &buf)
+        FfiConverterBool.write(value.inclusiveIsPartial, into: &buf)
         FfiConverterInt64.write(value.countDiff, into: &buf)
         FfiConverterInt64.write(value.sizeDiff, into: &buf)
         FfiConverterBool.write(value.isNewType, into: &buf)

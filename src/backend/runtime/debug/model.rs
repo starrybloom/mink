@@ -535,6 +535,9 @@ pub struct MemoryHeapTypeRow {
     pub count: u64,
     pub shallow_size_bytes: u64,
     pub inclusive_size_bytes: u64,
+    /// The traversal limit was reached, so the inclusive size is a lower bound.
+    #[uniffi(default = false)]
+    pub inclusive_is_partial: bool,
     pub count_diff: i64,
     pub size_diff: i64,
     pub is_new_type: bool,
