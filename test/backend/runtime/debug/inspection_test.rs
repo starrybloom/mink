@@ -2155,6 +2155,8 @@ fn evaluate_immediate_appends_entries_history_and_handles_errors_and_running() {
     assert_eq!(logged[0].message, "? order.Items.Count");
     assert_eq!(logged[1].category, DebugConsoleCategory::ReplOutput);
     assert_eq!(logged[1].message, "3");
+    assert!(logged[0].seq < output.seq);
+    assert_eq!(logged[1].seq, output.seq);
     assert_eq!(store.history(1), vec!["? order.Items.Count"]);
     let calls = mock.evaluate_calls();
     assert_eq!(calls.len(), 1);
@@ -2165,6 +2167,12 @@ fn evaluate_immediate_appends_entries_history_and_handles_errors_and_running() {
     let error = evaluate_immediate(1, 2, 5, "bad", &mut store, &mock).unwrap();
     assert_eq!(error.category, DebugConsoleCategory::ReplError);
     assert!(error.message.contains("CS0103"));
+    let all = store.query(1, None, None);
+    assert_eq!(all.len(), 4);
+    assert_eq!(all[2].category, DebugConsoleCategory::ReplInput);
+    assert_eq!(all[2].message, "bad");
+    assert_eq!(all[3].seq, error.seq);
+    assert!(all[2].seq < error.seq);
     assert_eq!(store.history(1), vec!["? order.Items.Count", "bad"]);
     assert_eq!(store.query(1, Some(DebugConsoleCategory::ReplError), None).len(), 1);
     assert_eq!(store.query(1, Some(DebugConsoleCategory::ReplOutput), None).len(), 1);
