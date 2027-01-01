@@ -1717,6 +1717,7 @@ final class MockDebugBackend: DebugBackend, @unchecked Sendable {
                 sessionId: sessionID,
                 applied: true,
                 appliedFileCount: UInt32(updatedFiles.count),
+                outcome: .applied,
                 summary: "Applied \(updatedFiles.count) file(s).",
                 rudeEdits: [],
                 requiresRebuildAndRestart: false,
@@ -2014,6 +2015,7 @@ private func makeHotReloadResult(
         sessionId: sessionID,
         applied: applied,
         appliedFileCount: appliedFileCount,
+        outcome: applied ? .applied : .rejected,
         summary: summary,
         rudeEdits: rudeEdits,
         requiresRebuildAndRestart: requiresRebuildAndRestart,
@@ -4459,6 +4461,46 @@ struct DebugControllerAdvancedTests {
         controller.takeMemorySnapshot()
         #expect(controller.memorySnapshotFailure == nil)
         #expect(controller.memorySnapshots.map(\.snapshotID) == [1, 3])
+    }
+
+    @Test("Hot Reload waits for a running app and turns off after a partial update (#836, #837)")
+    func hotReloadRunningRequiredAndPartial() async {
+        let backend = MockDebugBackend()
+        let paused = makeSnapshot(stage: .paused, stopGeneration: 1)
+        let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
+        backend.setSession(paused)
+        let controller = DebugController()
+        controller.attachBackend(backend, workspaceRoot: "/work")
+        backend.emit(.sessionUpdated(paused))
+        await settleMainActor()
+        controller.hotReloadOnFileSave = true
+        #expect(!controller.canApplyHotReload)
+        #expect(controller.hotReloadBlockedReason?.contains("running app") == true)
+
+        var refused = makeHotReloadResult(sessionID: 1, applied: false)
+        refused.outcome = .runningRequired
+        backend.queueHotReloadResult(refused)
+        controller.handleDocumentSaved(filePath: "/work/OrderService.cs", text: "class C {}")
+        #expect(controller.showsPausedHotReloadNotice)
+        #expect(controller.pendingRudeEditResult == nil)
+
+        backend.emit(.sessionUpdated(running))
+        await settleMainActor()
+        #expect(controller.canApplyHotReload)
+        #expect(controller.lastHotReloadResult == nil)
+
+        var partial = makeHotReloadResult(sessionID: 1, applied: false)
+        partial.outcome = .partiallyApplied
+        backend.queueHotReloadResult(partial)
+        controller.applyCodeChanges(updatedFiles: [])
+        #expect(controller.isHotReloadOff)
+        #expect(!controller.canApplyHotReload)
+        #expect(controller.pendingRudeEditResult?.outcome == .partiallyApplied)
+
+        controller.continueEditingAfterRudeEdit()
+        let calls = backend.hotReloadCalls.count
+        controller.handleDocumentSaved(filePath: "/work/OrderService.cs", text: "class C { }")
+        #expect(backend.hotReloadCalls.count == calls)
     }
 
     @Test("Hot Reload save handling, rude edit prompts and rebuild-and-restart")

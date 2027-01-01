@@ -1175,6 +1175,11 @@ public struct WorkbenchView: View {
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isModal)
         }
+        if controller.showsPausedHotReloadNotice {
+            DebugHotReloadPausedNoticeView(controller: controller)
+                .padding(.top, 190)
+                .frame(width: width, height: height, alignment: .top)
+        }
         if controller.pendingRudeEditResult != nil {
             DebugHotReloadRudeEditSheetView(
                 controller: controller,

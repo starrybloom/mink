@@ -26,6 +26,7 @@ public typealias ExceptionHelperInfo = MinkRuntime.ExceptionHelperInfo
 public typealias DiagnosticTimelineEvent = MinkRuntime.DiagnosticTimelineEvent
 public typealias DiagnosticTelemetrySample = MinkRuntime.DiagnosticTelemetrySample
 public typealias HotReloadApplyResult = MinkRuntime.HotReloadApplyResult
+public typealias HotReloadApplyOutcome = MinkRuntime.HotReloadApplyOutcome
 public typealias DebugConsoleBatchAppended = MinkRuntime.DebugConsoleBatchAppended
 public typealias DebugTimelineBatchAppended = MinkRuntime.DebugTimelineBatchAppended
 public typealias DebugSessionEvicted = MinkRuntime.DebugSessionEvicted

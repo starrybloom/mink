@@ -1153,6 +1153,10 @@ public struct ClearedDebugSession: Sendable, Equatable {
     }
 }
 
+extension HotReloadApplyOutcome {
+    var turnsHotReloadOff: Bool { self == .partiallyApplied || self == .uncertain }
+}
+
 /// A capture request that produced no snapshot. Kept apart from the history.
 public struct MemorySnapshotFailure: Sendable, Equatable {
     public var status: String

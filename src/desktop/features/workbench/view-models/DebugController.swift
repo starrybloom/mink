@@ -423,6 +423,31 @@ public final class DebugController {
 
     public private(set) var lastHotReloadResult: HotReloadApplyResult?
     public private(set) var pendingRudeEditResult: HotReloadApplyResult?
+    /// A partial or unconfirmed update turns Hot Reload off until the process restarts.
+    private var hotReloadOffSessionIDs: Set<UInt64> = []
+
+    public var isHotReloadOff: Bool {
+        activeSessionID.map(hotReloadOffSessionIDs.contains) ?? false
+    }
+
+    /// Updates apply only to a running process.
+    public var canApplyHotReload: Bool {
+        guard let session = activeSession, !isHistoricalMode, !isHotReloadOff else { return false }
+        return session.hotReloadSupported && session.stage == .running
+    }
+
+    public var hotReloadBlockedReason: String? {
+        if isHotReloadOff { return "Hot Reload is off for this process. Rebuild and restart." }
+        if activeSession?.stage == .paused {
+            return "Hot Reload requires a running app. Continue debugging, then choose Apply Code Changes."
+        }
+        return nil
+    }
+
+    /// Set after a save while paused: nothing was applied or queued.
+    public var showsPausedHotReloadNotice: Bool {
+        activeSession?.stage == .paused && lastHotReloadResult?.outcome == .runningRequired && !isHotReloadOff
+    }
 
     // MARK: - Historical snapshots (#490)
 
@@ -823,6 +848,7 @@ public final class DebugController {
     private func handleSessionEvicted(_ sessionID: UInt64) {
         evictedSessionIDs.insert(sessionID)
         sessionCaches.removeValue(forKey: sessionID)
+        hotReloadOffSessionIDs.remove(sessionID)
         let evicted = sessions.first { $0.sessionId == sessionID }
         sessions.removeAll { $0.sessionId == sessionID }
         guard activeSessionID == sessionID else { return }
@@ -1000,7 +1026,10 @@ public final class DebugController {
             if snapshot.stage.isTerminal { expandedRoots = nil } else { rememberExpandedRoots() }
             clearLiveInspectionState()
             loadedInspectionStop = nil
-            if snapshot.stage == .running { clearRunningAppRequirement(for: snapshot.sessionId) }
+            if snapshot.stage == .running {
+                clearRunningAppRequirement(for: snapshot.sessionId)
+                clearRunningRequiredResult(for: snapshot.sessionId)
+            }
         }
     }
 
@@ -1078,14 +1107,16 @@ public final class DebugController {
     }
 
     private func handleHotReloadUpdated(_ result: HotReloadApplyResult) {
-        updateCache(result.sessionId) { $0.hotReload = result }
+        recordHotReload(result, for: result.sessionId)
         guard result.sessionId == activeSessionID else { return }
         lastHotReloadResult = result
         applyHotReloadPromptState(result)
     }
 
     private func applyHotReloadPromptState(_ result: HotReloadApplyResult) {
-        if result.requiresRebuildAndRestart || !result.rudeEdits.isEmpty {
+        if result.requiresRebuildAndRestart || !result.rudeEdits.isEmpty
+            || (result.outcome == .rejected && !result.modules.isEmpty)
+            || result.outcome.turnsHotReloadOff {
             pendingRudeEditResult = result
         } else {
             pendingRudeEditResult = nil
@@ -1136,7 +1167,10 @@ public final class DebugController {
         restoreConsoleAndHistory(for: sessionID, queryConsoleFromBackend: queryConsoleFromBackend)
         restoreHotReloadState(for: sessionID)
         memorySnapshotFailure = sessionCaches[sessionID]?.memoryFailure
-        if snapshot.stage == .running { clearRunningAppRequirement(for: sessionID) }
+        if snapshot.stage == .running {
+            clearRunningAppRequirement(for: sessionID)
+            clearRunningRequiredResult(for: sessionID)
+        }
         isTelemetryRecording = (sessionCaches[sessionID]?.isRecordingTelemetry ?? false)
         isCPUProfilingRecording = (sessionCaches[sessionID]?.isRecordingCPU ?? false)
         memoryComparison = nil
@@ -3360,16 +3394,35 @@ public final class DebugController {
     // MARK: - Hot Reload
 
     public func applyCodeChanges(updatedFiles: [DebugEnvVar]) {
-        guard let session = activeSession else { return }
+        guard let session = activeSession, !isHotReloadOff else { return }
         let sessionID = session.sessionId
         perform(.control(sessionID), {
             $0.applyHotReload(sessionID: sessionID, updatedFiles: updatedFiles)
         }) { controller, result in
-            controller.updateCache(sessionID) { $0.hotReload = result }
+            controller.recordHotReload(result, for: sessionID)
             guard controller.activeSessionID == sessionID else { return }
             controller.lastHotReloadResult = result
             controller.applyHotReloadPromptState(result)
         }
+    }
+
+    private func recordHotReload(_ result: HotReloadApplyResult, for sessionID: UInt64) {
+        updateCache(sessionID) { cache in
+            cache.hotReload = result
+            if result.outcome.turnsHotReloadOff { hotReloadOffSessionIDs.insert(sessionID) }
+        }
+    }
+
+    public func dismissPausedHotReloadNotice() {
+        guard let sessionID = activeSessionID else { return }
+        clearRunningRequiredResult(for: sessionID)
+    }
+
+    /// "Resume first" guidance is stale once the app runs.
+    private func clearRunningRequiredResult(for sessionID: UInt64) {
+        guard sessionCaches[sessionID]?.hotReload?.outcome == .runningRequired else { return }
+        updateCache(sessionID) { $0.hotReload = nil }
+        if activeSessionID == sessionID { lastHotReloadResult = nil }
     }
 
     public func handleDocumentSaved(filePath: String, text: String) {

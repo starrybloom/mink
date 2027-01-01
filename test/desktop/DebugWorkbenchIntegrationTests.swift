@@ -114,6 +114,7 @@ private func makeIntegrationRudeEditResult(sessionID: UInt64 = 1) -> HotReloadAp
         sessionId: sessionID,
         applied: false,
         appliedFileCount: 0,
+        outcome: .rejected,
         summary: "Rude edit requires restart.",
         rudeEdits: [
             HotReloadRudeEdit(
@@ -639,6 +640,7 @@ struct DebugWorkbenchIntegrationTests {
                 sessionId: session,
                 applied: true,
                 appliedFileCount: UInt32(files.count),
+                outcome: .applied,
                 summary: "Applied \(files.count) file(s).",
                 rudeEdits: [],
                 requiresRebuildAndRestart: false,
