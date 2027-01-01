@@ -469,9 +469,10 @@ public struct DebugEditorOverlayHostView: View {
 
                 // 2. Inline PerfTip pill at end of active execution line (#253)
                 if let elapsedMs = controller.activePerfTipElapsedMs,
+                   let session = controller.activeSession,
                    let perfTipOrigin {
                     DebugPerfTipPillView(elapsedMs: elapsedMs) {
-                        controller.focusDiagnosticToolsForPerfTip()
+                        controller.focusDiagnosticToolsForPerfTip(sessionID: session.sessionId, stopGeneration: session.stopGeneration)
                     }
                     .padding(.leading, max(0, perfTipOrigin.x))
                     .padding(.top, max(0, perfTipOrigin.y))

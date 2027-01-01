@@ -34,6 +34,7 @@ public final class DebugController {
     @ObservationIgnored public var onRequestAgentHandoff: ((DebugAIContextPreview) -> Void)?
     @ObservationIgnored public var onRequestDiagnosticTools: ((UInt64) -> Void)?
     @ObservationIgnored public var onRequestBuildForLaunch: ((String, String, String?, @escaping @MainActor (Bool, String?) -> Void) -> Void)?
+    @ObservationIgnored public var onCancelBuildForLaunch: (() -> Void)?
     @ObservationIgnored public var onRequestStartDebugging: ((Bool) -> Void)?
     @ObservationIgnored public var onResolveLaunchProgramPath: ((DebugLaunchRequest) -> String?)?
     @ObservationIgnored public var onRunStateChanged: ((DebugSessionStage?) -> Void)?
@@ -73,6 +74,12 @@ public final class DebugController {
     public private(set) var activeSessionID: UInt64?
     public private(set) var lastErrorMessage: String?
     public private(set) var isLaunchingSession: Bool = false
+    private var isStoppingLaunch = false
+    private var isAttachingSession = false
+    private var stopRequestedSessionIDs: Set<UInt64> = []
+    private var detachRequestedSessionIDs: Set<UInt64> = []
+    @ObservationIgnored private var launchGeneration: UInt64 = 0
+    @ObservationIgnored private var launchExistingSessionIDs: Set<UInt64> = []
     /// Explicitly presented debugger-unavailable diagnostic sheet (#116).
     public var isUnavailableDiagnosticOpen: Bool = false
 
@@ -86,7 +93,7 @@ public final class DebugController {
 
     /// True while a launch is in flight or the active session has not terminated.
     public var hasLiveSession: Bool {
-        isLaunchingSession || (activeSession.map { !$0.stage.isTerminal } ?? false)
+        isLaunchingSession || isLaunchHookPending || (activeSession.map { !$0.stage.isTerminal } ?? false)
     }
 
     public var activeSession: DebugSessionSnapshot? {
@@ -94,7 +101,35 @@ public final class DebugController {
         return sessions.first { $0.sessionId == activeSessionID }
     }
 
+    public func canStopSession(sessionID: UInt64) -> Bool {
+        guard let session = sessions.first(where: { $0.sessionId == sessionID }),
+              session.ownership == .launched, !session.stage.isTerminal, session.stage != .stopping else { return false }
+        return !stopRequestedSessionIDs.contains(sessionID)
+    }
+
+    public var canStopDebugging: Bool {
+        if let session = activeSession, !session.stage.isTerminal {
+            return canStopSession(sessionID: session.sessionId)
+        }
+        return !isStoppingLaunch && !isAttachingSession && (isLaunchingSession || isLaunchHookPending)
+    }
+
+    public var canRestartDebugging: Bool {
+        guard !isLaunchingSession, !isLaunchHookPending, !isStoppingLaunch,
+              let session = activeSession, session.ownership == .launched, !session.stage.isTerminal else { return false }
+        return toolbarDisplayState != .starting && toolbarDisplayState != .stepping && toolbarDisplayState != .stopping
+    }
+
+    public var canContinueDebugging: Bool {
+        !isLaunchingSession && !isLaunchHookPending && !isStoppingLaunch
+            && !isHistoricalMode && activeSession?.stage == .paused && toolbarDisplayState == .paused
+    }
+
     public var toolbarDisplayState: DebugToolbarDisplayState {
+        if isStoppingLaunch { return .stopping }
+        if let session = activeSession, !session.stage.isTerminal,
+           stopRequestedSessionIDs.contains(session.sessionId) { return .stopping }
+        if isLaunchHookPending { return .starting }
         if isHistoricalMode { return .historical }
         if isLaunchingSession && (activeSession == nil || activeSession?.stage.isTerminal == true) {
             return .starting
@@ -299,6 +334,8 @@ public final class DebugController {
     // MARK: - PerfTips (#253)
 
     public private(set) var activePerfTipElapsedMs: UInt64?
+    public private(set) var perfTipIntervalMessage: String?
+    @ObservationIgnored private var timeRangeSessionID: UInt64?
 
     // MARK: - Diagnostic Tools (#248, #250–#252)
 
@@ -388,7 +425,7 @@ public final class DebugController {
     @ObservationIgnored private var attachGeneration: UInt64 = 0
     @ObservationIgnored private var isResettingState = false
     @ObservationIgnored private var lastLaunchRequest: DebugLaunchRequest?
-    @ObservationIgnored private var isLaunchHookPending = false
+    private var isLaunchHookPending = false
     @ObservationIgnored private var pendingTransientStop: (canonicalPath: String, line: UInt32)?
     @ObservationIgnored private var localInFlightCommand: String?
     @ObservationIgnored private var localInFlightSessionID: UInt64?
@@ -601,6 +638,12 @@ public final class DebugController {
         localInFlightCommand = nil
         localInFlightSessionID = nil
         isLaunchingSession = false
+        isStoppingLaunch = false
+        isAttachingSession = false
+        launchGeneration &+= 1
+        stopRequestedSessionIDs.removeAll()
+        detachRequestedSessionIDs.removeAll()
+        launchExistingSessionIDs.removeAll()
         isLaunchHookPending = false
         lastLaunchRequest = nil
         defaultLaunchRequest = nil
@@ -667,6 +710,12 @@ public final class DebugController {
             && !wasActive
 
         upsertSession(snapshot)
+        if isStoppingLaunch, !launchExistingSessionIDs.contains(snapshot.sessionId),
+           snapshot.ownership == .launched, !snapshot.stage.isTerminal, let backend {
+            stopSessionOnce(snapshot.sessionId, backend: backend)
+            return
+        }
+        if stopRequestedSessionIDs.contains(snapshot.sessionId), !snapshot.stage.isTerminal { return }
 
         if shouldAdopt {
             activeSessionID = snapshot.sessionId
@@ -830,6 +879,10 @@ public final class DebugController {
         refreshDiagnostics: Bool
     ) {
         let sessionID = snapshot.sessionId
+        if timeRangeSessionID != sessionID {
+            selectedTimeRangeMs = nil
+            perfTipIntervalMessage = nil
+        }
         expandedRoots = nil
         activeSessionID = sessionID
         localInFlightCommand = nil
@@ -990,20 +1043,24 @@ public final class DebugController {
             isUnavailableDiagnosticOpen = true
             return false
         }
-        guard !isLaunchHookPending else { return false }
+        guard !isLaunchHookPending, !isLaunchingSession, !isStoppingLaunch else { return false }
+        launchGeneration &+= 1
         let effectiveRequest = effectiveLaunchRequest(from: request)
         lastLaunchRequest = effectiveRequest
         if let hook = onRequestBuildForLaunch {
             isLaunchHookPending = true
             let generation = attachGeneration
+            let launch = launchGeneration
+            notifyRunStateIfChanged()
             hook(effectiveRequest.projectPath, effectiveRequest.targetPath, effectiveRequest.framework) { [weak self] success, errorMessage in
-                guard let self, self.attachGeneration == generation, self.isLaunchHookPending else { return }
+                guard let self, self.attachGeneration == generation, self.launchGeneration == launch, self.isLaunchHookPending else { return }
                 self.isLaunchHookPending = false
                 if success {
                     self.performLaunch(effectiveRequest)
                 } else {
                     self.lastErrorMessage = self.trimmedOrNil(errorMessage ?? "") ?? "Build failed before launching the debugger."
                     self.pendingTransientStop = nil
+                    self.notifyRunStateIfChanged()
                 }
             }
             return true
@@ -1045,16 +1102,27 @@ public final class DebugController {
         }
         if backend.prefersAsyncBlockingCalls {
             guard !isLaunchingSession else { return false }
+            launchExistingSessionIDs = Set(sessions.map(\.sessionId))
             isLaunchingSession = true
             lastErrorMessage = nil
             let generation = attachGeneration
+            let launch = launchGeneration
             notifyRunStateIfChanged()
             Task { @MainActor [weak self] in
                 let result = await Task.detached(priority: .userInitiated) {
                     backend.launch(request)
                 }.value
-                guard let self, self.attachGeneration == generation else { return }
+                guard let self, self.attachGeneration == generation else {
+                    if let id = result.sessionID { Task.detached { backend.stop(sessionID: id) } }
+                    return
+                }
                 self.isLaunchingSession = false
+                if self.launchGeneration != launch {
+                    if let id = result.sessionID { self.stopSessionOnce(id, backend: backend) }
+                    self.isStoppingLaunch = false
+                    self.notifyRunStateIfChanged()
+                    return
+                }
                 self.applyLaunchResult(result)
             }
             return true
@@ -1100,7 +1168,9 @@ public final class DebugController {
     }
 
     public func restartActiveSession() {
-        guard let session = activeSession else {
+        guard !isLaunchingSession, !isLaunchHookPending, !isStoppingLaunch else { return }
+        guard let session = activeSession, !session.stage.isTerminal, session.stage != .stopping,
+              !stopRequestedSessionIDs.contains(session.sessionId) else {
             lastErrorMessage = "There is no active debug session to restart."
             return
         }
@@ -1108,13 +1178,17 @@ public final class DebugController {
             lastErrorMessage = "Restart is disabled for attached debug sessions. Detach and attach again instead."
             return
         }
+        guard canRestartDebugging else { return }
         guard let backend else {
             lastErrorMessage = "The debugger is unavailable."
             return
         }
         if backend.prefersAsyncBlockingCalls {
+            launchGeneration &+= 1
+            let launch = launchGeneration
             let generation = attachGeneration
             let previousID = session.sessionId
+            launchExistingSessionIDs = Set(sessions.map(\.sessionId)).subtracting([previousID])
             isLaunchingSession = true
             lastErrorMessage = nil
             Task { @MainActor [weak self] in
@@ -1123,6 +1197,12 @@ public final class DebugController {
                 }.value
                 guard let self, self.attachGeneration == generation else { return }
                 self.isLaunchingSession = false
+                if self.launchGeneration != launch {
+                    if let id = result.sessionID { self.stopSessionOnce(id, backend: backend) }
+                    self.isStoppingLaunch = false
+                    self.notifyRunStateIfChanged()
+                    return
+                }
                 self.applyRestartResult(result, previousSessionID: previousID)
             }
             return
@@ -1166,34 +1246,70 @@ public final class DebugController {
     }
 
     public func stopActiveSession() {
-        guard let session = activeSession, let backend else { return }
-        if backend.prefersAsyncBlockingCalls {
-            let sessionID = session.sessionId
-            Task.detached(priority: .userInitiated) {
-                backend.stop(sessionID: sessionID)
-            }
+        guard canStopDebugging, let backend else { return }
+        if let session = activeSession, !session.stage.isTerminal,
+           !isLaunchingSession || launchExistingSessionIDs.contains(session.sessionId) {
+            stopSession(sessionID: session.sessionId)
             return
         }
-        backend.stop(sessionID: session.sessionId)
+        launchGeneration &+= 1
+        if isLaunchHookPending {
+            isLaunchHookPending = false
+            pendingTransientStop = nil
+            onCancelBuildForLaunch?()
+            notifyRunStateIfChanged()
+            return
+        }
+        if isLaunchingSession { isStoppingLaunch = true }
+        if let session = activeSession, session.ownership == .launched, !session.stage.isTerminal,
+           !isLaunchingSession || !launchExistingSessionIDs.contains(session.sessionId) {
+            stopSessionOnce(session.sessionId, backend: backend)
+        }
+        notifyRunStateIfChanged()
+    }
+
+    public func stopSession(sessionID: UInt64) {
+        guard canStopSession(sessionID: sessionID), let backend else { return }
+        if isLaunchingSession, !launchExistingSessionIDs.contains(sessionID) {
+            launchGeneration &+= 1
+            isStoppingLaunch = true
+        }
+        stopSessionOnce(sessionID, backend: backend)
+        notifyRunStateIfChanged()
+    }
+
+    private func stopSessionOnce(_ sessionID: UInt64, backend: any DebugBackend) {
+        guard stopRequestedSessionIDs.insert(sessionID).inserted else { return }
+        if backend.prefersAsyncBlockingCalls {
+            Task.detached(priority: .userInitiated) { backend.stop(sessionID: sessionID) }
+        } else {
+            backend.stop(sessionID: sessionID)
+        }
+    }
+
+    public func canDetachSession(sessionID: UInt64) -> Bool {
+        guard let session = sessions.first(where: { $0.sessionId == sessionID }),
+              session.ownership == .attached, !session.stage.isTerminal, session.stage != .stopping else { return false }
+        return !detachRequestedSessionIDs.contains(sessionID)
     }
 
     public func detachActiveSession() {
-        guard let session = activeSession, let backend else { return }
+        guard let id = activeSessionID else { return }
+        detachSession(sessionID: id)
+    }
+
+    public func detachSession(sessionID: UInt64) {
+        guard canDetachSession(sessionID: sessionID), let backend else { return }
+        detachRequestedSessionIDs.insert(sessionID)
         if backend.prefersAsyncBlockingCalls {
-            let sessionID = session.sessionId
-            Task.detached(priority: .userInitiated) {
-                backend.detach(sessionID: sessionID)
-            }
-            return
+            Task.detached(priority: .userInitiated) { backend.detach(sessionID: sessionID) }
+        } else {
+            backend.detach(sessionID: sessionID)
         }
-        backend.detach(sessionID: session.sessionId)
     }
 
     public func detachAllAttachedSessions() {
-        guard let backend else { return }
-        for session in sessions where session.ownership == .attached && !session.stage.isTerminal {
-            backend.detach(sessionID: session.sessionId)
-        }
+        for session in sessions { detachSession(sessionID: session.sessionId) }
     }
 
     public func presentUnavailableDiagnostic() {
@@ -1244,6 +1360,7 @@ public final class DebugController {
         if backend.prefersAsyncBlockingCalls {
             let generation = attachGeneration
             isLaunchingSession = true
+            isAttachingSession = true
             attachErrorMessage = nil
             Task { @MainActor [weak self] in
                 let result = await Task.detached(priority: .userInitiated) {
@@ -1251,6 +1368,7 @@ public final class DebugController {
                 }.value
                 guard let self, self.attachGeneration == generation else { return }
                 self.isLaunchingSession = false
+                self.isAttachingSession = false
                 self.applyAttachResult(result)
             }
             return
@@ -1279,6 +1397,8 @@ public final class DebugController {
     // MARK: - Execution control
 
     public func continueExecution() {
+        guard !isLaunchingSession, !isLaunchHookPending, !isStoppingLaunch,
+              toolbarDisplayState != .stopping else { return }
         guard let session = activeSession, session.stage == .paused else { return }
         if isHistoricalMode { exitHistoricalModeForExecution() }
         guard let current = activeSession, current.stage == .paused else { return }
@@ -2703,9 +2823,35 @@ public final class DebugController {
 
     // MARK: - PerfTips
 
-    public func focusDiagnosticToolsForPerfTip() {
+    public func focusDiagnosticToolsForPerfTip(sessionID: UInt64? = nil, stopGeneration: UInt64? = nil) {
         activeDiagnosticTab = .events
-        onRequestDiagnosticTools?(activeSessionID ?? 0)
+        guard let id = sessionID ?? activeSessionID, let backend else {
+            onRequestDiagnosticTools?(sessionID ?? activeSessionID ?? 0)
+            return
+        }
+        let stop = stopGeneration ?? activeSession?.stopGeneration
+        if activeSessionID != id { selectSession(sessionID: id) }
+        guard activeSessionID == id else { return }
+        activeDiagnosticTab = .events
+        defer { onRequestDiagnosticTools?(id) }
+        let retained = backend.queryTimeline(sessionID: id, categories: [], search: nil, rangeStartMs: nil, rangeEndMs: nil)
+        timelineBySession[id] = retained.events
+        guard let snapshot = backend.listHistoricalSnapshots(sessionID: id).first(where: { $0.stopGeneration == stop }),
+              let event = retained.events.first(where: { $0.sessionId == id && $0.snapshotId == snapshot.snapshotID }),
+              let elapsed = event.elapsedMs else {
+            setSelectedTimeRange(nil)
+            selectedTimelineEventID = nil
+            perfTipIntervalMessage = "The PerfTip interval is unavailable or has been evicted."
+            return
+        }
+        timelineCategoryFilters = []
+        timelineSearchQuery = ""
+        let start = event.relativeMs >= elapsed ? event.relativeMs - elapsed : 0
+        setSelectedTimeRange(start...event.relativeMs)
+        selectTimelineEvent(id: event.id)
+        if let retainedFrom = retained.retainedFromMs, retainedFrom > start {
+            perfTipIntervalMessage = "Part of this PerfTip interval was evicted; only retained diagnostics are shown."
+        }
     }
 
     // MARK: - Diagnostic Tools: Events & Telemetry
@@ -2801,6 +2947,9 @@ public final class DebugController {
 
     public func setSelectedTimeRange(_ range: ClosedRange<UInt64>?) {
         selectedTimeRangeMs = range
+        timeRangeSessionID = activeSessionID
+        perfTipIntervalMessage = nil
+        refreshMemorySnapshots()
         refreshTimeline()
         refreshTelemetry()
         refreshCPUProfile()
@@ -2886,6 +3035,7 @@ public final class DebugController {
 
     private func applyMemorySnapshotSummary(_ summary: MemorySnapshotSummary) {
         guard summary.snapshotID != 0 else { return }
+        if let range = selectedTimeRangeMs, !range.contains(summary.relativeMs) { return }
         if let index = memorySnapshots.firstIndex(where: { $0.snapshotID == summary.snapshotID }) {
             memorySnapshots[index] = summary
         } else {
@@ -2928,7 +3078,9 @@ public final class DebugController {
         }
         let loaded = backend.listMemorySnapshots(sessionID: sessionID)
         guard activeSessionID == sessionID else { return }
-        memorySnapshots = loaded.sorted { $0.snapshotID < $1.snapshotID }
+        memorySnapshots = loaded.filter { snapshot in
+            selectedTimeRangeMs.map { $0.contains(snapshot.relativeMs) } ?? true
+        }.sorted { $0.snapshotID < $1.snapshotID }
         if let selected = selectedMemorySnapshotID, !memorySnapshots.contains(where: { $0.snapshotID == selected }) {
             selectedMemorySnapshotID = nil
             memoryComparison = nil
@@ -2976,10 +3128,13 @@ public final class DebugController {
         pendingRudeEditResult = nil
         if let hook = onRequestBuildForLaunch,
            let request = lastLaunchRequest ?? defaultLaunchRequest {
+            guard !isLaunchHookPending, !isLaunchingSession, !isStoppingLaunch else { return }
+            launchGeneration &+= 1
+            let launch = launchGeneration
             isLaunchHookPending = true
             let generation = attachGeneration
             hook(request.projectPath, request.targetPath, request.framework) { [weak self] success, errorMessage in
-                guard let self, self.attachGeneration == generation, self.isLaunchHookPending else { return }
+                guard let self, self.attachGeneration == generation, self.launchGeneration == launch, self.isLaunchHookPending else { return }
                 self.isLaunchHookPending = false
                 if success {
                     self.restartActiveSession()

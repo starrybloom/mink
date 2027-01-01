@@ -30,11 +30,13 @@ public final class BuildRunController {
     @ObservationIgnored private var solutionRestored = false
 
     private struct PendingDebugBuild {
+        let id = UUID()
         let target: BuildRunTarget
         let configuration: BuildConfiguration
         let framework: String?
         let completion: @MainActor (Bool, String?) -> Void
     }
+    @ObservationIgnored private var saveGeneration: UInt64 = 0
     @ObservationIgnored private var pendingDebugBuild: PendingDebugBuild?
     @ObservationIgnored private var debugBuildOperationID: UInt64?
 
@@ -596,6 +598,7 @@ public final class BuildRunController {
     }
 
     public func cancelSaveGuard() {
+        saveGeneration &+= 1
         saveGuardState = nil
         if let pending = pendingDebugBuild {
             pendingDebugBuild = nil
@@ -609,6 +612,7 @@ public final class BuildRunController {
         action: BuildRunGuardedAction,
         savedFileNames: [String]
     ) async {
+        let generation = saveGeneration
         var saved = savedFileNames
         for (index, file) in files.enumerated() {
             guard !isClosed else { return }
@@ -618,7 +622,7 @@ public final class BuildRunController {
             } else {
                 result = .saved
             }
-            guard !isClosed else { return }
+            guard !isClosed, saveGeneration == generation, saveGuardState != nil else { return }
             switch result {
             case .saved:
                 saved.append(file.displayName)
@@ -687,14 +691,22 @@ public final class BuildRunController {
             return
         }
         if !tools.hasLoadedTrust {
+            let requestID = pendingDebugBuild?.id
             Task { [weak self] in
                 await tools.ensureTrustLoaded()
-                guard let self, !self.isClosed, self.pendingDebugBuild != nil else { return }
+                guard let self, !self.isClosed, self.pendingDebugBuild?.id == requestID else { return }
                 self.resumeDebugBuildTrustGate()
             }
             return
         }
         resumeDebugBuildTrustGate()
+    }
+
+    public func cancelDebugLaunchBuild() {
+        guard pendingDebugBuild != nil else { return }
+        let operationID = debugBuildOperationID
+        cancelSaveGuard()
+        if let operationID { cancelOperation(id: operationID) }
     }
 
     private func resumeDebugBuildTrustGate() {
@@ -710,7 +722,7 @@ public final class BuildRunController {
     }
 
     private func startDebugBuildPhase() {
-        guard !isClosed, let pending = pendingDebugBuild else { return }
+        guard !isClosed, debugBuildOperationID == nil, let pending = pendingDebugBuild else { return }
         let dirty = dirtyDocumentsProvider?() ?? []
         let resolution = backend.resolveUnsavedInputs(dirtyDocuments: dirty)
         lastUnsavedResolution = resolution

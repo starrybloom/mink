@@ -465,6 +465,9 @@ public final class DesktopShellState {
                 completion(true, nil)
             }
         }
+        debug.onCancelBuildForLaunch = { [weak self] in
+            self?.workbenchViewModel.buildRun?.cancelDebugLaunchBuild()
+        }
         debug.onRequestStartDebugging = { [weak self] stopAtEntry in
             self?.launchDebugSession(stopAtEntry: stopAtEntry)
         }
@@ -3346,8 +3349,7 @@ public final class DesktopShellState {
 
     public func stopDebugging() {
         let debug = workbenchViewModel.debugController
-        guard let session = debug.activeSession else { return }
-        if session.ownership == .attached {
+        if debug.activeSession?.ownership == .attached, !debug.canStopDebugging {
             debug.detachActiveSession()
         } else {
             debug.stopActiveSession()
