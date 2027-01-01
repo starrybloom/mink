@@ -284,6 +284,15 @@ impl DebugSession {
         lock(&self.state).capabilities.clone()
     }
 
+    /// Adapter capabilities once the initialize response has arrived. Returns
+    /// `None` while capabilities are still unknown (#846).
+    pub fn known_capabilities(&self) -> Option<DapCapabilities> {
+        let state = lock(&self.state);
+        state
+            .capabilities_ready
+            .then(|| state.capabilities.clone())
+    }
+
     pub fn launch_request(&self) -> Option<DebugLaunchRequest> {
         self.launch_request.clone()
     }
@@ -1736,6 +1745,20 @@ impl DebugSessionManager {
             let mut store = lock(&self.exceptions);
             store.restore_defaults();
             store.all_rules()
+        };
+        self.sync_exceptions_all_sessions();
+        rules
+    }
+
+    pub fn set_exception_category(
+        &self,
+        category: &str,
+        break_when_thrown: bool,
+        break_on_user_unhandled: bool,
+    ) -> Vec<ExceptionRule> {
+        let rules = {
+            let mut store = lock(&self.exceptions);
+            store.set_category(category, break_when_thrown, break_on_user_unhandled)
         };
         self.sync_exceptions_all_sessions();
         rules

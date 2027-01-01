@@ -492,25 +492,20 @@ public struct DebugExceptionHelperCardView: View {
 
             if isSettingsExpanded {
                 VStack(alignment: .leading, spacing: 6) {
-                    Button {
-                        controller.toggleBreakWhenActiveExceptionThrown()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: helper.breakWhenThrownEnabled ? "checkmark.square.fill" : "square")
-                                .font(.system(size: 13))
-                                .foregroundStyle(helper.breakWhenThrownEnabled ? MinkPalette.link.color : MinkPalette.popoverTextSecondary.color)
-                            Text("Break when this exception type is thrown")
-                                .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
-                                .foregroundStyle(MinkPalette.popoverTextPrimary.color)
-                        }
-                        .contentShape(Rectangle())
+                    Toggle(isOn: Binding(
+                        get: { helper.breakWhenThrownEnabled },
+                        set: { _ in controller.toggleBreakWhenActiveExceptionThrown() }
+                    )) {
+                        Text("Break when this exception type is thrown")
+                            .font(MinkTypography.font(size: 12, weight: .regular, family: .ui))
+                            .foregroundStyle(MinkPalette.popoverTextPrimary.color)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Break when this exception type is thrown")
-                    .accessibilityValue(helper.breakWhenThrownEnabled ? "Checked" : "Unchecked")
+                    .toggleStyle(.checkbox)
+                    .disabled(!(DebugExceptionSettingsSupport.canToggleThrown(controller.exceptionCapabilities)
+                        && DebugExceptionSettingsSupport.canTogglePerType(controller.exceptionCapabilities)))
                     .accessibilityIdentifier("debug.exceptionHelper.breakWhenThrown")
 
-                    if let caps = controller.exceptionCapabilities, !caps.supportsPerTypeFilters,
+                    if let caps = controller.exceptionCapabilities, caps.isKnown, !caps.supportsPerTypeFilters,
                        !caps.explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text(caps.explanation)
                             .font(MinkTypography.font(size: 11, weight: .regular, family: .ui))

@@ -38,7 +38,9 @@ public protocol DebugBackend: AnyObject, Sendable {
         breakWhenThrown: Bool,
         breakOnUserUnhandled: Bool
     ) -> [ExceptionRule]
-    func addCustomExceptionRule(exceptionType: String) -> [ExceptionRule]
+    /// The rules, plus why the type was refused.
+    func addCustomExceptionRule(exceptionType: String) -> (rules: [ExceptionRule], errorMessage: String?)
+    func setExceptionCategory(category: String, breakWhenThrown: Bool, breakOnUserUnhandled: Bool) -> [ExceptionRule]
     func removeCustomExceptionRule(exceptionType: String) -> [ExceptionRule]
     func restoreDefaultExceptionRules() -> [ExceptionRule]
 
@@ -529,8 +531,21 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
         ).map(Self.convert(rule:))
     }
 
-    public func addCustomExceptionRule(exceptionType: String) -> [ExceptionRule] {
-        tools.debugAddCustomExceptionRule(exceptionType: exceptionType).map(Self.convert(rule:))
+    public func addCustomExceptionRule(exceptionType: String) -> (rules: [ExceptionRule], errorMessage: String?) {
+        let result = tools.debugAddCustomExceptionRule(exceptionType: exceptionType)
+        return (result.rules.map(Self.convert(rule:)), result.errorMessage)
+    }
+
+    public func setExceptionCategory(
+        category: String,
+        breakWhenThrown: Bool,
+        breakOnUserUnhandled: Bool
+    ) -> [ExceptionRule] {
+        tools.debugSetExceptionCategory(
+            category: category,
+            breakWhenThrown: breakWhenThrown,
+            breakOnUserUnhandled: breakOnUserUnhandled
+        ).map(Self.convert(rule:))
     }
 
     public func removeCustomExceptionRule(exceptionType: String) -> [ExceptionRule] {
@@ -1102,7 +1117,8 @@ public final class LiveDebugBackend: DebugBackend, @unchecked Sendable {
             supportsThrown: capabilities.supportsThrown,
             supportsUserUnhandled: capabilities.supportsUserUnhandled,
             supportsPerTypeFilters: capabilities.supportsPerTypeFilters,
-            explanation: capabilities.explanation
+            explanation: capabilities.explanation,
+            isKnown: capabilities.isKnown
         )
     }
 

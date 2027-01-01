@@ -252,7 +252,7 @@ fn raw_exception_info(info: DapExceptionInfo) -> RawDapExceptionInfo {
         type_name,
         message: field("message").or(info.description),
         stack_trace: field("stackTrace"),
-        inner_exception: parse_inner_exception(details.get("innerException")),
+        inner_exceptions: parse_inner_exceptions(details.get("innerException")),
     };
     if raw.message.is_none() {
         raw.message = raw.description.clone();
@@ -260,17 +260,19 @@ fn raw_exception_info(info: DapExceptionInfo) -> RawDapExceptionInfo {
     raw
 }
 
-fn parse_inner_exception(value: Option<&serde_json::Value>) -> Option<Box<RawDapExceptionInfo>> {
-    match value? {
-        serde_json::Value::Array(items) => items
-            .first()
-            .and_then(parse_exception_detail),
-        serde_json::Value::Object(_) => parse_exception_detail(value?),
-        _ => None,
+fn parse_inner_exceptions(value: Option<&serde_json::Value>) -> Vec<RawDapExceptionInfo> {
+    match value {
+        Some(serde_json::Value::Array(items)) => {
+            items.iter().filter_map(parse_exception_detail).collect()
+        }
+        Some(object @ serde_json::Value::Object(_)) => {
+            parse_exception_detail(object).into_iter().collect()
+        }
+        _ => Vec::new(),
     }
 }
 
-fn parse_exception_detail(value: &serde_json::Value) -> Option<Box<RawDapExceptionInfo>> {
+fn parse_exception_detail(value: &serde_json::Value) -> Option<RawDapExceptionInfo> {
     if !value.is_object() {
         return None;
     }
@@ -287,15 +289,15 @@ fn parse_exception_detail(value: &serde_json::Value) -> Option<Box<RawDapExcepti
         .or_else(|| type_name.clone())
         .unwrap_or_default();
     let description = field("description");
-    Some(Box::new(RawDapExceptionInfo {
+    Some(RawDapExceptionInfo {
         break_mode: field("breakMode").unwrap_or_default(),
         exception_id,
         description: description.clone(),
         type_name,
         message: field("message").or(description),
         stack_trace: field("stackTrace"),
-        inner_exception: parse_inner_exception(value.get("innerException")),
-    }))
+        inner_exceptions: parse_inner_exceptions(value.get("innerException")),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1004,19 +1006,19 @@ impl DebugEventSink {
             .active_frame_id
             .unwrap_or(inspection::NO_FRAME_ID);
         let inspector = SessionDapInspector::new(Arc::clone(&session));
-        if let Ok(mut info) = inspection::build_exception_helper(
+        if let Ok(info) = inspection::build_exception_helper(
             session_id,
             stop_generation,
             thread_id,
             frame_id,
             snapshot.current_file.as_deref(),
             snapshot.current_line,
-            false,
+            &|exception_type| {
+                lock(&self.exception_settings).is_break_when_thrown_enabled(exception_type)
+            },
             &inspector,
         ) && session.stop_generation() == stop_generation
         {
-            info.break_when_thrown_enabled = lock(&self.exception_settings)
-                .is_break_when_thrown_enabled(&info.exception_type);
             crate::events::dispatch(info);
         }
     }
@@ -2026,4 +2028,40 @@ mod stop_inspection_tests {
             DebugSessionStage::Running
         );
     }
+
+    #[test]
+    fn raw_exception_info_reads_all_adapter_inner_exception_list_items() {
+        let info = DapExceptionInfo {
+            exception_id: "System.AggregateException".to_string(),
+            description: Some("aggregate".to_string()),
+            break_mode: Some("always".to_string()),
+            details: json!({
+                "innerException": [
+                    {
+                        "typeName": "System.Exception",
+                        "message": "one",
+                        "innerException": {
+                            "typeName": "System.ArgumentException",
+                            "message": "nested"
+                        }
+                    },
+                    {"typeName": "System.Exception", "message": "two"},
+                    {"typeName": "System.Exception", "message": "three"}
+                ]
+            }),
+        };
+        let raw = raw_exception_info(info);
+        assert_eq!(raw.inner_exceptions.len(), 3);
+        assert_eq!(raw.inner_exceptions[0].message.as_deref(), Some("one"));
+        assert_eq!(raw.inner_exceptions[0].inner_exceptions.len(), 1);
+        assert_eq!(
+            raw.inner_exceptions[0].inner_exceptions[0]
+                .message
+                .as_deref(),
+            Some("nested")
+        );
+        assert_eq!(raw.inner_exceptions[1].message.as_deref(), Some("two"));
+        assert_eq!(raw.inner_exceptions[2].message.as_deref(), Some("three"));
+    }
+
 }

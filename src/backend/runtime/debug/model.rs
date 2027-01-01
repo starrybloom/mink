@@ -266,9 +266,21 @@ pub struct ExceptionRule {
     pub is_custom: bool,
 }
 
+/// Result of adding a custom exception rule (#846). On failure the current
+/// rules are still returned along with an error message.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExceptionRuleUpdateResult {
+    pub rules: Vec<ExceptionRule>,
+    pub error_message: Option<String>,
+}
+
 /// Adapter capability summary for exception filters.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ExceptionCapabilities {
+    /// False while no session exists or before the adapter has initialised;
+    /// callers must not treat unknown as unsupported while this is false.
+    #[uniffi(default = true)]
+    pub is_known: bool,
     pub supports_thrown: bool,
     pub supports_user_unhandled: bool,
     pub supports_per_type_filters: bool,

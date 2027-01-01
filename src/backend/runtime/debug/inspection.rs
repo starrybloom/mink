@@ -78,7 +78,7 @@ pub struct RawDapExceptionInfo {
     pub type_name: Option<String>,
     pub message: Option<String>,
     pub stack_trace: Option<String>,
-    pub inner_exception: Option<Box<RawDapExceptionInfo>>,
+    pub inner_exceptions: Vec<RawDapExceptionInfo>,
 }
 
 /// Low-level debug-adapter operations used by inspection features.
@@ -2538,25 +2538,207 @@ fn collect_raw_inner_exceptions(
     if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
         return;
     }
-    let Some(inner) = &info.inner_exception else {
-        return;
-    };
-    out.push(InnerExceptionSummary {
-        exception_type: raw_exception_type(inner),
-        message: raw_exception_message(inner),
-        stack_trace: inner
-            .stack_trace
-            .clone()
-            .filter(|stack| !stack.trim().is_empty()),
-        variables_reference: 0,
-    });
-    collect_raw_inner_exceptions(inner, out, depth + 1);
+    for inner in &info.inner_exceptions {
+        if out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
+            break;
+        }
+        out.push(InnerExceptionSummary {
+            exception_type: raw_exception_type(inner),
+            message: raw_exception_message(inner),
+            stack_trace: inner
+                .stack_trace
+                .clone()
+                .filter(|stack| !stack.trim().is_empty()),
+            variables_reference: 0,
+        });
+        // Siblings stay at the same depth; only nested children consume depth.
+        collect_raw_inner_exceptions(inner, out, depth + 1);
+    }
 }
 
 fn is_inner_exception_name(name: &str) -> bool {
     let trimmed = name.trim();
     trimmed.eq_ignore_ascii_case("InnerException")
         || trimmed.eq_ignore_ascii_case("$InnerException")
+}
+
+fn is_inner_exceptions_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.eq_ignore_ascii_case("InnerExceptions")
+        || trimmed.eq_ignore_ascii_case("$InnerExceptions")
+}
+
+fn is_nullish_dap_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null")
+}
+
+fn variable_has_value(variable: &RawDapVariable) -> bool {
+    !is_nullish_dap_value(&variable.value) || variable.variables_reference != 0
+}
+
+fn looks_like_inner_exception_element(variable: &RawDapVariable) -> bool {
+    let name = variable.name.trim();
+    if matches!(
+        name,
+        "Count"
+            | "Length"
+            | "Capacity"
+            | "LongLength"
+            | "Rank"
+            | "IsReadOnly"
+            | "IsFixedSize"
+            | "IsSynchronized"
+            | "SyncRoot"
+            | "_list"
+            | "_items"
+    ) {
+        return false;
+    }
+    if name.starts_with('[') {
+        return true;
+    }
+    if variable
+        .type_name
+        .as_deref()
+        .is_some_and(|type_name| type_name.to_ascii_lowercase().contains("exception"))
+    {
+        return true;
+    }
+    if variable.value.to_ascii_lowercase().contains("exception") {
+        return true;
+    }
+    variable.variables_reference != 0 && !is_nullish_dap_value(&variable.value)
+}
+
+fn collect_inner_exception_variable(
+    inspector: &dyn DapInspector,
+    variable: &RawDapVariable,
+    depth: usize,
+    visited_containers: &mut HashSet<u64>,
+    out: &mut Vec<InnerExceptionSummary>,
+) {
+    if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
+        return;
+    }
+    if !variable_has_value(variable) {
+        return;
+    }
+    let inner_ref = variable.variables_reference;
+    if inner_ref != 0 && !visited_containers.insert(inner_ref) {
+        // Cycle detected: stop walking this branch.
+        return;
+    }
+    let exception_type = variable
+        .type_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
+    let mut message = unquote_dap_value(&variable.value);
+    let mut stack_trace = None;
+    let mut nested_children: Option<Vec<RawDapVariable>> = None;
+    if inner_ref != 0 {
+        if let Ok(inner_children) = inspector.variables(inner_ref, None, None) {
+            let mut inner_message: Option<String> = None;
+            let mut inner_stack: Option<String> = None;
+            let mut has_nested_inner = false;
+            for child in &inner_children {
+                let child_name = child.name.trim();
+                if child_name.eq_ignore_ascii_case("Message") {
+                    let value = unquote_dap_value(&child.value);
+                    if !value.is_empty() {
+                        inner_message = Some(value);
+                    }
+                } else if child_name.eq_ignore_ascii_case("StackTrace") {
+                    let value = unquote_dap_value(&child.value);
+                    if !value.is_empty() && !value.eq_ignore_ascii_case("null") {
+                        inner_stack = Some(value);
+                    }
+                } else if (is_inner_exception_name(child_name)
+                    || is_inner_exceptions_name(child_name))
+                    && variable_has_value(child)
+                {
+                    has_nested_inner = true;
+                }
+            }
+            if let Some(inner_message) = inner_message {
+                message = inner_message;
+            }
+            stack_trace = inner_stack;
+            if has_nested_inner {
+                nested_children = Some(inner_children);
+            }
+        }
+    }
+    out.push(InnerExceptionSummary {
+        exception_type: exception_type.unwrap_or_else(|| "Exception".to_string()),
+        message,
+        stack_trace,
+        variables_reference: inner_ref,
+    });
+    if let Some(children) = nested_children {
+        walk_inner_exception_children(
+            inspector,
+            &children,
+            depth + 1,
+            visited_containers,
+            out,
+        );
+    }
+}
+
+fn collect_collection_elements(
+    inspector: &dyn DapInspector,
+    elements: &[RawDapVariable],
+    depth: usize,
+    visited_containers: &mut HashSet<u64>,
+    out: &mut Vec<InnerExceptionSummary>,
+) {
+    for element in elements {
+        if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
+            break;
+        }
+        let name = element.name.trim();
+        let is_wrapper = matches!(name, "_list" | "_items" | "items" | "Items");
+        if !is_wrapper && looks_like_inner_exception_element(element) {
+            collect_inner_exception_variable(inspector, element, depth, visited_containers, out);
+            continue;
+        }
+        let reference = element.variables_reference;
+        if reference == 0 || !visited_containers.insert(reference) {
+            continue;
+        }
+        if let Ok(children) = inspector.variables(reference, None, None) {
+            collect_collection_elements(inspector, &children, depth, visited_containers, out);
+        }
+    }
+}
+
+fn collect_inner_exceptions_collection(
+    inspector: &dyn DapInspector,
+    collection: &RawDapVariable,
+    depth: usize,
+    visited_containers: &mut HashSet<u64>,
+    out: &mut Vec<InnerExceptionSummary>,
+) {
+    if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
+        return;
+    }
+    let collection_ref = collection.variables_reference;
+    if collection_ref == 0 || !visited_containers.insert(collection_ref) {
+        return;
+    }
+    let Ok(elements) = inspector.variables(collection_ref, None, None) else {
+        return;
+    };
+    collect_collection_elements(
+        inspector,
+        &elements,
+        depth,
+        visited_containers,
+        out,
+    );
 }
 
 fn walk_inner_exception_children(
@@ -2569,6 +2751,31 @@ fn walk_inner_exception_children(
     if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
         return;
     }
+    let before = out.len();
+    let plural: Vec<&RawDapVariable> = children
+        .iter()
+        .filter(|variable| {
+            is_inner_exceptions_name(&variable.name) && variable_has_value(variable)
+        })
+        .collect();
+    if !plural.is_empty() {
+        for collection in plural {
+            if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
+                break;
+            }
+            collect_inner_exceptions_collection(
+                inspector,
+                collection,
+                depth,
+                visited_containers,
+                out,
+            );
+        }
+        if out.len() > before {
+            // InnerExceptions already contains InnerException (item 0).
+            return;
+        }
+    }
     for variable in children {
         if !is_inner_exception_name(&variable.name) {
             continue;
@@ -2576,72 +2783,7 @@ fn walk_inner_exception_children(
         if depth >= MAX_INNER_EXCEPTION_DEPTH || out.len() >= MAX_INNER_EXCEPTION_SUMMARIES {
             break;
         }
-        let value_trimmed = variable.value.trim();
-        if value_trimmed.is_empty() || value_trimmed.eq_ignore_ascii_case("null") {
-            continue;
-        }
-        let inner_ref = variable.variables_reference;
-        if inner_ref != 0 && !visited_containers.insert(inner_ref) {
-            // Cycle detected: stop walking this branch.
-            continue;
-        }
-        let exception_type = variable
-            .type_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_string);
-        let mut message = unquote_dap_value(&variable.value);
-        let mut stack_trace = None;
-        let mut nested_children: Option<Vec<RawDapVariable>> = None;
-        if inner_ref != 0 {
-            if let Ok(inner_children) = inspector.variables(inner_ref, None, None) {
-                let mut inner_message: Option<String> = None;
-                let mut inner_stack: Option<String> = None;
-                let mut has_nested_inner = false;
-                for child in &inner_children {
-                    let child_name = child.name.trim();
-                    if child_name.eq_ignore_ascii_case("Message") {
-                        let value = unquote_dap_value(&child.value);
-                        if !value.is_empty() {
-                            inner_message = Some(value);
-                        }
-                    } else if child_name.eq_ignore_ascii_case("StackTrace") {
-                        let value = unquote_dap_value(&child.value);
-                        if !value.is_empty() && !value.eq_ignore_ascii_case("null") {
-                            inner_stack = Some(value);
-                        }
-                    } else if is_inner_exception_name(child_name) {
-                        let nested_value = child.value.trim();
-                        if !nested_value.is_empty() && !nested_value.eq_ignore_ascii_case("null") {
-                            has_nested_inner = true;
-                        }
-                    }
-                }
-                if let Some(inner_message) = inner_message {
-                    message = inner_message;
-                }
-                stack_trace = inner_stack;
-                if has_nested_inner {
-                    nested_children = Some(inner_children);
-                }
-            }
-        }
-        out.push(InnerExceptionSummary {
-            exception_type: exception_type.unwrap_or_else(|| "Exception".to_string()),
-            message,
-            stack_trace,
-            variables_reference: inner_ref,
-        });
-        if let Some(children) = nested_children {
-            walk_inner_exception_children(
-                inspector,
-                &children,
-                depth + 1,
-                visited_containers,
-                out,
-            );
-        }
+        collect_inner_exception_variable(inspector, variable, depth, visited_containers, out);
     }
 }
 
@@ -2655,7 +2797,7 @@ pub fn build_exception_helper(
     frame_id: i64,
     source_file: Option<&str>,
     source_line: Option<u32>,
-    break_when_thrown_enabled: bool,
+    is_break_when_thrown: &dyn Fn(&str) -> bool,
     inspector: &dyn DapInspector,
 ) -> Result<ExceptionHelperInfo, String> {
     if inspector.current_stop_generation() != stop_generation {
@@ -2698,18 +2840,6 @@ pub fn build_exception_helper(
         return Err("No active exception is available for this stop.".to_string());
     }
 
-    let break_status = raw_info
-        .as_ref()
-        .map(|info| info.break_mode.trim())
-        .filter(|mode| !mode.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if break_when_thrown_enabled {
-                "always".to_string()
-            } else {
-                "userUnhandled".to_string()
-            }
-        });
     let adapter_type = raw_info
         .as_ref()
         .and_then(|info| info.type_name.as_deref())
@@ -2727,6 +2857,19 @@ pub fn build_exception_helper(
         })
         .unwrap_or("Exception")
         .to_string();
+    let break_when_thrown_enabled = is_break_when_thrown(&exception_type);
+    let break_status = raw_info
+        .as_ref()
+        .map(|info| info.break_mode.trim())
+        .filter(|mode| !mode.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if break_when_thrown_enabled {
+                "always".to_string()
+            } else {
+                "userUnhandled".to_string()
+            }
+        });
     let adapter_message = raw_info
         .as_ref()
         .and_then(|info| info.message.as_deref())

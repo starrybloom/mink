@@ -174,16 +174,39 @@ fn debug_persistence_surfaces_work_while_restricted_and_round_trip() {
         .iter()
         .any(|rule| rule.exception_type == "System.NullReferenceException" && rule.break_when_thrown));
     let custom = tools.debug_add_custom_exception_rule("MyApp.CustomError".to_string());
-    assert!(custom.iter().any(|rule| rule.exception_type == "MyApp.CustomError" && rule.is_custom));
+    assert!(custom.error_message.is_none(), "{custom:?}");
+    assert!(custom
+        .rules
+        .iter()
+        .any(|rule| rule.exception_type == "MyApp.CustomError" && rule.is_custom));
+    let duplicate = tools.debug_add_custom_exception_rule("MyApp.CustomError".to_string());
+    assert!(duplicate.error_message.is_some());
+    assert_eq!(duplicate.rules, custom.rules);
+    let invalid = tools.debug_add_custom_exception_rule("My App.Bad".to_string());
+    assert!(invalid.error_message.is_some());
+    assert_eq!(invalid.rules, custom.rules);
     let removed = tools.debug_remove_custom_exception_rule("MyApp.CustomError".to_string());
     assert!(!removed.iter().any(|rule| rule.exception_type == "MyApp.CustomError"));
+    let category = tools.debug_set_exception_category(
+        "Common Language Runtime Exceptions".to_string(),
+        true,
+        false,
+    );
+    assert!(!category.is_empty());
+    assert!(category
+        .iter()
+        .all(|rule| rule.break_when_thrown && !rule.break_on_user_unhandled));
     let restored = tools.debug_restore_default_exception_rules();
     assert!(restored
         .iter()
         .all(|rule| !rule.break_when_thrown && !rule.is_custom));
     let capabilities: ExceptionCapabilities = tools.debug_exception_capabilities(None);
+    assert!(!capabilities.is_known);
     assert!(!capabilities.supports_thrown);
+    assert!(!capabilities.supports_user_unhandled);
+    assert!(!capabilities.supports_per_type_filters);
     assert!(!capabilities.explanation.trim().is_empty());
+    assert!(!capabilities.explanation.to_lowercase().contains("does not support"));
 
     let watches = tools.debug_add_watch("total".to_string());
     assert_eq!(watches.len(), 1);

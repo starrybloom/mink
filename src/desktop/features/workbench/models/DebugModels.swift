@@ -649,13 +649,17 @@ public struct ExceptionCapabilities: Sendable, Equatable, Hashable {
     public var supportsUserUnhandled: Bool
     public var supportsPerTypeFilters: Bool
     public var explanation: String
+    /// False with no session or before the adapter has initialised: unknown is not unsupported (#846).
+    public var isKnown: Bool
 
     public init(
         supportsThrown: Bool,
         supportsUserUnhandled: Bool,
         supportsPerTypeFilters: Bool,
-        explanation: String
+        explanation: String,
+        isKnown: Bool = true
     ) {
+        self.isKnown = isKnown
         self.supportsThrown = supportsThrown
         self.supportsUserUnhandled = supportsUserUnhandled
         self.supportsPerTypeFilters = supportsPerTypeFilters
