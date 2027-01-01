@@ -750,6 +750,11 @@ impl DebugEventSink {
         lock(&self.timeline_store).start_session(session_id, origin_ms);
         self.telemetry.set_session_origin(session_id, origin_ms);
         match event {
+            SessionLifecycleEvent::Registered => self.output_batcher.record_session_start(
+                session_id,
+                origin_ms,
+                session.snapshot().summary_message,
+            ),
             SessionLifecycleEvent::Running | SessionLifecycleEvent::Continued => {
                 self.on_running(session);
             }
@@ -1658,6 +1663,43 @@ mod stop_inspection_tests {
     }
 
     #[test]
+    fn launch_and_attach_each_log_one_session_start_at_the_origin() {
+        let _guard = test_lock();
+        let (server, client) = MockDapServer::spawn("");
+        let (state, launched) = start_state(&server, client);
+        let (_attach_server, attach_client) = MockDapServer::spawn("");
+        let queue = Mutex::new(vec![attach_client]);
+        state.sessions.set_attach_launcher(move |_request, _cwd| {
+            queue
+                .lock()
+                .unwrap()
+                .pop()
+                .ok_or_else(|| "mock client unavailable".to_string())
+        });
+        let attached = state.attach(DebugAttachRequest {
+            pid: std::process::id(),
+            process_name: None,
+            just_my_code: true,
+            step_over_properties_and_operators: true,
+            diagnostic_tools_enabled: false,
+            bundled_debugger_dir: None,
+        });
+        assert!(attached.started, "attach failed: {}", attached.message);
+
+        for session_id in [launched, attached.session_id.unwrap()] {
+            let timeline = lock(&state.timeline_store).query(session_id, None, None, None);
+            let starts: Vec<_> = timeline
+                .events
+                .iter()
+                .filter(|event| event.title == "Debug session started")
+                .collect();
+            assert_eq!(starts.len(), 1);
+            assert_eq!(starts[0].relative_ms, 0);
+            assert_eq!(starts[0].category, DiagnosticEventCategory::Lifecycle);
+        }
+    }
+
+    #[test]
     fn fast_continue_and_step_discard_pending_capture_without_linked_event() {
         let _guard = test_lock();
         for command in ["continue", "step"] {
@@ -1686,9 +1728,10 @@ mod stop_inspection_tests {
             );
             server.wait_pending_variables(Duration::from_secs(3));
             let timeline = lock(&state.timeline_store).query(session_id, None, None, None);
-            assert_eq!(timeline.events.len(), 1);
-            let stop_event_id = timeline.events[0].id;
-            assert_eq!(timeline.events[0].snapshot_id, None);
+            // The session start event, then the stop.
+            assert_eq!(timeline.events.len(), 2);
+            let stop_event_id = timeline.events[1].id;
+            assert_eq!(timeline.events[1].snapshot_id, None);
 
             let resumed = if command == "continue" {
                 state.sessions.continue_session(session_id).unwrap()
