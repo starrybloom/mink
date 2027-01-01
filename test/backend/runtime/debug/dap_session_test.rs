@@ -1252,6 +1252,9 @@ struct MockBehavior {
     set_breakpoint_message: Option<String>,
     loop_remaining: Option<u32>,
     active_source_lines: Vec<u64>,
+    /// Commands whose response the test sends itself.
+    hold: Vec<&'static str>,
+    held: Vec<Value>,
 }
 
 impl Default for MockBehavior {
@@ -1267,6 +1270,8 @@ impl Default for MockBehavior {
             set_breakpoint_message: None,
             loop_remaining: None,
             active_source_lines: Vec::new(),
+            hold: Vec::new(),
+            held: Vec::new(),
         }
     }
 }
@@ -1349,6 +1354,19 @@ impl MockEndpoint {
         }
     }
 
+    /// Answers a request the mock held back.
+    fn release(&self, request: &Value, success: bool) {
+        let mut response = mock_response(request, json!({}));
+        response["success"] = json!(success);
+        if !success {
+            response["message"] = json!("rejected by test");
+        }
+        let mut guard = self.writer.lock().unwrap();
+        if let Some(writer) = guard.as_mut() {
+            let _ = write_frame(writer, &response, "\r\n\r\n");
+        }
+    }
+
     fn requests(&self) -> Vec<Value> {
         self.requests.lock().unwrap().clone()
     }
@@ -1385,6 +1403,13 @@ fn spawn_mock_bundle() -> (DapClient, MockEndpoint, Arc<Mutex<MockBehavior>>) {
     let behavior_handler = behavior.clone();
     let (client, endpoint) = MockEndpoint::spawn(move |request, responder| {
         let command = request["command"].as_str().unwrap_or("");
+        {
+            let mut guard = behavior_handler.lock().unwrap();
+            if guard.hold.contains(&command) {
+                guard.held.push(request.clone());
+                return;
+            }
+        }
         match command {
             "initialize" => {
                 let (caps, emit_initialized) = {
@@ -1988,15 +2013,9 @@ fn session_stop_at_entry_env_hot_reload_and_pause_gating() {
     );
     assert_eq!(running.in_flight_command, None);
     assert!(manager.pause_session(session_id).unwrap());
-    let pausing = wait_for_session(
-        &manager,
-        session_id,
-        |snapshot| snapshot.in_flight_command.as_deref() == Some("pause"),
-        Duration::from_secs(2),
-    );
+    let pausing = manager.get_session(session_id).unwrap().snapshot();
     assert_eq!(pausing.stage, DebugSessionStage::Running);
-    // Duplicate pause and resume while a transition is in flight are dropped.
-    assert!(!manager.pause_session(session_id).unwrap());
+    assert_eq!(pausing.in_flight_command, None);
     assert!(!manager.continue_session(session_id).unwrap());
     assert!(!manager.step_over(session_id).unwrap());
     assert_eq!(endpoint.count("pause"), 1);
@@ -2354,7 +2373,8 @@ fn session_in_flight_rapid_step_gating() {
     assert!(manager.step_over(session_id).unwrap());
     let stepping = manager.get_session(session_id).unwrap().snapshot();
     assert_eq!(stepping.stage, DebugSessionStage::Running);
-    assert_eq!(stepping.in_flight_command.as_deref(), Some("stepOver"));
+    assert_eq!(stepping.in_flight_command, None);
+    assert_eq!(stepping.active_step.as_deref(), Some("stepOver"));
     assert_eq!(stepping.current_line, None);
     assert_eq!(stepping.stop_generation, generation + 1);
     assert_eq!(endpoint.count("next"), 1);
@@ -2364,7 +2384,6 @@ fn session_in_flight_rapid_step_gating() {
     assert!(!manager.step_into(session_id).unwrap());
     assert!(!manager.step_out(session_id).unwrap());
     assert!(!manager.continue_session(session_id).unwrap());
-    assert!(!manager.pause_session(session_id).unwrap());
     assert_eq!(endpoint.count("next"), 1);
     assert_eq!(endpoint.count("stepIn"), 0);
     assert_eq!(endpoint.count("stepOut"), 0);
@@ -2390,7 +2409,7 @@ fn session_in_flight_rapid_step_gating() {
             .get_session(session_id)
             .unwrap()
             .snapshot()
-            .in_flight_command
+            .active_step
             .as_deref(),
         Some("stepIn")
     );
@@ -2578,7 +2597,8 @@ fn session_transient_run_to_cursor_cleanup_preserves_user_breakpoint_same_line()
     );
     let running = manager.get_session(session_id).unwrap().snapshot();
     assert_eq!(running.stage, DebugSessionStage::Running);
-    assert_eq!(running.in_flight_command.as_deref(), Some("runToLocation"));
+    assert_eq!(running.in_flight_command, None);
+    assert_eq!(running.active_step.as_deref(), Some("runToLocation"));
     assert_eq!(running.stop_generation, paused.stop_generation + 1);
     let transient = manager
         .breakpoint_store()
@@ -3462,4 +3482,178 @@ fn equal_exhaustion_resets_on_reenable_edit_and_restart_and_leaves_native_suppor
         endpoint.join();
         endpoint_two.join();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Break All while a step runs (#840)
+// ---------------------------------------------------------------------------
+
+struct PausedSession {
+    _temp: TempDir,
+    source: PathBuf,
+    manager: Arc<DebugSessionManager>,
+    session_id: u64,
+    endpoint: MockEndpoint,
+    behavior: Arc<Mutex<MockBehavior>>,
+}
+
+impl PausedSession {
+    fn new(name: &str, spec_hits: Option<u64>) -> Self {
+        let temp = TempDir::new(name);
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let source = workspace.join("Program.cs");
+        std::fs::write(&source, "class Program {}\n").unwrap();
+        let manager = Arc::new(DebugSessionManager::new(
+            workspace.to_string_lossy().into_owned(),
+            temp.path().join("storage"),
+        ));
+        let (client, endpoint, behavior) = spawn_mock_bundle();
+        behavior.lock().unwrap().stack_file = source.to_string_lossy().into_owned();
+        set_launch_queue(&manager, vec![client]);
+        if let Some(hits) = spec_hits {
+            let mut spec = sample_source_spec(&source, 10);
+            spec.hit_count_operator = Some(HitCountOperator::Equal);
+            spec.hit_count_value = Some(hits as _);
+            manager.upsert_source_breakpoint(spec);
+        }
+        let result = manager.launch_session(sample_launch_request(&workspace));
+        assert!(result.started, "launch failed: {}", result.message);
+        let session = Self {
+            _temp: temp,
+            source,
+            manager,
+            session_id: result.session_id.unwrap(),
+            endpoint,
+            behavior,
+        };
+        session.wait(|snapshot| snapshot.stage == DebugSessionStage::Running);
+        if spec_hits.is_none() {
+            session.stop("breakpoint", 10);
+        }
+        session
+    }
+
+    fn wait(&self, predicate: impl Fn(&DebugSessionSnapshot) -> bool) -> DebugSessionSnapshot {
+        wait_for_session(
+            &self.manager,
+            self.session_id,
+            predicate,
+            Duration::from_secs(3),
+        )
+    }
+
+    fn snapshot(&self) -> DebugSessionSnapshot {
+        self.manager.get_session(self.session_id).unwrap().snapshot()
+    }
+
+    fn stop(&self, reason: &str, line: i64) -> DebugSessionSnapshot {
+        emit_stopped(&self.endpoint, &self.behavior, reason, line);
+        self.wait(|snapshot| {
+            snapshot.stage == DebugSessionStage::Paused
+                && snapshot.current_line == Some(line as u32)
+        })
+    }
+
+    /// Runs `command` on another thread and returns once the adapter holds it.
+    fn send_held(
+        &self,
+        wire_command: &'static str,
+        command: fn(&DebugSessionManager, u64) -> Result<bool, String>,
+    ) -> (Value, thread::JoinHandle<Result<bool, String>>) {
+        self.behavior.lock().unwrap().hold = vec![wire_command];
+        let manager = self.manager.clone();
+        let session_id = self.session_id;
+        let handle = thread::spawn(move || command(&manager, session_id));
+        assert!(wait_until(
+            || !self.behavior.lock().unwrap().held.is_empty(),
+            Duration::from_secs(3)
+        ));
+        let request = self.behavior.lock().unwrap().held.pop().unwrap();
+        (request, handle)
+    }
+
+    fn finish(self) {
+        assert!(self.manager.stop_session(self.session_id).unwrap());
+        self.endpoint.join();
+    }
+}
+
+#[test]
+fn pause_interrupts_every_step_kind_and_run_to_cursor() {
+    let session = PausedSession::new("pause-during-step", None);
+    let source = session.source.to_string_lossy().into_owned();
+    for (index, step) in ["stepOver", "stepIn", "stepOut", "runToLocation"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = session.session_id;
+        let started = match step {
+            "stepOver" => session.manager.step_over(id),
+            "stepIn" => session.manager.step_into(id),
+            "stepOut" => session.manager.step_out(id),
+            _ => session.manager.run_to_location(id, &source, 90),
+        };
+        assert!(started.unwrap(), "{step}");
+        let running = session.snapshot();
+        assert_eq!(running.stage, DebugSessionStage::Running);
+        assert_eq!(running.in_flight_command, None);
+        assert_eq!(running.active_step.as_deref(), Some(step));
+
+        assert!(session.manager.pause_session(id).unwrap(), "{step}");
+        let paused = session.stop("pause", 20 + index as i64);
+        assert_eq!(paused.stop_reason, Some(DebugStopReason::Pause));
+        assert_eq!(paused.active_step, None);
+    }
+    session.finish();
+}
+
+#[test]
+fn late_step_rejection_does_not_roll_back_a_newer_stop() {
+    let session = PausedSession::new("stop-before-response", None);
+    let (request, handle) = session.send_held("next", DebugSessionManager::step_over);
+    session.stop("step", 11);
+    session.endpoint.release(&request, false);
+    assert!(handle.join().unwrap().is_err());
+
+    let paused = session.snapshot();
+    assert_eq!(paused.stage, DebugSessionStage::Paused);
+    assert_eq!(paused.current_line, Some(11));
+    assert_eq!(paused.active_step, None);
+    assert_eq!(paused.error_message, None);
+    session.finish();
+}
+
+#[test]
+fn rejected_pause_keeps_whatever_the_step_is_doing() {
+    let session = PausedSession::new("pause-rejected", None);
+    assert!(session.manager.step_over(session.session_id).unwrap());
+
+    let (request, handle) = session.send_held("pause", DebugSessionManager::pause_session);
+    // A second pause is dropped while the first is unanswered.
+    assert!(!session.manager.pause_session(session.session_id).unwrap());
+    session.endpoint.release(&request, false);
+    assert!(handle.join().unwrap().is_err());
+    let running = session.snapshot();
+    assert_eq!(running.stage, DebugSessionStage::Running);
+    assert_eq!(running.active_step.as_deref(), Some("stepOver"));
+
+    let (request, handle) = session.send_held("pause", DebugSessionManager::pause_session);
+    session.stop("step", 11);
+    session.endpoint.release(&request, false);
+    assert!(handle.join().unwrap().is_err());
+    let paused = session.snapshot();
+    assert_eq!(paused.stage, DebugSessionStage::Paused);
+    assert_eq!(paused.current_line, Some(11));
+    session.finish();
+}
+
+#[test]
+fn pending_pause_keeps_a_stop_that_would_auto_resume() {
+    let session = PausedSession::new("pause-over-hit-count", Some(2));
+    assert!(session.manager.pause_session(session.session_id).unwrap());
+    let paused = session.stop("breakpoint", 10);
+    assert_eq!(paused.stop_reason, Some(DebugStopReason::Breakpoint));
+    assert_eq!(session.endpoint.count("continue"), 0);
+    session.finish();
 }

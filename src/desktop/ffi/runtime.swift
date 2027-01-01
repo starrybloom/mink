@@ -4332,7 +4332,14 @@ public struct DebugSessionSnapshot: Equatable, Hashable {
     public var currentLine: UInt32?
     public var currentColumn: UInt32?
     public var elapsedSinceResumeMs: UInt64?
+    /**
+     * Request sent to the adapter and not yet accepted or rejected.
+     */
     public var inFlightCommand: String?
+    /**
+     * Step or Run to Cursor still running; cleared by the next stop (#840).
+     */
+    public var activeStep: String?
     public var hotReloadSupported: Bool
     public var functionBreakpointsSupported: Bool
     public var exceptionFiltersSupported: Bool
@@ -4343,7 +4350,13 @@ public struct DebugSessionSnapshot: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(workspacePath: String, sessionId: UInt64, projectName: String, processName: String, pid: UInt32?, ownership: DebugSessionOwnership, stage: DebugSessionStage, stopGeneration: UInt64, stopReason: DebugStopReason?, activeThreadId: Int64?, activeFrameId: Int64?, currentFile: String?, currentLine: UInt32?, currentColumn: UInt32?, elapsedSinceResumeMs: UInt64?, inFlightCommand: String?, hotReloadSupported: Bool, functionBreakpointsSupported: Bool, exceptionFiltersSupported: Bool, setVariableSupported: Bool, summaryMessage: String, errorMessage: String?, hasUnseenBackgroundStop: Bool) {
+    public init(workspacePath: String, sessionId: UInt64, projectName: String, processName: String, pid: UInt32?, ownership: DebugSessionOwnership, stage: DebugSessionStage, stopGeneration: UInt64, stopReason: DebugStopReason?, activeThreadId: Int64?, activeFrameId: Int64?, currentFile: String?, currentLine: UInt32?, currentColumn: UInt32?, elapsedSinceResumeMs: UInt64?, 
+        /**
+         * Request sent to the adapter and not yet accepted or rejected.
+         */inFlightCommand: String?, 
+        /**
+         * Step or Run to Cursor still running; cleared by the next stop (#840).
+         */activeStep: String? = nil, hotReloadSupported: Bool, functionBreakpointsSupported: Bool, exceptionFiltersSupported: Bool, setVariableSupported: Bool, summaryMessage: String, errorMessage: String?, hasUnseenBackgroundStop: Bool) {
         self.workspacePath = workspacePath
         self.sessionId = sessionId
         self.projectName = projectName
@@ -4360,6 +4373,7 @@ public struct DebugSessionSnapshot: Equatable, Hashable {
         self.currentColumn = currentColumn
         self.elapsedSinceResumeMs = elapsedSinceResumeMs
         self.inFlightCommand = inFlightCommand
+        self.activeStep = activeStep
         self.hotReloadSupported = hotReloadSupported
         self.functionBreakpointsSupported = functionBreakpointsSupported
         self.exceptionFiltersSupported = exceptionFiltersSupported
@@ -4401,6 +4415,7 @@ public struct FfiConverterTypeDebugSessionSnapshot: FfiConverterRustBuffer {
                 currentColumn: FfiConverterOptionUInt32.read(from: &buf), 
                 elapsedSinceResumeMs: FfiConverterOptionUInt64.read(from: &buf), 
                 inFlightCommand: FfiConverterOptionString.read(from: &buf), 
+                activeStep: FfiConverterOptionString.read(from: &buf), 
                 hotReloadSupported: FfiConverterBool.read(from: &buf), 
                 functionBreakpointsSupported: FfiConverterBool.read(from: &buf), 
                 exceptionFiltersSupported: FfiConverterBool.read(from: &buf), 
@@ -4428,6 +4443,7 @@ public struct FfiConverterTypeDebugSessionSnapshot: FfiConverterRustBuffer {
         FfiConverterOptionUInt32.write(value.currentColumn, into: &buf)
         FfiConverterOptionUInt64.write(value.elapsedSinceResumeMs, into: &buf)
         FfiConverterOptionString.write(value.inFlightCommand, into: &buf)
+        FfiConverterOptionString.write(value.activeStep, into: &buf)
         FfiConverterBool.write(value.hotReloadSupported, into: &buf)
         FfiConverterBool.write(value.functionBreakpointsSupported, into: &buf)
         FfiConverterBool.write(value.exceptionFiltersSupported, into: &buf)
