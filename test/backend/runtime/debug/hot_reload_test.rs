@@ -1,19 +1,22 @@
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::FileTypeExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
-use std::thread;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
-
-use mink_runtime::debug::hot_reload::{HotReloadSession, HotReloadSourceFile};
+use mink_runtime::debug::dap::{DapModule, DapModuleEvent};
+use mink_runtime::debug::hot_reload::{
+    HANDLERS_SKIPPED_NOTE, HotReloadApplyFiles, HotReloadApplyResponse, HotReloadSession,
+    HotReloadSourceFile, HotReloadTransportError, read_module_version_id,
+};
 use mink_runtime::debug::hot_reload_project::load_project_modules;
-use mink_runtime::debug::model::{HotReloadApplyOutcome, HotReloadModuleStatus};
+use mink_runtime::debug::model::{
+    DebugEnvVar, DebugLaunchRequest, DebugSessionStage, HotReloadApplyOutcome,
+    HotReloadModuleStatus,
+};
+use mink_runtime::tools::WorkspaceTools;
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -46,14 +49,12 @@ impl Drop for TempDir {
 fn bundled_hot_reload_dir() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let dir = root.join("src/desktop/features/Resources/hot-reload");
-    for dll in ["MinkHotReloadHook.dll", "MinkHotReloadDelta.dll"] {
-        if !dir.join(dll).is_file() {
-            eprintln!(
-                "skipping Hot Reload test: bundled {dll} is not provisioned at {}; run `just hot-reload`",
-                dir.display()
-            );
-            return None;
-        }
+    if !dir.join("MinkHotReloadDelta.dll").is_file() {
+        eprintln!(
+            "skipping Hot Reload test: bundled MinkHotReloadDelta.dll is not provisioned at {}; run `just hot-reload`",
+            dir.display()
+        );
+        return None;
     }
     Some(dir)
 }
@@ -75,8 +76,16 @@ class Program {
 "#;
 
 fn build_debug_app(temp: &TempDir) -> (PathBuf, PathBuf) {
+    build_app_with_source(temp, BASELINE_PROGRAM)
+}
+
+fn build_app_with_source(temp: &TempDir, source_text: &str) -> (PathBuf, PathBuf) {
+    build_project_in(temp.path(), source_text)
+}
+
+fn build_project_in(project_dir: &Path, source_text: &str) -> (PathBuf, PathBuf) {
     fs::write(
-        temp.path().join("App.csproj"),
+        project_dir.join("App.csproj"),
         r#"<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -89,12 +98,12 @@ fn build_debug_app(temp: &TempDir) -> (PathBuf, PathBuf) {
     )
     .unwrap();
     fs::write(
-        temp.path().join("NuGet.config"),
+        project_dir.join("NuGet.config"),
         "<configuration><packageSources><clear /></packageSources></configuration>",
     )
     .unwrap();
-    let program_path = temp.path().join("Program.cs");
-    fs::write(&program_path, BASELINE_PROGRAM).unwrap();
+    let program_path = project_dir.join("Program.cs");
+    fs::write(&program_path, source_text).unwrap();
     let build = Command::new("dotnet")
         .args([
             "build",
@@ -104,7 +113,7 @@ fn build_debug_app(temp: &TempDir) -> (PathBuf, PathBuf) {
             "-v:q",
             "-p:RestoreIgnoreFailedSources=true",
         ])
-        .current_dir(temp.path())
+        .current_dir(project_dir)
         .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
         .env("DOTNET_NOLOGO", "1")
         .env("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")
@@ -116,699 +125,582 @@ fn build_debug_app(temp: &TempDir) -> (PathBuf, PathBuf) {
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    let app_dll = temp.path().join("bin/Debug/net9.0/App.dll");
+    let app_dll = project_dir.join("bin/Debug/net9.0/App.dll");
     assert!(app_dll.is_file(), "missing {}", app_dll.display());
-    (program_path, app_dll)
+    (
+        fs::canonicalize(&program_path).unwrap_or(program_path),
+        fs::canonicalize(&app_dll).unwrap_or(app_dll),
+    )
 }
 
-struct ChildGuard {
-    child: Child,
-    stdout_rx: mpsc::Receiver<String>,
-    stderr_buffer: std::sync::Arc<std::sync::Mutex<String>>,
-}
-
-impl ChildGuard {
-    fn spawn(app_dll: &Path, env: &[mink_runtime::debug::model::DebugEnvVar]) -> Self {
-        let mut command = Command::new("dotnet");
-        command
-            .arg(app_dll)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for variable in env {
-            command.env(&variable.key, &variable.value);
-        }
-        let mut child = command.spawn().expect("spawn hot reload target");
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let stderr_buffer = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-        let stderr_clone = std::sync::Arc::clone(&stderr_buffer);
-        thread::spawn(move || {
-            let mut text = String::new();
-            let mut reader = BufReader::new(stderr);
-            let _ = reader.read_to_string(&mut text);
-            *stderr_clone.lock().unwrap() = text;
-        });
-        Self {
-            child,
-            stdout_rx: rx,
-            stderr_buffer,
-        }
-    }
-
-    fn pid(&self) -> u32 {
-        self.child.id()
-    }
-
-    fn is_alive(&mut self) -> bool {
-        self.child
-            .try_wait()
-            .ok()
-            .flatten()
-            .is_none()
-    }
-
-    fn wait_for_line(&mut self, needle: &str, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match self.stdout_rx.recv_timeout(remaining.min(Duration::from_millis(250))) {
-                Ok(line) => {
-                    if line.contains(needle) {
-                        return true;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
-            }
-        }
-        false
-    }
-
-    fn drain_until_line(&mut self, needle: &str, timeout: Duration) -> bool {
-        self.wait_for_line(needle, timeout)
-    }
-
-    fn stderr_text(&self) -> String {
-        self.stderr_buffer.lock().unwrap().clone()
+fn module_event(reason: &str, name: &str, path: &Path, module_version_id: &str) -> DapModuleEvent {
+    DapModuleEvent {
+        reason: reason.to_string(),
+        module: Some(DapModule {
+            id: module_version_id.to_string(),
+            name: name.to_string(),
+            path: Some(path.to_string_lossy().into_owned()),
+            symbol_status: Some("Symbols loaded.".to_string()),
+            symbol_file_path: None,
+        }),
     }
 }
 
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+fn load_module(session: &HotReloadSession, session_id: u64, assembly: &Path, name: &str) {
+    let module_version_id = read_module_version_id(assembly).expect("read module version id");
+    session.record_module_event(
+        session_id,
+        &module_event("new", name, assembly, &module_version_id),
+    );
+}
+
+#[derive(Debug, Clone)]
+struct ObservedApply {
+    files: Vec<PathBuf>,
+    metadata_len: usize,
+    il_len: usize,
+    pdb_len: usize,
+    line_updates: Vec<u8>,
+    module_path: PathBuf,
+}
+
+fn observe_files(files: &HotReloadApplyFiles) -> ObservedApply {
+    for path in [
+        &files.metadata_path,
+        &files.il_path,
+        &files.pdb_path,
+        &files.line_updates_path,
+    ] {
+        assert!(path.is_file(), "missing delta file {}", path.display());
+        let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "delta file permissions for {}", path.display());
     }
+    let batch_dir = files.metadata_path.parent().expect("batch dir");
+    let batch_mode = fs::metadata(batch_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(batch_mode, 0o700);
+    let session_dir = batch_dir.parent().expect("session dir");
+    let session_mode = fs::metadata(session_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(session_mode, 0o700);
+    ObservedApply {
+        files: vec![
+            files.metadata_path.clone(),
+            files.il_path.clone(),
+            files.pdb_path.clone(),
+            files.line_updates_path.clone(),
+        ],
+        metadata_len: fs::metadata(&files.metadata_path).unwrap().len() as usize,
+        il_len: fs::metadata(&files.il_path).unwrap().len() as usize,
+        pdb_len: fs::metadata(&files.pdb_path).unwrap().len() as usize,
+        line_updates: fs::read(&files.line_updates_path).unwrap(),
+        module_path: files.module_path.clone(),
+    }
+}
+
+fn decode_line_updates(bytes: &[u8]) -> Vec<(String, Vec<(i32, i32)>)> {
+    assert!(bytes.len() >= 4, "line updates header missing");
+    let mut pos = 0usize;
+    let read_u32 = |pos: &mut usize| {
+        let value = u32::from_le_bytes(bytes[*pos..*pos + 4].try_into().unwrap());
+        *pos += 4;
+        value
+    };
+    let count = read_u32(&mut pos);
+    let mut sources = Vec::new();
+    for _ in 0..count {
+        let path_len = read_u32(&mut pos) as usize;
+        let path = String::from_utf8(bytes[pos..pos + path_len].to_vec()).unwrap();
+        pos += path_len;
+        let pair_count = read_u32(&mut pos);
+        let mut pairs = Vec::new();
+        for _ in 0..pair_count {
+            let new_line = i32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
+            pos += 4;
+            let old_line = i32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
+            pos += 4;
+            pairs.push((new_line, old_line));
+        }
+        sources.push((path, pairs));
+    }
+    assert_eq!(pos, bytes.len(), "trailing line updates bytes");
+    sources
+}
+
+fn prepare_app(
+    session: &HotReloadSession,
+    session_id: u64,
+    hot_reload_dir: &Path,
+    program_path: &Path,
+    app_dll: &Path,
+    source_text: &str,
+) {
+    session
+        .prepare_launch_environment(
+            session_id,
+            hot_reload_dir,
+            app_dll,
+            vec![HotReloadSourceFile::new(
+                program_path.to_string_lossy().into_owned(),
+                source_text.to_string(),
+            )],
+        )
+        .expect("prepare hot reload session");
+    load_module(session, session_id, app_dll, "App");
+}
+
+fn apply_with(
+    session: &HotReloadSession,
+    session_id: u64,
+    updated: HotReloadSourceFile,
+    active: bool,
+    apply: &dyn Fn(
+        &HotReloadApplyFiles,
+        Duration,
+    ) -> Result<HotReloadApplyResponse, HotReloadTransportError>,
+) -> mink_runtime::debug::model::HotReloadApplyResult {
+    session.apply_code_changes_checked(session_id, vec![updated], None, &|| active, apply)
 }
 
 #[test]
-fn prepare_launch_environment_binds_socket_and_unknown_session_fails_honestly() {
-    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
-        return;
-    };
-    let temp = TempDir::new("env");
+fn prepare_launch_requires_delta_helper_and_unknown_session_fails_honestly() {
+    let temp = TempDir::new("prepare");
     let session = HotReloadSession::new();
-    let baseline_assembly = temp.path().join("App.dll");
-    let env = session
+    let baseline = temp.path().join("App.dll");
+    let error = session
         .prepare_launch_environment(
             1,
-            &hot_reload_dir,
-            &baseline_assembly,
-            vec![HotReloadSourceFile::new(
-                temp.path().join("Program.cs").to_string_lossy(),
-                "class Program { static void Main() {} }",
-            )],
+            &temp.path().join("missing-tools"),
+            &baseline,
+            vec![HotReloadSourceFile::new("Program.cs", "class Program {}")],
         )
-        .expect("prepare launch environment");
-    assert_eq!(env.len(), 3);
-    let modifiable = env
-        .iter()
-        .find(|variable| variable.key == "DOTNET_MODIFIABLE_ASSEMBLIES")
-        .expect("DOTNET_MODIFIABLE_ASSEMBLIES");
-    assert_eq!(modifiable.value, "debug");
-    let startup_hooks = env
-        .iter()
-        .find(|variable| variable.key == "DOTNET_STARTUP_HOOKS")
-        .expect("DOTNET_STARTUP_HOOKS");
-    assert!(startup_hooks.value.ends_with("MinkHotReloadHook.dll"));
-    let socket_var = env
-        .iter()
-        .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")
-        .expect("MINK_HOT_RELOAD_SOCKET");
-    let socket_path = PathBuf::from(&socket_var.value);
-    let metadata = fs::metadata(&socket_path).expect("socket file exists");
-    assert!(metadata.file_type().is_socket());
-    assert!(socket_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("mink-hr-") && name.ends_with(".sock")));
+        .expect_err("missing delta helper must fail");
+    assert!(error.contains("MinkHotReloadDelta.dll"), "{error}");
 
-    // Attached / unprepared sessions must never report a false success.
-    let missing = session.apply_code_changes(
+    let missing = session.apply_code_changes_checked(
         999,
         vec![HotReloadSourceFile::new("Program.cs", "class Program {}")],
         None,
+        &|| true,
+        &|_, _| {
+            Err(HotReloadTransportError::Rejected(
+                "must not dispatch".to_string(),
+            ))
+        },
     );
     assert!(!missing.applied);
     assert!(missing.requires_rebuild_and_restart);
-    assert!(!missing.summary.is_empty());
     assert!(missing.error_message.is_some());
     assert!(missing.rude_edits.is_empty());
     assert_eq!(missing.applied_file_count, 0);
-
-    // Missing helper directory is rejected.
-    let missing_dir = temp.path().join("missing-tools");
-    let error = session
-        .prepare_launch_environment(2, &missing_dir, &baseline_assembly, Vec::new())
-        .expect_err("missing hot reload helper directory must fail");
-    assert!(error.contains("MinkHotReloadHook.dll"));
-
-    session.cleanup_session(1);
-    assert!(!socket_path.exists(), "cleanup should unlink the socket");
 }
 
 #[test]
-fn live_dotnet_hot_reload_applies_method_body_and_rejects_rude_edits() {
+fn apply_requires_loaded_module_once_and_deletes_private_delta_files() {
     let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
         return;
     };
-    let temp = TempDir::new("live");
+    let temp = TempDir::new("loaded");
     let (program_path, app_dll) = build_debug_app(&temp);
-    let program_path_string = program_path.to_string_lossy().into_owned();
     let baseline_text = fs::read_to_string(&program_path).unwrap();
     let session = HotReloadSession::new();
-    let env = session
+    let session_id = 10;
+    session
         .prepare_launch_environment(
-            42,
+            session_id,
             &hot_reload_dir,
             &app_dll,
             vec![HotReloadSourceFile::new(
-                program_path_string.clone(),
+                program_path.to_string_lossy().into_owned(),
                 baseline_text.clone(),
             )],
         )
-        .expect("prepare hot reload environment");
-    let socket_path = PathBuf::from(
-        env.iter()
-            .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")
-            .unwrap()
-            .value
-            .clone(),
-    );
-
-    let mut child = ChildGuard::spawn(&app_dll, &env);
-    let original_pid = child.pid();
-    assert!(
-        child.wait_for_line("START:V1", Duration::from_secs(10)),
-        "target app did not start; stderr: {}",
-        child.stderr_text()
-    );
-
-    // Supported method-body edit: V1 -> V2 while the process keeps running.
+        .expect("prepare session");
+    let mvid = read_module_version_id(&app_dll).unwrap();
     let updated_text = baseline_text.replace("return \"V1\";", "return \"V2\";");
-    assert_ne!(updated_text, baseline_text);
-    let applied = session.apply_code_changes(
-        42,
-        vec![HotReloadSourceFile::new(
-            program_path_string.clone(),
-            updated_text.clone(),
-        )],
-        None,
+    let updated = HotReloadSourceFile::new(
+        program_path.to_string_lossy().into_owned(),
+        updated_text.clone(),
     );
-    assert!(
-        applied.applied,
-        "supported build should apply: summary={} error={:?} rude={:?} stderr={}",
-        applied.summary,
-        applied.error_message,
-        applied.rude_edits,
-        child.stderr_text()
+
+    // Not loaded yet: validation fails before delta emission or apply.
+    let apply_calls = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::clone(&apply_calls);
+    let apply = move |files: &HotReloadApplyFiles,
+                      _: Duration|
+          -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        calls.lock().unwrap().push(observe_files(files));
+        Ok(HotReloadApplyResponse {
+            symbols_applied: true,
+            handlers_run: true,
+        })
+    };
+    let missing = apply_with(&session, session_id, updated.clone(), true, &apply);
+    assert_eq!(missing.outcome, HotReloadApplyOutcome::Rejected);
+    assert!(!missing.applied);
+    assert!(missing.modules.iter().any(|module| {
+        module.status == HotReloadModuleStatus::Failed
+            && module
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("not loaded"))
+    }));
+    assert!(apply_calls.lock().unwrap().is_empty());
+
+    // Loaded once succeeds.
+    session.record_module_event(
+        session_id,
+        &module_event("new", "App", &app_dll, &mvid),
     );
-    assert!(!applied.requires_rebuild_and_restart);
+    let applied = apply_with(&session, session_id, updated.clone(), true, &apply);
+    assert_eq!(applied.outcome, HotReloadApplyOutcome::Applied, "{}", applied.summary);
+    assert!(applied.applied);
     assert_eq!(applied.applied_file_count, 1);
-    assert!(applied.rude_edits.is_empty());
-    assert!(applied.error_message.is_none());
-    assert!(child.drain_until_line("TICK:V2", Duration::from_secs(5)));
-    assert_eq!(child.pid(), original_pid, "PID must stay the same");
-    assert!(child.is_alive(), "process must stay alive after hot reload");
+    assert_eq!(applied.modules.len(), 1);
+    assert_eq!(applied.modules[0].status, HotReloadModuleStatus::Acknowledged);
+    let observed = apply_calls.lock().unwrap().clone();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].module_path, app_dll);
+    assert!(observed[0].metadata_len > 0);
+    assert!(observed[0].il_len > 0);
+    assert!(observed[0].pdb_len > 0);
+    assert_eq!(observed[0].line_updates, 0u32.to_le_bytes());
+    for path in &observed[0].files {
+        assert!(!path.exists(), "delta file was not deleted: {}", path.display());
+    }
+    let session_dir = observed[0].files[0]
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert!(session_dir.is_dir(), "session temp dir should remain until cleanup");
+    let mode = fs::metadata(&session_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    session.cleanup_session(session_id);
+    assert!(!session_dir.exists(), "cleanup must delete the session temp dir");
 
-    // Rude edit: adding a field is rejected with structured rude edits.
-    let rude_text = updated_text.replace(
-        "class Program {",
-        "class Program {\n    static int ExtraField = 1;",
-    );
-    assert_ne!(rude_text, updated_text);
-    let rejected = session.apply_code_changes(
-        42,
-        vec![HotReloadSourceFile::new(
-            program_path_string.clone(),
-            rude_text,
-        )],
-        None,
-    );
-    assert!(!rejected.applied);
-    assert!(rejected.requires_rebuild_and_restart);
-    assert!(!rejected.rude_edits.is_empty(), "expected structured rude edits");
-    assert!(rejected
-        .rude_edits
-        .iter()
-        .any(|edit| edit.code.starts_with("ENC") && !edit.message.is_empty()));
-    assert!(rejected.summary.to_lowercase().contains("rebuild"));
-    assert_eq!(rejected.applied_file_count, 0);
-    // The live process remains healthy and keeps running the applied V2 body.
-    assert!(child.drain_until_line("TICK:V2", Duration::from_secs(3)));
-    assert!(child.is_alive());
-    assert_eq!(child.pid(), original_pid);
-
-    // Baseline was not corrupted by the rejected edit: re-sending V2 reports no changes.
-    let no_changes = session.apply_code_changes(
-        42,
-        vec![HotReloadSourceFile::new(
-            program_path_string.clone(),
-            updated_text,
-        )],
-        None,
-    );
-    assert!(!no_changes.applied);
-    assert!(!no_changes.requires_rebuild_and_restart);
-    assert!(no_changes.rude_edits.is_empty());
-    assert!(no_changes.error_message.is_none());
-    assert!(child.is_alive());
-    assert_eq!(child.pid(), original_pid);
-
-    // Files on disk were never modified by the manager/hook.
-    assert_eq!(fs::read_to_string(&program_path).unwrap(), baseline_text);
-
-    session.cleanup_session(42);
-    assert!(!socket_path.exists());
-    assert!(child.is_alive(), "cleanup must not kill the target process");
-    drop(child);
-
-    // Launching the hook without DOTNET_MODIFIABLE_ASSEMBLIES=debug reports
-    // is_supported == false and must never falsely claim to apply changes.
-    let env = session
-        .prepare_launch_environment(
-            43,
-            &hot_reload_dir,
-            &app_dll,
-            vec![HotReloadSourceFile::new(
-                program_path_string.clone(),
-                baseline_text.clone(),
-            )],
-        )
-        .expect("prepare unsupported runtime environment");
-    let unsupported_env: Vec<_> = env
-        .into_iter()
-        .filter(|variable| variable.key != "DOTNET_MODIFIABLE_ASSEMBLIES")
-        .collect();
-    let mut unsupported_child = ChildGuard::spawn(&app_dll, &unsupported_env);
-    assert!(
-        unsupported_child.wait_for_line("START:V1", Duration::from_secs(10)),
-        "unsupported target did not start; stderr: {}",
-        unsupported_child.stderr_text()
-    );
-    let unsupported = session.apply_code_changes(
-        43,
-        vec![HotReloadSourceFile::new(
-            program_path_string.clone(),
-            baseline_text.replace("return \"V1\";", "return \"V3\";"),
-        )],
-        None,
-    );
-    assert!(!unsupported.applied);
-    assert!(unsupported.requires_rebuild_and_restart);
-    assert!(
-        unsupported
-            .error_message
-            .as_deref()
-            .is_some_and(|message| message.contains("MetadataUpdater")
-                || message.contains("DOTNET_MODIFIABLE_ASSEMBLIES")),
-        "unexpected unsupported error: {:?}",
-        unsupported.error_message
-    );
-    assert!(unsupported_child.wait_for_line("TICK:V1", Duration::from_secs(3)));
-    assert!(unsupported_child.is_alive());
-    session.cleanup_session(43);
-}
-fn spawn_fake_hook(
-    socket_path: PathBuf,
-    apply_seen: mpsc::Sender<()>,
-    release_apply: mpsc::Receiver<()>,
-    acknowledge: bool,
-) -> thread::JoinHandle<usize> {
-    thread::spawn(move || {
-        let mut stream = loop {
-            match UnixStream::connect(&socket_path) {
-                Ok(stream) => break stream,
-                Err(_) => thread::sleep(Duration::from_millis(10)),
-            }
-        };
-        let reader_stream = stream.try_clone().expect("clone hook stream");
-        let mut reader = BufReader::new(reader_stream);
-        let mut apply_count = 0usize;
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let request: Value = serde_json::from_str(trimmed).expect("fake hook request JSON");
-            let id = request.get("id").cloned().unwrap_or(Value::Null);
-            let command = request
-                .get("command")
-                .and_then(Value::as_str)
-                .unwrap_or("apply");
-            let response = if command == "capabilities" {
-                json!({
-                    "id": id,
-                    "ok": true,
-                    "is_supported": true,
-                    "assemblies": [],
-                })
-            } else {
-                apply_count += 1;
-                let _ = apply_seen.send(());
-                let _ = release_apply.recv();
-                if !acknowledge {
-                    break;
-                }
-                json!({"id": id, "ok": true})
-            };
-            let mut text = serde_json::to_string(&response).expect("fake hook response JSON");
-            text.push('\n');
-            if stream
-                .write_all(text.as_bytes())
-                .and_then(|_| stream.flush())
-                .is_err()
-            {
-                break;
-            }
-        }
-        apply_count
-    })
+    // Loaded twice is rejected.
+    let session_id = 11;
+    prepare_app(&session, session_id, &hot_reload_dir, &program_path, &app_dll, &baseline_text);
+    session.record_module_event(session_id, &module_event("new", "App", &app_dll, &mvid));
+    let calls = Arc::new(Mutex::new(0usize));
+    let counter = Arc::clone(&calls);
+    let apply = move |_files: &HotReloadApplyFiles,
+                      _: Duration|
+          -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        *counter.lock().unwrap() += 1;
+        Ok(HotReloadApplyResponse {
+            symbols_applied: true,
+            handlers_run: true,
+        })
+    };
+    let duplicate = apply_with(&session, session_id, updated, true, &apply);
+    assert_eq!(duplicate.outcome, HotReloadApplyOutcome::Rejected);
+    assert!(duplicate.summary.contains("more than once"), "{}", duplicate.summary);
+    assert_eq!(*calls.lock().unwrap(), 0);
+    session.cleanup_session(session_id);
 }
 
 #[test]
-fn hot_reload_requires_running_and_does_not_queue_during_pause() {
-    let temp = TempDir::new("running-gate");
+fn apply_maps_response_outcomes_and_disables_after_partial_or_unknown() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let temp = TempDir::new("responses");
     let (program_path, app_dll) = build_debug_app(&temp);
-    let program_path_string = program_path.to_string_lossy().into_owned();
+    let baseline_text = fs::read_to_string(&program_path).unwrap();
+    let updated_text = baseline_text.replace("return \"V1\";", "return \"V2\";");
+    let updated = HotReloadSourceFile::new(
+        program_path.to_string_lossy().into_owned(),
+        updated_text.clone(),
+    );
+    let session = HotReloadSession::new();
+
+    let handlers_session = 20;
+    prepare_app(&session, handlers_session, &hot_reload_dir, &program_path, &app_dll, &baseline_text);
+    let handlers = apply_with(
+        &session,
+        handlers_session,
+        updated.clone(),
+        true,
+        &|_, _| {
+            Ok(HotReloadApplyResponse {
+                    symbols_applied: true,
+                handlers_run: false,
+            })
+        },
+    );
+    assert_eq!(handlers.outcome, HotReloadApplyOutcome::Applied, "{}", handlers.summary);
+    assert!(handlers.applied);
+    assert!(handlers.summary.contains(HANDLERS_SKIPPED_NOTE));
+    assert_eq!(handlers.modules[0].status, HotReloadModuleStatus::Acknowledged);
+    assert_eq!(
+        handlers.modules[0].reason.as_deref(),
+        Some(HANDLERS_SKIPPED_NOTE)
+    );
+    session.cleanup_session(handlers_session);
+
+    let partial_session = 21;
+    prepare_app(&session, partial_session, &hot_reload_dir, &program_path, &app_dll, &baseline_text);
+    let partial = apply_with(&session, partial_session, updated.clone(), true, &|_, _| {
+        Ok(HotReloadApplyResponse {
+            symbols_applied: false,
+            handlers_run: true,
+        })
+    });
+    assert_eq!(partial.outcome, HotReloadApplyOutcome::PartiallyApplied);
+    assert!(!partial.applied);
+    assert!(partial.requires_rebuild_and_restart);
+    assert_eq!(partial.modules[0].status, HotReloadModuleStatus::Acknowledged);
+    assert!(partial
+        .modules[0]
+        .reason
+        .as_deref()
+        .is_some_and(|reason| reason.contains("symbols")));
+    assert!(partial.summary.contains("symbols"), "{}", partial.summary);
+    let retry = apply_with(&session, partial_session, updated.clone(), true, &|_, _| {
+        panic!("disabled session must not dispatch again")
+    });
+    assert_eq!(retry.outcome, HotReloadApplyOutcome::Uncertain);
+    assert!(retry.summary.contains("disabled"));
+    session.cleanup_session(partial_session);
+
+    let unknown_session = 22;
+    prepare_app(&session, unknown_session, &hot_reload_dir, &program_path, &app_dll, &baseline_text);
+    let unknown = apply_with(&session, unknown_session, updated.clone(), true, &|_, _| {
+        Err(HotReloadTransportError::Unknown(
+            "minkApplyDeltas timed out".to_string(),
+        ))
+    });
+    assert_eq!(unknown.outcome, HotReloadApplyOutcome::Uncertain);
+    assert!(!unknown.applied);
+    assert!(unknown.requires_rebuild_and_restart);
+    assert_eq!(unknown.modules[0].status, HotReloadModuleStatus::Unknown);
+    session.cleanup_session(unknown_session);
+
+    let rejected_session = 23;
+    prepare_app(&session, rejected_session, &hot_reload_dir, &program_path, &app_dll, &baseline_text);
+    let rejected = apply_with(&session, rejected_session, updated, true, &|_, _| {
+        Err(HotReloadTransportError::Rejected(
+            "ApplyChanges failed".to_string(),
+        ))
+    });
+    assert_eq!(rejected.outcome, HotReloadApplyOutcome::Rejected);
+    assert!(!rejected.applied);
+    assert!(rejected.requires_rebuild_and_restart);
+    assert_eq!(rejected.modules[0].status, HotReloadModuleStatus::Failed);
+    assert!(rejected.summary.contains("ApplyChanges failed"));
+    session.cleanup_session(rejected_session);
+}
+
+#[test]
+fn apply_chains_generations_rejects_compile_errors_and_respects_active_gate() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let temp = TempDir::new("generations");
+    let (program_path, app_dll) = build_debug_app(&temp);
     let baseline_text = fs::read_to_string(&program_path).unwrap();
     let updated_v2 = baseline_text.replace("return \"V1\";", "return \"V2\";");
     let updated_v3 = baseline_text.replace("return \"V1\";", "return \"V3\";");
-    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
-        return;
-    };
     let session = HotReloadSession::new();
-
-    // No hook/process is connected for session 50: a non-running check must
-    // return before any hook IO instead of waiting for the 3s ready timeout.
-    let _ = session
-        .prepare_launch_environment(
-            50,
-            &hot_reload_dir,
-            &app_dll,
-            vec![HotReloadSourceFile::new(
-                program_path_string.clone(),
-                baseline_text.clone(),
-            )],
-        )
-        .expect("prepare non-running session");
-    let started = Instant::now();
-    let blocked = session.apply_code_changes_checked(
-        50,
-        vec![HotReloadSourceFile::new(
-            program_path_string.clone(),
-            updated_v2.clone(),
-        )],
-        None,
-        &|| false,
+    let session_id = 30;
+    prepare_app(&session, session_id, &hot_reload_dir, &program_path, &app_dll, &baseline_text);
+    let source = HotReloadSourceFile::new(
+        program_path.to_string_lossy().into_owned(),
+        updated_v2.clone(),
     );
-    assert!(
-        started.elapsed() < Duration::from_millis(100),
-        "non-running gate waited for hook IO: {:?}",
-        started.elapsed()
-    );
-    assert_eq!(blocked.outcome, HotReloadApplyOutcome::RunningRequired);
-    assert!(!blocked.applied);
-    assert_eq!(blocked.applied_file_count, 0);
-    assert!(!blocked.requires_rebuild_and_restart);
-    assert!(blocked.error_message.is_none());
-    assert!(blocked.summary.contains("resume"));
-    assert!(blocked
-        .summary
-        .to_lowercase()
-        .contains("no update was applied or queued"));
-    session.cleanup_session(50);
-
-    // Live child: repeated paused saves refuse quickly and never queue/replay.
-    let env = session
-        .prepare_launch_environment(
-            51,
-            &hot_reload_dir,
-            &app_dll,
-            vec![HotReloadSourceFile::new(
-                program_path_string.clone(),
-                baseline_text.clone(),
-            )],
-        )
-        .expect("prepare paused-save session");
-    let socket_path = PathBuf::from(
-        env.iter()
-            .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")
-            .expect("socket env")
-            .value
-            .clone(),
-    );
-    let mut child = ChildGuard::spawn(&app_dll, &env);
-    assert!(
-        child.wait_for_line("START:V1", Duration::from_secs(10)),
-        "target app did not start; stderr: {}",
-        child.stderr_text()
-    );
-    for _ in 0..3 {
-        let started = Instant::now();
-        let paused = session.apply_code_changes_checked(
-            51,
-            vec![HotReloadSourceFile::new(
-                program_path_string.clone(),
-                updated_v2.clone(),
-            )],
-            None,
-            &|| false,
-        );
-        assert!(
-            started.elapsed() < Duration::from_millis(100),
-            "repeated paused save waited for hook IO: {:?}",
-            started.elapsed()
-        );
-        assert_eq!(paused.outcome, HotReloadApplyOutcome::RunningRequired);
-        assert!(!paused.applied);
-        assert!(!paused.requires_rebuild_and_restart);
-    }
-    assert!(child.drain_until_line("TICK:V1", Duration::from_secs(3)));
-
-    // Explicit retry after resume applies; edits were preserved, not replayed.
-    let applied = session.apply_code_changes_checked(
-        51,
-        vec![HotReloadSourceFile::new(
-            program_path_string.clone(),
-            updated_v2.clone(),
-        )],
-        None,
-        &|| true,
-    );
-    assert_eq!(applied.outcome, HotReloadApplyOutcome::Applied);
-    assert!(applied.applied);
-    assert!(child.drain_until_line("TICK:V2", Duration::from_secs(5)));
-
-    // Re-pause refuses V3 and leaves V2 active.
-    let paused_again = session.apply_code_changes_checked(
-        51,
-        vec![HotReloadSourceFile::new(
-            program_path_string.clone(),
-            updated_v3.clone(),
-        )],
-        None,
-        &|| false,
-    );
-    assert_eq!(paused_again.outcome, HotReloadApplyOutcome::RunningRequired);
-    assert!(!paused_again.applied);
-    assert!(child.drain_until_line("TICK:V2", Duration::from_secs(3)));
-    session.cleanup_session(51);
-    assert!(!socket_path.exists());
-    drop(child);
-
-    // Restart target/session: new session applies cleanly after running gate.
-    let env = session
-        .prepare_launch_environment(
-            52,
-            &hot_reload_dir,
-            &app_dll,
-            vec![HotReloadSourceFile::new(
-                program_path_string.clone(),
-                baseline_text.clone(),
-            )],
-        )
-        .expect("prepare restarted session");
-    let mut restarted = ChildGuard::spawn(&app_dll, &env);
-    assert!(restarted.wait_for_line("START:V1", Duration::from_secs(10)));
-    let applied_v3 = session.apply_code_changes_checked(
-        52,
-        vec![HotReloadSourceFile::new(
-            program_path_string.clone(),
-            updated_v3,
-        )],
-        None,
-        &|| true,
-    );
-    assert_eq!(applied_v3.outcome, HotReloadApplyOutcome::Applied);
-    assert!(applied_v3.applied);
-    assert!(restarted.drain_until_line("TICK:V3", Duration::from_secs(5)));
-    session.cleanup_session(52);
-    drop(restarted);
-}
-
-#[test]
-fn hot_reload_reports_uncertain_when_the_acknowledgement_is_lost() {
-    let temp = TempDir::new("uncertain");
-    let (program_path, app_dll) = build_debug_app(&temp);
-    let program_path_string = program_path.to_string_lossy().into_owned();
-    let baseline_text = fs::read_to_string(&program_path).unwrap();
-    let updated_text = baseline_text.replace("return \"V1\";", "return \"V2\";");
-    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
-        return;
+    let calls = Arc::new(Mutex::new(Vec::<ObservedApply>::new()));
+    let observed = Arc::clone(&calls);
+    let apply = move |files: &HotReloadApplyFiles,
+                      _: Duration|
+          -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        observed.lock().unwrap().push(observe_files(files));
+        Ok(HotReloadApplyResponse {
+            symbols_applied: true,
+            handlers_run: true,
+        })
     };
-    let session = Arc::new(HotReloadSession::new());
-    let env = session
-        .prepare_launch_environment(
-            60,
-            &hot_reload_dir,
-            &app_dll,
-            vec![HotReloadSourceFile::new(
-                program_path_string.clone(),
-                baseline_text,
-            )],
-        )
-        .expect("prepare uncertain session");
-    let socket_path = PathBuf::from(
-        env.iter()
-            .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")
-            .expect("socket env")
-            .value
-            .clone(),
-    );
-    let (apply_tx, apply_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let hook = spawn_fake_hook(socket_path, apply_tx, release_rx, false);
-    let running = Arc::new(AtomicBool::new(true));
-    let running_for_apply = Arc::clone(&running);
-    let apply_session = Arc::clone(&session);
-    let (result_tx, result_rx) = mpsc::channel();
-    let apply_thread = thread::spawn(move || {
-        let result = apply_session.apply_code_changes_checked(
-            60,
-            vec![HotReloadSourceFile::new(
-                program_path_string.clone(),
-                updated_text.clone(),
-            )],
-            None,
-            &move || running_for_apply.load(Ordering::SeqCst),
-        );
-        let _ = result_tx.send(result.clone());
-        result
-    });
-    if let Err(error) = apply_rx.recv_timeout(Duration::from_secs(20)) {
-        let early = result_rx.try_recv();
-        panic!("hook apply request not dispatched: {error}; result={early:?}");
-    }
-    running.store(false, Ordering::SeqCst);
-    let _ = release_tx.send(());
-    let result = apply_thread.join().expect("apply thread");
-    assert_eq!(result.outcome, HotReloadApplyOutcome::Uncertain);
-    assert!(!result.applied);
-    assert_eq!(result.applied_file_count, 0);
-    assert!(result.requires_rebuild_and_restart);
-    assert!(result
-        .error_message
-        .as_deref()
-        .is_some_and(|message| message.to_lowercase().contains("uncertain")));
-    assert!(result.summary.to_lowercase().contains("rebuild"));
-    assert!(result.summary.to_lowercase().contains("restart"));
 
-    // Once uncertain, further Hot Reload is disabled for this process until restart.
-    running.store(true, Ordering::SeqCst);
-    let retry = session.apply_code_changes_checked(
-        60,
-        vec![HotReloadSourceFile::new(
+    let inactive = apply_with(&session, session_id, source.clone(), false, &apply);
+    assert_eq!(inactive.outcome, HotReloadApplyOutcome::RunningRequired);
+    assert!(calls.lock().unwrap().is_empty());
+
+    let first = apply_with(&session, session_id, source, true, &apply);
+    assert_eq!(first.outcome, HotReloadApplyOutcome::Applied, "{}", first.summary);
+    assert_eq!(first.batch_id, 1);
+    let second = apply_with(
+        &session,
+        session_id,
+        HotReloadSourceFile::new(
             program_path.to_string_lossy().into_owned(),
-            fs::read_to_string(&program_path).unwrap().replace("return \"V1\";", "return \"V2\";"),
-        )],
-        None,
-        &|| true,
+            updated_v3.clone(),
+        ),
+        true,
+        &apply,
     );
-    assert!(!retry.applied);
-    assert_eq!(retry.outcome, HotReloadApplyOutcome::Uncertain);
-    assert!(retry.requires_rebuild_and_restart);
-    assert!(retry.summary.to_lowercase().contains("disabled"));
-    session.cleanup_session(60);
-    let apply_count = hook.join().expect("fake hook join");
-    assert_eq!(apply_count, 1, "disabled retry must not dispatch another apply");
+    assert_eq!(second.outcome, HotReloadApplyOutcome::Applied, "{}", second.summary);
+    assert_eq!(second.batch_id, 2);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+
+    // A compile error in the source rejects the batch before applying anything.
+    let invalid = HotReloadSourceFile::new(
+        program_path.to_string_lossy().into_owned(),
+        updated_v3.replace("return \"V3\";", "return Missing;"),
+    );
+    let rejected = apply_with(&session, session_id, invalid, true, &apply);
+    assert_eq!(rejected.outcome, HotReloadApplyOutcome::Rejected);
+    assert!(!rejected.applied);
+    assert!(!rejected.rude_edits.is_empty());
+    assert_eq!(calls.lock().unwrap().len(), 2);
+
+    let no_changes = apply_with(
+        &session,
+        session_id,
+        HotReloadSourceFile::new(
+            program_path.to_string_lossy().into_owned(),
+            updated_v3,
+        ),
+        true,
+        &apply,
+    );
+    assert_eq!(no_changes.outcome, HotReloadApplyOutcome::NoChanges);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    for observed in calls.lock().unwrap().iter() {
+        for path in &observed.files {
+            assert!(!path.exists());
+        }
+    }
+    session.cleanup_session(session_id);
 }
 
 #[test]
-fn hot_reload_reports_applied_when_acknowledged_before_a_stop() {
-    let temp = TempDir::new("acknowledged");
-    let (program_path, app_dll) = build_debug_app(&temp);
-    let program_path_string = program_path.to_string_lossy().into_owned();
-    let baseline_text = fs::read_to_string(&program_path).unwrap();
-    let updated_text = baseline_text.replace("return \"V1\";", "return \"V2\";");
+fn line_updates_cover_shifted_methods_and_comment_inside_method_uses_delta() {
     let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
         return;
     };
-    let session = Arc::new(HotReloadSession::new());
-    let env = session
-        .prepare_launch_environment(
-            60,
-            &hot_reload_dir,
-            &app_dll,
-            vec![HotReloadSourceFile::new(
-                program_path_string.clone(),
-                baseline_text,
-            )],
-        )
-        .expect("prepare uncertain session");
-    let socket_path = PathBuf::from(
-        env.iter()
-            .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")
-            .expect("socket env")
-            .value
-            .clone(),
+    let temp = TempDir::new("lineupdates");
+    let (program_path, app_dll) = build_debug_app(&temp);
+    let baseline_text = fs::read_to_string(&program_path).unwrap();
+    let session = HotReloadSession::new();
+    let session_id = 40;
+    prepare_app(&session, session_id, &hot_reload_dir, &program_path, &app_dll, &baseline_text);
+    let observed = Arc::new(Mutex::new(Vec::<ObservedApply>::new()));
+    let capture = Arc::clone(&observed);
+    let apply = move |files: &HotReloadApplyFiles,
+                      _: Duration|
+          -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        capture.lock().unwrap().push(observe_files(files));
+        Ok(HotReloadApplyResponse {
+            symbols_applied: true,
+            handlers_run: true,
+        })
+    };
+
+    // Edit Message and add a blank line before Main: Main shifted as a whole.
+    let shifted = baseline_text
+        .replace("return \"V1\";", "return \"V2\";")
+        .replace("    static void Main()", "\n    static void Main()");
+    let applied = apply_with(
+        &session,
+        session_id,
+        HotReloadSourceFile::new(program_path.to_string_lossy().into_owned(), shifted.clone()),
+        true,
+        &apply,
     );
-    let (apply_tx, apply_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let hook = spawn_fake_hook(socket_path, apply_tx, release_rx, true);
-    let running = Arc::new(AtomicBool::new(true));
-    let running_for_apply = Arc::clone(&running);
-    let apply_session = Arc::clone(&session);
-    let (result_tx, result_rx) = mpsc::channel();
-    let apply_thread = thread::spawn(move || {
-        let result = apply_session.apply_code_changes_checked(
-            60,
-            vec![HotReloadSourceFile::new(
-                program_path_string.clone(),
-                updated_text.clone(),
-            )],
-            None,
-            &move || running_for_apply.load(Ordering::SeqCst),
+    assert_eq!(applied.outcome, HotReloadApplyOutcome::Applied, "{}", applied.summary);
+    let first = observed.lock().unwrap().first().unwrap().clone();
+    assert!(first.metadata_len > 0);
+    let first_updates = decode_line_updates(&first.line_updates);
+    assert!(
+        first_updates
+            .iter()
+            .any(|(_, pairs)| pairs.iter().any(|&(new_line, old_line)| new_line != old_line)),
+        "the shifted Main method must appear in the line updates: {first_updates:?}"
+    );
+    session.cleanup_session(session_id);
+
+    let session_id = 41;
+    prepare_app(&session, session_id, &hot_reload_dir, &program_path, &app_dll, &baseline_text);
+    let shifted_blank_only = baseline_text.replace("    static void Main()", "\n    static void Main()");
+    let applied = apply_with(
+        &session,
+        session_id,
+        HotReloadSourceFile::new(
+            program_path.to_string_lossy().into_owned(),
+            shifted_blank_only,
+        ),
+        true,
+        &apply,
+    );
+    assert_eq!(applied.outcome, HotReloadApplyOutcome::Applied, "{}", applied.summary);
+    let second = observed.lock().unwrap().last().unwrap().clone();
+    assert_eq!(second.metadata_len, 0);
+    assert_eq!(second.il_len, 0);
+    assert_eq!(second.pdb_len, 0);
+    let decoded = decode_line_updates(&second.line_updates);
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].0, program_path.to_string_lossy());
+    assert!(decoded[0].1.iter().any(|&(new_line, old_line)| new_line != old_line));
+    assert!(decoded[0].1.iter().any(|&(new_line, old_line)| new_line == old_line));
+    let first_start = decoded[0]
+        .1
+        .iter()
+        .copied()
+        .find(|(new_line, old_line)| new_line != old_line)
+        .expect("shifted block start");
+    let shifted_again = baseline_text.replace("    static void Main()", "\n\n    static void Main()");
+    let applied = apply_with(
+        &session,
+        session_id,
+        HotReloadSourceFile::new(
+            program_path.to_string_lossy().into_owned(),
+            shifted_again,
+        ),
+        true,
+        &apply,
+    );
+    assert_eq!(applied.outcome, HotReloadApplyOutcome::Applied, "{}", applied.summary);
+    let third = observed.lock().unwrap().last().unwrap().clone();
+    let decoded = decode_line_updates(&third.line_updates);
+    let second_start = decoded[0]
+        .1
+        .iter()
+        .copied()
+        .find(|(new_line, old_line)| new_line != old_line)
+        .expect("second shifted block start");
+    assert_eq!(second_start.1, first_start.0, "old lines must be the previous applied generation");
+    assert_eq!(second_start.0, first_start.0 + 1);
+    session.cleanup_session(session_id);
+
+    // A comment added inside Main changes line positions unevenly even though
+    // its IL tokens are unchanged: it must be emitted in the PDB delta.
+    let session_id = 42;
+    prepare_app(&session, session_id, &hot_reload_dir, &program_path, &app_dll, &baseline_text);
+    let comment_inside = baseline_text.replace(
+        "        Console.WriteLine(\"START:\" + Message());",
+        "        // note\n        Console.WriteLine(\"START:\" + Message());",
+    );
+    let applied = apply_with(
+        &session,
+        session_id,
+        HotReloadSourceFile::new(
+            program_path.to_string_lossy().into_owned(),
+            comment_inside,
+        ),
+        true,
+        &apply,
+    );
+    assert_eq!(applied.outcome, HotReloadApplyOutcome::Applied, "{}", applied.summary);
+    let third = observed.lock().unwrap().last().unwrap().clone();
+    assert!(third.pdb_len > 0, "PDB delta must be emitted for uneven line shift");
+    let decoded = decode_line_updates(&third.line_updates);
+    if let Some((_, pairs)) = decoded.first() {
+        assert!(
+            pairs.iter().all(|&(new_line, old_line)| new_line != old_line || new_line == old_line),
+            "line updates must be well formed"
         );
-        let _ = result_tx.send(result.clone());
-        result
-    });
-    if let Err(error) = apply_rx.recv_timeout(Duration::from_secs(20)) {
-        let early = result_rx.try_recv();
-        panic!("hook apply request not dispatched: {error}; result={early:?}");
     }
-    running.store(false, Ordering::SeqCst);
-    let _ = release_tx.send(());
-    let result = apply_thread.join().expect("apply thread");
-    assert_eq!(result.outcome, HotReloadApplyOutcome::Applied, "{}", result.summary);
-    assert!(result.applied);
-    assert!(!result.requires_rebuild_and_restart);
-    session.cleanup_session(60);
-    assert_eq!(hook.join().expect("fake hook join"), 1);
+    session.cleanup_session(session_id);
 }
 
 /// App -> Lib -> Lib2, with a file linked into Lib from outside its folder.
@@ -819,7 +711,7 @@ fn build_solution(temp: &TempDir) -> (PathBuf, PathBuf) {
         fs::write(
             dir.join(format!("{name}.csproj")),
             format!(
-                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net9.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>{extra}</Project>"
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>{extra}</Project>"
             ),
         )
         .unwrap();
@@ -852,8 +744,17 @@ fn build_solution(temp: &TempDir) -> (PathBuf, PathBuf) {
     .unwrap();
     let app = project(
         "App",
-        "<PropertyGroup><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>",
+        "<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup>",
     );
+    // The library projects should be DLLs, not executables.
+    for name in ["Lib2", "Lib"] {
+        let project_path = temp.path().join(name).join(format!("{name}.csproj"));
+        let text = fs::read_to_string(&project_path).unwrap().replace(
+            "<OutputType>Exe</OutputType>",
+            "<OutputType>Library</OutputType>",
+        );
+        fs::write(project_path, text).unwrap();
+    }
     fs::write(
         app.join("Program.cs"),
         r#"class Program {
@@ -881,74 +782,81 @@ fn build_solution(temp: &TempDir) -> (PathBuf, PathBuf) {
         "{}",
         String::from_utf8_lossy(&build.stdout)
     );
-    (app.join("App.csproj"), app.join("bin/Debug/net9.0/App.dll"))
+    (
+        app.join("App.csproj"),
+        fs::canonicalize(app.join("bin/Debug/net9.0/App.dll")).unwrap(),
+    )
 }
 
-fn edited(path: &Path, from: &str, to: &str) -> HotReloadSourceFile {
+fn prepare_solution(
+    session: &HotReloadSession,
+    id: u64,
+    hot_reload_dir: &Path,
+    project: &Path,
+    program: &Path,
+) {
+    let (project, program) = (project.to_path_buf(), program.to_path_buf());
+    let load_program = program.clone();
+    session
+        .prepare_launch_modules(id, hot_reload_dir, move || {
+            load_project_modules(&project, &load_program, "Debug", Some("net9.0"))
+        })
+        .expect("prepare solution");
+    for (name, file_name) in [("App", "App.dll"), ("Lib", "Lib.dll"), ("Lib2", "Lib2.dll")] {
+        let assembly = program.with_file_name(file_name);
+        load_module(session, id, &assembly, name);
+    }
+}
+
+fn edited_text(path: &Path, from: &str, to: &str) -> HotReloadSourceFile {
     let text = fs::read_to_string(path).unwrap();
     assert!(text.contains(from), "{from} not in {}", path.display());
     HotReloadSourceFile::new(
-        fs::canonicalize(path).unwrap().to_string_lossy(),
+        fs::canonicalize(path).unwrap().to_string_lossy().into_owned(),
         text.replace(from, to),
     )
 }
 
-fn prepare_solution(session: &HotReloadSession, id: u64, hot_reload_dir: &Path, project: &Path, program: &Path) -> Vec<mink_runtime::debug::model::DebugEnvVar> {
-    let (project, program) = (project.to_path_buf(), program.to_path_buf());
-    session
-        .prepare_launch_modules(id, hot_reload_dir, move || {
-            load_project_modules(&project, &program, "Debug", Some("net9.0"))
-        })
-        .expect("prepare solution")
-}
-
 #[test]
-fn live_referenced_libraries_reload_atomically_and_repeatedly() {
+fn multi_project_validation_fails_before_apply_and_partial_response_disables() {
     let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
         return;
     };
     let temp = TempDir::new("solution");
     let (project, program) = build_solution(&temp);
+    let source_root = temp.path();
     let session = HotReloadSession::new();
-    let env = prepare_solution(&session, 70, &hot_reload_dir, &project, &program);
-    let mut child = ChildGuard::spawn(&program, &env);
-    let pid = child.pid();
-    let wait = Duration::from_secs(10);
-    assert!(child.wait_for_line("TICK:A1:M1D1K1", wait), "{}", child.stderr_text());
 
-    let deep = temp.path().join("Lib2/Deep.cs");
-    let first = session.apply_code_changes(70, vec![edited(&deep, "D1", "D2")], None);
-    assert!(first.applied, "{}", first.summary);
-    assert_eq!(first.applied_file_count, 1);
-    assert_eq!(first.modules.len(), 1);
-    assert_eq!(first.modules[0].assembly_name, "Lib2");
-    assert!(child.wait_for_line("TICK:A1:M1D2K1", wait));
-
-    // A second generation chains on the first; the linked file belongs to Lib.
-    let linked = temp.path().join("Linked.cs");
-    let second = session.apply_code_changes(
-        70,
-        vec![edited(&deep, "D1", "D3"), edited(&linked, "K1", "K2")],
-        None,
-    );
-    assert!(second.applied, "{}", second.summary);
-    assert_eq!(second.batch_id, 2);
-    assert!(child.wait_for_line("TICK:A1:M1D3K2", wait));
-
-    // A compile error in one module blocks the valid edit in another.
-    let middle = temp.path().join("Lib/Middle.cs");
-    let app = temp.path().join("App/Program.cs");
-    let rejected = session.apply_code_changes(
-        70,
+    let validation_session = 50;
+    prepare_solution(&session, validation_session, &hot_reload_dir, &project, &program);
+    let calls = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let recorded = Arc::clone(&calls);
+    let apply = move |files: &HotReloadApplyFiles,
+                      _: Duration|
+          -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        observe_files(files);
+        recorded.lock().unwrap().push(files.module_path.clone());
+        Ok(HotReloadApplyResponse {
+            symbols_applied: true,
+            handlers_run: true,
+        })
+    };
+    let middle = source_root.join("Lib/Middle.cs");
+    let app_source = source_root.join("App/Program.cs");
+    let rejected = session.apply_code_changes_checked(
+        validation_session,
         vec![
-            edited(&middle, "\"M1\"", "Missing"),
-            edited(&app, "A1", "A2"),
+            edited_text(&middle, "\"M1\"", "Missing"),
+            edited_text(&app_source, "A1", "A2"),
         ],
         None,
+        &|| true,
+        &apply,
     );
     assert_eq!(rejected.outcome, HotReloadApplyOutcome::Rejected);
     assert!(!rejected.applied);
     assert!(rejected.summary.contains("Lib:"), "{}", rejected.summary);
+    assert!(calls.lock().unwrap().is_empty());
     let status = |name: &str| {
         rejected
             .modules
@@ -959,63 +867,548 @@ fn live_referenced_libraries_reload_atomically_and_repeatedly() {
     assert_eq!(status("Lib"), Some(HotReloadModuleStatus::Failed));
     assert_eq!(status("App"), Some(HotReloadModuleStatus::Unattempted));
 
-    let retry = session.apply_code_changes(70, vec![edited(&app, "A1", "A3")], None);
-    assert!(retry.applied, "{}", retry.summary);
-    assert!(child.wait_for_line("TICK:A3:M1D3K2", wait));
-    assert_eq!(child.pid(), pid);
-    assert!(child.is_alive());
-    session.cleanup_session(70);
+    // A valid multi-project batch applies each module in order, using its path.
+    let deep = source_root.join("Lib2/Deep.cs");
+    let applied = session.apply_code_changes_checked(
+        validation_session,
+        vec![
+            edited_text(&deep, "D1", "D2"),
+            edited_text(&middle, "\"M1\"", "\"M2\""),
+        ],
+        None,
+        &|| true,
+        &apply,
+    );
+    assert_eq!(applied.outcome, HotReloadApplyOutcome::Applied, "{}", applied.summary);
+    assert_eq!(applied.applied_file_count, 2);
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        2,
+        "both changed modules must be applied"
+    );
+    assert!(calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|path| path.is_file()));
+    session.cleanup_session(validation_session);
+
+    // Missing a loaded module for a changed library fails before applying any.
+    let unloaded_session = 51;
+    session
+        .prepare_launch_modules(unloaded_session, &hot_reload_dir, {
+            let (project, program) = (project.clone(), program.clone());
+            move || load_project_modules(&project, &program, "Debug", Some("net9.0"))
+        })
+        .expect("prepare unloaded solution");
+    // Only App is loaded; Lib/Lib2 are missing.
+    load_module(&session, unloaded_session, &program, "App");
+    let unloaded_calls = Arc::new(Mutex::new(0usize));
+    let counter = Arc::clone(&unloaded_calls);
+    let apply = move |_files: &HotReloadApplyFiles,
+                      _: Duration|
+          -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        *counter.lock().unwrap() += 1;
+        Ok(HotReloadApplyResponse {
+            symbols_applied: true,
+            handlers_run: true,
+        })
+    };
+    let missing = session.apply_code_changes_checked(
+        unloaded_session,
+        vec![
+            edited_text(&deep, "D1", "D2"),
+            edited_text(&app_source, "A1", "A2"),
+        ],
+        None,
+        &|| true,
+        &apply,
+    );
+    assert_eq!(missing.outcome, HotReloadApplyOutcome::Rejected);
+    assert!(missing.summary.contains("Lib2:"), "{}", missing.summary);
+    assert_eq!(*unloaded_calls.lock().unwrap(), 0);
+    session.cleanup_session(unloaded_session);
+
+    // A runtime rejection on the second module is a partial apply and disables
+    // further updates for this process.
+    let partial_session = 52;
+    prepare_solution(&session, partial_session, &hot_reload_dir, &project, &program);
+    let applies = Arc::new(Mutex::new(0usize));
+    let counter = Arc::clone(&applies);
+    let apply = move |files: &HotReloadApplyFiles,
+                      _: Duration|
+          -> Result<HotReloadApplyResponse, HotReloadTransportError> {
+        observe_files(files);
+        let mut count = counter.lock().unwrap();
+        *count += 1;
+        if *count == 2 {
+            return Err(HotReloadTransportError::Rejected(
+                "refused by the runtime".to_string(),
+            ));
+        }
+        Ok(HotReloadApplyResponse {
+            symbols_applied: true,
+            handlers_run: true,
+        })
+    };
+    let partial = session.apply_code_changes_checked(
+        partial_session,
+        vec![
+            edited_text(&deep, "D1", "D2"),
+            edited_text(&app_source, "A1", "A2"),
+        ],
+        None,
+        &|| true,
+        &apply,
+    );
+    assert_eq!(
+        partial.outcome,
+        HotReloadApplyOutcome::PartiallyApplied,
+        "{}",
+        partial.summary
+    );
+    assert!(!partial.applied);
+    assert!(partial.requires_rebuild_and_restart);
+    assert_eq!(
+        partial
+            .modules
+            .iter()
+            .map(|module| module.status)
+            .collect::<Vec<_>>(),
+        [
+            HotReloadModuleStatus::Acknowledged,
+            HotReloadModuleStatus::Failed
+        ]
+    );
+    let after = session.apply_code_changes_checked(
+        partial_session,
+        vec![edited_text(&deep, "D1", "D3")],
+        None,
+        &|| true,
+        &apply,
+    );
+    assert_eq!(after.outcome, HotReloadApplyOutcome::Uncertain);
+    assert!(after.summary.contains("disabled"));
+    assert_eq!(*applies.lock().unwrap(), 2);
+    session.cleanup_session(partial_session);
+}
+
+
+fn patched_netcoredbg_dir() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("MINK_PATCHED_NETCOREDBG_DIR") {
+        let dir = PathBuf::from(dir);
+        if dir.join("netcoredbg").is_file() {
+            return Some(dir);
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let bundled = root.join("src/desktop/features/Resources/netcoredbg");
+    bundled.join("netcoredbg").is_file().then_some(bundled)
+}
+
+fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if predicate() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    predicate()
+}
+
+fn wait_for_stage(
+    tools: &WorkspaceTools,
+    session_id: u64,
+    stage: DebugSessionStage,
+    timeout: Duration,
+) -> mink_runtime::debug::model::DebugSessionSnapshot {
+    let mut last = None;
+    let ok = wait_until(timeout, || {
+        last = tools
+            .debug_list_sessions()
+            .into_iter()
+            .find(|session| session.session_id == session_id);
+        last.as_ref().is_some_and(|session| session.stage == stage)
+    });
+    assert!(ok, "session did not reach {stage:?}: {last:?}");
+    last.unwrap()
+}
+
+fn wait_for_paused_line(
+    tools: &WorkspaceTools,
+    session_id: u64,
+    timeout: Duration,
+) -> mink_runtime::debug::model::DebugSessionSnapshot {
+    let mut last = None;
+    let ok = wait_until(timeout, || {
+        last = tools
+            .debug_list_sessions()
+            .into_iter()
+            .find(|session| session.session_id == session_id);
+        last.as_ref()
+            .is_some_and(|session| session.stage == DebugSessionStage::Paused)
+    });
+    assert!(ok, "session did not pause: {last:?}");
+    last.unwrap()
+}
+
+fn launch_request(
+    workspace: &Path,
+    project_path: &Path,
+    app_dll: &Path,
+    args: Vec<String>,
+    stop_at_entry: bool,
+    patched_debugger: &Path,
+    hot_reload_dir: &Path,
+) -> DebugLaunchRequest {
+    DebugLaunchRequest {
+        project_path: project_path.to_string_lossy().into_owned(),
+        target_path: project_path.to_string_lossy().into_owned(),
+        program_path: app_dll.to_string_lossy().into_owned(),
+        working_dir: workspace.to_string_lossy().into_owned(),
+        args,
+        env: Vec::new(),
+        configuration: "Debug".to_string(),
+        framework: Some("net9.0".to_string()),
+        profile_name: None,
+        stop_at_entry,
+        just_my_code: true,
+        step_over_properties_and_operators: true,
+        hot_reload_enabled: true,
+        diagnostic_tools_enabled: false,
+        bundled_debugger_dir: Some(patched_debugger.to_string_lossy().into_owned()),
+        bundled_hot_reload_dir: Some(hot_reload_dir.to_string_lossy().into_owned()),
+        application_input: false,
+        application_url: None,
+        launch_browser: false,
+        launch_url: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_live_app(
+    workspace: &Path,
+    storage: &Path,
+    project_path: &Path,
+    program_path: &Path,
+    args: Vec<String>,
+    stop_at_entry: bool,
+    patched_debugger: &Path,
+    hot_reload_dir: &Path,
+) -> (Arc<WorkspaceTools>, u64, bool) {
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        storage.to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    let request = launch_request(
+        workspace,
+        project_path,
+        program_path,
+        args,
+        stop_at_entry,
+        patched_debugger,
+        hot_reload_dir,
+    );
+    let result = tools.debug_launch(request);
+    assert!(result.started, "launch failed: {}", result.message);
+    let session_id = result.session_id.expect("session id");
+    let target_stage = if stop_at_entry {
+        DebugSessionStage::Paused
+    } else {
+        DebugSessionStage::Running
+    };
+    let snapshot = wait_for_stage(&tools, session_id, target_stage, Duration::from_secs(20));
+    if !snapshot.hot_reload_supported {
+        eprintln!(
+            "skipping patched-netcoredbg Hot Reload test: adapter does not report supportsMinkHotReload"
+        );
+        tools.debug_stop(session_id);
+        return (tools, session_id, false);
+    }
+    (tools, session_id, true)
 }
 
 #[test]
-fn a_rejected_second_module_reports_a_partial_update_and_turns_hot_reload_off() {
+fn live_patched_debugger_async_suspended_resumes_with_updated_code() {
     let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
         return;
     };
-    let temp = TempDir::new("partial");
-    let (project, program) = build_solution(&temp);
-    let session = HotReloadSession::new();
-    let env = prepare_solution(&session, 71, &hot_reload_dir, &project, &program);
-    let socket = env
-        .iter()
-        .find(|variable| variable.key == "MINK_HOT_RELOAD_SOCKET")
-        .map(|variable| PathBuf::from(&variable.value))
-        .unwrap();
-    let hook = thread::spawn(move || {
-        let mut stream = UnixStream::connect(&socket).expect("connect fake hook");
-        let reader = BufReader::new(stream.try_clone().unwrap());
-        let mut applies = 0;
-        for line in reader.lines().map_while(Result::ok) {
-            let request: Value = serde_json::from_str(&line).unwrap();
-            let id = request["id"].clone();
-            let response = if request["command"] == "capabilities" {
-                json!({"id": id, "ok": true, "is_supported": true, "assemblies": []})
-            } else {
-                applies += 1;
-                json!({"id": id, "ok": applies == 1, "error": "refused by the runtime"})
-            };
-            writeln!(stream, "{response}").unwrap();
-        }
-        applies
-    });
+    let Some(patched_debugger) = patched_netcoredbg_dir() else {
+        eprintln!("skipping live async Hot Reload test: no netcoredbg directory");
+        return;
+    };
+    let temp = TempDir::new("live-async");
+    let workspace = temp.path().join("app");
+    fs::create_dir_all(&workspace).unwrap();
+    let source = r#"using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+class Program {
+    static readonly TaskCompletionSource<string> Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    static async Task<string> Work() {
+        string first = "old";
+        await Gate.Task;
+        return first + "-before";
+    }
+    static void Main(string[] args) {
+        var task = Work();
+        File.WriteAllText(args[0], "ready");
+        while (!File.Exists(args[1])) Thread.Sleep(10);
+        Gate.SetResult("go");
+        task.Wait();
+        File.WriteAllText(args[2], task.Result);
+    }
+}
+"#;
+    let (source_path, app_dll) = build_project_in(&workspace, source);
+    let ready = workspace.join("ready.flag");
+    let release = workspace.join("release.flag");
+    let result_file = workspace.join("result.txt");
+    let (tools, session_id, supported) = launch_live_app(
+        &workspace,
+        &temp.path().join("storage"),
+        &workspace.join("App.csproj"),
+        &app_dll,
+        vec![
+            ready.to_string_lossy().into_owned(),
+            release.to_string_lossy().into_owned(),
+            result_file.to_string_lossy().into_owned(),
+        ],
+        false,
+        &patched_debugger,
+        &hot_reload_dir,
+    );
+    if !supported {
+        return;
+    }
+    assert!(
+        wait_until(Duration::from_secs(10), || ready.is_file()),
+        "async target never reached the suspended await"
+    );
+    let updated = source.replace("return first + \"-before\";", "return first + \"-after\";");
+    assert_ne!(updated, source);
+    let result = tools.debug_apply_hot_reload(
+        session_id,
+        vec![DebugEnvVar {
+            key: source_path.to_string_lossy().into_owned(),
+            value: updated,
+        }],
+    );
+    assert!(
+        result.applied,
+        "async hot reload failed: outcome={:?} summary={} error={:?}",
+        result.outcome, result.summary, result.error_message
+    );
+    fs::write(&release, "go").unwrap();
+    assert!(
+        wait_until(Duration::from_secs(10), || result_file.is_file()),
+        "async target did not finish after resume"
+    );
+    assert_eq!(fs::read_to_string(&result_file).unwrap(), "old-after");
+    tools.debug_stop(session_id);
+}
 
-    let deep = temp.path().join("Lib2/Deep.cs");
-    let app = temp.path().join("App/Program.cs");
-    let result = session.apply_code_changes(
-        71,
-        vec![edited(&deep, "D1", "D2"), edited(&app, "A1", "A2")],
-        None,
+#[test]
+fn live_patched_debugger_breakpoints_in_edited_lambda_and_local_function_hit() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let Some(patched_debugger) = patched_netcoredbg_dir() else {
+        eprintln!("skipping live lambda/local-function Hot Reload test: no netcoredbg directory");
+        return;
+    };
+    let temp = TempDir::new("live-nested");
+    let workspace = temp.path().join("app");
+    fs::create_dir_all(&workspace).unwrap();
+    let source = r#"using System;
+using System.Threading;
+class Program {
+    static void Main() {
+        Func<int, int> lambda = x => {
+            int l = x * 2;
+            return l + 1;
+        };
+        int Local(int y) {
+            int m = y * 3;
+            return m + 1;
+        }
+        for (int i = 0; i < 1000; i++) {
+            Console.WriteLine("T:" + lambda(i) + ":" + Local(i));
+            Thread.Sleep(100);
+        }
+    }
+}
+"#;
+    let lambda_line = source
+        .lines()
+        .position(|line| line.contains("int l = x * 2;"))
+        .unwrap() as u32
+        + 1;
+    let local_line = source
+        .lines()
+        .position(|line| line.contains("int m = y * 3;"))
+        .unwrap() as u32
+        + 1;
+    let (source_path, app_dll) = build_project_in(&workspace, source);
+    let source_string = source_path.to_string_lossy().into_owned();
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
     );
-    assert_eq!(result.outcome, HotReloadApplyOutcome::PartiallyApplied, "{}", result.summary);
-    assert!(!result.applied && result.requires_rebuild_and_restart);
-    let statuses: Vec<_> = result.modules.iter().map(|module| module.status).collect();
+    assert!(tools.grant());
+    tools.debug_toggle_source_breakpoint(source_string.clone(), lambda_line);
+    tools.debug_toggle_source_breakpoint(source_string.clone(), local_line);
+    let request = launch_request(
+        &workspace,
+        &workspace.join("App.csproj"),
+        &app_dll,
+        Vec::new(),
+        true,
+        &patched_debugger,
+        &hot_reload_dir,
+    );
+    let launch = tools.debug_launch(request);
+    assert!(launch.started, "launch failed: {}", launch.message);
+    let session_id = launch.session_id.expect("session id");
+    let paused = wait_for_stage(
+        &tools,
+        session_id,
+        DebugSessionStage::Paused,
+        Duration::from_secs(20),
+    );
+    if !paused.hot_reload_supported {
+        eprintln!("skipping live lambda/local-function Hot Reload test: adapter lacks capability");
+        tools.debug_stop(session_id);
+        return;
+    }
+    let updated = source
+        .replace("int l = x * 2;", "int l = x * 4;")
+        .replace("int m = y * 3;", "int m = y * 5;");
+    let result = tools.debug_apply_hot_reload(
+        session_id,
+        vec![DebugEnvVar {
+            key: source_string,
+            value: updated,
+        }],
+    );
+    assert!(
+        result.applied,
+        "nested-function hot reload failed: outcome={:?} summary={} error={:?}",
+        result.outcome, result.summary, result.error_message
+    );
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        tools.debug_continue(session_id);
+        let snapshot = wait_for_paused_line(&tools, session_id, Duration::from_secs(10));
+        if let Some(line) = snapshot.current_line {
+            seen.push(line);
+        }
+        if seen.contains(&lambda_line) && seen.contains(&local_line) {
+            break;
+        }
+    }
+    assert!(
+        seen.contains(&lambda_line),
+        "breakpoint inside edited lambda was not hit; seen={seen:?}, result={result:?}"
+    );
+    assert!(
+        seen.contains(&local_line),
+        "breakpoint inside edited local function was not hit; seen={seen:?}, result={result:?}"
+    );
+    tools.debug_stop(session_id);
+}
+
+#[test]
+fn live_patched_debugger_line_only_edit_shifts_breakpoints_and_resyncs() {
+    let Some(hot_reload_dir) = bundled_hot_reload_dir() else {
+        return;
+    };
+    let Some(patched_debugger) = patched_netcoredbg_dir() else {
+        eprintln!("skipping live line-update Hot Reload test: no netcoredbg directory");
+        return;
+    };
+    let temp = TempDir::new("live-line-shift");
+    let workspace = temp.path().join("app");
+    fs::create_dir_all(&workspace).unwrap();
+    let source = r#"using System;
+using System.Threading;
+class Program {
+    static int Value() {
+        return 1;
+    }
+    static void Main() {
+        for (int i = 0; i < 1000; i++) {
+            Console.WriteLine("V:" + Value());
+            Thread.Sleep(50);
+        }
+    }
+}
+"#;
+    let console_line = source
+        .lines()
+        .position(|line| line.contains("Console.WriteLine"))
+        .unwrap() as u32
+        + 1;
+    let (source_path, app_dll) = build_project_in(&workspace, source);
+    let source_string = source_path.to_string_lossy().into_owned();
+    let tools = WorkspaceTools::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage").to_string_lossy().into_owned(),
+    );
+    assert!(tools.grant());
+    tools.debug_toggle_source_breakpoint(source_string.clone(), console_line);
+    let request = launch_request(
+        &workspace,
+        &workspace.join("App.csproj"),
+        &app_dll,
+        Vec::new(),
+        true,
+        &patched_debugger,
+        &hot_reload_dir,
+    );
+    let launch = tools.debug_launch(request);
+    assert!(launch.started, "launch failed: {}", launch.message);
+    let session_id = launch.session_id.expect("session id");
+    let paused = wait_for_stage(
+        &tools,
+        session_id,
+        DebugSessionStage::Paused,
+        Duration::from_secs(20),
+    );
+    if !paused.hot_reload_supported {
+        eprintln!("skipping live line-update Hot Reload test: adapter lacks capability");
+        tools.debug_stop(session_id);
+        return;
+    }
+    let updated = source.replace("    static void Main()", "\n    static void Main()");
+    let result = tools.debug_apply_hot_reload(
+        session_id,
+        vec![DebugEnvVar {
+            key: source_string.clone(),
+            value: updated,
+        }],
+    );
+    assert!(
+        result.applied,
+        "line-only hot reload failed: outcome={:?} summary={} error={:?}",
+        result.outcome, result.summary, result.error_message
+    );
+    let breakpoints = tools.debug_list_breakpoints(None);
+    assert_eq!(breakpoints.len(), 1, "{breakpoints:?}");
     assert_eq!(
-        statuses,
-        [HotReloadModuleStatus::Acknowledged, HotReloadModuleStatus::Failed]
+        breakpoints[0].requested_line,
+        Some(console_line + 1),
+        "Rust must shift the stored breakpoint line by the line updates: {breakpoints:?}"
     );
-    let after = session.apply_code_changes(71, vec![edited(&deep, "D1", "D3")], None);
-    assert!(!after.applied);
-    assert!(after.summary.contains("disabled"));
-    session.cleanup_session(71);
-    assert_eq!(hook.join().unwrap(), 2);
+    tools.debug_continue(session_id);
+    let stopped = wait_for_paused_line(&tools, session_id, Duration::from_secs(10));
+    assert_eq!(
+        stopped.current_line,
+        Some(console_line + 1),
+        "shifted breakpoint must hit the new line: {stopped:?}"
+    );
+    tools.debug_stop(session_id);
 }

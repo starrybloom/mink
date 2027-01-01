@@ -421,6 +421,11 @@ fn parse_pe(bytes: &[u8]) -> Result<PeInfo, String> {
     })
 }
 
+pub(crate) fn read_module_mvid(path: &Path) -> Result<[u8; 16], String> {
+    let bytes = fs::read(path).map_err(|error| format!("reading {}: {error}", path.display()))?;
+    Ok(parse_pe(&bytes)?.module_mvid)
+}
+
 fn hex_bytes(bytes: &[u8; 16]) -> String {
     let mut out = String::with_capacity(32);
     for byte in bytes {

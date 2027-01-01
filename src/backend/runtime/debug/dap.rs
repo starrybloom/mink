@@ -92,6 +92,7 @@ pub struct DapCapabilities {
     pub supports_evaluate_for_hovers: bool,
     pub supports_terminate_request: bool,
     pub supports_terminate_debuggee: bool,
+    pub supports_mink_hot_reload: bool,
     pub exception_breakpoint_filters: Vec<DapExceptionFilter>,
 }
 
@@ -139,6 +140,7 @@ impl DapCapabilities {
             supports_terminate_request: bool_field("supportsTerminateRequest"),
             supports_terminate_debuggee: bool_field("supportsTerminateDebuggee")
                 || bool_field("supportTerminateDebuggee"),
+            supports_mink_hot_reload: bool_field("supportsMinkHotReload"),
             exception_breakpoint_filters: filters,
         }
     }

@@ -23,8 +23,8 @@ use crate::debug::dap::{
     DapFunctionBreakpoint, DapProcessEvent, DapStoppedEvent, DapThreadEvent,
 };
 use crate::debug::model::{
-    BreakpointBinding, BreakpointKind, BreakpointRecord, DebugAttachRequest, DebugEnvVar,
-    DebugLaunchRequest, DebugSessionOwnership, DebugSessionSnapshot, DebugSessionStage,
+    BreakpointBinding, BreakpointKind, BreakpointRecord, DebugAttachRequest, DebugLaunchRequest,
+    DebugSessionOwnership, DebugSessionSnapshot, DebugSessionStage,
     DebugSessionStage::*, DebugStartResult, DebugStopReason, ExceptionRule, FunctionBreakpointSpec,
     SourceBreakpointSpec,
 };
@@ -38,8 +38,7 @@ type LaunchLauncher =
     Arc<dyn Fn(&DebugLaunchRequest, Option<&Path>) -> Result<DapClient, String> + Send + Sync>;
 type AttachLauncher =
     Arc<dyn Fn(&DebugAttachRequest, Option<&Path>) -> Result<DapClient, String> + Send + Sync>;
-type LaunchPreparer =
-    Arc<dyn Fn(&DebugLaunchRequest, u64) -> Option<Vec<DebugEnvVar>> + Send + Sync>;
+type LaunchPreparer = Arc<dyn Fn(&DebugLaunchRequest, u64) -> bool + Send + Sync>;
 type LaunchObserver = Arc<dyn Fn(&DebugLaunchRequest, u64) + Send + Sync>;
 
 /// Lifecycle notifications emitted by a session for runtime side effects.
@@ -1571,14 +1570,11 @@ impl DebugSessionManager {
         *lock(&self.attach_launcher) = Some(Arc::new(launcher));
     }
 
-    /// Registers a pre-launch hook that prepares per-session environment
-    /// (for example Hot Reload sockets) after the session id is allocated.
+    /// Registers a pre-launch hook that prepares per-session state (for example
+    /// Hot Reload baseline modules) after the session id is allocated.
     pub fn set_launch_preparer(
         &self,
-        preparer: impl Fn(&DebugLaunchRequest, u64) -> Option<Vec<DebugEnvVar>>
-        + Send
-        + Sync
-        + 'static,
+        preparer: impl Fn(&DebugLaunchRequest, u64) -> bool + Send + Sync + 'static,
     ) {
         *lock(&self.launch_preparer) = Some(Arc::new(preparer));
     }
@@ -1656,6 +1652,25 @@ impl DebugSessionManager {
             if session.ready_for_sync() {
                 sync_source_file(&session, path);
             }
+        }
+    }
+
+    /// Shifts persisted source breakpoints after a successful Hot Reload apply
+    /// and sends setBreakpoints again for each changed file.
+    pub(crate) fn shift_source_breakpoints_after_hot_reload(
+        &self,
+        updates: &[crate::debug::hot_reload::LineUpdateSource],
+    ) {
+        let paths = {
+            let mut store = lock(&self.breakpoints);
+            store.shift_source_breakpoints(updates)
+        };
+        if paths.is_empty() {
+            return;
+        }
+        self.emit_idle_breakpoints(None);
+        for path in paths {
+            self.sync_path_all_sessions(&path);
         }
     }
 
@@ -1902,18 +1917,9 @@ impl DebugSessionManager {
     // Launch / attach / restart
     // -----------------------------------------------------------------------
 
-    pub fn launch_session(&self, mut request: DebugLaunchRequest) -> DebugStartResult {
+    pub fn launch_session(&self, request: DebugLaunchRequest) -> DebugStartResult {
         let launcher = lock(&self.launch_launcher).clone();
-        let mut resolved_hot_reload_dir: Option<PathBuf> = None;
         let client = if let Some(launcher) = launcher {
-            let hot_dir = if request.hot_reload_enabled {
-                resolver::resolve_hot_reload_dir(
-                    request.bundled_hot_reload_dir.as_deref().map(Path::new),
-                )
-            } else {
-                None
-            };
-            resolved_hot_reload_dir = hot_dir;
             match launcher(&request, None) {
                 Ok(client) => client,
                 Err(message) => {
@@ -1937,17 +1943,6 @@ impl DebugSessionManager {
                     error_state: Some(resolution.state),
                     message: resolution.message,
                 };
-            }
-            if request.hot_reload_enabled {
-                resolved_hot_reload_dir = resolution
-                    .hot_reload_dir
-                    .as_deref()
-                    .map(PathBuf::from)
-                    .or_else(|| {
-                        resolver::resolve_hot_reload_dir(
-                            request.bundled_hot_reload_dir.as_deref().map(Path::new),
-                        )
-                    });
             }
             let Some(program_path) = resolution.program_path.as_deref().map(PathBuf::from) else {
                 return DebugStartResult {
@@ -1979,31 +1974,9 @@ impl DebugSessionManager {
 
         let session_id = self.allocate_session_id();
         let preparer = lock(&self.launch_preparer).clone();
-        let hot_reload_prepared = if request.hot_reload_enabled
-            && let Some(preparer) = preparer
-        {
-            match preparer(&request, session_id) {
-                Some(env) => {
-                    merge_launch_env(&mut request.env, env);
-                    Some(true)
-                }
-                None => Some(false),
-            }
-        } else {
-            None
-        };
         let project_name = launch_project_name(&request);
         let process_name = launch_process_name(&request);
-        let hot_reload_supported = match hot_reload_prepared {
-            Some(supported) => supported,
-            None => request.hot_reload_enabled && resolved_hot_reload_dir.is_some(),
-        };
-        let default_hot_reload_dir = if hot_reload_prepared.is_none() {
-            resolved_hot_reload_dir.as_deref()
-        } else {
-            None
-        };
-        let mut launch_args = build_launch_arguments(&request, default_hot_reload_dir);
+        let mut launch_args = build_launch_arguments(&request);
         // A failed terminal leaves the launch as it was, with input unsupported.
         let input = request
             .application_input
@@ -2024,7 +1997,7 @@ impl DebugSessionManager {
             Arc::new(client),
             Some(request.clone()),
             None,
-            hot_reload_supported,
+            false,
             "Starting debug session...".to_string(),
             self.active_session_id.clone(),
             self.breakpoints.clone(),
@@ -2067,7 +2040,17 @@ impl DebugSessionManager {
                 };
             }
         };
+        let supports_hot_reload = request.hot_reload_enabled && capabilities.supports_mink_hot_reload;
+        let hot_reload_prepared = supports_hot_reload
+            && preparer.is_some_and(|preparer| preparer(&request, session_id));
+        let hot_reload_supported = supports_hot_reload && hot_reload_prepared;
         session.set_capabilities(capabilities);
+        session.mutate(|state| {
+            state.hot_reload_supported = hot_reload_supported;
+        });
+        if supports_hot_reload {
+            launch_args["minkHotReload"] = json!(true);
+        }
         if session.is_stopping_or_terminal() || session.read(|state| state.stop_requested) {
             let _ = session.wait_for_snapshot(
                 |snapshot| matches!(snapshot.stage, Exited | Failed),
@@ -2781,19 +2764,6 @@ impl DebugSessionManager {
 // Launch/attach helpers and gating utilities
 // ---------------------------------------------------------------------------
 
-fn merge_launch_env(env: &mut Vec<DebugEnvVar>, updates: Vec<DebugEnvVar>) {
-    for update in updates {
-        if let Some(existing) = env
-            .iter_mut()
-            .find(|variable| variable.key.eq_ignore_ascii_case(&update.key))
-        {
-            existing.value = update.value;
-        } else {
-            env.push(update);
-        }
-    }
-}
-
 fn launch_project_name(request: &DebugLaunchRequest) -> String {
     Path::new(&request.project_path)
         .file_stem()
@@ -2824,37 +2794,13 @@ fn launch_process_name(request: &DebugLaunchRequest) -> String {
         .to_string()
 }
 
-fn build_launch_arguments(request: &DebugLaunchRequest, hot_reload_dir: Option<&Path>) -> Value {
+fn build_launch_arguments(request: &DebugLaunchRequest) -> Value {
     let mut env = Map::new();
     for variable in &request.env {
         let key = variable.key.trim();
         if !key.is_empty() {
             env.insert(key.to_string(), json!(variable.value));
         }
-    }
-    if request.hot_reload_enabled
-        && let Some(dir) = hot_reload_dir
-    {
-        let hook = dir.join(resolver::HOT_RELOAD_HOOK_DLL);
-        if hook.is_file() {
-            let hook_text = hook.to_string_lossy().into_owned();
-            let existing = env
-                .get("DOTNET_STARTUP_HOOKS")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string);
-            let separator = if cfg!(windows) { ';' } else { ':' };
-            let joined = match existing {
-                Some(existing) => format!("{existing}{separator}{hook_text}"),
-                None => hook_text,
-            };
-            env.insert("DOTNET_STARTUP_HOOKS".to_string(), json!(joined));
-        }
-        env.insert(
-            "MINK_HOT_RELOAD_DIR".to_string(),
-            json!(dir.to_string_lossy()),
-        );
     }
     if !env
         .keys()

@@ -1398,6 +1398,7 @@ fn mock_caps_json() -> Value {
         "supportsEvaluateForHovers": true,
         "supportsTerminateRequest": true,
         "supportTerminateDebuggee": true,
+        "supportsMinkHotReload": true,
         "exceptionBreakpointFilters": [
             {"filter": "user-unhandled", "label": "user-unhandled"},
             {"filter": "all", "label": "all"}
@@ -2212,6 +2213,7 @@ fn session_stop_at_entry_env_hot_reload_and_pause_gating() {
         guard.emit_entry_stop = true;
     }
     set_launch_queue(&manager, vec![client]);
+    manager.set_launch_preparer(|_, _| true);
 
     let mut request = sample_launch_request(&workspace);
     request.stop_at_entry = true;
@@ -2236,14 +2238,11 @@ fn session_stop_at_entry_env_hot_reload_and_pause_gating() {
     assert_eq!(launch_args["justMyCode"], true);
     assert_eq!(launch_args["enableStepFiltering"], true);
     assert_eq!(launch_args["env"]["FOO"], "bar");
-    let startup_hooks = launch_args["env"]["DOTNET_STARTUP_HOOKS"]
-        .as_str()
-        .expect("hot reload startup hook");
-    assert!(startup_hooks.contains("MinkHotReloadHook.dll"));
-    assert_eq!(
-        launch_args["env"]["MINK_HOT_RELOAD_DIR"],
-        hot_dir.to_string_lossy().as_ref()
-    );
+    assert_eq!(launch_args["minkHotReload"], true);
+    assert!(launch_args["env"].get("DOTNET_STARTUP_HOOKS").is_none());
+    assert!(launch_args["env"].get("DOTNET_MODIFIABLE_ASSEMBLIES").is_none());
+    assert!(launch_args["env"].get("MINK_HOT_RELOAD_DIR").is_none());
+    assert!(launch_args["env"].get("MINK_HOT_RELOAD_SOCKET").is_none());
 
     assert!(manager.continue_session(session_id).unwrap());
     let running = wait_for_session(
@@ -2308,6 +2307,49 @@ fn session_stop_at_entry_env_hot_reload_and_pause_gating() {
     );
     let disconnect = &endpoint.requests_of("disconnect")[0]["arguments"];
     assert_eq!(disconnect["terminateDebuggee"], true);
+    endpoint.join();
+}
+
+#[test]
+fn session_hot_reload_without_adapter_capability_is_unavailable() {
+    let temp = TempDir::new("no-hot-capability");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let source_file = workspace.join("Program.cs");
+    std::fs::write(&source_file, "class Program {}\n").unwrap();
+    let hot_dir = temp.path().join("hot-reload");
+    std::fs::create_dir_all(&hot_dir).unwrap();
+    std::fs::write(hot_dir.join("MinkHotReloadDelta.dll"), b"delta").unwrap();
+    let manager = Arc::new(DebugSessionManager::new(
+        workspace.to_string_lossy().into_owned(),
+        temp.path().join("storage"),
+    ));
+    let _capture = EventCapture::new(&manager.workspace_path().to_string());
+    let (client, endpoint, behavior) = spawn_mock_bundle();
+    let mut caps = mock_caps_json();
+    caps.as_object_mut()
+        .unwrap()
+        .remove("supportsMinkHotReload");
+    behavior.lock().unwrap().caps = caps;
+    set_launch_queue(&manager, vec![client]);
+    manager.set_launch_preparer(|_, _| true);
+    let mut request = sample_launch_request(&workspace);
+    request.hot_reload_enabled = true;
+    request.bundled_hot_reload_dir = Some(hot_dir.to_string_lossy().into_owned());
+    let result = manager.launch_session(request);
+    assert!(result.started, "launch failed: {}", result.message);
+    let session_id = result.session_id.expect("session id");
+    let running = wait_for_session(
+        &manager,
+        session_id,
+        |snapshot| snapshot.stage == DebugSessionStage::Running,
+        Duration::from_secs(3),
+    );
+    assert!(!running.hot_reload_supported);
+    let requests = endpoint.requests();
+    let launch_args = &find_request(&requests, "launch")["arguments"];
+    assert!(launch_args.get("minkHotReload").is_none());
+    manager.shutdown_all("workspace closed");
     endpoint.join();
 }
 
