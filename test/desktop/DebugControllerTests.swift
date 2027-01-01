@@ -5291,10 +5291,15 @@ struct DebugControllerAdvancedTests {
         let backend = MockDebugBackend()
         let running = makeSnapshot(stage: .running, stopGeneration: 1, activeThreadID: nil, activeFrameID: nil)
         backend.setSession(running)
+        // The input strip is on screen for a web session too, and also takes room.
+        backend.setApplicationInput(ApplicationInputStatus(
+            sessionId: 1, state: .available, processGeneration: 1, processId: 1234, message: ""
+        ))
         let controller = DebugController()
         controller.attachBackend(backend, workspaceRoot: "/work")
         backend.emit(.sessionUpdated(running))
         await settleMainActor()
+        controller.refreshApplicationInput()
         let failed = DebugWebLaunchSnapshot(
             sessionId: 1, phase: .failed, url: "https://localhost:7281",
             message: "Timed out checking for the ASP.NET Core HTTPS development certificate. Retry the check.", recoveryCommand: nil
@@ -5311,9 +5316,11 @@ struct DebugControllerAdvancedTests {
         #expect(!DebugWebLaunchView.offersCheckAgain(ended))
 
         let elements = AccessibilityAuditHelper.audit(DebugConsoleImmediateView(controller: controller),
-            size: CGSize(width: 700, height: 200))
+            // The default 201 pt panel less its tab header.
+            size: CGSize(width: 700, height: 170))
         let stream = try #require(elements.first { $0.identifier == "debug.console.stream" })
-        #expect(stream.frame.height >= 20, "output is \(stream.frame.height) pt tall")
+        #expect(elements.contains { $0.identifier == "debug.console.applicationInput.field" })
+        #expect(stream.frame.height >= 22, "output is \(stream.frame.height) pt tall")
         #expect(elements.contains { $0.identifier == "debug.console.webLaunch.checkAgain" })
         #expect(elements.contains { $0.identifier == "debug.console.webLaunch.disclosure" })
     }

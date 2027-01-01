@@ -538,7 +538,8 @@ public struct DebugConsoleImmediateView: View {
                 MinkHairlineDivider()
             }
 
-            if let disabledHint = promptDisabledText {
+            // A short panel keeps the reason in the prompt itself, so output keeps this row (#1013).
+            if let disabledHint = promptDisabledText, !isShort {
                 HStack(spacing: 6) {
                     MinkIcon(.info, size: 12, tint: MinkPalette.muted.color)
                     Text(disabledHint)
@@ -565,7 +566,7 @@ public struct DebugConsoleImmediateView: View {
                 TextField(
                     controller.isImmediatePromptAvailable
                         ? "Evaluate C# expression or ? expr"
-                        : "Pause execution to evaluate expressions",
+                        : promptDisabledText ?? "Pause execution to evaluate expressions",
                     text: $controller.immediateInput
                 )
                 .textFieldStyle(.plain)
