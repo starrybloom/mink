@@ -94,6 +94,7 @@ impl MockServer {
             while !thread_stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).expect("blocking accepted mock socket");
                         let Some(log) = read_request(&mut stream) else {
                             continue;
                         };
@@ -1720,4 +1721,22 @@ fn fetch_package_details_cancellation_and_workspace_tools_trust_gate() {
 
     assert!(mink_runtime::events::unsubscribe(subscription));
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn mock_server_waits_for_delayed_request_headers() {
+    let server = MockServer::start(|_| MockResponse::json("{}"));
+    let mut stream = TcpStream::connect(server.addr).expect("connect mock client");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("client read timeout");
+    // Give the server time to accept before the client sends request bytes.
+    thread::sleep(Duration::from_millis(50));
+    stream
+        .write_all(b"GET /probe HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .expect("write delayed request");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read response");
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "unexpected response: {response:?}");
+    assert_eq!(server.request_count(), 1);
 }
