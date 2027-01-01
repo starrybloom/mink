@@ -3988,7 +3988,7 @@ struct DebugControllerAdvancedTests {
         #expect(controller.selectedTimeRangeMs == start...end)
         #expect(controller.selectedTimelineEventID == 7)
         #expect(controller.timelineEvents.map(\.id) == [7])
-        #expect(backend.telemetryQueryCalls.last?.rangeStartMs == start)
+        #expect(backend.telemetryQueryCalls.allSatisfy { $0.rangeStartMs == nil })
         #expect(backend.cpuProfileCalls.last?.rangeEndMs == end)
         backend.setSession(makeSnapshot(sessionID: 2))
         controller.selectSession(sessionID: 2)
@@ -4080,7 +4080,7 @@ struct DebugControllerAdvancedTests {
 
         controller.timelineCategoryFilters = [.output]
         #expect(controller.timelineEvents.map(\.id) == [2])
-        #expect(backend.timelineQueryCalls.last?.categories == [.output])
+        #expect(backend.timelineQueryCalls.last?.categories == [])
         controller.timelineCategoryFilters = []
         let queries = backend.timelineQueryCalls.count
         controller.timelineSearchQuery = "breakpoint"
@@ -4168,11 +4168,19 @@ struct DebugControllerAdvancedTests {
         controller.setSelectedTimeRange(100...200)
         #expect(controller.selectedTimeRangeMs == 100...200)
         #expect(controller.timelineEvents.map(\.id) == [1])
-        #expect(controller.telemetrySamples.map(\.relativeMs) == [150])
+        // The graphs keep the whole session (#878); only the rows and details are scoped.
+        #expect(controller.telemetrySamples.map(\.relativeMs) == [50, 150, 250])
+        #expect(!controller.sessionTimelineEvents.isEmpty)
         #expect(backend.timelineQueryCalls.count == timelineCallsBefore + 1)
-        #expect(backend.timelineQueryCalls.last?.rangeStartMs == 100)
-        #expect(backend.timelineQueryCalls.last?.rangeEndMs == 200)
-        #expect(backend.telemetryQueryCalls.count == telemetryCallsBefore + 1)
+        #expect(backend.timelineQueryCalls.last?.rangeStartMs == nil)
+        #expect(backend.timelineQueryCalls.last?.rangeEndMs == nil)
+        #expect(backend.telemetryQueryCalls.count == telemetryCallsBefore)
+
+        let trackEvents = controller.sessionTimelineEvents
+        controller.timelineSearchQuery = "no event has this text"
+        #expect(controller.timelineEvents.isEmpty)
+        #expect(controller.sessionTimelineEvents == trackEvents)
+        controller.timelineSearchQuery = ""
         #expect(backend.cpuProfileCalls.count == cpuCallsBefore + 1)
         #expect(backend.cpuProfileCalls.last?.rangeStartMs == 100)
         #expect(backend.cpuProfileCalls.last?.rangeEndMs == 200)

@@ -341,6 +341,9 @@ public final class DebugController {
 
     public var activeDiagnosticTab: DiagnosticToolsTab = .events
     public private(set) var timelineEvents: [DiagnosticTimelineEvent] = []
+    /// Every retained event of the session. The graphs read this, so filters, search and
+    /// the selected interval never rescale or thin them.
+    public private(set) var sessionTimelineEvents: [DiagnosticTimelineEvent] = []
     public private(set) var timelineEvictedCount: UInt64 = 0
     public private(set) var timelineRetainedFromMs: UInt64?
     public var timelineCategoryFilters: Set<DiagnosticEventCategory> = [] {
@@ -630,6 +633,7 @@ public final class DebugController {
         consoleEntries = []
         consoleBySession.removeAll()
         timelineEvents = []
+        sessionTimelineEvents = []
         timelineBySession.removeAll()
         timelineEvictedCount = 0
         timelineRetainedFromMs = nil
@@ -876,6 +880,7 @@ public final class DebugController {
         cached.sort { ($0.relativeMs, $0.id) < ($1.relativeMs, $1.id) }
         timelineBySession[event.sessionId] = cached
         guard event.sessionId == activeSessionID else { return }
+        sessionTimelineEvents = cached
         guard matchesTimelineFilters(event) else { return }
         if let index = timelineEvents.firstIndex(where: { $0.id == event.id }) {
             timelineEvents[index] = event
@@ -891,8 +896,7 @@ public final class DebugController {
         )
         telemetryBySession[sample.sessionId] = cached
         guard sample.sessionId == activeSessionID else { return }
-        let visible = cached.filter { sampleInSelectedRange($0) }
-        telemetrySamples = visible
+        telemetrySamples = cached
     }
 
     private func handleHotReloadUpdated(_ result: HotReloadApplyResult) {
@@ -2861,6 +2865,7 @@ public final class DebugController {
     public func refreshTimeline() {
         guard let sessionID = activeSessionID, backend != nil else {
             timelineEvents = []
+            sessionTimelineEvents = []
             timelineEvictedCount = 0
             timelineRetainedFromMs = nil
             selectedTimelineEventID = nil
@@ -2868,18 +2873,17 @@ public final class DebugController {
         }
         // Show what is already retained right away; the query fills in the rest.
         applyTimelineFilters(sessionID: sessionID)
-        let categories = Array(timelineCategoryFilters)
-        let range = selectedTimeRangeMs
+        // Unfiltered: the graphs need the whole session, and the rows are filtered here (#878).
         perform(.inspection(sessionID), {
             $0.queryTimeline(
                 sessionID: sessionID,
-                categories: categories,
+                categories: [],
                 search: nil,
-                rangeStartMs: range?.lowerBound,
-                rangeEndMs: range?.upperBound
+                rangeStartMs: nil,
+                rangeEndMs: nil
             )
         }) { controller, result in
-            guard controller.activeSessionID == sessionID, controller.selectedTimeRangeMs == range else { return }
+            guard controller.activeSessionID == sessionID else { return }
             var byID: [UInt64: DiagnosticTimelineEvent] = [:]
             for event in (controller.timelineBySession[sessionID] ?? []) + result.events {
                 byID[event.id] = event
@@ -2892,7 +2896,8 @@ public final class DebugController {
     }
 
     private func applyTimelineFilters(sessionID: UInt64) {
-        timelineEvents = (timelineBySession[sessionID] ?? []).filter { matchesTimelineFilters($0) }
+        sessionTimelineEvents = timelineBySession[sessionID] ?? []
+        timelineEvents = sessionTimelineEvents.filter { matchesTimelineFilters($0) }
         if let selected = selectedTimelineEventID, !timelineEvents.contains(where: { $0.id == selected }) {
             selectedTimelineEventID = nil
         }
@@ -2917,11 +2922,6 @@ public final class DebugController {
         selectedTimelineEventID = timelineEvents.contains(where: { $0.id == id }) ? id : nil
     }
 
-    private func sampleInSelectedRange(_ sample: DiagnosticTelemetrySample) -> Bool {
-        guard let range = selectedTimeRangeMs else { return true }
-        return sample.relativeMs >= range.lowerBound && sample.relativeMs <= range.upperBound
-    }
-
     private func mergeTelemetrySamples(_ samples: [DiagnosticTelemetrySample]) -> [DiagnosticTelemetrySample] {
         var byKey: [String: DiagnosticTelemetrySample] = [:]
         for sample in samples {
@@ -2935,14 +2935,13 @@ public final class DebugController {
             telemetrySamples = []
             return
         }
-        let range = selectedTimeRangeMs
         perform(.inspection(sessionID), {
-            $0.telemetrySamples(sessionID: sessionID, rangeStartMs: range?.lowerBound, rangeEndMs: range?.upperBound)
+            $0.telemetrySamples(sessionID: sessionID, rangeStartMs: nil, rangeEndMs: nil)
         }) { controller, loaded in
             guard controller.activeSessionID == sessionID else { return }
             let combined = controller.mergeTelemetrySamples((controller.telemetryBySession[sessionID] ?? []) + loaded)
             controller.telemetryBySession[sessionID] = combined
-            controller.telemetrySamples = combined.filter { controller.sampleInSelectedRange($0) }
+            controller.telemetrySamples = combined
         }
     }
 
@@ -2964,7 +2963,6 @@ public final class DebugController {
         perfTipIntervalMessage = nil
         refreshMemorySnapshots()
         refreshTimeline()
-        refreshTelemetry()
         refreshCPUProfile()
     }
 

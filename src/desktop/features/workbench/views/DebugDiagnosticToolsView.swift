@@ -165,6 +165,31 @@ public enum DiagnosticFormatting {
         return "Showing events from \(fromMs) ms (\(evictedCount) older events evicted)"
     }
 
+    /// Keeps markers at either end of the domain inside the plot.
+    public static let timelineInset: CGFloat = 5
+
+    /// The one time-to-x mapping for all tracks, the interval band and the drag selection.
+    public static func timelineX(for ms: UInt64, domain: ClosedRange<UInt64>, width: CGFloat) -> CGFloat {
+        let plot = max(0, width - 2 * timelineInset)
+        guard domain.upperBound > domain.lowerBound else { return timelineInset }
+        let clamped = min(max(ms, domain.lowerBound), domain.upperBound)
+        let ratio = Double(clamped - domain.lowerBound) / Double(domain.upperBound - domain.lowerBound)
+        return timelineInset + CGFloat(ratio) * plot
+    }
+
+    /// The selected interval's band: at least 2 pt wide, centred on the interval, inside the plot.
+    public static func intervalBand(
+        _ range: ClosedRange<UInt64>,
+        domain: ClosedRange<UInt64>,
+        width: CGFloat
+    ) -> (x: CGFloat, width: CGFloat) {
+        let start = timelineX(for: range.lowerBound, domain: domain, width: width)
+        let end = timelineX(for: range.upperBound, domain: domain, width: width)
+        let bandWidth = max(2, end - start)
+        let x = min(max(0, (start + end - bandWidth) / 2), max(0, width - bandWidth))
+        return (x, bandWidth)
+    }
+
     public static func timeRangeForBrush(
         startX: CGFloat,
         endX: CGFloat,
@@ -172,13 +197,14 @@ public enum DiagnosticFormatting {
         domain: ClosedRange<UInt64>,
         minimumPixelWidth: CGFloat = 4
     ) -> ClosedRange<UInt64>? {
-        guard width > 0, domain.upperBound > domain.lowerBound else { return nil }
-        let lowX = min(max(0, min(startX, endX)), width)
-        let highX = min(max(0, max(startX, endX)), width)
+        let plot = width - 2 * timelineInset
+        guard plot > 0, domain.upperBound > domain.lowerBound else { return nil }
+        let lowX = min(max(0, min(startX, endX) - timelineInset), plot)
+        let highX = min(max(0, max(startX, endX) - timelineInset), plot)
         guard highX - lowX >= minimumPixelWidth else { return nil }
         let span = Double(domain.upperBound - domain.lowerBound)
-        let startMs = domain.lowerBound + UInt64((Double(lowX / width) * span).rounded())
-        let endMs = domain.lowerBound + UInt64((Double(highX / width) * span).rounded())
+        let startMs = domain.lowerBound + UInt64((Double(lowX / plot) * span).rounded())
+        let endMs = domain.lowerBound + UInt64((Double(highX / plot) * span).rounded())
         guard endMs > startMs else { return nil }
         return startMs...endMs
     }
@@ -238,14 +264,14 @@ public struct DebugDiagnosticToolsView: View {
         self.controller = controller
     }
 
+    /// The full retained session, widened if the selected interval reaches past it.
     private var timeDomain: ClosedRange<UInt64> {
-        if let selected = controller.selectedTimeRangeMs {
-            return selected
-        }
-        return DiagnosticFormatting.telemetryTimeDomain(
+        let session = DiagnosticFormatting.telemetryTimeDomain(
             samples: controller.telemetrySamples,
-            events: controller.timelineEvents
+            events: controller.sessionTimelineEvents
         )
+        guard let selected = controller.selectedTimeRangeMs else { return session }
+        return min(session.lowerBound, selected.lowerBound)...max(session.upperBound, selected.upperBound)
     }
 
     private var selectedMemorySnapshot: MemorySnapshotSummary? {
@@ -406,30 +432,25 @@ public struct DebugDiagnosticToolsView: View {
                     // Track 3: Events marker strip
                     trackHeader(
                         title: "Events",
-                        value: "\(controller.timelineEvents.count)",
+                        value: "\(controller.sessionTimelineEvents.count)",
                         tint: MinkPalette.warn.color
                     )
                     eventsStripCanvas(
-                        events: controller.timelineEvents,
+                        events: controller.sessionTimelineEvents,
                         domain: domain
                     )
                     .frame(height: 22)
                     .accessibilityIdentifier("debug.diagnostics.eventsTrack")
                 }
 
-                // Interactive brush overlay
+                // One band across all tracks: the drag preview, otherwise the selected interval.
                 if let startX = brushStartX, let currentX = brushCurrentX {
                     let minX = max(0, min(startX, currentX))
                     let maxX = min(chartWidth, max(startX, currentX))
-                    Rectangle()
-                        .fill(MinkPalette.accent.color.opacity(0.18))
-                        .overlay(
-                            Rectangle()
-                                .stroke(MinkPalette.accent.color, lineWidth: 1)
-                        )
-                        .frame(width: max(1, maxX - minX), height: geometry.size.height)
-                        .offset(x: minX)
-                        .allowsHitTesting(false)
+                    intervalBand(x: minX, width: max(2, maxX - minX), height: geometry.size.height)
+                } else if let selected = controller.selectedTimeRangeMs {
+                    let band = DiagnosticFormatting.intervalBand(selected, domain: domain, width: chartWidth)
+                    intervalBand(x: band.x, width: band.width, height: geometry.size.height)
                 }
             }
             .contentShape(Rectangle())
@@ -457,6 +478,16 @@ public struct DebugDiagnosticToolsView: View {
         .background(MinkPalette.console.color)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("debug.diagnostics.graphs")
+    }
+
+    private func intervalBand(x: CGFloat, width: CGFloat, height: CGFloat) -> some View {
+        Rectangle()
+            .fill(MinkPalette.accent.color.opacity(0.18))
+            .overlay(Rectangle().strokeBorder(MinkPalette.accent.color, lineWidth: 1))
+            .frame(width: width, height: height)
+            .offset(x: x)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private func trackHeader(title: String, value: String, tint: Color) -> some View {
@@ -635,10 +666,7 @@ public struct DebugDiagnosticToolsView: View {
     }
 
     private func xPosition(for ms: UInt64, domain: ClosedRange<UInt64>, width: CGFloat) -> CGFloat {
-        guard domain.upperBound > domain.lowerBound else { return 0 }
-        let clamped = min(max(ms, domain.lowerBound), domain.upperBound)
-        let ratio = Double(clamped - domain.lowerBound) / Double(domain.upperBound - domain.lowerBound)
-        return CGFloat(ratio) * width
+        DiagnosticFormatting.timelineX(for: ms, domain: domain, width: width)
     }
 
     private func drawHorizontalGrid(in context: inout GraphicsContext, size: CGSize, color: Color) {

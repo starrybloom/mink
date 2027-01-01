@@ -1092,13 +1092,33 @@ struct DebugToolWindowsTests {
         #expect(gaps[1] == DiagnosticGapInterval(startMs: 300, endMs: 400))
     }
 
+    @Test("Selected interval band stays visible and inside the plot, and round-trips with the drag (#878)")
+    func intervalBandGeometry() {
+        let domain: ClosedRange<UInt64> = 0...18_000
+        let short = DiagnosticFormatting.intervalBand(8_378...8_420, domain: domain, width: 810)
+        #expect(short.width == 2)
+        let centre = DiagnosticFormatting.timelineX(for: 8_399, domain: domain, width: 810)
+        #expect(abs(short.x + 1 - centre) < 0.01)
+
+        let first = DiagnosticFormatting.intervalBand(0...1, domain: domain, width: 810)
+        let last = DiagnosticFormatting.intervalBand(17_999...18_000, domain: domain, width: 810)
+        #expect(first.x >= 0)
+        #expect(last.x + last.width <= 810)
+        #expect(DiagnosticFormatting.timelineX(for: 18_000, domain: domain, width: 810) == 805)
+
+        let start = DiagnosticFormatting.timelineX(for: 4_500, domain: domain, width: 810)
+        let end = DiagnosticFormatting.timelineX(for: 13_500, domain: domain, width: 810)
+        #expect(DiagnosticFormatting.timeRangeForBrush(startX: start, endX: end, width: 810, domain: domain) == 4_500...13_500)
+    }
+
     @Test("Diagnostic brush range, eviction banner, CPU call tree flattening, and Memory diff formatting")
     func diagnosticHelpersFormattingAndCallTree() {
         let domain: ClosedRange<UInt64> = 0...10_000
-        let forward = DiagnosticFormatting.timeRangeForBrush(startX: 100, endX: 300, width: 400, domain: domain)
+        // 5 pt inset on each side, so a 410 pt track has a 400 pt plot.
+        let forward = DiagnosticFormatting.timeRangeForBrush(startX: 105, endX: 305, width: 410, domain: domain)
         #expect(forward == 2_500...7_500)
 
-        let reverse = DiagnosticFormatting.timeRangeForBrush(startX: 300, endX: 100, width: 400, domain: domain)
+        let reverse = DiagnosticFormatting.timeRangeForBrush(startX: 305, endX: 105, width: 410, domain: domain)
         #expect(reverse == 2_500...7_500)
 
         let tiny = DiagnosticFormatting.timeRangeForBrush(startX: 100, endX: 101, width: 400, domain: domain)
