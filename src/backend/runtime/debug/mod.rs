@@ -262,9 +262,29 @@ fn raw_exception_info(info: DapExceptionInfo) -> RawDapExceptionInfo {
 
 fn parse_inner_exception(value: Option<&serde_json::Value>) -> Option<Box<RawDapExceptionInfo>> {
     match value? {
-        serde_json::Value::Array(items) => items
-            .first()
-            .and_then(parse_exception_detail),
+        serde_json::Value::Array(items) => {
+            let mut chain: Option<Box<RawDapExceptionInfo>> = None;
+            for item in items {
+                let Some(next) = parse_exception_detail(item) else {
+                    continue;
+                };
+                chain = Some(match chain {
+                    None => next,
+                    Some(mut head) => {
+                        let mut tail: &mut RawDapExceptionInfo = &mut head;
+                        while tail.inner_exception.is_some() {
+                            tail = tail
+                                .inner_exception
+                                .as_mut()
+                                .expect("inner_exception checked above");
+                        }
+                        tail.inner_exception = Some(next);
+                        head
+                    }
+                });
+            }
+            chain
+        }
         serde_json::Value::Object(_) => parse_exception_detail(value?),
         _ => None,
     }
@@ -1004,19 +1024,19 @@ impl DebugEventSink {
             .active_frame_id
             .unwrap_or(inspection::NO_FRAME_ID);
         let inspector = SessionDapInspector::new(Arc::clone(&session));
-        if let Ok(mut info) = inspection::build_exception_helper(
+        if let Ok(info) = inspection::build_exception_helper(
             session_id,
             stop_generation,
             thread_id,
             frame_id,
             snapshot.current_file.as_deref(),
             snapshot.current_line,
-            false,
+            &|exception_type| {
+                lock(&self.exception_settings).is_break_when_thrown_enabled(exception_type)
+            },
             &inspector,
         ) && session.stop_generation() == stop_generation
         {
-            info.break_when_thrown_enabled = lock(&self.exception_settings)
-                .is_break_when_thrown_enabled(&info.exception_type);
             crate::events::dispatch(info);
         }
     }
@@ -2026,4 +2046,36 @@ mod stop_inspection_tests {
             DebugSessionStage::Running
         );
     }
+
+    #[test]
+    fn raw_exception_info_reads_all_adapter_inner_exception_list_items() {
+        let info = DapExceptionInfo {
+            exception_id: "System.AggregateException".to_string(),
+            description: Some("aggregate".to_string()),
+            break_mode: Some("always".to_string()),
+            details: json!({
+                "innerException": [
+                    {
+                        "typeName": "System.Exception",
+                        "message": "one",
+                        "innerException": {
+                            "typeName": "System.ArgumentException",
+                            "message": "nested"
+                        }
+                    },
+                    {"typeName": "System.Exception", "message": "two"},
+                    {"typeName": "System.Exception", "message": "three"}
+                ]
+            }),
+        };
+        let raw = raw_exception_info(info);
+        let mut messages = Vec::new();
+        let mut current = raw.inner_exception.as_deref();
+        while let Some(inner) = current {
+            messages.push(inner.message.clone().unwrap_or_default());
+            current = inner.inner_exception.as_deref();
+        }
+        assert_eq!(messages, vec!["one", "nested", "two", "three"]);
+    }
+
 }

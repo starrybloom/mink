@@ -1345,7 +1345,8 @@ impl WorkspaceTools {
     }
 
     /// Reports exception filter capabilities for a session (or no active
-    /// session when unspecified).
+    /// session when unspecified). `is_known` stays false while no session is
+    /// available or before the adapter has answered initialize.
     pub fn debug_exception_capabilities(
         &self,
         session_id: Option<u64>,
@@ -1353,9 +1354,20 @@ impl WorkspaceTools {
         let state = lock(&self.inner).debug.clone();
         let capabilities = session_id
             .and_then(|id| state.sessions.get_session(id))
-            .map(|session| session.capabilities())
-            .unwrap_or_default();
-        crate::tools::lock(&state.exception_settings).compute_capabilities(&capabilities)
+            .and_then(|session| session.known_capabilities());
+        match capabilities {
+            Some(capabilities) => {
+                crate::tools::lock(&state.exception_settings).compute_capabilities(&capabilities)
+            }
+            None => ExceptionCapabilities {
+                is_known: false,
+                supports_thrown: false,
+                supports_user_unhandled: false,
+                supports_per_type_filters: false,
+                explanation: "Exception filter capabilities are not known until the debug adapter has initialized."
+                    .to_string(),
+            },
+        }
     }
 
     /// Updates one exception rule and pushes changes to live sessions.
@@ -1374,14 +1386,22 @@ impl WorkspaceTools {
         state.sessions.list_exception_rules("")
     }
 
-    /// Adds a custom exception rule.
+    /// Adds a custom exception rule, returning the current rules and an
+    /// optional validation error when the name is invalid or duplicated.
     pub fn debug_add_custom_exception_rule(
         &self,
         exception_type: String,
-    ) -> Vec<ExceptionRule> {
+    ) -> ExceptionRuleUpdateResult {
         let state = lock(&self.inner).debug.clone();
-        let _ = state.sessions.add_custom_exception_rule(&exception_type);
-        state.sessions.list_exception_rules("")
+        let error_message = state
+            .sessions
+            .add_custom_exception_rule(&exception_type)
+            .err();
+        let rules = state.sessions.list_exception_rules("");
+        ExceptionRuleUpdateResult {
+            rules,
+            error_message,
+        }
     }
 
     /// Removes a custom exception rule.
@@ -1392,6 +1412,20 @@ impl WorkspaceTools {
         let state = lock(&self.inner).debug.clone();
         let _ = state.sessions.remove_custom_exception_rule(&exception_type);
         state.sessions.list_exception_rules("")
+    }
+
+    /// Sets both break flags on every exception rule in one category and
+    /// pushes changes to live sessions (#846).
+    pub fn debug_set_exception_category(
+        &self,
+        category: String,
+        break_when_thrown: bool,
+        break_on_user_unhandled: bool,
+    ) -> Vec<ExceptionRule> {
+        let state = lock(&self.inner).debug.clone();
+        state
+            .sessions
+            .set_exception_category(&category, break_when_thrown, break_on_user_unhandled)
     }
 
     /// Restores default exception rules and pushes them to live sessions.
@@ -1596,20 +1630,20 @@ impl WorkspaceTools {
             .active_frame_id
             .unwrap_or(crate::debug::inspection::NO_FRAME_ID);
         let inspector = crate::debug::SessionDapInspector::new(session);
-        let mut helper = crate::debug::inspection::build_exception_helper(
+        crate::debug::inspection::build_exception_helper(
             session_id,
             stop_generation,
             thread_id,
             frame_id,
             snapshot.current_file.as_deref(),
             snapshot.current_line,
-            false,
+            &|exception_type| {
+                crate::tools::lock(&state.exception_settings)
+                    .is_break_when_thrown_enabled(exception_type)
+            },
             &inspector,
         )
-        .ok()?;
-        helper.break_when_thrown_enabled = crate::tools::lock(&state.exception_settings)
-            .is_break_when_thrown_enabled(&helper.exception_type);
-        Some(helper)
+        .ok()
     }
 
     /// Lists saved watches, evaluated against the paused session when present.

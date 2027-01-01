@@ -1617,7 +1617,7 @@ fn build_exception_helper_combines_adapter_info_and_variable_inner_exception_cha
         7,
         Some("/workspace/Program.cs"),
         Some(42),
-        true,
+        &|_| true,
         &mock,
     )
     .unwrap();
@@ -1660,7 +1660,8 @@ fn build_exception_helper_handles_partial_adapter_and_raw_fallback() {
     ))));
     mock.set_evaluate_error("$exception", "not supported by adapter");
 
-    let helper = build_exception_helper(1, 1, 2, 3, None, None, false, &mock).unwrap();
+    let helper =
+        build_exception_helper(1, 1, 2, 3, None, None, &|_| false, &mock).unwrap();
     assert_eq!(helper.break_status, "always");
     assert_eq!(helper.exception_type, "Custom.Boom");
     assert_eq!(helper.message, "Old text");
@@ -1679,7 +1680,7 @@ fn build_exception_helper_handles_partial_adapter_and_raw_fallback() {
         0,
     );
     let fallback =
-        build_exception_helper(1, 1, 2, 3, None, None, false, &fallback_mock).unwrap();
+        build_exception_helper(1, 1, 2, 3, None, None, &|_| false, &fallback_mock).unwrap();
     assert_eq!(fallback.break_status, "userUnhandled");
     assert_eq!(fallback.exception_type, "System.NullReferenceException");
     assert_eq!(fallback.message, "Boom occurred");
@@ -1721,7 +1722,8 @@ fn build_exception_helper_bounds_inner_exception_depth_and_cycles() {
         );
     }
 
-    let helper = build_exception_helper(1, 1, 2, 3, None, None, true, &mock).unwrap();
+    let helper =
+        build_exception_helper(1, 1, 2, 3, None, None, &|_| true, &mock).unwrap();
     assert_eq!(helper.inner_exceptions.len(), 10);
     assert_eq!(helper.inner_exceptions[0].message, "m1");
     assert_eq!(helper.inner_exceptions[9].message, "m10");
@@ -1742,7 +1744,8 @@ fn build_exception_helper_bounds_inner_exception_depth_and_cycles() {
             raw_var("InnerException", "loop", Some("LoopException"), 2001),
         ],
     );
-    let cycle = build_exception_helper(1, 1, 2, 3, None, None, true, &cycle_mock).unwrap();
+    let cycle =
+        build_exception_helper(1, 1, 2, 3, None, None, &|_| true, &cycle_mock).unwrap();
     assert_eq!(cycle.inner_exceptions.len(), 1);
     assert_eq!(cycle.inner_exceptions[0].message, "loop message");
     assert_eq!(cycle.inner_exceptions[0].variables_reference, 2001);
@@ -1772,7 +1775,8 @@ fn build_exception_helper_discards_stale_generation() {
     mock.on_evaluate(move |_| {
         hook_mock.bump_generation();
     });
-    let error = build_exception_helper(1, 3, 2, 3, None, None, true, &mock).unwrap_err();
+    let error =
+        build_exception_helper(1, 3, 2, 3, None, None, &|_| true, &mock).unwrap_err();
     assert!(error.to_lowercase().contains("stale"));
 }
 
@@ -1781,12 +1785,147 @@ fn build_exception_helper_rejects_empty_adapter_and_eval_without_fabricating() {
     let mock_none = MockDapInspector::new(1);
     mock_none.set_exception_info(Ok(None));
     mock_none.set_evaluate_error("$exception", "no exception");
-    assert!(build_exception_helper(1, 1, 2, 3, None, None, false, &mock_none).is_err());
+    assert!(build_exception_helper(1, 1, 2, 3, None, None, &|_| false, &mock_none).is_err());
 
     let mock_empty_eval = MockDapInspector::new(1);
     mock_empty_eval.set_exception_info(Err("not paused on exception".to_string()));
     mock_empty_eval.set_evaluate_ok("$exception", "   ", Some("  "), 0);
-    assert!(build_exception_helper(1, 1, 2, 3, None, None, false, &mock_empty_eval).is_err());
+    assert!(build_exception_helper(1, 1, 2, 3, None, None, &|_| false, &mock_empty_eval).is_err());
+}
+
+#[test]
+fn build_exception_helper_fallback_break_status_uses_lookup_setting() {
+    let fallback_mock = MockDapInspector::new(1);
+    fallback_mock.set_exception_info(Ok(None));
+    fallback_mock.set_evaluate_ok(
+        "$exception",
+        "Boom occurred",
+        Some("System.NullReferenceException"),
+        0,
+    );
+    let helper = build_exception_helper(
+        1,
+        1,
+        2,
+        3,
+        None,
+        None,
+        &|exception_type| exception_type == "System.NullReferenceException",
+        &fallback_mock,
+    )
+    .unwrap();
+    assert!(helper.break_when_thrown_enabled);
+    assert_eq!(helper.break_status, "always");
+
+    let off = build_exception_helper(
+        1,
+        1,
+        2,
+        3,
+        None,
+        None,
+        &|_| false,
+        &fallback_mock,
+    )
+    .unwrap();
+    assert!(!off.break_when_thrown_enabled);
+    assert_eq!(off.break_status, "userUnhandled");
+}
+
+#[test]
+fn build_exception_helper_reads_all_plural_inner_exceptions_and_skips_duplicate_singular() {
+    let mock = MockDapInspector::new(1);
+    mock.set_exception_info(Ok(None));
+    mock.set_evaluate_ok(
+        "$exception",
+        "Aggregate failure",
+        Some("System.AggregateException"),
+        1000,
+    );
+    mock.set_variables(
+        1000,
+        vec![
+            raw_var("Message", "\"Aggregate failure\"", Some("string"), 0),
+            raw_var(
+                "InnerException",
+                "System.ArgumentException: first",
+                Some("System.ArgumentException"),
+                2500,
+            ),
+            raw_var(
+                "InnerExceptions",
+                "{System.Exception[3]}",
+                Some("System.Collections.ObjectModel.ReadOnlyCollection<System.Exception>"),
+                3000,
+            ),
+        ],
+    );
+    mock.set_variables(
+        2500,
+        vec![raw_var("Message", "\"first\"", Some("string"), 0)],
+    );
+    mock.set_variables(
+        3000,
+        vec![
+            raw_var("Count", "3", Some("int"), 0),
+            raw_var("[0]", "one", Some("System.ArgumentException"), 2000),
+            raw_var("[1]", "two", Some("System.InvalidOperationException"), 2001),
+            raw_var("[2]", "three", Some("System.Exception"), 2002),
+        ],
+    );
+    mock.set_variables(
+        2000,
+        vec![
+            raw_var("Message", "\"first message\"", Some("string"), 0),
+            raw_var("StackTrace", "\"at One()\"", Some("string"), 0),
+            raw_var(
+                "InnerException",
+                "nested",
+                Some("System.Exception"),
+                2003,
+            ),
+        ],
+    );
+    mock.set_variables(
+        2001,
+        vec![raw_var("Message", "\"second message\"", Some("string"), 0)],
+    );
+    mock.set_variables(
+        2002,
+        vec![raw_var("Message", "\"third message\"", Some("string"), 0)],
+    );
+    mock.set_variables(
+        2003,
+        vec![raw_var("Message", "\"nested message\"", Some("string"), 0)],
+    );
+
+    let helper =
+        build_exception_helper(1, 1, 2, 3, None, None, &|_| false, &mock).unwrap();
+    assert_eq!(helper.exception_type, "System.AggregateException");
+    let summaries: Vec<(&str, &str, u64)> = helper
+        .inner_exceptions
+        .iter()
+        .map(|inner| {
+            (
+                inner.exception_type.as_str(),
+                inner.message.as_str(),
+                inner.variables_reference,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summaries,
+        vec![
+            ("System.ArgumentException", "first message", 2000),
+            ("System.Exception", "nested message", 2003),
+            ("System.InvalidOperationException", "second message", 2001),
+            ("System.Exception", "third message", 2002),
+        ]
+    );
+    assert!(!mock
+        .variables_calls()
+        .iter()
+        .any(|reference| *reference == 2500));
 }
 
 // ---------------------------------------------------------------------------
