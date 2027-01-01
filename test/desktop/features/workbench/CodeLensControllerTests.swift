@@ -15,6 +15,7 @@ actor ControllableCodeLensBackend: CodeLensBackend {
     private var holdsResponses: Bool
     private(set) var requests: [[CodeLensBackendSite]] = []
     private(set) var cancellationCount = 0
+    private(set) var completedRequests = 0
 
     private var pendingSites: [[CodeLensBackendSite]] = []
     private var pendingContinuations: [CheckedContinuation<[CodeLensBackendCount], Error>] = []
@@ -28,6 +29,7 @@ actor ControllableCodeLensBackend: CodeLensBackend {
         declarations: [CodeLensBackendSite]
     ) async throws -> [CodeLensBackendCount] {
         requests.append(declarations)
+        defer { completedRequests += 1 }
         if holdsResponses {
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
@@ -88,6 +90,12 @@ actor ControllableCodeLensBackend: CodeLensBackend {
     }
 
     func pendingCount() -> Int { pendingContinuations.count }
+
+    func releaseResponses() {
+        // Disable holding before draining so requests arriving after cleanup cannot get stuck.
+        holdsResponses = false
+        while !pendingContinuations.isEmpty { resumePending() }
+    }
 }
 
 actor RecordingNavigationLspService: LspService {
@@ -361,12 +369,43 @@ struct CodeLensControllerTests {
         let controller = model.codeLensController
         controller.installBackend(backend)
         controller.refresh(in: model)
-        await backend.waitForPending(1)
+        await waitUntil { await backend.pendingCount() == 1 }
+        let queued = await backend.pendingCount() == 1
+        if !queued {
+            controller.dismiss()
+            await backend.releaseResponses()
+        }
+        try #require(queued, "Expected one held CodeLens request within 500 polling iterations")
         await waitUntil { !controller.annotations.contains(where: \.isCalculating) }
+        #expect(controller.annotations.count == 3)
+        #expect(controller.annotations.contains(where: \.isCalculating) == false)
         #expect(controller.annotations.allSatisfy { !$0.isVisible })
-        await backend.resumePending()
+        #expect(controller.annotations.allSatisfy { $0.references == .calculating })
+        #expect(await backend.pendingCount() == 1)
+        // Keep the response held through every check; nonthrowing expectations allow cleanup on failure.
+        await backend.releaseResponses()
         await waitUntil { controller.annotations.first?.references == .confirmed(6) }
         #expect(controller.annotations.first?.referencesText == "6 references")
+    }
+
+    @Test("CodeLens response cleanup drains queued requests and permits late arrivals", arguments: [false, true])
+    func responseCleanup(requestQueued: Bool) async throws {
+        let backend = ControllableCodeLensBackend(holdsResponses: true, provider: { _ in [] })
+        let request = requestQueued ? Task { try await backend.usageCounts(declarations: []) } : nil
+        await waitUntil(iterations: requestQueued ? 500 : 1) {
+            await backend.pendingCount() == 1
+        }
+        let queued = await backend.pendingCount() == 1
+        // Cleanup precedes assertions so even a failed setup drains a late queued request.
+        await backend.releaseResponses()
+        #expect(queued == requestQueued)
+        if let request { #expect(try await request.value.isEmpty) }
+        #expect(await backend.pendingCount() == 0)
+        let lateRequest = Task { try await backend.usageCounts(declarations: []) }
+        await waitUntil { await backend.requests.count == (requestQueued ? 2 : 1) }
+        #expect(await backend.pendingCount() == 0)
+        await backend.releaseResponses()
+        #expect(try await lateRequest.value.isEmpty)
     }
 
     @Test("An unresolved response cannot leave visible declarations spinning")
@@ -422,8 +461,8 @@ struct CodeLensControllerTests {
         #expect(zero.references != .calculating)
     }
 
-    @Test("A moved declaration never inherits a neighbor's count after an edit")
-    func movedDeclarationDoesNotInheritNeighborCount() async throws {
+    @Test("A moved declaration never inherits a neighbor's count after an edit", arguments: [false, true])
+    func movedDeclarationDoesNotInheritNeighborCount(expireProgress: Bool) async throws {
         let sourceV1 = """
         public class OrderService
         {
@@ -469,51 +508,81 @@ struct CodeLensControllerTests {
         let model = makeWorkbenchModel(documents: [document], active: document.id)
         let controller = model.codeLensController
         controller.installBackend(backend)
-        controller.refresh(in: model)
-        await backend.waitForRequests(1)
-        await backend.waitForPending(1)
-        let allCalculatingBeforeEdit = controller.annotations.allSatisfy { $0.isCalculating }
-        #expect(allCalculatingBeforeEdit)
-        #expect(controller.annotations.first { $0.name == "Alpha" }?.anchorLine == 2)
+        do {
+            controller.refresh(in: model)
+            await waitUntil { await backend.pendingCount() == 1 }
+            try #require(await backend.pendingCount() == 1)
+            let expectedNames: Set<String> = ["OrderService", "Alpha", "Bravo"]
+            try #require(controller.annotations.count == 3)
+            try #require(Set(controller.annotations.map(\.name)) == expectedNames)
+            let staleAlphaID = try #require(controller.annotations.first { $0.name == "Alpha" }?.id)
+            let allCalculatingBeforeEdit = controller.annotations.allSatisfy {
+                $0.references == .calculating && $0.implementations == .calculating
+            }
+            #expect(allCalculatingBeforeEdit)
+            #expect(controller.annotations.first { $0.name == "Alpha" }?.anchorLine == 2)
 
-        // Edit while the v1 response is still in flight: the declaration swaps
-        // lines. The old response must not attach anywhere.
-        model.editDocument(document.id, text: sourceV2)
-        controller.refresh(in: model)
-        await backend.waitForRequests(2)
-        await backend.waitForPending(2)
+            // Edit while the v1 response is still in flight: the declaration swaps
+            // lines. The old response must not attach anywhere.
+            model.editDocument(document.id, text: sourceV2)
+            controller.refresh(in: model)
+            await waitUntil { await backend.pendingCount() == 2 }
+            try #require(await backend.pendingCount() == 2)
+            let movedIDs = Set(controller.annotations.map(\.id))
+            try #require(controller.annotations.count == 3)
+            try #require(Set(controller.annotations.map(\.name)) == expectedNames)
 
-        let oldAlphaID = try #require(controller.annotations.first { $0.name == "Alpha" }?.id)
-        #expect(controller.annotations.first { $0.name == "Alpha" }?.anchorLine == 3)
-        #expect(controller.annotations.first { $0.name == "Bravo" }?.anchorLine == 2)
+            let oldAlphaID = try #require(controller.annotations.first { $0.name == "Alpha" }?.id)
+            #expect(controller.annotations.first { $0.name == "Alpha" }?.anchorLine == 3)
+            #expect(controller.annotations.first { $0.name == "Bravo" }?.anchorLine == 2)
 
-        // Resume the stale v1 response (old sites were Alpha line3 / Bravo line4).
-        await backend.resumePending(at: 0)
-        try? await Task.sleep(for: .milliseconds(30))
-        let allStillCalculating = controller.annotations.allSatisfy { $0.isCalculating }
-        #expect(allStillCalculating)
-        #expect(controller.annotation(id: oldAlphaID)?.references == .calculating)
+            // Resume the stale v1 response (old sites were Alpha line3 / Bravo line4).
+            await backend.resumePending(at: 0)
+            await waitUntil { await backend.completedRequests == 1 }
+            try #require(await backend.completedRequests == 1)
+            if expireProgress {
+                await waitUntil { controller.annotations.allSatisfy { $0.showsProgress == false } }
+                #expect(controller.annotations.allSatisfy { $0.showsProgress == false })
+            }
+            #expect(await backend.pendingCount() == 1)
+            #expect(controller.annotations.count == 3)
+            #expect(Set(controller.annotations.map(\.name)) == expectedNames)
+            #expect(Set(controller.annotations.map(\.id)) == movedIDs)
+            #expect(controller.annotation(id: staleAlphaID) == nil)
+            // Display progress expires independently of the held backend response.
+            let allStillCalculating = controller.annotations.allSatisfy {
+                $0.references == .calculating && $0.implementations == .calculating
+            }
+            #expect(allStillCalculating)
+            #expect(controller.annotation(id: oldAlphaID)?.references == .calculating)
 
-        // Resume the v2 response: counts attach to the moved declarations.
-        await backend.resumePending(at: 0)
-        await waitUntil {
-            controller.annotations.first { $0.name == "Alpha" }?.references == .confirmed(7)
+            // Resume the v2 response: counts attach to the moved declarations.
+            await backend.resumePending(at: 0)
+            await waitUntil {
+                controller.annotations.first { $0.name == "Alpha" }?.references == .confirmed(7)
+            }
+            let alpha = try #require(controller.annotations.first { $0.name == "Alpha" })
+            let bravo = try #require(controller.annotations.first { $0.name == "Bravo" })
+            #expect(alpha.anchorLine == 3)
+            #expect(alpha.range.start.line == 3)
+            #expect(alpha.references == .confirmed(7))
+            #expect(alpha.implementations == .confirmed(1))
+            #expect(bravo.anchorLine == 2)
+            #expect(bravo.range.start.line == 2)
+            #expect(bravo.references == .confirmed(3))
+            #expect(bravo.implementations == .confirmed(0))
+
+            let requests = await backend.requests
+            #expect(requests.count == 2)
+            #expect(requests[0].first { $0.id.contains("Alpha") }?.range.start.line == 2)
+            #expect(requests[1].first { $0.id.contains("Alpha") }?.range.start.line == 3)
+        } catch {
+            controller.dismiss()
+            await backend.releaseResponses()
+            throw error
         }
-        let alpha = try #require(controller.annotations.first { $0.name == "Alpha" })
-        let bravo = try #require(controller.annotations.first { $0.name == "Bravo" })
-        #expect(alpha.anchorLine == 3)
-        #expect(alpha.range.start.line == 3)
-        #expect(alpha.references == .confirmed(7))
-        #expect(alpha.implementations == .confirmed(1))
-        #expect(bravo.anchorLine == 2)
-        #expect(bravo.range.start.line == 2)
-        #expect(bravo.references == .confirmed(3))
-        #expect(bravo.implementations == .confirmed(0))
-
-        let requests = await backend.requests
-        #expect(requests.count == 2)
-        #expect(requests[0].first { $0.id.contains("Alpha") }?.range.start.line == 2)
-        #expect(requests[1].first { $0.id.contains("Alpha") }?.range.start.line == 3)
+        controller.dismiss()
+        await backend.releaseResponses()
     }
 
     @Test("Stale, version-mismatched and range-mismatched responses are discarded")
@@ -689,11 +758,11 @@ struct CodeLensControllerTests {
         let controller = model.codeLensController
         controller.installBackend(backend)
         controller.refresh(in: model)
-        await backend.waitForRequests(1)
         // Refresh without a viewport requests at most 64 declarations.
         await waitUntil {
-            controller.annotations.filter { !$0.isCalculating }.count == 64
+            controller.annotations.filter { $0.references == .confirmed(1) }.count == 64
         }
+        try #require(controller.annotations.filter { $0.references == .confirmed(1) }.count == 64)
         #expect(controller.annotations.count == methodCount + 1)
         let firstRequest = await backend.requestSites(at: 0)
         #expect(firstRequest.count == 64)
@@ -703,13 +772,20 @@ struct CodeLensControllerTests {
 
         // Scrolling reveals pending declarations near the end: only those are requested.
         controller.updateVisibleLines(65...72, in: model)
-        await backend.waitForRequests(2)
+        let expectedNames = Set(["Many"] + (0..<methodCount).map { "M\($0)" })
+        // Spinner expiry does not mean the backend has returned all counts.
         await waitUntil {
-            controller.annotations.filter(\.isCalculating).isEmpty
+            Set(controller.annotations.map(\.name)) == expectedNames
+                && controller.annotations.count == methodCount + 1
+                && controller.annotations.allSatisfy { $0.references == .confirmed(1) }
         }
+        try #require(Set(controller.annotations.map(\.name)) == expectedNames)
+        try #require(controller.annotations.count == methodCount + 1)
+        try #require(controller.annotations.allSatisfy { $0.references == .confirmed(1) })
         let secondRequest = await backend.requestSites(at: 1)
         #expect(secondRequest.count == 1)
         let requests = await backend.requests
+        #expect(requests.dropFirst().count == methodCount + 1 - 64)
         #expect(requests.dropFirst().flatMap { $0 }.count == methodCount + 1 - 64)
         let allBounded = requests.allSatisfy { $0.count <= CodeLensController.maxDeclarationsPerRequest }
         #expect(allBounded)

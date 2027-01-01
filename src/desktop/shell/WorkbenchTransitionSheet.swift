@@ -177,7 +177,7 @@ public final class WorkbenchTransitionInvoker {
 // MARK: - Window-owned sheet window
 
 @MainActor
-private final class WorkbenchTransitionSheetWindow: NSWindow {
+final class WorkbenchTransitionSheetWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     var onEscape: (() -> Void)?
     var onExternalClose: (() -> Void)?

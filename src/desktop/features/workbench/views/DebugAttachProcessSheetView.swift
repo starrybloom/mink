@@ -399,7 +399,7 @@ public struct DebugAttachProcessSheetView: View {
                     .lineLimit(1)
                     .frame(width: 84, alignment: .leading)
 
-                runtimeBadge(isDotnet: process.isDotnet)
+                runtimeBadge(isDotnet: process.isDotnet, isSelected: isSelected)
                     .frame(width: 78, alignment: .leading)
             }
             .padding(.horizontal, 10)
@@ -422,8 +422,10 @@ public struct DebugAttachProcessSheetView: View {
         .accessibilityIdentifier("debug.attach.row.\(process.pid)")
     }
 
-    private func runtimeBadge(isDotnet: Bool) -> some View {
-        let tint = isDotnet ? MinkPalette.pass.color : MinkPalette.sub.color
+    private func runtimeBadge(isDotnet: Bool, isSelected: Bool) -> some View {
+        let tint: Color = isDotnet
+            ? MinkPalette.pass.color
+            : (isSelected ? MinkPalette.onSelectedSecondary.color : MinkPalette.sub.color)
         return HStack(spacing: 3) {
             MinkIcon(
                 isDotnet ? .circleCheck : .circleMinus,

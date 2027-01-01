@@ -41,6 +41,13 @@ test/                   All tests, grouped by platform/domain/feature
 
 Requires Rust (edition 2024), Swift 6.1+ (macOS 14+), and [just](https://github.com/casey/just).
 
+The bundled .NET debugger is netcoredbg **3.2.0-1092**, SHA256-pinned in
+`tools/bundled-tools.lock.json`. The supported Mac debugger target is
+**macos-arm64** (Apple Silicon M1 or newer). `scripts/provision-netcoredbg.sh`
+and `scripts/bundle-app.sh` bundle it and check its architecture, linkage and
+signature. Downloads happen only when provisioning explicitly uses `--fetch`,
+never at app startup.
+
 ```sh
 just bindings     # build Rust workspace (build.rs regenerates UniFFI bindings)
 just backend      # same as `just bindings` (alias)

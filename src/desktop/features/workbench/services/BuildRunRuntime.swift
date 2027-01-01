@@ -394,6 +394,8 @@ public final class LiveBuildRunBackend: BuildRunBackend, @unchecked Sendable {
             args: profile.args,
             argsDisplay: profile.argsDisplay,
             applicationUrl: profile.applicationUrl,
+            launchBrowser: profile.launchBrowser,
+            launchUrl: profile.launchUrl,
             executablePath: profile.executablePath,
             environment: profile.environment.map {
                 BuildRunEnvEntry(

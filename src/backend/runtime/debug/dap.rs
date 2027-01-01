@@ -11,7 +11,6 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -19,6 +18,10 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum number of DAP output events allowed to wait in the event queue.
+/// Control events are never dropped; excess output drops the oldest line and
+/// reports one `"N lines omitted"` entry instead (#858).
+pub const MAX_QUEUED_OUTPUT_EVENTS: usize = 1_000;
 const SHUTDOWN_DISCONNECT_TIMEOUT: Duration = Duration::from_millis(600);
 const SHUTDOWN_EXIT_TIMEOUT: Duration = Duration::from_millis(600);
 const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
@@ -550,6 +553,110 @@ enum Incoming {
     Closed {
         message: Option<String>,
     },
+    OmittedOutput {
+        count: usize,
+    },
+}
+
+#[derive(Default)]
+struct IncomingQueueState {
+    entries: VecDeque<Incoming>,
+    queued_outputs: usize,
+    closed: bool,
+}
+
+/// Non-blocking event queue with a bounded output backlog. The DAP reader
+/// never blocks on a full channel, so responses and control events keep
+/// flowing during an output flood.
+struct IncomingQueue {
+    state: Mutex<IncomingQueueState>,
+    cv: Condvar,
+}
+
+impl IncomingQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(IncomingQueueState::default()),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn is_output(incoming: &Incoming) -> bool {
+        matches!(
+            incoming,
+            Incoming::Event {
+                parsed: DapEvent::Output(_),
+                ..
+            }
+        )
+    }
+
+    fn push(&self, incoming: Incoming) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.closed {
+            return;
+        }
+        if Self::is_output(&incoming) {
+            if state.queued_outputs < MAX_QUEUED_OUTPUT_EVENTS {
+                state.queued_outputs += 1;
+                state.entries.push_back(incoming);
+            } else if let Some(index) = state.entries.iter().position(Self::is_output) {
+                let _ = state.entries.remove(index);
+                if let Some(count) = state.entries.iter_mut().find_map(|entry| match entry {
+                    Incoming::OmittedOutput { count } => Some(count),
+                    _ => None,
+                }) {
+                    *count = count.saturating_add(1);
+                } else {
+                    let insert_at = index.min(state.entries.len());
+                    state
+                        .entries
+                        .insert(insert_at, Incoming::OmittedOutput { count: 1 });
+                }
+                state.entries.push_back(incoming);
+            } else {
+                state.queued_outputs = 1;
+                state.entries.push_back(incoming);
+            }
+        } else {
+            state.entries.push_back(incoming);
+        }
+        self.cv.notify_all();
+    }
+
+    fn close(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.closed = true;
+        self.cv.notify_all();
+    }
+
+    fn recv(&self) -> Option<Incoming> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if let Some(incoming) = state.entries.pop_front() {
+                if Self::is_output(&incoming) {
+                    state.queued_outputs = state.queued_outputs.saturating_sub(1);
+                }
+                return Some(incoming);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self
+                .cv
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
 }
 
 type EventCallback = Arc<dyn Fn(DapEvent) + Send + Sync>;
@@ -566,7 +673,7 @@ struct DapCore {
     reverse_handlers: Mutex<HashMap<String, ReverseRequestHandler>>,
     closed: AtomicBool,
     timeout_ms: AtomicU64,
-    event_tx: Mutex<Option<Sender<Incoming>>>,
+    queue: Arc<IncomingQueue>,
     stderr_tail: Arc<Mutex<VecDeque<u8>>>,
 }
 
@@ -574,7 +681,7 @@ impl DapCore {
     fn new(
         writer: Box<dyn Write + Send>,
         stderr_tail: Arc<Mutex<VecDeque<u8>>>,
-        event_tx: Sender<Incoming>,
+        queue: Arc<IncomingQueue>,
     ) -> Self {
         Self {
             writer: Mutex::new(Some(writer)),
@@ -586,7 +693,7 @@ impl DapCore {
             reverse_handlers: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
             timeout_ms: AtomicU64::new(DEFAULT_REQUEST_TIMEOUT.as_millis() as u64),
-            event_tx: Mutex::new(Some(event_tx)),
+            queue,
             stderr_tail,
         }
     }
@@ -692,14 +799,8 @@ impl DapCore {
             .take();
         self.fail_pending();
         if !was_closed {
-            let sender = self
-                .event_tx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
-            if let Some(sender) = sender {
-                let _ = sender.send(Incoming::Closed { message: reason });
-            }
+            self.queue.push(Incoming::Closed { message: reason });
+            self.queue.close();
         }
     }
 
@@ -772,13 +873,7 @@ impl DapCore {
     }
 
     fn send_incoming(&self, incoming: Incoming) {
-        let guard = self
-            .event_tx
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(sender) = guard.as_ref() {
-            let _ = sender.send(incoming);
-        }
+        self.queue.push(incoming);
     }
 }
 
@@ -878,30 +973,43 @@ fn reader_loop<R: Read>(reader: R, core: Arc<DapCore>) {
     }
 }
 
-fn dispatcher_loop(receiver: mpsc::Receiver<Incoming>, core: Arc<DapCore>) {
-    while let Ok(incoming) = receiver.recv() {
+fn dispatch_incoming_event(core: &Arc<DapCore>, name: &str, raw: &Value, parsed: DapEvent) {
+    let raw_callbacks: Vec<RawEventCallback> = core
+        .raw_callbacks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .map(|(_, callback)| callback.clone())
+        .collect();
+    for callback in raw_callbacks {
+        callback(name, raw);
+    }
+    let callbacks: Vec<EventCallback> = core
+        .callbacks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .map(|(_, callback)| callback.clone())
+        .collect();
+    for callback in callbacks {
+        callback(parsed.clone());
+    }
+}
+
+fn dispatcher_loop(queue: Arc<IncomingQueue>, core: Arc<DapCore>) {
+    while let Some(incoming) = queue.recv() {
         match incoming {
             Incoming::Event { name, raw, parsed } => {
-                let raw_callbacks: Vec<RawEventCallback> = core
-                    .raw_callbacks
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .iter()
-                    .map(|(_, callback)| callback.clone())
-                    .collect();
-                for callback in raw_callbacks {
-                    callback(&name, &raw);
-                }
-                let callbacks: Vec<EventCallback> = core
-                    .callbacks
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .iter()
-                    .map(|(_, callback)| callback.clone())
-                    .collect();
-                for callback in callbacks {
-                    callback(parsed.clone());
-                }
+                dispatch_incoming_event(&core, &name, &raw, parsed);
+            }
+            Incoming::OmittedOutput { count } => {
+                let output = format!("{count} lines omitted");
+                let raw = json!({"category": "stdout", "output": output});
+                let parsed = DapEvent::Output(DapOutputEvent {
+                    category: Some("stdout".to_string()),
+                    output,
+                });
+                dispatch_incoming_event(&core, "output", &raw, parsed);
             }
             Incoming::ReverseRequest {
                 seq: request_seq,
@@ -1239,12 +1347,13 @@ impl DapClient {
         process: Option<Arc<AdapterProcess>>,
         stderr_tail: Arc<Mutex<VecDeque<u8>>>,
     ) -> Self {
-        let (tx, rx) = mpsc::channel::<Incoming>();
-        let core = Arc::new(DapCore::new(writer, stderr_tail, tx));
+        let queue = Arc::new(IncomingQueue::new());
+        let core = Arc::new(DapCore::new(writer, stderr_tail, Arc::clone(&queue)));
         let dispatcher_core = core.clone();
+        let dispatcher_queue = Arc::clone(&queue);
         let _ = thread::Builder::new()
             .name("mink-dap-events".to_string())
-            .spawn(move || dispatcher_loop(rx, dispatcher_core));
+            .spawn(move || dispatcher_loop(dispatcher_queue, dispatcher_core));
         let reader_core = core.clone();
         let _ = thread::Builder::new()
             .name("mink-dap-reader".to_string())

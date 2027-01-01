@@ -5,6 +5,16 @@ import MinkDesignSystem
 import Observation
 import SwiftUI
 
+/// True when the key window's first responder is a text-entry field editor
+/// rather than the code editor, so Option-key text shortcuts reach the text system (#856).
+@MainActor
+public func isTextEntryFieldResponder(_ responder: Any?) -> Bool {
+    if let textView = responder as? NSTextView {
+        return !(textView is NativeDocumentTextView)
+    }
+    return responder is NSTextField
+}
+
 // MARK: - Text mapping helpers
 
 /// Pure text/line-ending helpers shared by the native editor and its tests.
@@ -1395,12 +1405,11 @@ final class NativeDocumentTextView: NSTextView {
         controller: DebugController
     ) -> UInt32? {
         guard let line = debugEditorLine(atViewY: y, lineStarts: starts) else { return nil }
-        if controller.activeExecutionFrame?.sourceLine == line {
-            return nil
-        }
-        if let helper = controller.activeExceptionHelper,
-           (helper.sourceLine ?? controller.activeExecutionFrame?.sourceLine) == line,
-           DiagnosticTargetIdentity.pathsMatch(helper.sourceFile ?? controller.activeExecutionFrame?.sourceFile ?? "", debugFilePath) {
+        if DebugEditorOverlayHostLayout.isRunToClickSuppressed(
+            line: line,
+            filePath: debugFilePath,
+            controller: controller
+        ) {
             return nil
         }
         let index = Int(line) - 1
@@ -1568,7 +1577,6 @@ final class NativeDocumentTextView: NSTextView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event) ?? NSMenu()
         guard let controller = debugController,
-              controller.activeSession != nil || controller.isHistoricalMode,
               !debugFilePath.isEmpty else {
             return menu
         }
@@ -1596,6 +1604,7 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         toggleBreakpoint.target = self
+        toggleBreakpoint.isEnabled = controller.canToggleBreakpoint
         menu.addItem(toggleBreakpoint)
 
         let breakpointConditions = NSMenuItem(
@@ -1604,6 +1613,7 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         breakpointConditions.target = self
+        breakpointConditions.isEnabled = controller.canEditBreakpointConditions
         menu.addItem(breakpointConditions)
 
         menu.addItem(.separator())
@@ -1614,9 +1624,9 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         runToCursor.target = self
+        runToCursor.isEnabled = controller.canRunToCursor
         menu.addItem(runToCursor)
 
-        let isPausedLive = controller.activeSession?.stage == .paused && !controller.isHistoricalMode
         let hasExpression = !debugContextMenuExpression.isEmpty
 
         let addWatch = NSMenuItem(
@@ -1625,7 +1635,7 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         addWatch.target = self
-        addWatch.isEnabled = hasExpression
+        addWatch.isEnabled = controller.canAddWatch && hasExpression
         menu.addItem(addWatch)
 
         let quickWatch = NSMenuItem(
@@ -1634,7 +1644,7 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         quickWatch.target = self
-        quickWatch.isEnabled = isPausedLive
+        quickWatch.isEnabled = controller.canUseQuickWatch
         menu.addItem(quickWatch)
 
         let pinDataTip = NSMenuItem(
@@ -1643,7 +1653,7 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         pinDataTip.target = self
-        pinDataTip.isEnabled = isPausedLive && hasExpression
+        pinDataTip.isEnabled = controller.canPinDataTip && hasExpression
         menu.addItem(pinDataTip)
 
         debugContextMenuVisualizerNode = nil
@@ -1677,7 +1687,13 @@ final class NativeDocumentTextView: NSTextView {
             keyEquivalent: ""
         )
         askAI.target = self
+        askAI.isEnabled = controller.canAskAIAboutFrame
         menu.addItem(askAI)
+        // The menu re-enables any item with an action as it opens, so an unavailable one has none (#848).
+        for item in [toggleBreakpoint, breakpointConditions, runToCursor, addWatch, quickWatch, pinDataTip, askAI]
+        where !item.isEnabled {
+            item.action = nil
+        }
         return menu
     }
 
@@ -2035,6 +2051,9 @@ final class NativeDocumentTextView: NSTextView {
         ])
         let key = event.charactersIgnoringModifiers?.lowercased()
         let keyCode = event.keyCode
+        if flags.isEmpty, keyCode == 120 || key == "\u{f705}" {
+            return onAssistanceKey?(.renameSymbol) == true
+        }
         if flags == [.command] {
             if keyCode == 36 || keyCode == 76 {
                 if onAssistanceKey?(.quickActions) == true {
@@ -2157,6 +2176,9 @@ final class LineNumberRulerView: NSRulerView {
     }
 
     override var isOpaque: Bool { true }
+
+    // Keep top-down ruler coordinates even before the document view is attached (#862).
+    override var isFlipped: Bool { true }
 
     override var acceptsFirstResponder: Bool { false }
 
@@ -2451,14 +2473,20 @@ final class LineNumberRulerView: NSRulerView {
         let y = lineTop + max(0, (lineHeight - side) / 2)
         let glyphRect = NSRect(x: baseX, y: y, width: side, height: side)
         if let glyph = state.breakpointGlyph {
-            DebugGutterAppKitDrawing.drawBreakpointGlyph(glyph, in: glyphRect)
+            let conditional = state.breakpointRecord.map(DebugGutterOverlayHelpers.hasConditionOrHitCount) ?? glyph.isConditional
+            DebugGutterAppKitDrawing.drawBreakpointGlyph(glyph, in: glyphRect, isConditional: conditional)
         }
         let hasMarker = state.showExceptionBadge
             || state.showNextStatementArrow
             || state.showCallerArrow
         guard hasMarker else { return }
-        let markerX = state.breakpointGlyph != nil ? baseX + ceil(1 * scale) : baseX
-        let markerRect = NSRect(x: markerX, y: y, width: side, height: side)
+        let markerRect: NSRect
+        if state.breakpointGlyph != nil {
+            let inset = ceil(side * 0.20)
+            markerRect = glyphRect.insetBy(dx: inset, dy: inset)
+        } else {
+            markerRect = glyphRect
+        }
         if state.showExceptionBadge {
             DebugGutterAppKitDrawing.drawExceptionBadge(in: markerRect)
         } else if state.showNextStatementArrow {
@@ -2621,7 +2649,7 @@ final class LineNumberRulerView: NSRulerView {
 /// `needsDisplay` invalidate whenever breakpoints or execution state change.
 struct DebugEditorRenderSignature: Equatable {
     let filePath: String
-    let fileBreakpoints: [BreakpointRecord]
+    let fileBreakpoints: [SessionBreakpoint]
     let activeSessionID: UInt64?
     let activeSessionStage: DebugSessionStage?
     let stopGeneration: UInt64?
@@ -2641,7 +2669,7 @@ struct DebugEditorRenderSignature: Equatable {
         controller: DebugController,
         filePath: String,
         hoveredGutterLine: UInt32?,
-        prefilteredBreakpoints: [BreakpointRecord]? = nil
+        prefilteredBreakpoints: [SessionBreakpoint]? = nil
     ) -> DebugEditorRenderSignature {
         let breakpoints = prefilteredBreakpoints ?? (filePath.isEmpty ? [] : controller.breakpointsForFile(filePath))
         let activeSession = controller.activeSession
@@ -2777,6 +2805,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
     private var lastScrollRestoreToken: Int = 0
     private var lastClipContentInsets = NSEdgeInsetsZero
     private var pendingSelectionReveal = false
+    private var pendingDocumentViewSession: DocumentEditorSession?
+    private var documentViewAttachGeneration: UInt64 = 0
 
     // Milestone 19 debugger overlay geometry & hover coordination.
     private weak var debugGeometry: DebugEditorGeometryModel?
@@ -2937,9 +2967,10 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             newSession.language = language
         }
 
+        let pendingForNewSession = pendingDocumentViewSession === newSession
         let needsAttach = session !== newSession
-            || scrollView.documentView !== textView
-            || rulerView == nil
+            || (scrollView.documentView !== textView && !pendingForNewSession)
+            || (rulerView == nil && session !== newSession)
         if needsAttach {
             if let oldSession = session, oldSession !== newSession {
                 detachTextView(from: scrollView)
@@ -3147,12 +3178,17 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         session newSession: DocumentEditorSession,
         to scrollView: NativeEditorScrollView
     ) {
+        let alreadyShowing = scrollView.documentView === newSession.textView
+        if alreadyShowing, session === newSession, rulerView != nil,
+           rulerView?.clientView === newSession.textView {
+            return
+        }
+        pendingDocumentViewSession = newSession
+        documentViewAttachGeneration &+= 1
+        let generation = documentViewAttachGeneration
         session = newSession
         let textView = newSession.textView
         textView.userInterfaceLayoutDirection = .leftToRight
-        if textView.superview != nil {
-            textView.removeFromSuperview()
-        }
         textView.delegate = self
         textView.onFocusGained = { [weak self] in
             self?.textViewDidBecomeFirstResponder()
@@ -3205,8 +3241,6 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             model.goToDefinition(atUTF16Offset: offset)
             return true
         }
-        scrollView.documentView = textView
-
         let ruler: LineNumberRulerView
         if let existing = rulerView {
             ruler = existing
@@ -3217,8 +3251,15 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
             scrollView.hasVerticalRuler = true
             scrollView.rulersVisible = true
         }
-        ruler.clientView = textView
         ruler.updateScale(newSession.scale)
+        if alreadyShowing {
+            ruler.clientView = textView
+            pendingDocumentViewSession = nil
+        } else {
+            // Attach the new client view only when the document view swap runs,
+            // so the gutter never draws against an unattached/unflipped client (#862).
+            ruler.clientView = nil
+        }
 
         needsScrollRestore = true
         isReady = false
@@ -3231,6 +3272,35 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         lastReportedCursor = nil
         lastReportedSelection = nil
         lastReportedScrollY = nil
+
+        if alreadyShowing { return }
+        RunLoop.main.perform(inModes: [.common]) { [weak self, weak scrollView] in
+            MainActor.assumeIsolated {
+                guard let self, let scrollView,
+                      self.documentViewAttachGeneration == generation,
+                      self.session === newSession else { return }
+                self.pendingDocumentViewSession = nil
+                let previous = scrollView.documentView
+                if let previous, previous !== textView {
+                    previous.removeFromSuperview()
+                }
+                if textView.superview != nil, textView.superview !== scrollView.contentView {
+                    textView.removeFromSuperview()
+                }
+                scrollView.documentView = textView
+                scrollView.tile()
+                self.rulerView?.clientView = textView
+                self.rulerView?.refreshLineStarts(for: textView.string)
+                self.rulerView?.needsDisplay = true
+                self.isReady = false
+                self.needsScrollRestore = true
+                self.updateDocumentViewSize()
+                self.restoreScrollIfNeeded()
+                self.syncFocusIfNeeded()
+                self.notifyDebugGeometryChanged()
+                self.updateAssistanceGeometry()
+            }
+        }
     }
 
     private func detachTextView(from scrollView: NativeEditorScrollView) {
@@ -3258,12 +3328,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         oldTextView.onDebugHoverMonitorNeedsUpdate = nil
         oldTextView.cancelDebugHover()
         removeHoverPopupEventMonitor()
-        if scrollView.documentView === oldTextView {
-            scrollView.documentView = nil
-        }
-        if oldTextView.superview != nil {
-            oldTextView.removeFromSuperview()
-        }
+        // Leave the old document view in place until the next main-loop turn
+        // swaps in the new session (#862); mutating documentView during a
+        // display/layout pass re-enters NSScrollView constraint updates.
         needsScrollRestore = false
         pendingSelectionReveal = false
         isReady = false
@@ -3271,6 +3338,8 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
     func dismantle(scrollView: NativeEditorScrollView) {
         saveViewState()
+        pendingDocumentViewSession = nil
+        documentViewAttachGeneration &+= 1
         isReady = false
         debugGutterHoverDismissTask?.cancel()
         debugGutterHoverDismissTask = nil
@@ -3641,6 +3710,11 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
                   model.canUseSourceCommands else { return false }
             model.performSourceCommand(.formatSelection)
             return true
+        case .renameSymbol:
+            guard let model = configuredViewModel, model.activeDocumentId == currentDocumentId,
+                  model.canUseSourceCommands else { return false }
+            model.performSourceCommand(.rename)
+            return true
         case .moveDown:
             if let model = configuredViewModel, model.navigation.picker != nil {
                 model.navigation.movePickerSelection(1, in: model)
@@ -3870,7 +3944,7 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         let isDebugActive = controller.activeSession != nil || controller.isHistoricalMode
         let fileBreakpoints = renderSignature?.fileBreakpoints
             ?? (filePath.isEmpty ? [] : controller.breakpointsForFile(filePath))
-        var breakpointsByLine: [UInt32: BreakpointRecord] = [:]
+        var breakpointsByLine: [UInt32: SessionBreakpoint] = [:]
         breakpointsByLine.reserveCapacity(fileBreakpoints.count * 2)
         for record in fileBreakpoints {
             if let requested = record.requestedLine, breakpointsByLine[requested] == nil {
@@ -4495,20 +4569,30 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
 
     private func restoreScrollIfNeeded() {
         guard needsScrollRestore, let scrollView, let session else { return }
+        let textView = session.textView
+        let isAttached = scrollView.documentView === textView
+        // Keep the previous document in place until the deferred swap (#862).
+        // Before the first attach the clip view can still take the saved
+        // logical origin; the deferred attach re-clamps it against layout.
+        if !isAttached, scrollView.documentView != nil { return }
         let clipView = scrollView.contentView
         let visibleSize = Self.visibleViewportSize(of: clipView)
         guard visibleSize.width > 0 || visibleSize.height > 0 else { return }
-        let textView = session.textView
         let documentSize = textView.frame.size
         let target = session.hasSavedScrollOffset
             ? session.savedScrollOffset
             : NSPoint(x: 0, y: 0)
-        let maxX = max(0, documentSize.width - visibleSize.width)
-        let maxY = max(0, documentSize.height - visibleSize.height)
-        let clamped = NSPoint(
-            x: min(max(0, target.x), maxX),
-            y: min(max(0, target.y), maxY)
-        )
+        let clamped: NSPoint
+        if isAttached {
+            let maxX = max(0, documentSize.width - visibleSize.width)
+            let maxY = max(0, documentSize.height - visibleSize.height)
+            clamped = NSPoint(
+                x: min(max(0, target.x), maxX),
+                y: min(max(0, target.y), maxY)
+            )
+        } else {
+            clamped = NSPoint(x: max(0, target.x), y: max(0, target.y))
+        }
         let targetOrigin = Self.clipOrigin(forLogicalOffset: clamped, in: clipView)
         isApplyingScroll = true
         clipView.scroll(to: targetOrigin)
@@ -4519,7 +4603,9 @@ final class DocumentEditorCoordinator: NSObject, NSTextViewDelegate {
         session.hasSavedScrollOffset = true
         lastReportedScrollY = clamped.y
         needsScrollRestore = false
-        isReady = true
+        if isAttached {
+            isReady = true
+        }
     }
 
     // MARK: Cursor/ruler
@@ -4676,7 +4762,7 @@ public struct NativeDocumentEditor: View {
     static func shouldShowDebugOverlay(
         controller: DebugController,
         filePath: String,
-        fileBreakpoints: [BreakpointRecord],
+        fileBreakpoints: [SessionBreakpoint],
         filePinnedDataTips: [PinnedDataTipRecord],
         hoveredGutterLine: UInt32?
     ) -> Bool {

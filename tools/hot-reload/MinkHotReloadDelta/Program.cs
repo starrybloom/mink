@@ -9,6 +9,8 @@
 //   "references": [ "/abs/ref.dll" ],            // optional
 //   "assembly_name": "App",                       // optional
 //   "module_id": "<uuid>",                        // optional
+//   "history": [ [ { "file_path": "...", "text": "..." } ] ], // optional: files
+//                                                  // changed by each applied generation
 //   "generation": 1
 // }
 //
@@ -154,6 +156,9 @@ internal sealed class DeltaRequest
 
     [JsonPropertyName("module_id")]
     public string? ModuleId { get; set; }
+
+    [JsonPropertyName("history")]
+    public List<List<SourceFile>>? History { get; set; }
 
     [JsonPropertyName("generation")]
     public int Generation { get; set; }
@@ -346,32 +351,75 @@ internal sealed class DeltaEngine
             nullableContextOptions: NullableContextOptions.Enable);
         var parseOptions = new CSharpParseOptions(LanguageVersion.Preview);
 
-        var baselineTrees = new List<SyntaxTree>();
-        var updatedTrees = new List<SyntaxTree>();
-        foreach (SourceFile file in request.BaselineSources)
-        {
-            string key = NormalizePath(file.FilePath);
-            SourceFile updated = updatedByPath[key];
-            baselineTrees.Add(ParseTree(file, parseOptions));
-            updatedTrees.Add(ParseTree(updated, parseOptions));
-        }
-        CSharpCompilation baselineCompilation = CSharpCompilation.Create(
+        // The runtime applies deltas as a chain, so each generation must be
+        // emitted on top of the previous one: replay what was already applied.
+        var current = new Dictionary<string, SourceFile>(baselineByPath, StringComparer.Ordinal);
+        CSharpCompilation Compile() => CSharpCompilation.Create(
             info.AssemblyName,
-            baselineTrees,
-            references,
-            compilationOptions);
-        CSharpCompilation updatedCompilation = CSharpCompilation.Create(
-            info.AssemblyName,
-            updatedTrees,
+            request.BaselineSources.Select(
+                file => ParseTree(current[NormalizePath(file.FilePath)], parseOptions)),
             references,
             compilationOptions);
 
-        List<RudeEdit> baselineErrors = CompilationErrors(baselineCompilation);
+        CSharpCompilation previousCompilation = Compile();
+        List<RudeEdit> baselineErrors = CompilationErrors(previousCompilation);
         if (baselineErrors.Count > 0)
         {
             return DeltaResponse.Failure(
                 "Baseline sources failed to compile: " + baselineErrors[0].Message);
         }
+
+        using ModuleMetadata module = ModuleMetadata.CreateFromFile(request.BaselineAssemblyPath);
+        EmitBaseline baseline = EmitBaseline.CreateInitialBaseline(
+            previousCompilation,
+            module,
+            debugInformationProvider: static _ => default,
+            localSignatureProvider: static _ => default,
+            hasPortableDebugInformation: true);
+
+        foreach (List<SourceFile> step in request.History ?? new List<List<SourceFile>>())
+        {
+            foreach (SourceFile file in step)
+            {
+                current[NormalizePath(file.FilePath)] = file;
+            }
+            CSharpCompilation applied = Compile();
+            var replayEdits = new List<SemanticEdit>();
+            var replayRudeEdits = new List<RudeEdit>();
+            CompareModels(
+                BuildModel(previousCompilation), BuildModel(applied), replayEdits, replayRudeEdits);
+            if (replayRudeEdits.Count > 0)
+            {
+                return DeltaResponse.Failure("Could not replay an applied generation.");
+            }
+            if (replayEdits.Count > 0)
+            {
+                using var replayMetadata = new MemoryStream();
+                using var replayIl = new MemoryStream();
+                using var replayPdb = new MemoryStream();
+                EmitDifferenceResult replayed = applied.EmitDifference(
+                    baseline,
+                    replayEdits,
+                    isAddedSymbol: static _ => false,
+                    replayMetadata,
+                    replayIl,
+                    replayPdb,
+                    cancellationToken: default);
+                if (!replayed.Success || replayed.Baseline is null)
+                {
+                    return DeltaResponse.Failure("Could not replay an applied generation.");
+                }
+                baseline = replayed.Baseline;
+            }
+            previousCompilation = applied;
+        }
+
+        foreach (SourceFile file in request.BaselineSources)
+        {
+            string key = NormalizePath(file.FilePath);
+            current[key] = updatedByPath[key];
+        }
+        CSharpCompilation updatedCompilation = Compile();
         List<RudeEdit> updatedErrors = CompilationErrors(updatedCompilation);
         if (updatedErrors.Count > 0)
         {
@@ -380,7 +428,7 @@ internal sealed class DeltaEngine
 
         var edits = new List<SemanticEdit>();
         var rudeEdits = new List<RudeEdit>();
-        CompilationModel baselineModel = BuildModel(baselineCompilation);
+        CompilationModel baselineModel = BuildModel(previousCompilation);
         CompilationModel updatedModel = BuildModel(updatedCompilation);
         CompareModels(baselineModel, updatedModel, edits, rudeEdits);
         if (rudeEdits.Count > 0)
@@ -392,13 +440,6 @@ internal sealed class DeltaEngine
             return new DeltaResponse();
         }
 
-        using ModuleMetadata module = ModuleMetadata.CreateFromFile(request.BaselineAssemblyPath);
-        EmitBaseline baseline = EmitBaseline.CreateInitialBaseline(
-            baselineCompilation,
-            module,
-            debugInformationProvider: static _ => default,
-            localSignatureProvider: static _ => default,
-            hasPortableDebugInformation: true);
         using var metadataStream = new MemoryStream();
         using var ilStream = new MemoryStream();
         using var pdbStream = new MemoryStream();

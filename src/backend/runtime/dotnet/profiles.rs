@@ -62,6 +62,8 @@ pub struct LaunchProfileSummary {
     pub args: Vec<String>,
     pub args_display: String,
     pub application_url: Option<String>,
+    pub launch_browser: bool,
+    pub launch_url: Option<String>,
     pub executable_path: Option<String>,
     pub environment: Vec<LaunchEnvSummary>,
     pub masked_env_count: u32,
@@ -85,6 +87,8 @@ pub struct ResolvedLaunchProfile {
     pub args: Vec<String>,
     pub working_directory: PathBuf,
     pub application_url: Option<String>,
+    pub launch_browser: bool,
+    pub launch_url: Option<String>,
     pub executable_path: Option<PathBuf>,
     pub environment: Vec<(String, String)>,
     pub summary: LaunchProfileSummary,
@@ -107,6 +111,8 @@ impl fmt::Debug for ResolvedLaunchProfile {
             .field("args", &self.args)
             .field("working_directory", &self.working_directory)
             .field("application_url", &self.application_url)
+            .field("launch_browser", &self.launch_browser)
+            .field("launch_url", &self.launch_url)
             .field("executable_path", &self.executable_path)
             .field("environment", &masked_environment)
             .field("summary", &self.summary)
@@ -550,6 +556,8 @@ fn analyze_profile(
             args: Vec::new(),
             args_display: String::new(),
             application_url: None,
+            launch_browser: false,
+            launch_url: None,
             executable_path: None,
             environment: Vec::new(),
             masked_env_count: 0,
@@ -568,6 +576,8 @@ fn analyze_profile(
     let mut args = Vec::new();
     let mut resolved_working_directory = working_directory.clone();
     let mut application_url: Option<String> = None;
+    let mut launch_browser = false;
+    let mut launch_url: Option<String> = None;
     let mut executable_path_raw: Option<String> = None;
     let mut raw_environment: Vec<(String, String)> = Vec::new();
 
@@ -668,6 +678,45 @@ fn analyze_profile(
         }
     }
 
+    match object.get("launchBrowser") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(value)) => launch_browser = *value,
+        Some(other) => {
+            set_first_error(
+                &mut error,
+                name,
+                "launchBrowser",
+                compact_json(other),
+                format!(
+                    "Expected a boolean value, but found a {}.",
+                    json_type_name(other)
+                ),
+            );
+        }
+    }
+
+    match object.get("launchUrl") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                launch_url = Some(trimmed.to_string());
+            }
+        }
+        Some(other) => {
+            set_first_error(
+                &mut error,
+                name,
+                "launchUrl",
+                compact_json(other),
+                format!(
+                    "Expected a string value, but found a {}.",
+                    json_type_name(other)
+                ),
+            );
+        }
+    }
+
     match object.get("executablePath") {
         None | Some(Value::Null) => {}
         Some(Value::String(raw)) => {
@@ -757,6 +806,8 @@ fn analyze_profile(
         args: args.clone(),
         args_display,
         application_url: application_url.clone(),
+        launch_browser,
+        launch_url: launch_url.clone(),
         executable_path: executable_path_raw.clone(),
         environment,
         masked_env_count,
@@ -779,6 +830,8 @@ fn analyze_profile(
             args,
             working_directory: resolved_working_directory,
             application_url,
+            launch_browser,
+            launch_url,
             executable_path,
             environment: raw_environment,
             summary: summary.clone(),
@@ -857,6 +910,8 @@ fn synthesize_default_profile(context: &ProjectContext) -> ResolvedLaunchProfile
         args: Vec::new(),
         args_display: String::new(),
         application_url: None,
+        launch_browser: false,
+        launch_url: None,
         executable_path: None,
         environment: Vec::new(),
         masked_env_count: 0,
@@ -868,6 +923,8 @@ fn synthesize_default_profile(context: &ProjectContext) -> ResolvedLaunchProfile
         args: Vec::new(),
         working_directory,
         application_url: None,
+        launch_browser: false,
+        launch_url: None,
         executable_path: None,
         environment: Vec::new(),
         summary,

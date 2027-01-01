@@ -58,21 +58,29 @@ public enum DebugBreakpointSettingsValidation {
 public struct DebugBreakpointSettingsPeekView: View {
     @Bindable private var controller: DebugController
     public let availableWidth: CGFloat
+    public let maxHeight: CGFloat?
 
     @FocusState private var conditionFieldFocused: Bool
+    @State private var formBodyContentHeight: CGFloat = 0
 
     public static let preferredWidth: CGFloat = 520
+    private static let headerFooterChromeHeight: CGFloat = 32 + 42 + 2
 
-    public init(controller: DebugController, availableWidth: CGFloat = preferredWidth) {
+    public init(
+        controller: DebugController,
+        availableWidth: CGFloat = preferredWidth,
+        maxHeight: CGFloat? = nil
+    ) {
         self.controller = controller
         self.availableWidth = availableWidth
+        self.maxHeight = maxHeight
     }
 
     private var panelWidth: CGFloat {
         max(340, min(Self.preferredWidth, availableWidth - 24))
     }
 
-    private var editedRecord: BreakpointRecord? {
+    private var editedRecord: SessionBreakpoint? {
         guard let id = controller.editingBreakpointID else { return nil }
         return controller.breakpoints.first { $0.id == id }
     }
@@ -81,12 +89,21 @@ public struct DebugBreakpointSettingsPeekView: View {
         if let record = editedRecord {
             return DebugGutterOverlayHelpers.glyphKind(
                 for: record,
-                atLine: controller.editingBreakpointLocation?.line
+                atLine: controller.editingBreakpointLocation?.line,
+                isSessionActive: controller.hasLiveSession
             )
         }
         let hasCond = !controller.editingCondition.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || controller.editingHitCountOperator != nil
         return hasCond ? .conditionalVerified : .verified
+    }
+
+    private var isConditionalGlyph: Bool {
+        if let record = editedRecord {
+            return DebugGutterOverlayHelpers.hasConditionOrHitCount(record)
+        }
+        return !controller.editingCondition.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || controller.editingHitCountOperator != nil
     }
 
     private var locationCaption: String {
@@ -117,11 +134,28 @@ public struct DebugBreakpointSettingsPeekView: View {
         VStack(alignment: .leading, spacing: 0) {
             headerBar
             Divider().overlay(MinkPalette.popoverSeparator.color)
-            formBody
+            if let maxHeight {
+                let maxBodyHeight = max(0, maxHeight - Self.headerFooterChromeHeight)
+                ScrollView(.vertical) {
+                    formBody
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            if height > 0, abs(height - formBodyContentHeight) > 0.5 {
+                                formBodyContentHeight = height
+                            }
+                        }
+                }
+                .frame(height: min(formBodyContentHeight > 0 ? formBodyContentHeight : maxBodyHeight, maxBodyHeight))
+            } else {
+                formBody
+            }
             Divider().overlay(MinkPalette.popoverSeparator.color)
             footerBar
         }
         .frame(width: panelWidth, alignment: .leading)
+        // As tall as its content up to maxHeight; only the body scrolls past that.
+        .frame(maxHeight: maxHeight, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
+        .clipped()
         .background(MinkPalette.popoverSurface.color)
         .overlay {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -146,7 +180,12 @@ public struct DebugBreakpointSettingsPeekView: View {
 
     private var headerBar: some View {
         HStack(spacing: 8) {
-            DebugBreakpointGlyphView(kind: glyphKind, size: 12)
+            DebugBreakpointGlyphView(
+                kind: glyphKind,
+                isConditional: isConditionalGlyph,
+                isSessionActive: controller.hasLiveSession,
+                size: 12
+            )
 
             Text("Breakpoint Settings")
                 .font(MinkTypography.font(size: 12.5, weight: .semibold, family: .ui))

@@ -1112,14 +1112,21 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func close() 
     
     /**
-     * Adds a custom exception rule.
+     * Adds a custom exception rule, returning the current rules and an
+     * optional validation error when the name is invalid or duplicated.
      */
-    func debugAddCustomExceptionRule(exceptionType: String)  -> [ExceptionRule]
+    func debugAddCustomExceptionRule(exceptionType: String)  -> ExceptionRuleUpdateResult
     
     /**
      * Adds a watch expression.
+     * Watch edits only change the list; `debug_list_watches` evaluates it.
      */
     func debugAddWatch(expression: String)  -> [DebugWatchEntry]
+    
+    /**
+     * Whether the session's target can be sent standard input (#542).
+     */
+    func debugApplicationInput(sessionId: UInt64)  -> ApplicationInputStatus
     
     /**
      * Applies Hot Reload source updates to a running launched session.
@@ -1135,9 +1142,10 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugAttach(request: DebugAttachRequest)  -> DebugStartResult
     
     /**
-     * Clears the Debug Console for one session.
+     * Clears the Debug Console for one session and returns the last cleared
+     * console sequence number (0 for an unknown/empty session).
      */
-    func debugClearConsole(sessionId: UInt64) 
+    func debugClearConsole(sessionId: UInt64)  -> UInt64
     
     /**
      * Removes all pinned DataTips.
@@ -1196,7 +1204,8 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     
     /**
      * Reports exception filter capabilities for a session (or no active
-     * session when unspecified).
+     * session when unspecified). `is_known` stays false while no session is
+     * available or before the adapter has answered initialize.
      */
     func debugExceptionCapabilities(sessionId: UInt64?)  -> ExceptionCapabilities
     
@@ -1237,6 +1246,12 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugGetVariables(sessionId: UInt64, stopGeneration: UInt64, frameId: Int64, sourceFile: String?, pausedLine: UInt32?, sourceText: String?)  -> DebugVariablesSnapshot?
     
     /**
+     * Returns the current web-debugging browser/HTTPS readiness snapshot for
+     * a session (#825).
+     */
+    func debugGetWebLaunchState(sessionId: UInt64)  -> DebugWebLaunchSnapshot?
+    
+    /**
      * Returns historical snapshot navigation state for a session.
      */
     func debugHistoricalNavigationState(sessionId: UInt64)  -> HistoricalNavigationState
@@ -1268,8 +1283,10 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     
     /**
      * Lists pinned DataTips, refreshing them against the paused session.
+     * `current_file` and `current_method` are the selected frame's source
+     * file and name; a pin is evaluated only when both match.
      */
-    func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?, currentFile: String?)  -> [PinnedDataTipRecord]
+    func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?, currentFile: String?, currentMethod: String?)  -> [PinnedDataTipRecord]
     
     /**
      * Lists local processes available for attach, optionally filtered.
@@ -1287,14 +1304,20 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugListWatches(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?)  -> [DebugWatchEntry]
     
     /**
+     * Why Make Object ID and Delete Object ID are unavailable (#826).
+     */
+    func debugObjectIdLimitation()  -> String
+    
+    /**
      * Requests a pause of a running debug session.
      */
     func debugPause(sessionId: UInt64) 
     
     /**
-     * Pins a DataTip expression to a source location.
+     * Pins a DataTip expression to a source location. `method` is the frame
+     * name, passed only while paused in that file.
      */
-    func debugPinDatatip(canonicalPath: String, line: UInt32, expression: String)  -> [PinnedDataTipRecord]
+    func debugPinDatatip(canonicalPath: String, line: UInt32, expression: String, method: String?)  -> [PinnedDataTipRecord]
     
     /**
      * Queries the Debug Console for one session.
@@ -1305,6 +1328,12 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
      * Queries one session's Diagnostic Tools timeline.
      */
     func debugQueryTimelineEvents(sessionId: UInt64, categories: [DiagnosticEventCategory], search: String?, rangeStartMs: UInt64?, rangeEndMs: UInt64?)  -> [DiagnosticTimelineEvent]
+    
+    /**
+     * Re-runs the bounded HTTPS development-certificate check for a session
+     * after manual recovery without modifying trust settings (#825).
+     */
+    func debugRecheckWebLaunchCertificate(sessionId: UInt64)  -> DebugWebLaunchSnapshot?
     
     /**
      * Removes a custom exception rule.
@@ -1321,6 +1350,13 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
      * Reload helper directories without starting a session.
      */
     func debugResolveAdapter(bundledDebuggerDir: String?, bundledHotReloadDir: String?)  -> DebugAdapterResolution
+    
+    /**
+     * Resolves one CPU profile frame to a verified source definition (#833).
+     * Performs synchronous file/symbol I/O, so callers must invoke it off the
+     * UI/Main thread.
+     */
+    func debugResolveCpuFrameSource(sessionId: UInt64, identity: CpuFrameSourceIdentity?, isExternalCode: Bool, isUnresolved: Bool)  -> CpuFrameSourceResolution
     
     /**
      * Restarts a launched debug session using its original launch request.
@@ -1353,6 +1389,11 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
     func debugSelectSession(sessionId: UInt64)  -> DebugSessionSnapshot?
     
     /**
+     * Sends one line to one target's standard input. Call off the main thread.
+     */
+    func debugSendInput(sessionId: UInt64, processGeneration: UInt64, line: String)  -> ApplicationInputResult
+    
+    /**
      * Enables or disables every breakpoint.
      */
     func debugSetAllBreakpointsEnabled(enabled: Bool)  -> BreakpointUpdateEvent
@@ -1366,6 +1407,12 @@ public protocol WorkspaceToolsProtocol: AnyObject, Sendable {
      * Starts or stops opt-in CPU profiling for a session.
      */
     func debugSetCpuProfiling(sessionId: UInt64, enabled: Bool)  -> Bool
+    
+    /**
+     * Sets both break flags on every exception rule in one category and
+     * pushes changes to live sessions (#846).
+     */
+    func debugSetExceptionCategory(category: String, breakWhenThrown: Bool, breakOnUserUnhandled: Bool)  -> [ExceptionRule]
     
     /**
      * Updates one exception rule and pushes changes to live sessions.
@@ -1773,10 +1820,11 @@ open func close()  {try! rustCall() {
 }
     
     /**
-     * Adds a custom exception rule.
+     * Adds a custom exception rule, returning the current rules and an
+     * optional validation error when the name is invalid or duplicated.
      */
-open func debugAddCustomExceptionRule(exceptionType: String) -> [ExceptionRule]  {
-    return try!  FfiConverterSequenceTypeExceptionRule.lift(try! rustCall() {
+open func debugAddCustomExceptionRule(exceptionType: String) -> ExceptionRuleUpdateResult  {
+    return try!  FfiConverterTypeExceptionRuleUpdateResult_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_add_custom_exception_rule(
             self.uniffiCloneHandle(),
@@ -1787,6 +1835,7 @@ open func debugAddCustomExceptionRule(exceptionType: String) -> [ExceptionRule] 
     
     /**
      * Adds a watch expression.
+     * Watch edits only change the list; `debug_list_watches` evaluates it.
      */
 open func debugAddWatch(expression: String) -> [DebugWatchEntry]  {
     return try!  FfiConverterSequenceTypeDebugWatchEntry.lift(try! rustCall() {
@@ -1794,6 +1843,19 @@ open func debugAddWatch(expression: String) -> [DebugWatchEntry]  {
     uniffi_mink_runtime_fn_method_workspacetools_debug_add_watch(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(expression),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the session's target can be sent standard input (#542).
+     */
+open func debugApplicationInput(sessionId: UInt64) -> ApplicationInputStatus  {
+    return try!  FfiConverterTypeApplicationInputStatus_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_application_input(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
     )
 })
 }
@@ -1829,15 +1891,17 @@ open func debugAttach(request: DebugAttachRequest) -> DebugStartResult  {
 }
     
     /**
-     * Clears the Debug Console for one session.
+     * Clears the Debug Console for one session and returns the last cleared
+     * console sequence number (0 for an unknown/empty session).
      */
-open func debugClearConsole(sessionId: UInt64)  {try! rustCall() {
+open func debugClearConsole(sessionId: UInt64) -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_clear_console(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(sessionId),uniffiCallStatus
     )
-}
+})
 }
     
     /**
@@ -1993,7 +2057,8 @@ open func debugEvaluateQuickWatch(sessionId: UInt64, stopGeneration: UInt64, fra
     
     /**
      * Reports exception filter capabilities for a session (or no active
-     * session when unspecified).
+     * session when unspecified). `is_known` stays false while no session is
+     * available or before the adapter has answered initialize.
      */
 open func debugExceptionCapabilities(sessionId: UInt64?) -> ExceptionCapabilities  {
     return try!  FfiConverterTypeExceptionCapabilities_lift(try! rustCall() {
@@ -2118,6 +2183,20 @@ open func debugGetVariables(sessionId: UInt64, stopGeneration: UInt64, frameId: 
 }
     
     /**
+     * Returns the current web-debugging browser/HTTPS readiness snapshot for
+     * a session (#825).
+     */
+open func debugGetWebLaunchState(sessionId: UInt64) -> DebugWebLaunchSnapshot?  {
+    return try!  FfiConverterOptionTypeDebugWebLaunchSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_get_web_launch_state(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Returns historical snapshot navigation state for a session.
      */
 open func debugHistoricalNavigationState(sessionId: UInt64) -> HistoricalNavigationState  {
@@ -2197,8 +2276,10 @@ open func debugListMemorySnapshots(sessionId: UInt64) -> [MemorySnapshotSummary]
     
     /**
      * Lists pinned DataTips, refreshing them against the paused session.
+     * `current_file` and `current_method` are the selected frame's source
+     * file and name; a pin is evaluated only when both match.
      */
-open func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?, currentFile: String?) -> [PinnedDataTipRecord]  {
+open func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, frameId: Int64?, currentFile: String?, currentMethod: String? = nil) -> [PinnedDataTipRecord]  {
     return try!  FfiConverterSequenceTypePinnedDataTipRecord.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_list_pinned_datatips(
@@ -2206,7 +2287,8 @@ open func debugListPinnedDatatips(sessionId: UInt64?, stopGeneration: UInt64?, f
         FfiConverterOptionUInt64.lower(sessionId),
         FfiConverterOptionUInt64.lower(stopGeneration),
         FfiConverterOptionInt64.lower(frameId),
-        FfiConverterOptionString.lower(currentFile),uniffiCallStatus
+        FfiConverterOptionString.lower(currentFile),
+        FfiConverterOptionString.lower(currentMethod),uniffiCallStatus
     )
 })
 }
@@ -2253,6 +2335,18 @@ open func debugListWatches(sessionId: UInt64?, stopGeneration: UInt64?, frameId:
 }
     
     /**
+     * Why Make Object ID and Delete Object ID are unavailable (#826).
+     */
+open func debugObjectIdLimitation() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_object_id_limitation(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Requests a pause of a running debug session.
      */
 open func debugPause(sessionId: UInt64)  {try! rustCall() {
@@ -2265,16 +2359,18 @@ open func debugPause(sessionId: UInt64)  {try! rustCall() {
 }
     
     /**
-     * Pins a DataTip expression to a source location.
+     * Pins a DataTip expression to a source location. `method` is the frame
+     * name, passed only while paused in that file.
      */
-open func debugPinDatatip(canonicalPath: String, line: UInt32, expression: String) -> [PinnedDataTipRecord]  {
+open func debugPinDatatip(canonicalPath: String, line: UInt32, expression: String, method: String? = nil) -> [PinnedDataTipRecord]  {
     return try!  FfiConverterSequenceTypePinnedDataTipRecord.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_mink_runtime_fn_method_workspacetools_debug_pin_datatip(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(canonicalPath),
         FfiConverterUInt32.lower(line),
-        FfiConverterString.lower(expression),uniffiCallStatus
+        FfiConverterString.lower(expression),
+        FfiConverterOptionString.lower(method),uniffiCallStatus
     )
 })
 }
@@ -2307,6 +2403,20 @@ open func debugQueryTimelineEvents(sessionId: UInt64, categories: [DiagnosticEve
         FfiConverterOptionString.lower(search),
         FfiConverterOptionUInt64.lower(rangeStartMs),
         FfiConverterOptionUInt64.lower(rangeEndMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Re-runs the bounded HTTPS development-certificate check for a session
+     * after manual recovery without modifying trust settings (#825).
+     */
+open func debugRecheckWebLaunchCertificate(sessionId: UInt64) -> DebugWebLaunchSnapshot?  {
+    return try!  FfiConverterOptionTypeDebugWebLaunchSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_recheck_web_launch_certificate(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),uniffiCallStatus
     )
 })
 }
@@ -2348,6 +2458,24 @@ open func debugResolveAdapter(bundledDebuggerDir: String?, bundledHotReloadDir: 
             self.uniffiCloneHandle(),
         FfiConverterOptionString.lower(bundledDebuggerDir),
         FfiConverterOptionString.lower(bundledHotReloadDir),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Resolves one CPU profile frame to a verified source definition (#833).
+     * Performs synchronous file/symbol I/O, so callers must invoke it off the
+     * UI/Main thread.
+     */
+open func debugResolveCpuFrameSource(sessionId: UInt64, identity: CpuFrameSourceIdentity?, isExternalCode: Bool, isUnresolved: Bool) -> CpuFrameSourceResolution  {
+    return try!  FfiConverterTypeCpuFrameSourceResolution_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_resolve_cpu_frame_source(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterOptionTypeCpuFrameSourceIdentity.lower(identity),
+        FfiConverterBool.lower(isExternalCode),
+        FfiConverterBool.lower(isUnresolved),uniffiCallStatus
     )
 })
 }
@@ -2433,6 +2561,21 @@ open func debugSelectSession(sessionId: UInt64) -> DebugSessionSnapshot?  {
 }
     
     /**
+     * Sends one line to one target's standard input. Call off the main thread.
+     */
+open func debugSendInput(sessionId: UInt64, processGeneration: UInt64, line: String) -> ApplicationInputResult  {
+    return try!  FfiConverterTypeApplicationInputResult_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_send_input(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(sessionId),
+        FfiConverterUInt64.lower(processGeneration),
+        FfiConverterString.lower(line),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Enables or disables every breakpoint.
      */
 open func debugSetAllBreakpointsEnabled(enabled: Bool) -> BreakpointUpdateEvent  {
@@ -2469,6 +2612,22 @@ open func debugSetCpuProfiling(sessionId: UInt64, enabled: Bool) -> Bool  {
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(sessionId),
         FfiConverterBool.lower(enabled),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Sets both break flags on every exception rule in one category and
+     * pushes changes to live sessions (#846).
+     */
+open func debugSetExceptionCategory(category: String, breakWhenThrown: Bool, breakOnUserUnhandled: Bool) -> [ExceptionRule]  {
+    return try!  FfiConverterSequenceTypeExceptionRule.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_mink_runtime_fn_method_workspacetools_debug_set_exception_category(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(category),
+        FfiConverterBool.lower(breakWhenThrown),
+        FfiConverterBool.lower(breakOnUserUnhandled),uniffiCallStatus
     )
 })
 }
@@ -3263,40 +3422,250 @@ public func FfiConverterTypeWorkspaceTools_lift(_ handle: UInt64) throws -> Work
 
 
 
+public struct ApplicationInputResult: Equatable, Hashable {
+    public var accepted: Bool
+    public var state: ApplicationInputState
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(accepted: Bool, state: ApplicationInputState, message: String) {
+        self.accepted = accepted
+        self.state = state
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ApplicationInputResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeApplicationInputResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ApplicationInputResult {
+        return
+            try ApplicationInputResult(
+                accepted: FfiConverterBool.read(from: &buf), 
+                state: FfiConverterTypeApplicationInputState.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ApplicationInputResult, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.accepted, into: &buf)
+        FfiConverterTypeApplicationInputState.write(value.state, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeApplicationInputResult_lift(_ buf: RustBuffer) throws -> ApplicationInputResult {
+    return try FfiConverterTypeApplicationInputResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeApplicationInputResult_lower(_ value: ApplicationInputResult) -> RustBuffer {
+    return FfiConverterTypeApplicationInputResult.lower(value)
+}
+
+
+public struct ApplicationInputStatus: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var state: ApplicationInputState
+    /**
+     * Identifies this launch's input; 0 when there is none.
+     */
+    public var processGeneration: UInt64
+    public var processId: UInt32?
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, state: ApplicationInputState, 
+        /**
+         * Identifies this launch's input; 0 when there is none.
+         */processGeneration: UInt64, processId: UInt32?, message: String) {
+        self.sessionId = sessionId
+        self.state = state
+        self.processGeneration = processGeneration
+        self.processId = processId
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ApplicationInputStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeApplicationInputStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ApplicationInputStatus {
+        return
+            try ApplicationInputStatus(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                state: FfiConverterTypeApplicationInputState.read(from: &buf), 
+                processGeneration: FfiConverterUInt64.read(from: &buf), 
+                processId: FfiConverterOptionUInt32.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ApplicationInputStatus, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterTypeApplicationInputState.write(value.state, into: &buf)
+        FfiConverterUInt64.write(value.processGeneration, into: &buf)
+        FfiConverterOptionUInt32.write(value.processId, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeApplicationInputStatus_lift(_ buf: RustBuffer) throws -> ApplicationInputStatus {
+    return try FfiConverterTypeApplicationInputStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeApplicationInputStatus_lower(_ value: ApplicationInputStatus) -> RustBuffer {
+    return FfiConverterTypeApplicationInputStatus.lower(value)
+}
+
+
 /**
- * Canonical breakpoint record emitted to the UI.
+ * How one debug session bound a breakpoint.
+ */
+public struct BreakpointBinding: Equatable, Hashable {
+    public var breakpointId: String
+    public var sessionId: UInt64
+    public var state: BreakpointVerificationState
+    public var boundLine: UInt32?
+    public var message: String?
+    /**
+     * Source file a function breakpoint resolved to.
+     */
+    public var sourcePath: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(breakpointId: String, sessionId: UInt64, state: BreakpointVerificationState, boundLine: UInt32?, message: String?, 
+        /**
+         * Source file a function breakpoint resolved to.
+         */sourcePath: String?) {
+        self.breakpointId = breakpointId
+        self.sessionId = sessionId
+        self.state = state
+        self.boundLine = boundLine
+        self.message = message
+        self.sourcePath = sourcePath
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BreakpointBinding: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBreakpointBinding: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BreakpointBinding {
+        return
+            try BreakpointBinding(
+                breakpointId: FfiConverterString.read(from: &buf), 
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                state: FfiConverterTypeBreakpointVerificationState.read(from: &buf), 
+                boundLine: FfiConverterOptionUInt32.read(from: &buf), 
+                message: FfiConverterOptionString.read(from: &buf), 
+                sourcePath: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BreakpointBinding, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.breakpointId, into: &buf)
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterTypeBreakpointVerificationState.write(value.state, into: &buf)
+        FfiConverterOptionUInt32.write(value.boundLine, into: &buf)
+        FfiConverterOptionString.write(value.message, into: &buf)
+        FfiConverterOptionString.write(value.sourcePath, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBreakpointBinding_lift(_ buf: RustBuffer) throws -> BreakpointBinding {
+    return try FfiConverterTypeBreakpointBinding.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBreakpointBinding_lower(_ value: BreakpointBinding) -> RustBuffer {
+    return FfiConverterTypeBreakpointBinding.lower(value)
+}
+
+
+/**
+ * Saved breakpoint definition. What an adapter made of it lives in
+ * [`BreakpointBinding`], one per session.
  */
 public struct BreakpointRecord: Equatable, Hashable {
     public var id: String
     public var kind: BreakpointKind
     public var canonicalPath: String?
     public var requestedLine: UInt32?
-    public var boundLine: UInt32?
     public var functionName: String?
     public var enabled: Bool
     public var condition: String?
     public var hitCountOperator: HitCountOperator?
     public var hitCountValue: UInt32?
-    public var verificationState: BreakpointVerificationState
-    public var verificationMessage: String?
-    public var sessionId: UInt64?
+    /**
+     * Why the definition cannot be sent to any adapter.
+     */
+    public var validationError: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, kind: BreakpointKind, canonicalPath: String?, requestedLine: UInt32?, boundLine: UInt32?, functionName: String?, enabled: Bool, condition: String?, hitCountOperator: HitCountOperator?, hitCountValue: UInt32?, verificationState: BreakpointVerificationState, verificationMessage: String?, sessionId: UInt64?) {
+    public init(id: String, kind: BreakpointKind, canonicalPath: String?, requestedLine: UInt32?, functionName: String?, enabled: Bool, condition: String?, hitCountOperator: HitCountOperator?, hitCountValue: UInt32?, 
+        /**
+         * Why the definition cannot be sent to any adapter.
+         */validationError: String?) {
         self.id = id
         self.kind = kind
         self.canonicalPath = canonicalPath
         self.requestedLine = requestedLine
-        self.boundLine = boundLine
         self.functionName = functionName
         self.enabled = enabled
         self.condition = condition
         self.hitCountOperator = hitCountOperator
         self.hitCountValue = hitCountValue
-        self.verificationState = verificationState
-        self.verificationMessage = verificationMessage
-        self.sessionId = sessionId
+        self.validationError = validationError
     }
 
     
@@ -3319,15 +3688,12 @@ public struct FfiConverterTypeBreakpointRecord: FfiConverterRustBuffer {
                 kind: FfiConverterTypeBreakpointKind.read(from: &buf), 
                 canonicalPath: FfiConverterOptionString.read(from: &buf), 
                 requestedLine: FfiConverterOptionUInt32.read(from: &buf), 
-                boundLine: FfiConverterOptionUInt32.read(from: &buf), 
                 functionName: FfiConverterOptionString.read(from: &buf), 
                 enabled: FfiConverterBool.read(from: &buf), 
                 condition: FfiConverterOptionString.read(from: &buf), 
                 hitCountOperator: FfiConverterOptionTypeHitCountOperator.read(from: &buf), 
                 hitCountValue: FfiConverterOptionUInt32.read(from: &buf), 
-                verificationState: FfiConverterTypeBreakpointVerificationState.read(from: &buf), 
-                verificationMessage: FfiConverterOptionString.read(from: &buf), 
-                sessionId: FfiConverterOptionUInt64.read(from: &buf)
+                validationError: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -3336,15 +3702,12 @@ public struct FfiConverterTypeBreakpointRecord: FfiConverterRustBuffer {
         FfiConverterTypeBreakpointKind.write(value.kind, into: &buf)
         FfiConverterOptionString.write(value.canonicalPath, into: &buf)
         FfiConverterOptionUInt32.write(value.requestedLine, into: &buf)
-        FfiConverterOptionUInt32.write(value.boundLine, into: &buf)
         FfiConverterOptionString.write(value.functionName, into: &buf)
         FfiConverterBool.write(value.enabled, into: &buf)
         FfiConverterOptionString.write(value.condition, into: &buf)
         FfiConverterOptionTypeHitCountOperator.write(value.hitCountOperator, into: &buf)
         FfiConverterOptionUInt32.write(value.hitCountValue, into: &buf)
-        FfiConverterTypeBreakpointVerificationState.write(value.verificationState, into: &buf)
-        FfiConverterOptionString.write(value.verificationMessage, into: &buf)
-        FfiConverterOptionUInt64.write(value.sessionId, into: &buf)
+        FfiConverterOptionString.write(value.validationError, into: &buf)
     }
 }
 
@@ -3369,16 +3732,32 @@ public func FfiConverterTypeBreakpointRecord_lift(_ buf: RustBuffer) throws -> B
  */
 public struct BreakpointUpdateEvent: Equatable, Hashable {
     public var workspacePath: String
+    /**
+     * Session whose bindings changed, if the update came from one.
+     */
     public var sessionId: UInt64?
     public var breakpoints: [BreakpointRecord]
+    /**
+     * Bindings of every live session. A breakpoint without an entry for a
+     * session is not bound in it.
+     */
+    public var bindings: [BreakpointBinding]
     public var warningMessage: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(workspacePath: String, sessionId: UInt64?, breakpoints: [BreakpointRecord], warningMessage: String?) {
+    public init(workspacePath: String, 
+        /**
+         * Session whose bindings changed, if the update came from one.
+         */sessionId: UInt64?, breakpoints: [BreakpointRecord], 
+        /**
+         * Bindings of every live session. A breakpoint without an entry for a
+         * session is not bound in it.
+         */bindings: [BreakpointBinding], warningMessage: String?) {
         self.workspacePath = workspacePath
         self.sessionId = sessionId
         self.breakpoints = breakpoints
+        self.bindings = bindings
         self.warningMessage = warningMessage
     }
 
@@ -3401,6 +3780,7 @@ public struct FfiConverterTypeBreakpointUpdateEvent: FfiConverterRustBuffer {
                 workspacePath: FfiConverterString.read(from: &buf), 
                 sessionId: FfiConverterOptionUInt64.read(from: &buf), 
                 breakpoints: FfiConverterSequenceTypeBreakpointRecord.read(from: &buf), 
+                bindings: FfiConverterSequenceTypeBreakpointBinding.read(from: &buf), 
                 warningMessage: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -3409,6 +3789,7 @@ public struct FfiConverterTypeBreakpointUpdateEvent: FfiConverterRustBuffer {
         FfiConverterString.write(value.workspacePath, into: &buf)
         FfiConverterOptionUInt64.write(value.sessionId, into: &buf)
         FfiConverterSequenceTypeBreakpointRecord.write(value.breakpoints, into: &buf)
+        FfiConverterSequenceTypeBreakpointBinding.write(value.bindings, into: &buf)
         FfiConverterOptionString.write(value.warningMessage, into: &buf)
     }
 }
@@ -3499,6 +3880,210 @@ public func FfiConverterTypeBuildDiagnosticsUpdate_lift(_ buf: RustBuffer) throw
 
 
 /**
+ * Identity retained from EventPipe method/module metadata for resolving a
+ * CPU profile frame to its verified source definition (#833).
+ */
+public struct CpuFrameSourceIdentity: Equatable, Hashable {
+    public var moduleId: UInt64
+    public var methodToken: UInt32
+    public var methodSignature: String
+    public var moduleLoadGeneration: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(moduleId: UInt64, methodToken: UInt32, methodSignature: String, moduleLoadGeneration: UInt64) {
+        self.moduleId = moduleId
+        self.methodToken = methodToken
+        self.methodSignature = methodSignature
+        self.moduleLoadGeneration = moduleLoadGeneration
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CpuFrameSourceIdentity: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCpuFrameSourceIdentity: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CpuFrameSourceIdentity {
+        return
+            try CpuFrameSourceIdentity(
+                moduleId: FfiConverterUInt64.read(from: &buf), 
+                methodToken: FfiConverterUInt32.read(from: &buf), 
+                methodSignature: FfiConverterString.read(from: &buf), 
+                moduleLoadGeneration: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CpuFrameSourceIdentity, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.moduleId, into: &buf)
+        FfiConverterUInt32.write(value.methodToken, into: &buf)
+        FfiConverterString.write(value.methodSignature, into: &buf)
+        FfiConverterUInt64.write(value.moduleLoadGeneration, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCpuFrameSourceIdentity_lift(_ buf: RustBuffer) throws -> CpuFrameSourceIdentity {
+    return try FfiConverterTypeCpuFrameSourceIdentity.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCpuFrameSourceIdentity_lower(_ value: CpuFrameSourceIdentity) -> RustBuffer {
+    return FfiConverterTypeCpuFrameSourceIdentity.lower(value)
+}
+
+
+/**
+ * Verified source definition for one CPU profile frame.
+ */
+public struct CpuFrameSourceLocation: Equatable, Hashable {
+    public var filePath: String
+    public var line: UInt32
+    public var column: UInt32?
+    public var moduleMvid: String
+    public var isAsyncStateMachine: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(filePath: String, line: UInt32, column: UInt32?, moduleMvid: String, isAsyncStateMachine: Bool) {
+        self.filePath = filePath
+        self.line = line
+        self.column = column
+        self.moduleMvid = moduleMvid
+        self.isAsyncStateMachine = isAsyncStateMachine
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CpuFrameSourceLocation: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCpuFrameSourceLocation: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CpuFrameSourceLocation {
+        return
+            try CpuFrameSourceLocation(
+                filePath: FfiConverterString.read(from: &buf), 
+                line: FfiConverterUInt32.read(from: &buf), 
+                column: FfiConverterOptionUInt32.read(from: &buf), 
+                moduleMvid: FfiConverterString.read(from: &buf), 
+                isAsyncStateMachine: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CpuFrameSourceLocation, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.filePath, into: &buf)
+        FfiConverterUInt32.write(value.line, into: &buf)
+        FfiConverterOptionUInt32.write(value.column, into: &buf)
+        FfiConverterString.write(value.moduleMvid, into: &buf)
+        FfiConverterBool.write(value.isAsyncStateMachine, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCpuFrameSourceLocation_lift(_ buf: RustBuffer) throws -> CpuFrameSourceLocation {
+    return try FfiConverterTypeCpuFrameSourceLocation.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCpuFrameSourceLocation_lower(_ value: CpuFrameSourceLocation) -> RustBuffer {
+    return FfiConverterTypeCpuFrameSourceLocation.lower(value)
+}
+
+
+/**
+ * Result of resolving one CPU profile frame source off the UI thread.
+ */
+public struct CpuFrameSourceResolution: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var resolved: Bool
+    public var location: CpuFrameSourceLocation?
+    public var unavailableReason: CpuFrameSourceUnavailableReason?
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, resolved: Bool, location: CpuFrameSourceLocation?, unavailableReason: CpuFrameSourceUnavailableReason?, message: String) {
+        self.sessionId = sessionId
+        self.resolved = resolved
+        self.location = location
+        self.unavailableReason = unavailableReason
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CpuFrameSourceResolution: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCpuFrameSourceResolution: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CpuFrameSourceResolution {
+        return
+            try CpuFrameSourceResolution(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                resolved: FfiConverterBool.read(from: &buf), 
+                location: FfiConverterOptionTypeCpuFrameSourceLocation.read(from: &buf), 
+                unavailableReason: FfiConverterOptionTypeCpuFrameSourceUnavailableReason.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CpuFrameSourceResolution, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterBool.write(value.resolved, into: &buf)
+        FfiConverterOptionTypeCpuFrameSourceLocation.write(value.location, into: &buf)
+        FfiConverterOptionTypeCpuFrameSourceUnavailableReason.write(value.unavailableReason, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCpuFrameSourceResolution_lift(_ buf: RustBuffer) throws -> CpuFrameSourceResolution {
+    return try FfiConverterTypeCpuFrameSourceResolution.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCpuFrameSourceResolution_lower(_ value: CpuFrameSourceResolution) -> RustBuffer {
+    return FfiConverterTypeCpuFrameSourceResolution.lower(value)
+}
+
+
+/**
  * One node in the CPU profiler call tree.
  */
 public struct CpuProfileNode: Equatable, Hashable {
@@ -3513,11 +4098,12 @@ public struct CpuProfileNode: Equatable, Hashable {
     public var isUnresolved: Bool
     public var sourceFile: String?
     public var sourceLine: UInt32?
+    public var sourceIdentity: CpuFrameSourceIdentity?
     public var children: [CpuProfileNode]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, functionName: String, moduleName: String, totalCpuMs: Double, totalCpuPercent: Double, selfCpuMs: Double, selfCpuPercent: Double, isExternalCode: Bool, isUnresolved: Bool, sourceFile: String?, sourceLine: UInt32?, children: [CpuProfileNode]) {
+    public init(id: String, functionName: String, moduleName: String, totalCpuMs: Double, totalCpuPercent: Double, selfCpuMs: Double, selfCpuPercent: Double, isExternalCode: Bool, isUnresolved: Bool, sourceFile: String?, sourceLine: UInt32?, sourceIdentity: CpuFrameSourceIdentity?, children: [CpuProfileNode]) {
         self.id = id
         self.functionName = functionName
         self.moduleName = moduleName
@@ -3529,6 +4115,7 @@ public struct CpuProfileNode: Equatable, Hashable {
         self.isUnresolved = isUnresolved
         self.sourceFile = sourceFile
         self.sourceLine = sourceLine
+        self.sourceIdentity = sourceIdentity
         self.children = children
     }
 
@@ -3559,6 +4146,7 @@ public struct FfiConverterTypeCpuProfileNode: FfiConverterRustBuffer {
                 isUnresolved: FfiConverterBool.read(from: &buf), 
                 sourceFile: FfiConverterOptionString.read(from: &buf), 
                 sourceLine: FfiConverterOptionUInt32.read(from: &buf), 
+                sourceIdentity: FfiConverterOptionTypeCpuFrameSourceIdentity.read(from: &buf), 
                 children: FfiConverterSequenceTypeCpuProfileNode.read(from: &buf)
         )
     }
@@ -3575,6 +4163,7 @@ public struct FfiConverterTypeCpuProfileNode: FfiConverterRustBuffer {
         FfiConverterBool.write(value.isUnresolved, into: &buf)
         FfiConverterOptionString.write(value.sourceFile, into: &buf)
         FfiConverterOptionUInt32.write(value.sourceLine, into: &buf)
+        FfiConverterOptionTypeCpuFrameSourceIdentity.write(value.sourceIdentity, into: &buf)
         FfiConverterSequenceTypeCpuProfileNode.write(value.children, into: &buf)
     }
 }
@@ -3606,10 +4195,19 @@ public struct CpuProfileSnapshot: Equatable, Hashable {
     public var totalSamples: UInt64
     public var hotPaths: [CpuProfileNode]
     public var callTree: [CpuProfileNode]
+    /**
+     * Samples held for the session regardless of the range, so that an empty
+     * interval can be told apart from no data (#879).
+     */
+    public var sessionSampleCount: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(sessionId: UInt64, isRecording: Bool, rangeStartMs: UInt64, rangeEndMs: UInt64, totalSamples: UInt64, hotPaths: [CpuProfileNode], callTree: [CpuProfileNode]) {
+    public init(sessionId: UInt64, isRecording: Bool, rangeStartMs: UInt64, rangeEndMs: UInt64, totalSamples: UInt64, hotPaths: [CpuProfileNode], callTree: [CpuProfileNode], 
+        /**
+         * Samples held for the session regardless of the range, so that an empty
+         * interval can be told apart from no data (#879).
+         */sessionSampleCount: UInt64 = UInt64(0)) {
         self.sessionId = sessionId
         self.isRecording = isRecording
         self.rangeStartMs = rangeStartMs
@@ -3617,6 +4215,7 @@ public struct CpuProfileSnapshot: Equatable, Hashable {
         self.totalSamples = totalSamples
         self.hotPaths = hotPaths
         self.callTree = callTree
+        self.sessionSampleCount = sessionSampleCount
     }
 
     
@@ -3641,7 +4240,8 @@ public struct FfiConverterTypeCpuProfileSnapshot: FfiConverterRustBuffer {
                 rangeEndMs: FfiConverterUInt64.read(from: &buf), 
                 totalSamples: FfiConverterUInt64.read(from: &buf), 
                 hotPaths: FfiConverterSequenceTypeCpuProfileNode.read(from: &buf), 
-                callTree: FfiConverterSequenceTypeCpuProfileNode.read(from: &buf)
+                callTree: FfiConverterSequenceTypeCpuProfileNode.read(from: &buf), 
+                sessionSampleCount: FfiConverterUInt64.read(from: &buf)
         )
     }
 
@@ -3653,6 +4253,7 @@ public struct FfiConverterTypeCpuProfileSnapshot: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.totalSamples, into: &buf)
         FfiConverterSequenceTypeCpuProfileNode.write(value.hotPaths, into: &buf)
         FfiConverterSequenceTypeCpuProfileNode.write(value.callTree, into: &buf)
+        FfiConverterUInt64.write(value.sessionSampleCount, into: &buf)
     }
 }
 
@@ -3881,7 +4482,68 @@ public func FfiConverterTypeDebugAttachRequest_lift(_ buf: RustBuffer) throws ->
 
 
 /**
- * Payload for [`crate::events::Event::DebugConsoleAppended`] (#824).
+ * Payload for [`crate::events::Event::DebugConsoleBatchAppended`] (#858).
+ */
+public struct DebugConsoleBatchAppended: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var entries: [DebugConsoleEntry]
+    public var evictedCount: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, entries: [DebugConsoleEntry], evictedCount: UInt64) {
+        self.sessionId = sessionId
+        self.entries = entries
+        self.evictedCount = evictedCount
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DebugConsoleBatchAppended: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugConsoleBatchAppended: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugConsoleBatchAppended {
+        return
+            try DebugConsoleBatchAppended(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                entries: FfiConverterSequenceTypeDebugConsoleEntry.read(from: &buf), 
+                evictedCount: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DebugConsoleBatchAppended, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterSequenceTypeDebugConsoleEntry.write(value.entries, into: &buf)
+        FfiConverterUInt64.write(value.evictedCount, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugConsoleBatchAppended_lift(_ buf: RustBuffer) throws -> DebugConsoleBatchAppended {
+    return try FfiConverterTypeDebugConsoleBatchAppended.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugConsoleBatchAppended_lower(_ value: DebugConsoleBatchAppended) -> RustBuffer {
+    return FfiConverterTypeDebugConsoleBatchAppended.lower(value)
+}
+
+
+/**
+ * One Debug Console row carried in a batch (#824, #858).
  */
 public struct DebugConsoleEntry: Equatable, Hashable {
     public var sessionId: UInt64
@@ -4201,6 +4863,71 @@ public func FfiConverterTypeDebugHistoricalSnapshot_lift(_ buf: RustBuffer) thro
 
 
 /**
+ * Payload for [`crate::events::Event::DebugHistoricalSnapshotRecorded`] (#850).
+ */
+public struct DebugHistoricalSnapshotRecorded: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var snapshotId: UInt64
+    public var timelineEventId: UInt64
+    public var navigationState: HistoricalNavigationState
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, snapshotId: UInt64, timelineEventId: UInt64, navigationState: HistoricalNavigationState) {
+        self.sessionId = sessionId
+        self.snapshotId = snapshotId
+        self.timelineEventId = timelineEventId
+        self.navigationState = navigationState
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DebugHistoricalSnapshotRecorded: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugHistoricalSnapshotRecorded: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugHistoricalSnapshotRecorded {
+        return
+            try DebugHistoricalSnapshotRecorded(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                snapshotId: FfiConverterUInt64.read(from: &buf), 
+                timelineEventId: FfiConverterUInt64.read(from: &buf), 
+                navigationState: FfiConverterTypeHistoricalNavigationState.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DebugHistoricalSnapshotRecorded, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterUInt64.write(value.snapshotId, into: &buf)
+        FfiConverterUInt64.write(value.timelineEventId, into: &buf)
+        FfiConverterTypeHistoricalNavigationState.write(value.navigationState, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugHistoricalSnapshotRecorded_lift(_ buf: RustBuffer) throws -> DebugHistoricalSnapshotRecorded {
+    return try FfiConverterTypeDebugHistoricalSnapshotRecorded.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugHistoricalSnapshotRecorded_lower(_ value: DebugHistoricalSnapshotRecorded) -> RustBuffer {
+    return FfiConverterTypeDebugHistoricalSnapshotRecorded.lower(value)
+}
+
+
+/**
  * Request to launch a .NET project under the debugger.
  */
 public struct DebugLaunchRequest: Equatable, Hashable {
@@ -4220,10 +4947,26 @@ public struct DebugLaunchRequest: Equatable, Hashable {
     public var diagnosticToolsEnabled: Bool
     public var bundledDebuggerDir: String?
     public var bundledHotReloadDir: String?
+    /**
+     * Give the target a standard input that `debug_send_input` writes to (#542).
+     */
+    public var applicationInput: Bool
+    /**
+     * Immutable launch profile metadata used for web debugging (#825).
+     */
+    public var applicationUrl: String?
+    public var launchBrowser: Bool
+    public var launchUrl: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(projectPath: String, targetPath: String, programPath: String, workingDir: String, args: [String], env: [DebugEnvVar], configuration: String, framework: String?, profileName: String?, stopAtEntry: Bool, justMyCode: Bool, stepOverPropertiesAndOperators: Bool, hotReloadEnabled: Bool, diagnosticToolsEnabled: Bool, bundledDebuggerDir: String?, bundledHotReloadDir: String?) {
+    public init(projectPath: String, targetPath: String, programPath: String, workingDir: String, args: [String], env: [DebugEnvVar], configuration: String, framework: String?, profileName: String?, stopAtEntry: Bool, justMyCode: Bool, stepOverPropertiesAndOperators: Bool, hotReloadEnabled: Bool, diagnosticToolsEnabled: Bool, bundledDebuggerDir: String?, bundledHotReloadDir: String?, 
+        /**
+         * Give the target a standard input that `debug_send_input` writes to (#542).
+         */applicationInput: Bool = false, 
+        /**
+         * Immutable launch profile metadata used for web debugging (#825).
+         */applicationUrl: String? = nil, launchBrowser: Bool = false, launchUrl: String? = nil) {
         self.projectPath = projectPath
         self.targetPath = targetPath
         self.programPath = programPath
@@ -4240,6 +4983,10 @@ public struct DebugLaunchRequest: Equatable, Hashable {
         self.diagnosticToolsEnabled = diagnosticToolsEnabled
         self.bundledDebuggerDir = bundledDebuggerDir
         self.bundledHotReloadDir = bundledHotReloadDir
+        self.applicationInput = applicationInput
+        self.applicationUrl = applicationUrl
+        self.launchBrowser = launchBrowser
+        self.launchUrl = launchUrl
     }
 
     
@@ -4273,7 +5020,11 @@ public struct FfiConverterTypeDebugLaunchRequest: FfiConverterRustBuffer {
                 hotReloadEnabled: FfiConverterBool.read(from: &buf), 
                 diagnosticToolsEnabled: FfiConverterBool.read(from: &buf), 
                 bundledDebuggerDir: FfiConverterOptionString.read(from: &buf), 
-                bundledHotReloadDir: FfiConverterOptionString.read(from: &buf)
+                bundledHotReloadDir: FfiConverterOptionString.read(from: &buf), 
+                applicationInput: FfiConverterBool.read(from: &buf), 
+                applicationUrl: FfiConverterOptionString.read(from: &buf), 
+                launchBrowser: FfiConverterBool.read(from: &buf), 
+                launchUrl: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -4294,6 +5045,10 @@ public struct FfiConverterTypeDebugLaunchRequest: FfiConverterRustBuffer {
         FfiConverterBool.write(value.diagnosticToolsEnabled, into: &buf)
         FfiConverterOptionString.write(value.bundledDebuggerDir, into: &buf)
         FfiConverterOptionString.write(value.bundledHotReloadDir, into: &buf)
+        FfiConverterBool.write(value.applicationInput, into: &buf)
+        FfiConverterOptionString.write(value.applicationUrl, into: &buf)
+        FfiConverterBool.write(value.launchBrowser, into: &buf)
+        FfiConverterOptionString.write(value.launchUrl, into: &buf)
     }
 }
 
@@ -4310,6 +5065,60 @@ public func FfiConverterTypeDebugLaunchRequest_lift(_ buf: RustBuffer) throws ->
 #endif
 @Sendable public func FfiConverterTypeDebugLaunchRequest_lower(_ value: DebugLaunchRequest) -> RustBuffer {
     return FfiConverterTypeDebugLaunchRequest.lower(value)
+}
+
+
+/**
+ * Payload for [`crate::events::Event::DebugSessionEvicted`]: the backend has
+ * released everything it kept for this ended session.
+ */
+public struct DebugSessionEvicted: Equatable, Hashable {
+    public var sessionId: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64) {
+        self.sessionId = sessionId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DebugSessionEvicted: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugSessionEvicted: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugSessionEvicted {
+        return
+            try DebugSessionEvicted(
+                sessionId: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DebugSessionEvicted, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugSessionEvicted_lift(_ buf: RustBuffer) throws -> DebugSessionEvicted {
+    return try FfiConverterTypeDebugSessionEvicted.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugSessionEvicted_lower(_ value: DebugSessionEvicted) -> RustBuffer {
+    return FfiConverterTypeDebugSessionEvicted.lower(value)
 }
 
 
@@ -4332,7 +5141,14 @@ public struct DebugSessionSnapshot: Equatable, Hashable {
     public var currentLine: UInt32?
     public var currentColumn: UInt32?
     public var elapsedSinceResumeMs: UInt64?
+    /**
+     * Request sent to the adapter and not yet accepted or rejected.
+     */
     public var inFlightCommand: String?
+    /**
+     * Step or Run to Cursor still running; cleared by the next stop (#840).
+     */
+    public var activeStep: String?
     public var hotReloadSupported: Bool
     public var functionBreakpointsSupported: Bool
     public var exceptionFiltersSupported: Bool
@@ -4343,7 +5159,13 @@ public struct DebugSessionSnapshot: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(workspacePath: String, sessionId: UInt64, projectName: String, processName: String, pid: UInt32?, ownership: DebugSessionOwnership, stage: DebugSessionStage, stopGeneration: UInt64, stopReason: DebugStopReason?, activeThreadId: Int64?, activeFrameId: Int64?, currentFile: String?, currentLine: UInt32?, currentColumn: UInt32?, elapsedSinceResumeMs: UInt64?, inFlightCommand: String?, hotReloadSupported: Bool, functionBreakpointsSupported: Bool, exceptionFiltersSupported: Bool, setVariableSupported: Bool, summaryMessage: String, errorMessage: String?, hasUnseenBackgroundStop: Bool) {
+    public init(workspacePath: String, sessionId: UInt64, projectName: String, processName: String, pid: UInt32?, ownership: DebugSessionOwnership, stage: DebugSessionStage, stopGeneration: UInt64, stopReason: DebugStopReason?, activeThreadId: Int64?, activeFrameId: Int64?, currentFile: String?, currentLine: UInt32?, currentColumn: UInt32?, elapsedSinceResumeMs: UInt64?, 
+        /**
+         * Request sent to the adapter and not yet accepted or rejected.
+         */inFlightCommand: String?, 
+        /**
+         * Step or Run to Cursor still running; cleared by the next stop (#840).
+         */activeStep: String? = nil, hotReloadSupported: Bool, functionBreakpointsSupported: Bool, exceptionFiltersSupported: Bool, setVariableSupported: Bool, summaryMessage: String, errorMessage: String?, hasUnseenBackgroundStop: Bool) {
         self.workspacePath = workspacePath
         self.sessionId = sessionId
         self.projectName = projectName
@@ -4360,6 +5182,7 @@ public struct DebugSessionSnapshot: Equatable, Hashable {
         self.currentColumn = currentColumn
         self.elapsedSinceResumeMs = elapsedSinceResumeMs
         self.inFlightCommand = inFlightCommand
+        self.activeStep = activeStep
         self.hotReloadSupported = hotReloadSupported
         self.functionBreakpointsSupported = functionBreakpointsSupported
         self.exceptionFiltersSupported = exceptionFiltersSupported
@@ -4401,6 +5224,7 @@ public struct FfiConverterTypeDebugSessionSnapshot: FfiConverterRustBuffer {
                 currentColumn: FfiConverterOptionUInt32.read(from: &buf), 
                 elapsedSinceResumeMs: FfiConverterOptionUInt64.read(from: &buf), 
                 inFlightCommand: FfiConverterOptionString.read(from: &buf), 
+                activeStep: FfiConverterOptionString.read(from: &buf), 
                 hotReloadSupported: FfiConverterBool.read(from: &buf), 
                 functionBreakpointsSupported: FfiConverterBool.read(from: &buf), 
                 exceptionFiltersSupported: FfiConverterBool.read(from: &buf), 
@@ -4428,6 +5252,7 @@ public struct FfiConverterTypeDebugSessionSnapshot: FfiConverterRustBuffer {
         FfiConverterOptionUInt32.write(value.currentColumn, into: &buf)
         FfiConverterOptionUInt64.write(value.elapsedSinceResumeMs, into: &buf)
         FfiConverterOptionString.write(value.inFlightCommand, into: &buf)
+        FfiConverterOptionString.write(value.activeStep, into: &buf)
         FfiConverterBool.write(value.hotReloadSupported, into: &buf)
         FfiConverterBool.write(value.functionBreakpointsSupported, into: &buf)
         FfiConverterBool.write(value.exceptionFiltersSupported, into: &buf)
@@ -4678,17 +5503,98 @@ public func FfiConverterTypeDebugThreadInfo_lift(_ buf: RustBuffer) throws -> De
 
 
 /**
+ * Payload for [`crate::events::Event::DebugTimelineBatchAppended`] (#858).
+ */
+public struct DebugTimelineBatchAppended: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var entries: [DiagnosticTimelineEvent]
+    public var evictedCount: UInt64
+    /**
+     * The output events included in `evicted_count`.
+     */
+    public var outputEvictedCount: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, entries: [DiagnosticTimelineEvent], evictedCount: UInt64, 
+        /**
+         * The output events included in `evicted_count`.
+         */outputEvictedCount: UInt64 = UInt64(0)) {
+        self.sessionId = sessionId
+        self.entries = entries
+        self.evictedCount = evictedCount
+        self.outputEvictedCount = outputEvictedCount
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DebugTimelineBatchAppended: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugTimelineBatchAppended: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugTimelineBatchAppended {
+        return
+            try DebugTimelineBatchAppended(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                entries: FfiConverterSequenceTypeDiagnosticTimelineEvent.read(from: &buf), 
+                evictedCount: FfiConverterUInt64.read(from: &buf), 
+                outputEvictedCount: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DebugTimelineBatchAppended, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterSequenceTypeDiagnosticTimelineEvent.write(value.entries, into: &buf)
+        FfiConverterUInt64.write(value.evictedCount, into: &buf)
+        FfiConverterUInt64.write(value.outputEvictedCount, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugTimelineBatchAppended_lift(_ buf: RustBuffer) throws -> DebugTimelineBatchAppended {
+    return try FfiConverterTypeDebugTimelineBatchAppended.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugTimelineBatchAppended_lower(_ value: DebugTimelineBatchAppended) -> RustBuffer {
+    return FfiConverterTypeDebugTimelineBatchAppended.lower(value)
+}
+
+
+/**
  * Eviction metadata for one session's retained Diagnostic Tools timeline.
  */
 public struct DebugTimelineEvictionInfo: Equatable, Hashable {
     public var evictedCount: UInt64
     public var retainedFromMs: UInt64?
+    public var outputRetainedFromMs: UInt64?
+    /**
+     * The output events included in `evicted_count`.
+     */
+    public var outputEvictedCount: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(evictedCount: UInt64, retainedFromMs: UInt64?) {
+    public init(evictedCount: UInt64, retainedFromMs: UInt64?, outputRetainedFromMs: UInt64? = nil, 
+        /**
+         * The output events included in `evicted_count`.
+         */outputEvictedCount: UInt64 = UInt64(0)) {
         self.evictedCount = evictedCount
         self.retainedFromMs = retainedFromMs
+        self.outputRetainedFromMs = outputRetainedFromMs
+        self.outputEvictedCount = outputEvictedCount
     }
 
     
@@ -4708,13 +5614,17 @@ public struct FfiConverterTypeDebugTimelineEvictionInfo: FfiConverterRustBuffer 
         return
             try DebugTimelineEvictionInfo(
                 evictedCount: FfiConverterUInt64.read(from: &buf), 
-                retainedFromMs: FfiConverterOptionUInt64.read(from: &buf)
+                retainedFromMs: FfiConverterOptionUInt64.read(from: &buf), 
+                outputRetainedFromMs: FfiConverterOptionUInt64.read(from: &buf), 
+                outputEvictedCount: FfiConverterUInt64.read(from: &buf)
         )
     }
 
     public static func write(_ value: DebugTimelineEvictionInfo, into buf: inout [UInt8]) {
         FfiConverterUInt64.write(value.evictedCount, into: &buf)
         FfiConverterOptionUInt64.write(value.retainedFromMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.outputRetainedFromMs, into: &buf)
+        FfiConverterUInt64.write(value.outputEvictedCount, into: &buf)
     }
 }
 
@@ -4978,6 +5888,93 @@ public func FfiConverterTypeDebugWatchEntry_lift(_ buf: RustBuffer) throws -> De
 
 
 /**
+ * One session-scoped web debugging readiness/HTTPS recovery snapshot (#825).
+ */
+public struct DebugWebLaunchSnapshot: Equatable, Hashable {
+    public var sessionId: UInt64
+    public var phase: DebugWebLaunchPhase
+    /**
+     * Resolved, validated HTTP(S) URL when one is selected.
+     */
+    public var url: String?
+    /**
+     * Clear non-blocking status/recovery text for inline display.
+     */
+    public var message: String
+    /**
+     * Manual recovery command for missing/untrusted certificates.
+     */
+    public var recoveryCommand: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64, phase: DebugWebLaunchPhase, 
+        /**
+         * Resolved, validated HTTP(S) URL when one is selected.
+         */url: String?, 
+        /**
+         * Clear non-blocking status/recovery text for inline display.
+         */message: String, 
+        /**
+         * Manual recovery command for missing/untrusted certificates.
+         */recoveryCommand: String?) {
+        self.sessionId = sessionId
+        self.phase = phase
+        self.url = url
+        self.message = message
+        self.recoveryCommand = recoveryCommand
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DebugWebLaunchSnapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugWebLaunchSnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugWebLaunchSnapshot {
+        return
+            try DebugWebLaunchSnapshot(
+                sessionId: FfiConverterUInt64.read(from: &buf), 
+                phase: FfiConverterTypeDebugWebLaunchPhase.read(from: &buf), 
+                url: FfiConverterOptionString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf), 
+                recoveryCommand: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DebugWebLaunchSnapshot, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+        FfiConverterTypeDebugWebLaunchPhase.write(value.phase, into: &buf)
+        FfiConverterOptionString.write(value.url, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterOptionString.write(value.recoveryCommand, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugWebLaunchSnapshot_lift(_ buf: RustBuffer) throws -> DebugWebLaunchSnapshot {
+    return try FfiConverterTypeDebugWebLaunchSnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugWebLaunchSnapshot_lower(_ value: DebugWebLaunchSnapshot) -> RustBuffer {
+    return FfiConverterTypeDebugWebLaunchSnapshot.lower(value)
+}
+
+
+/**
  * One Diagnostic Tools telemetry sample.
  *
  * Memory is stored in exact bytes and CPU in hundredths of a percent
@@ -5076,10 +6073,33 @@ public struct DiagnosticTimelineEvent: Equatable, Hashable {
     public var sourceFile: String?
     public var sourceLine: UInt32?
     public var snapshotId: UInt64?
+    /**
+     * Memory snapshot this event reports; set only for a completed capture.
+     * `snapshot_id` is the historical (stop) snapshot and is unrelated.
+     */
+    public var memorySnapshotId: UInt64?
+    /**
+     * Stop that wrote this event; `None` for events that are not a stop.
+     */
+    public var stopGeneration: UInt64?
+    /**
+     * Thread that was active at the stop; `None` for events that are not a stop.
+     */
+    public var threadId: Int64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: UInt64, sessionId: UInt64, timestampMs: UInt64, relativeMs: UInt64, elapsedMs: UInt64?, category: DiagnosticEventCategory, title: String, detail: String, sourceFile: String?, sourceLine: UInt32?, snapshotId: UInt64?) {
+    public init(id: UInt64, sessionId: UInt64, timestampMs: UInt64, relativeMs: UInt64, elapsedMs: UInt64?, category: DiagnosticEventCategory, title: String, detail: String, sourceFile: String?, sourceLine: UInt32?, snapshotId: UInt64?, 
+        /**
+         * Memory snapshot this event reports; set only for a completed capture.
+         * `snapshot_id` is the historical (stop) snapshot and is unrelated.
+         */memorySnapshotId: UInt64? = nil, 
+        /**
+         * Stop that wrote this event; `None` for events that are not a stop.
+         */stopGeneration: UInt64? = nil, 
+        /**
+         * Thread that was active at the stop; `None` for events that are not a stop.
+         */threadId: Int64? = nil) {
         self.id = id
         self.sessionId = sessionId
         self.timestampMs = timestampMs
@@ -5091,6 +6111,9 @@ public struct DiagnosticTimelineEvent: Equatable, Hashable {
         self.sourceFile = sourceFile
         self.sourceLine = sourceLine
         self.snapshotId = snapshotId
+        self.memorySnapshotId = memorySnapshotId
+        self.stopGeneration = stopGeneration
+        self.threadId = threadId
     }
 
     
@@ -5119,7 +6142,10 @@ public struct FfiConverterTypeDiagnosticTimelineEvent: FfiConverterRustBuffer {
                 detail: FfiConverterString.read(from: &buf), 
                 sourceFile: FfiConverterOptionString.read(from: &buf), 
                 sourceLine: FfiConverterOptionUInt32.read(from: &buf), 
-                snapshotId: FfiConverterOptionUInt64.read(from: &buf)
+                snapshotId: FfiConverterOptionUInt64.read(from: &buf), 
+                memorySnapshotId: FfiConverterOptionUInt64.read(from: &buf), 
+                stopGeneration: FfiConverterOptionUInt64.read(from: &buf), 
+                threadId: FfiConverterOptionInt64.read(from: &buf)
         )
     }
 
@@ -5135,6 +6161,9 @@ public struct FfiConverterTypeDiagnosticTimelineEvent: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.sourceFile, into: &buf)
         FfiConverterOptionUInt32.write(value.sourceLine, into: &buf)
         FfiConverterOptionUInt64.write(value.snapshotId, into: &buf)
+        FfiConverterOptionUInt64.write(value.memorySnapshotId, into: &buf)
+        FfiConverterOptionUInt64.write(value.stopGeneration, into: &buf)
+        FfiConverterOptionInt64.write(value.threadId, into: &buf)
     }
 }
 
@@ -6125,6 +7154,11 @@ public func FfiConverterTypeDotnetWorkspaceTargets_lift(_ buf: RustBuffer) throw
  * Adapter capability summary for exception filters.
  */
 public struct ExceptionCapabilities: Equatable, Hashable {
+    /**
+     * False while no session exists or before the adapter has initialised;
+     * callers must not treat unknown as unsupported while this is false.
+     */
+    public var isKnown: Bool
     public var supportsThrown: Bool
     public var supportsUserUnhandled: Bool
     public var supportsPerTypeFilters: Bool
@@ -6132,7 +7166,12 @@ public struct ExceptionCapabilities: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(supportsThrown: Bool, supportsUserUnhandled: Bool, supportsPerTypeFilters: Bool, explanation: String) {
+    public init(
+        /**
+         * False while no session exists or before the adapter has initialised;
+         * callers must not treat unknown as unsupported while this is false.
+         */isKnown: Bool = true, supportsThrown: Bool, supportsUserUnhandled: Bool, supportsPerTypeFilters: Bool, explanation: String) {
+        self.isKnown = isKnown
         self.supportsThrown = supportsThrown
         self.supportsUserUnhandled = supportsUserUnhandled
         self.supportsPerTypeFilters = supportsPerTypeFilters
@@ -6155,6 +7194,7 @@ public struct FfiConverterTypeExceptionCapabilities: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ExceptionCapabilities {
         return
             try ExceptionCapabilities(
+                isKnown: FfiConverterBool.read(from: &buf), 
                 supportsThrown: FfiConverterBool.read(from: &buf), 
                 supportsUserUnhandled: FfiConverterBool.read(from: &buf), 
                 supportsPerTypeFilters: FfiConverterBool.read(from: &buf), 
@@ -6163,6 +7203,7 @@ public struct FfiConverterTypeExceptionCapabilities: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: ExceptionCapabilities, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.isKnown, into: &buf)
         FfiConverterBool.write(value.supportsThrown, into: &buf)
         FfiConverterBool.write(value.supportsUserUnhandled, into: &buf)
         FfiConverterBool.write(value.supportsPerTypeFilters, into: &buf)
@@ -6349,6 +7390,64 @@ public func FfiConverterTypeExceptionRule_lift(_ buf: RustBuffer) throws -> Exce
 #endif
 @Sendable public func FfiConverterTypeExceptionRule_lower(_ value: ExceptionRule) -> RustBuffer {
     return FfiConverterTypeExceptionRule.lower(value)
+}
+
+
+/**
+ * Result of adding a custom exception rule (#846). On failure the current
+ * rules are still returned along with an error message.
+ */
+public struct ExceptionRuleUpdateResult: Equatable, Hashable {
+    public var rules: [ExceptionRule]
+    public var errorMessage: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rules: [ExceptionRule], errorMessage: String?) {
+        self.rules = rules
+        self.errorMessage = errorMessage
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ExceptionRuleUpdateResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeExceptionRuleUpdateResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ExceptionRuleUpdateResult {
+        return
+            try ExceptionRuleUpdateResult(
+                rules: FfiConverterSequenceTypeExceptionRule.read(from: &buf), 
+                errorMessage: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ExceptionRuleUpdateResult, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeExceptionRule.write(value.rules, into: &buf)
+        FfiConverterOptionString.write(value.errorMessage, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeExceptionRuleUpdateResult_lift(_ buf: RustBuffer) throws -> ExceptionRuleUpdateResult {
+    return try FfiConverterTypeExceptionRuleUpdateResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeExceptionRuleUpdateResult_lower(_ value: ExceptionRuleUpdateResult) -> RustBuffer {
+    return FfiConverterTypeExceptionRuleUpdateResult.lower(value)
 }
 
 
@@ -6611,21 +7710,33 @@ public struct HotReloadApplyResult: Equatable, Hashable {
     public var sessionId: UInt64
     public var applied: Bool
     public var appliedFileCount: UInt32
+    public var outcome: HotReloadApplyOutcome
     public var summary: String
     public var rudeEdits: [HotReloadRudeEdit]
     public var requiresRebuildAndRestart: Bool
     public var errorMessage: String?
+    public var batchId: UInt64
+    /**
+     * One entry per modified module; empty when none got as far as validation.
+     */
+    public var modules: [HotReloadModuleResult]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(sessionId: UInt64, applied: Bool, appliedFileCount: UInt32, summary: String, rudeEdits: [HotReloadRudeEdit], requiresRebuildAndRestart: Bool, errorMessage: String?) {
+    public init(sessionId: UInt64, applied: Bool, appliedFileCount: UInt32, outcome: HotReloadApplyOutcome, summary: String, rudeEdits: [HotReloadRudeEdit], requiresRebuildAndRestart: Bool, errorMessage: String?, batchId: UInt64 = UInt64(0), 
+        /**
+         * One entry per modified module; empty when none got as far as validation.
+         */modules: [HotReloadModuleResult] = []) {
         self.sessionId = sessionId
         self.applied = applied
         self.appliedFileCount = appliedFileCount
+        self.outcome = outcome
         self.summary = summary
         self.rudeEdits = rudeEdits
         self.requiresRebuildAndRestart = requiresRebuildAndRestart
         self.errorMessage = errorMessage
+        self.batchId = batchId
+        self.modules = modules
     }
 
     
@@ -6647,10 +7758,13 @@ public struct FfiConverterTypeHotReloadApplyResult: FfiConverterRustBuffer {
                 sessionId: FfiConverterUInt64.read(from: &buf), 
                 applied: FfiConverterBool.read(from: &buf), 
                 appliedFileCount: FfiConverterUInt32.read(from: &buf), 
+                outcome: FfiConverterTypeHotReloadApplyOutcome.read(from: &buf), 
                 summary: FfiConverterString.read(from: &buf), 
                 rudeEdits: FfiConverterSequenceTypeHotReloadRudeEdit.read(from: &buf), 
                 requiresRebuildAndRestart: FfiConverterBool.read(from: &buf), 
-                errorMessage: FfiConverterOptionString.read(from: &buf)
+                errorMessage: FfiConverterOptionString.read(from: &buf), 
+                batchId: FfiConverterUInt64.read(from: &buf), 
+                modules: FfiConverterSequenceTypeHotReloadModuleResult.read(from: &buf)
         )
     }
 
@@ -6658,10 +7772,13 @@ public struct FfiConverterTypeHotReloadApplyResult: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.sessionId, into: &buf)
         FfiConverterBool.write(value.applied, into: &buf)
         FfiConverterUInt32.write(value.appliedFileCount, into: &buf)
+        FfiConverterTypeHotReloadApplyOutcome.write(value.outcome, into: &buf)
         FfiConverterString.write(value.summary, into: &buf)
         FfiConverterSequenceTypeHotReloadRudeEdit.write(value.rudeEdits, into: &buf)
         FfiConverterBool.write(value.requiresRebuildAndRestart, into: &buf)
         FfiConverterOptionString.write(value.errorMessage, into: &buf)
+        FfiConverterUInt64.write(value.batchId, into: &buf)
+        FfiConverterSequenceTypeHotReloadModuleResult.write(value.modules, into: &buf)
     }
 }
 
@@ -6678,6 +7795,64 @@ public func FfiConverterTypeHotReloadApplyResult_lift(_ buf: RustBuffer) throws 
 #endif
 @Sendable public func FfiConverterTypeHotReloadApplyResult_lower(_ value: HotReloadApplyResult) -> RustBuffer {
     return FfiConverterTypeHotReloadApplyResult.lower(value)
+}
+
+
+public struct HotReloadModuleResult: Equatable, Hashable {
+    public var assemblyName: String
+    public var status: HotReloadModuleStatus
+    public var reason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(assemblyName: String, status: HotReloadModuleStatus, reason: String?) {
+        self.assemblyName = assemblyName
+        self.status = status
+        self.reason = reason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension HotReloadModuleResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHotReloadModuleResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HotReloadModuleResult {
+        return
+            try HotReloadModuleResult(
+                assemblyName: FfiConverterString.read(from: &buf), 
+                status: FfiConverterTypeHotReloadModuleStatus.read(from: &buf), 
+                reason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HotReloadModuleResult, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.assemblyName, into: &buf)
+        FfiConverterTypeHotReloadModuleStatus.write(value.status, into: &buf)
+        FfiConverterOptionString.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHotReloadModuleResult_lift(_ buf: RustBuffer) throws -> HotReloadModuleResult {
+    return try FfiConverterTypeHotReloadModuleResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeHotReloadModuleResult_lower(_ value: HotReloadModuleResult) -> RustBuffer {
+    return FfiConverterTypeHotReloadModuleResult.lower(value)
 }
 
 
@@ -6880,6 +8055,8 @@ public struct LaunchProfileSummary: Equatable, Hashable {
     public var args: [String]
     public var argsDisplay: String
     public var applicationUrl: String?
+    public var launchBrowser: Bool
+    public var launchUrl: String?
     public var executablePath: String?
     public var environment: [LaunchEnvSummary]
     public var maskedEnvCount: UInt32
@@ -6887,7 +8064,7 @@ public struct LaunchProfileSummary: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(name: String, commandName: String, isDefault: Bool, detail: String, workingDirectory: String, workingDirectoryDisplay: String, rawCommandLineArgs: String, args: [String], argsDisplay: String, applicationUrl: String?, executablePath: String?, environment: [LaunchEnvSummary], maskedEnvCount: UInt32, validationError: LaunchProfileValidationError?) {
+    public init(name: String, commandName: String, isDefault: Bool, detail: String, workingDirectory: String, workingDirectoryDisplay: String, rawCommandLineArgs: String, args: [String], argsDisplay: String, applicationUrl: String?, launchBrowser: Bool, launchUrl: String?, executablePath: String?, environment: [LaunchEnvSummary], maskedEnvCount: UInt32, validationError: LaunchProfileValidationError?) {
         self.name = name
         self.commandName = commandName
         self.isDefault = isDefault
@@ -6898,6 +8075,8 @@ public struct LaunchProfileSummary: Equatable, Hashable {
         self.args = args
         self.argsDisplay = argsDisplay
         self.applicationUrl = applicationUrl
+        self.launchBrowser = launchBrowser
+        self.launchUrl = launchUrl
         self.executablePath = executablePath
         self.environment = environment
         self.maskedEnvCount = maskedEnvCount
@@ -6930,6 +8109,8 @@ public struct FfiConverterTypeLaunchProfileSummary: FfiConverterRustBuffer {
                 args: FfiConverterSequenceString.read(from: &buf), 
                 argsDisplay: FfiConverterString.read(from: &buf), 
                 applicationUrl: FfiConverterOptionString.read(from: &buf), 
+                launchBrowser: FfiConverterBool.read(from: &buf), 
+                launchUrl: FfiConverterOptionString.read(from: &buf), 
                 executablePath: FfiConverterOptionString.read(from: &buf), 
                 environment: FfiConverterSequenceTypeLaunchEnvSummary.read(from: &buf), 
                 maskedEnvCount: FfiConverterUInt32.read(from: &buf), 
@@ -6948,6 +8129,8 @@ public struct FfiConverterTypeLaunchProfileSummary: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.args, into: &buf)
         FfiConverterString.write(value.argsDisplay, into: &buf)
         FfiConverterOptionString.write(value.applicationUrl, into: &buf)
+        FfiConverterBool.write(value.launchBrowser, into: &buf)
+        FfiConverterOptionString.write(value.launchUrl, into: &buf)
         FfiConverterOptionString.write(value.executablePath, into: &buf)
         FfiConverterSequenceTypeLaunchEnvSummary.write(value.environment, into: &buf)
         FfiConverterUInt32.write(value.maskedEnvCount, into: &buf)
@@ -7244,6 +8427,10 @@ public struct MemoryHeapTypeRow: Equatable, Hashable {
     public var count: UInt64
     public var shallowSizeBytes: UInt64
     public var inclusiveSizeBytes: UInt64
+    /**
+     * The traversal limit was reached, so the inclusive size is a lower bound.
+     */
+    public var inclusiveIsPartial: Bool
     public var countDiff: Int64
     public var sizeDiff: Int64
     public var isNewType: Bool
@@ -7252,11 +8439,15 @@ public struct MemoryHeapTypeRow: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(typeName: String, count: UInt64, shallowSizeBytes: UInt64, inclusiveSizeBytes: UInt64, countDiff: Int64, sizeDiff: Int64, isNewType: Bool, isSystemType: Bool, pathsToRoot: [String]) {
+    public init(typeName: String, count: UInt64, shallowSizeBytes: UInt64, inclusiveSizeBytes: UInt64, 
+        /**
+         * The traversal limit was reached, so the inclusive size is a lower bound.
+         */inclusiveIsPartial: Bool = false, countDiff: Int64, sizeDiff: Int64, isNewType: Bool, isSystemType: Bool, pathsToRoot: [String]) {
         self.typeName = typeName
         self.count = count
         self.shallowSizeBytes = shallowSizeBytes
         self.inclusiveSizeBytes = inclusiveSizeBytes
+        self.inclusiveIsPartial = inclusiveIsPartial
         self.countDiff = countDiff
         self.sizeDiff = sizeDiff
         self.isNewType = isNewType
@@ -7284,6 +8475,7 @@ public struct FfiConverterTypeMemoryHeapTypeRow: FfiConverterRustBuffer {
                 count: FfiConverterUInt64.read(from: &buf), 
                 shallowSizeBytes: FfiConverterUInt64.read(from: &buf), 
                 inclusiveSizeBytes: FfiConverterUInt64.read(from: &buf), 
+                inclusiveIsPartial: FfiConverterBool.read(from: &buf), 
                 countDiff: FfiConverterInt64.read(from: &buf), 
                 sizeDiff: FfiConverterInt64.read(from: &buf), 
                 isNewType: FfiConverterBool.read(from: &buf), 
@@ -7297,6 +8489,7 @@ public struct FfiConverterTypeMemoryHeapTypeRow: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.count, into: &buf)
         FfiConverterUInt64.write(value.shallowSizeBytes, into: &buf)
         FfiConverterUInt64.write(value.inclusiveSizeBytes, into: &buf)
+        FfiConverterBool.write(value.inclusiveIsPartial, into: &buf)
         FfiConverterInt64.write(value.countDiff, into: &buf)
         FfiConverterInt64.write(value.sizeDiff, into: &buf)
         FfiConverterBool.write(value.isNewType, into: &buf)
@@ -7404,10 +8597,19 @@ public struct MemorySnapshotSummary: Equatable, Hashable {
     public var heapBytesDiff: Int64
     public var status: String
     public var errorMessage: String?
+    /**
+     * Older snapshot removed to keep the session's cap; set only on the
+     * summary returned by the capture that removed it.
+     */
+    public var removedSnapshotId: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(snapshotId: UInt64, sessionId: UInt64, timestampMs: UInt64, relativeMs: UInt64, totalObjects: UInt64, totalHeapBytes: UInt64, objectsDiff: Int64, heapBytesDiff: Int64, status: String, errorMessage: String?) {
+    public init(snapshotId: UInt64, sessionId: UInt64, timestampMs: UInt64, relativeMs: UInt64, totalObjects: UInt64, totalHeapBytes: UInt64, objectsDiff: Int64, heapBytesDiff: Int64, status: String, errorMessage: String?, 
+        /**
+         * Older snapshot removed to keep the session's cap; set only on the
+         * summary returned by the capture that removed it.
+         */removedSnapshotId: UInt64? = nil) {
         self.snapshotId = snapshotId
         self.sessionId = sessionId
         self.timestampMs = timestampMs
@@ -7418,6 +8620,7 @@ public struct MemorySnapshotSummary: Equatable, Hashable {
         self.heapBytesDiff = heapBytesDiff
         self.status = status
         self.errorMessage = errorMessage
+        self.removedSnapshotId = removedSnapshotId
     }
 
     
@@ -7445,7 +8648,8 @@ public struct FfiConverterTypeMemorySnapshotSummary: FfiConverterRustBuffer {
                 objectsDiff: FfiConverterInt64.read(from: &buf), 
                 heapBytesDiff: FfiConverterInt64.read(from: &buf), 
                 status: FfiConverterString.read(from: &buf), 
-                errorMessage: FfiConverterOptionString.read(from: &buf)
+                errorMessage: FfiConverterOptionString.read(from: &buf), 
+                removedSnapshotId: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -7460,6 +8664,7 @@ public struct FfiConverterTypeMemorySnapshotSummary: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.heapBytesDiff, into: &buf)
         FfiConverterString.write(value.status, into: &buf)
         FfiConverterOptionString.write(value.errorMessage, into: &buf)
+        FfiConverterOptionUInt64.write(value.removedSnapshotId, into: &buf)
     }
 }
 
@@ -11317,6 +12522,93 @@ public func FfiConverterTypeWorkspaceOpened_lift(_ buf: RustBuffer) throws -> Wo
 }
 
 
+
+public enum ApplicationInputState: Equatable, Hashable {
+    
+    case available
+    case unsupported
+    case attached
+    case closed
+    case exited
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ApplicationInputState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeApplicationInputState: FfiConverterRustBuffer {
+    typealias SwiftType = ApplicationInputState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ApplicationInputState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .available
+        
+        case 2: return .unsupported
+        
+        case 3: return .attached
+        
+        case 4: return .closed
+        
+        case 5: return .exited
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ApplicationInputState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .available:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .unsupported:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .attached:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .closed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .exited:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeApplicationInputState_lift(_ buf: RustBuffer) throws -> ApplicationInputState {
+    return try FfiConverterTypeApplicationInputState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeApplicationInputState_lower(_ value: ApplicationInputState) -> RustBuffer {
+    return FfiConverterTypeApplicationInputState.lower(value)
+}
+
+
+
 /**
  * Whether a breakpoint is bound to a source line or a function name.
  */
@@ -11479,6 +12771,145 @@ public func FfiConverterTypeBreakpointVerificationState_lift(_ buf: RustBuffer) 
 #endif
 @Sendable public func FfiConverterTypeBreakpointVerificationState_lower(_ value: BreakpointVerificationState) -> RustBuffer {
     return FfiConverterTypeBreakpointVerificationState.lower(value)
+}
+
+
+
+/**
+ * Explicit reason a CPU frame could not be resolved to a source location.
+ */
+
+public enum CpuFrameSourceUnavailableReason: Equatable, Hashable {
+    
+    case externalCode
+    case unresolvedFrame
+    case missingIdentity
+    case sessionUnavailable
+    case moduleUnavailable
+    case moduleReloaded
+    case moduleIdentityMismatch
+    case pdbUnavailable
+    case pdbMismatch
+    case methodUnavailable
+    case ambiguousSource
+    case sourceFileUnavailable
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CpuFrameSourceUnavailableReason: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCpuFrameSourceUnavailableReason: FfiConverterRustBuffer {
+    typealias SwiftType = CpuFrameSourceUnavailableReason
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CpuFrameSourceUnavailableReason {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .externalCode
+        
+        case 2: return .unresolvedFrame
+        
+        case 3: return .missingIdentity
+        
+        case 4: return .sessionUnavailable
+        
+        case 5: return .moduleUnavailable
+        
+        case 6: return .moduleReloaded
+        
+        case 7: return .moduleIdentityMismatch
+        
+        case 8: return .pdbUnavailable
+        
+        case 9: return .pdbMismatch
+        
+        case 10: return .methodUnavailable
+        
+        case 11: return .ambiguousSource
+        
+        case 12: return .sourceFileUnavailable
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CpuFrameSourceUnavailableReason, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .externalCode:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .unresolvedFrame:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .missingIdentity:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .sessionUnavailable:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .moduleUnavailable:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .moduleReloaded:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .moduleIdentityMismatch:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .pdbUnavailable:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .pdbMismatch:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .methodUnavailable:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .ambiguousSource:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .sourceFileUnavailable:
+            writeInt(&buf, Int32(12))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCpuFrameSourceUnavailableReason_lift(_ buf: RustBuffer) throws -> CpuFrameSourceUnavailableReason {
+    return try FfiConverterTypeCpuFrameSourceUnavailableReason.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCpuFrameSourceUnavailableReason_lower(_ value: CpuFrameSourceUnavailableReason) -> RustBuffer {
+    return FfiConverterTypeCpuFrameSourceUnavailableReason.lower(value)
 }
 
 
@@ -11888,6 +13319,104 @@ public func FfiConverterTypeDebugStopReason_lift(_ buf: RustBuffer) throws -> De
 #endif
 @Sendable public func FfiConverterTypeDebugStopReason_lower(_ value: DebugStopReason) -> RustBuffer {
     return FfiConverterTypeDebugStopReason.lower(value)
+}
+
+
+
+/**
+ * Phase of browser launch and HTTPS certificate recovery for a web debug
+ * session (#825).
+ */
+
+public enum DebugWebLaunchPhase: Equatable, Hashable {
+    
+    case waiting
+    case opened
+    case disabled
+    case failed
+    case untrustedCertificate
+    case missingCertificate
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DebugWebLaunchPhase: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugWebLaunchPhase: FfiConverterRustBuffer {
+    typealias SwiftType = DebugWebLaunchPhase
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugWebLaunchPhase {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .waiting
+        
+        case 2: return .opened
+        
+        case 3: return .disabled
+        
+        case 4: return .failed
+        
+        case 5: return .untrustedCertificate
+        
+        case 6: return .missingCertificate
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DebugWebLaunchPhase, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .waiting:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .opened:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .disabled:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .untrustedCertificate:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .missingCertificate:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugWebLaunchPhase_lift(_ buf: RustBuffer) throws -> DebugWebLaunchPhase {
+    return try FfiConverterTypeDebugWebLaunchPhase.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugWebLaunchPhase_lower(_ value: DebugWebLaunchPhase) -> RustBuffer {
+    return FfiConverterTypeDebugWebLaunchPhase.lower(value)
 }
 
 
@@ -12359,15 +13888,21 @@ public enum Event: Equatable, Hashable {
     )
     case debugBreakpointsUpdated(BreakpointUpdateEvent
     )
-    case debugConsoleAppended(DebugConsoleEntry
+    case debugConsoleBatchAppended(DebugConsoleBatchAppended
     )
     case debugExceptionPaused(ExceptionHelperInfo
     )
-    case debugTimelineEventAppended(DiagnosticTimelineEvent
+    case debugTimelineBatchAppended(DebugTimelineBatchAppended
+    )
+    case debugHistoricalSnapshotRecorded(DebugHistoricalSnapshotRecorded
+    )
+    case debugSessionEvicted(DebugSessionEvicted
     )
     case debugTelemetrySampled(DiagnosticTelemetrySample
     )
     case debugHotReloadUpdated(HotReloadApplyResult
+    )
+    case debugWebLaunchUpdated(DebugWebLaunchSnapshot
     )
 
 
@@ -12447,19 +13982,28 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         case 19: return .debugBreakpointsUpdated(try FfiConverterTypeBreakpointUpdateEvent.read(from: &buf)
         )
         
-        case 20: return .debugConsoleAppended(try FfiConverterTypeDebugConsoleEntry.read(from: &buf)
+        case 20: return .debugConsoleBatchAppended(try FfiConverterTypeDebugConsoleBatchAppended.read(from: &buf)
         )
         
         case 21: return .debugExceptionPaused(try FfiConverterTypeExceptionHelperInfo.read(from: &buf)
         )
         
-        case 22: return .debugTimelineEventAppended(try FfiConverterTypeDiagnosticTimelineEvent.read(from: &buf)
+        case 22: return .debugTimelineBatchAppended(try FfiConverterTypeDebugTimelineBatchAppended.read(from: &buf)
         )
         
-        case 23: return .debugTelemetrySampled(try FfiConverterTypeDiagnosticTelemetrySample.read(from: &buf)
+        case 23: return .debugHistoricalSnapshotRecorded(try FfiConverterTypeDebugHistoricalSnapshotRecorded.read(from: &buf)
         )
         
-        case 24: return .debugHotReloadUpdated(try FfiConverterTypeHotReloadApplyResult.read(from: &buf)
+        case 24: return .debugSessionEvicted(try FfiConverterTypeDebugSessionEvicted.read(from: &buf)
+        )
+        
+        case 25: return .debugTelemetrySampled(try FfiConverterTypeDiagnosticTelemetrySample.read(from: &buf)
+        )
+        
+        case 26: return .debugHotReloadUpdated(try FfiConverterTypeHotReloadApplyResult.read(from: &buf)
+        )
+        
+        case 27: return .debugWebLaunchUpdated(try FfiConverterTypeDebugWebLaunchSnapshot.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -12565,9 +14109,9 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
             FfiConverterTypeBreakpointUpdateEvent.write(v1, into: &buf)
             
         
-        case let .debugConsoleAppended(v1):
+        case let .debugConsoleBatchAppended(v1):
             writeInt(&buf, Int32(20))
-            FfiConverterTypeDebugConsoleEntry.write(v1, into: &buf)
+            FfiConverterTypeDebugConsoleBatchAppended.write(v1, into: &buf)
             
         
         case let .debugExceptionPaused(v1):
@@ -12575,19 +14119,34 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
             FfiConverterTypeExceptionHelperInfo.write(v1, into: &buf)
             
         
-        case let .debugTimelineEventAppended(v1):
+        case let .debugTimelineBatchAppended(v1):
             writeInt(&buf, Int32(22))
-            FfiConverterTypeDiagnosticTimelineEvent.write(v1, into: &buf)
+            FfiConverterTypeDebugTimelineBatchAppended.write(v1, into: &buf)
+            
+        
+        case let .debugHistoricalSnapshotRecorded(v1):
+            writeInt(&buf, Int32(23))
+            FfiConverterTypeDebugHistoricalSnapshotRecorded.write(v1, into: &buf)
+            
+        
+        case let .debugSessionEvicted(v1):
+            writeInt(&buf, Int32(24))
+            FfiConverterTypeDebugSessionEvicted.write(v1, into: &buf)
             
         
         case let .debugTelemetrySampled(v1):
-            writeInt(&buf, Int32(23))
+            writeInt(&buf, Int32(25))
             FfiConverterTypeDiagnosticTelemetrySample.write(v1, into: &buf)
             
         
         case let .debugHotReloadUpdated(v1):
-            writeInt(&buf, Int32(24))
+            writeInt(&buf, Int32(26))
             FfiConverterTypeHotReloadApplyResult.write(v1, into: &buf)
+            
+        
+        case let .debugWebLaunchUpdated(v1):
+            writeInt(&buf, Int32(27))
+            FfiConverterTypeDebugWebLaunchSnapshot.write(v1, into: &buf)
             
         }
     }
@@ -12758,6 +14317,189 @@ public func FfiConverterTypeHitCountOperator_lift(_ buf: RustBuffer) throws -> H
 #endif
 @Sendable public func FfiConverterTypeHitCountOperator_lower(_ value: HitCountOperator) -> RustBuffer {
     return FfiConverterTypeHitCountOperator.lower(value)
+}
+
+
+
+/**
+ * Outcome classification for one Hot Reload attempt (#836).
+ */
+
+public enum HotReloadApplyOutcome: Equatable, Hashable {
+    
+    case applied
+    case noChanges
+    case rejected
+    case runningRequired
+    case uncertain
+    /**
+     * Some modules were updated and others were not; updates cannot roll back.
+     */
+    case partiallyApplied
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension HotReloadApplyOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHotReloadApplyOutcome: FfiConverterRustBuffer {
+    typealias SwiftType = HotReloadApplyOutcome
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HotReloadApplyOutcome {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .applied
+        
+        case 2: return .noChanges
+        
+        case 3: return .rejected
+        
+        case 4: return .runningRequired
+        
+        case 5: return .uncertain
+        
+        case 6: return .partiallyApplied
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: HotReloadApplyOutcome, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .applied:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .noChanges:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .rejected:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .runningRequired:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .uncertain:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .partiallyApplied:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHotReloadApplyOutcome_lift(_ buf: RustBuffer) throws -> HotReloadApplyOutcome {
+    return try FfiConverterTypeHotReloadApplyOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeHotReloadApplyOutcome_lower(_ value: HotReloadApplyOutcome) -> RustBuffer {
+    return FfiConverterTypeHotReloadApplyOutcome.lower(value)
+}
+
+
+
+/**
+ * What happened to one modified module in a Hot Reload batch (#837).
+ */
+
+public enum HotReloadModuleStatus: Equatable, Hashable {
+    
+    case acknowledged
+    case failed
+    case unknown
+    case unattempted
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension HotReloadModuleStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHotReloadModuleStatus: FfiConverterRustBuffer {
+    typealias SwiftType = HotReloadModuleStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HotReloadModuleStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .acknowledged
+        
+        case 2: return .failed
+        
+        case 3: return .unknown
+        
+        case 4: return .unattempted
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: HotReloadModuleStatus, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .acknowledged:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .unattempted:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHotReloadModuleStatus_lift(_ buf: RustBuffer) throws -> HotReloadModuleStatus {
+    return try FfiConverterTypeHotReloadModuleStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeHotReloadModuleStatus_lower(_ value: HotReloadModuleStatus) -> RustBuffer {
+    return FfiConverterTypeHotReloadModuleStatus.lower(value)
 }
 
 
@@ -14476,6 +16218,54 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeCpuFrameSourceIdentity: FfiConverterRustBuffer {
+    typealias SwiftType = CpuFrameSourceIdentity?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCpuFrameSourceIdentity.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCpuFrameSourceIdentity.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeCpuFrameSourceLocation: FfiConverterRustBuffer {
+    typealias SwiftType = CpuFrameSourceLocation?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCpuFrameSourceLocation.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCpuFrameSourceLocation.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeDebugEvaluateResult: FfiConverterRustBuffer {
     typealias SwiftType = DebugEvaluateResult?
 
@@ -14564,6 +16354,30 @@ fileprivate struct FfiConverterOptionTypeDebugVariablesSnapshot: FfiConverterRus
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeDebugVariablesSnapshot.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeDebugWebLaunchSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = DebugWebLaunchSnapshot?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDebugWebLaunchSnapshot.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDebugWebLaunchSnapshot.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -14860,6 +16674,30 @@ fileprivate struct FfiConverterOptionTypeTestRunSnapshot: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeCpuFrameSourceUnavailableReason: FfiConverterRustBuffer {
+    typealias SwiftType = CpuFrameSourceUnavailableReason?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCpuFrameSourceUnavailableReason.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCpuFrameSourceUnavailableReason.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeDebugStopReason: FfiConverterRustBuffer {
     typealias SwiftType = DebugStopReason?
 
@@ -14950,6 +16788,31 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBreakpointBinding: FfiConverterRustBuffer {
+    typealias SwiftType = [BreakpointBinding]
+
+    public static func write(_ value: [BreakpointBinding], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBreakpointBinding.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BreakpointBinding] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BreakpointBinding]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBreakpointBinding.read(from: &buf))
         }
         return seq
     }
@@ -15350,6 +17213,31 @@ fileprivate struct FfiConverterSequenceTypeExceptionRule: FfiConverterRustBuffer
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeExceptionRule.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeHotReloadModuleResult: FfiConverterRustBuffer {
+    typealias SwiftType = [HotReloadModuleResult]
+
+    public static func write(_ value: [HotReloadModuleResult], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHotReloadModuleResult.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HotReloadModuleResult] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [HotReloadModuleResult]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHotReloadModuleResult.read(from: &buf))
         }
         return seq
     }

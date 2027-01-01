@@ -2,6 +2,8 @@ import Foundation
 @testable import MinkFeatures
 import Testing
 
+extension DesktopAppKitTestSuite {
+// Keep timed MainActor publication checks separate from AppKit run-loop drains.
 @Suite("Project XML validation (#59)")
 @MainActor
 struct ProjectXMLValidationTests {
@@ -430,4 +432,5 @@ struct ProjectXMLValidationTests {
         try? await Task.sleep(for: .milliseconds(60))
         #expect(!model.issues.contains { $0.source == "XML" })
     }
+}
 }
