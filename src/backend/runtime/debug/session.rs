@@ -970,7 +970,7 @@ fn fetch_top_frame(
         .map(canonicalize_or_normalize);
     let line = frame.line.filter(|line| *line > 0);
     let column = frame.column.filter(|column| *column > 0);
-    let frame_id = if frame.id != 0 { Some(frame.id) } else { None };
+    let frame_id = (frame.id >= 0).then_some(frame.id);
     (Some(thread_id), frame_id, file, line, column)
 }
 

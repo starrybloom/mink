@@ -251,7 +251,7 @@ fn debug_persistence_surfaces_work_while_restricted_and_round_trip() {
     assert!(missing.message.to_lowercase().contains("restricted"));
     assert!(tools.debug_get_call_stack(999, 1, 1, true, false).is_empty());
     assert!(tools.debug_get_threads(999, 1).is_empty());
-    assert!(tools.debug_get_variables(999, 1, 1, None, None).is_none());
+    assert!(tools.debug_get_variables(999, 1, 1, None, None, None).is_none());
     let set_var = tools.debug_set_variable(999, 1, 100, 1, "x".to_string(), "2".to_string());
     assert!(set_var.error_message.is_some());
     let quick = tools.debug_evaluate_quick_watch(999, 1, 1, "x".to_string());
@@ -529,7 +529,7 @@ class Program {
     );
     let locals = |stop, frame| {
         tools
-            .debug_get_variables(session_id, stop, frame, None, None)
+            .debug_get_variables(session_id, stop, frame, None, None, None)
             .unwrap()
             .locals
     };
@@ -605,6 +605,16 @@ class Program {
         vec![variable("array").variables_reference],
     );
     assert_eq!(tail[0].value, "88");
+    // Populate the stop cache for frame 1 before editing its local.
+    let frame1_before = locals(generation, frames[1].frame_id);
+    assert_eq!(
+        frame1_before
+            .iter()
+            .find(|v| v.name == "count")
+            .unwrap()
+            .value,
+        "7"
+    );
     let edit = tools.debug_set_variable(
         session_id,
         generation,
