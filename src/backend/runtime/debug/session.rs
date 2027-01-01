@@ -135,6 +135,7 @@ pub struct DebugSession {
     sync_lock: Mutex<()>,
     terminal_claimed: AtomicBool,
     cleanup_started: AtomicBool,
+    finished: AtomicBool,
     lifecycle: Mutex<Option<SessionLifecycleCallback>>,
     self_weak: OnceLock<Weak<DebugSession>>,
 }
@@ -206,6 +207,7 @@ impl DebugSession {
             sync_lock: Mutex::new(()),
             terminal_claimed: AtomicBool::new(false),
             cleanup_started: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
             lifecycle: Mutex::new(None),
             self_weak: OnceLock::new(),
         }
@@ -231,6 +233,11 @@ impl DebugSession {
 
     pub fn session_id(&self) -> u64 {
         self.session_id
+    }
+
+    /// Returns `true` once, for the caller that runs end-of-session cleanup.
+    pub(crate) fn claim_finished(&self) -> bool {
+        !self.finished.swap(true, Ordering::SeqCst)
     }
 
     pub fn workspace_path(&self) -> &str {
@@ -510,6 +517,10 @@ impl DebugSession {
             crate::events::dispatch(event);
         }
         self.spawn_adapter_cleanup();
+        // A failed session may get no adapter event that would end its services.
+        if stage == Failed {
+            self.emit_lifecycle(SessionLifecycleEvent::Closed);
+        }
         Some(snapshot)
     }
 
@@ -1647,6 +1658,19 @@ impl DebugSessionManager {
             self.sync_all_breakpoints_all_sessions(&paths);
         }
         count
+    }
+
+    /// Forgets an ended session, releasing its adapter client.
+    pub(crate) fn remove_session(&self, session_id: u64) {
+        let removed = lock(&self.state).sessions.remove(&session_id);
+        if removed.is_some()
+            && self
+                .active_session_id
+                .compare_exchange(session_id, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            self.reassign_active_after_terminal(session_id);
+        }
     }
 
     pub fn search_breakpoints(&self, query: &str) -> Vec<BreakpointRecord> {

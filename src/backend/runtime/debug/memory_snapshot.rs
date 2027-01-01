@@ -113,6 +113,8 @@ pub struct MemorySnapshotManager {
     /// Held only to save, list or compare, never across a capture.
     sessions: Mutex<HashMap<u64, SessionSnapshots>>,
     capturing: Mutex<HashSet<u64>>,
+    /// Locked only while `sessions` is held.
+    evicted_sessions: Mutex<HashSet<u64>>,
 }
 
 /// Object graph produced by one heap capture.
@@ -148,6 +150,7 @@ impl MemorySnapshotManager {
         Self {
             sessions: Mutex::new(HashMap::new()),
             capturing: Mutex::new(HashSet::new()),
+            evicted_sessions: Mutex::new(HashSet::new()),
         }
     }
 
@@ -284,6 +287,20 @@ impl MemorySnapshotManager {
     ) -> MemorySnapshotSummary {
         let timestamp_ms = now_unix_ms();
         let mut sessions = self.sessions.lock().unwrap();
+        if self.evicted_sessions.lock().unwrap().contains(&session_id) {
+            return MemorySnapshotSummary {
+                snapshot_id: 0,
+                session_id,
+                timestamp_ms,
+                relative_ms,
+                total_objects: 0,
+                total_heap_bytes: 0,
+                objects_diff: 0,
+                heap_bytes_diff: 0,
+                status: "failed".to_string(),
+                error_message: Some("The debug session is no longer available.".to_string()),
+            };
+        }
         let session = sessions.entry(session_id).or_insert_with(|| SessionSnapshots {
             next_snapshot_id: 1,
             snapshots: Vec::new(),
@@ -483,6 +500,13 @@ impl MemorySnapshotManager {
             rows,
             error_message: None,
         }
+    }
+
+    /// Releases the session and refuses captures that finish late.
+    pub fn evict_session(&self, session_id: u64) {
+        let mut sessions = self.sessions.lock().unwrap();
+        self.evicted_sessions.lock().unwrap().insert(session_id);
+        sessions.remove(&session_id);
     }
 
     pub fn clear_session(&self, session_id: u64) {

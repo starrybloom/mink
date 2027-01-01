@@ -4,7 +4,7 @@
 //! enough bookkeeping (`evicted_count`, `retained_from_ms`) for the UI to show
 //! the retained time window instead of silently hiding dropped events.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::debug::model::{DiagnosticEventCategory, DiagnosticTimelineEvent};
 
@@ -59,6 +59,7 @@ pub struct EventsTimelineStore {
     output_capacity: usize,
     total_capacity: Option<usize>,
     sessions: HashMap<u64, SessionTimeline>,
+    evicted_sessions: HashSet<u64>,
 }
 
 impl Default for EventsTimelineStore {
@@ -81,6 +82,7 @@ impl EventsTimelineStore {
             output_capacity: cap,
             total_capacity: Some(cap),
             sessions: HashMap::new(),
+            evicted_sessions: HashSet::new(),
         }
     }
 
@@ -90,6 +92,7 @@ impl EventsTimelineStore {
             output_capacity: output_capacity.max(1),
             total_capacity: None,
             sessions: HashMap::new(),
+            evicted_sessions: HashSet::new(),
         }
     }
 
@@ -108,6 +111,9 @@ impl EventsTimelineStore {
 
     /// Pins the session start used to compute `relative_ms`.
     pub fn start_session(&mut self, session_id: u64, session_start_ms: u64) {
+        if self.evicted_sessions.contains(&session_id) {
+            return;
+        }
         let timeline = self
             .sessions
             .entry(session_id)
@@ -151,6 +157,22 @@ impl EventsTimelineStore {
         snapshot_id: Option<u64>,
         elapsed_ms: Option<u64>,
     ) -> DiagnosticTimelineEvent {
+        if self.evicted_sessions.contains(&session_id) {
+            // Event ID 0 means nothing was recorded.
+            return DiagnosticTimelineEvent {
+                id: 0,
+                session_id,
+                timestamp_ms,
+                relative_ms: 0,
+                elapsed_ms,
+                category,
+                title: title.into(),
+                detail: detail.into(),
+                source_file,
+                source_line,
+                snapshot_id,
+            };
+        }
         let timeline = self
             .sessions
             .entry(session_id)
@@ -316,6 +338,12 @@ impl EventsTimelineStore {
             evicted_count: timeline.evicted_count,
             retained_from_ms: timeline.retained_from_ms,
         }
+    }
+
+    /// Releases the session and refuses late writes from it.
+    pub fn evict_session(&mut self, session_id: u64) {
+        self.evicted_sessions.insert(session_id);
+        self.clear_session(session_id);
     }
 
     pub fn clear_session(&mut self, session_id: u64) {

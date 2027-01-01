@@ -5,8 +5,9 @@
 //! control timeline events flush any pending output batches first and then
 //! dispatch immediately as a single-entry batch.
 
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,10 +24,26 @@ use super::model::{
 pub const DEBUG_OUTPUT_FLUSH_INTERVAL_MS: u64 = 50;
 /// Output batches flush immediately when either stream reaches this size.
 pub const DEBUG_OUTPUT_FLUSH_MAX_ENTRIES: usize = 256;
-const TIMER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 static ACTIVE_BATCHERS: LazyLock<Mutex<Vec<Weak<BatcherInner>>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
+
+thread_local! {
+    static IN_DRAINER: Cell<bool> = const { Cell::new(false) };
+}
+
+struct DrainerGuard {
+    shared: Arc<BatcherShared>,
+}
+
+impl Drop for DrainerGuard {
+    fn drop(&mut self) {
+        IN_DRAINER.with(|flag| flag.set(false));
+        let mut state = lock(&self.shared.state);
+        state.draining = false;
+        self.shared.cv.notify_all();
+    }
+}
 
 #[derive(Debug, Default)]
 struct PendingSession {
@@ -34,18 +51,63 @@ struct PendingSession {
     timeline: Vec<DiagnosticTimelineEvent>,
 }
 
-#[derive(Debug, Default)]
+enum OutboundBatch {
+    Console(DebugConsoleBatchAppended),
+    Timeline(DebugTimelineBatchAppended),
+}
+
+impl OutboundBatch {
+    fn session_id(&self) -> u64 {
+        match self {
+            Self::Console(batch) => batch.session_id,
+            Self::Timeline(batch) => batch.session_id,
+        }
+    }
+
+    fn dispatch(self) {
+        match self {
+            Self::Console(batch) => {
+                crate::events::dispatch(batch);
+            }
+            Self::Timeline(batch) => {
+                crate::events::dispatch(batch);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
 struct BatchState {
     sessions: HashMap<u64, PendingSession>,
     deadline: Option<Instant>,
     cleared_console_seq: HashMap<u64, u64>,
+    evicted_sessions: HashSet<u64>,
+    outbound: VecDeque<OutboundBatch>,
+    draining: bool,
+    closed: bool,
+}
+
+struct BatcherShared {
+    state: Mutex<BatchState>,
+    cv: Condvar,
 }
 
 struct BatcherInner {
-    state: Mutex<BatchState>,
-    flush_lock: Mutex<()>,
+    shared: Arc<BatcherShared>,
+    /// Serializes preparation and enqueueing of batch events. Never held while
+    /// dispatching to listeners, so reentrant callbacks can safely call back in.
+    build_lock: Mutex<()>,
     console_store: Arc<Mutex<DebugConsoleStore>>,
     timeline_store: Arc<Mutex<EventsTimelineStore>>,
+}
+
+impl Drop for BatcherInner {
+    fn drop(&mut self) {
+        let mut state = lock(&self.shared.state);
+        state.closed = true;
+        state.deadline = None;
+        self.shared.cv.notify_all();
+    }
 }
 
 #[derive(Clone)]
@@ -67,69 +129,147 @@ fn is_burst_timeline_category(category: DiagnosticEventCategory) -> bool {
 }
 
 impl BatcherInner {
-    fn flush_pending_locked(&self) {
-        let pending = {
-            let mut state = lock(&self.state);
-            let sessions = std::mem::take(&mut state.sessions);
+    fn take_pending_all(&self) -> Vec<(u64, PendingSession)> {
+        let mut state = lock(&self.shared.state);
+        let sessions = std::mem::take(&mut state.sessions);
+        state.deadline = None;
+        self.shared.cv.notify_all();
+        let mut ordered: Vec<(u64, PendingSession)> = sessions.into_iter().collect();
+        ordered.sort_by_key(|(session_id, _)| *session_id);
+        ordered
+    }
+
+    fn take_pending_session(&self, session_id: u64) -> Vec<(u64, PendingSession)> {
+        let mut state = lock(&self.shared.state);
+        let pending = state
+            .sessions
+            .remove(&session_id)
+            .map(|session| vec![(session_id, session)])
+            .unwrap_or_default();
+        if state.sessions.is_empty() {
             state.deadline = None;
-            let mut ordered: Vec<(u64, PendingSession)> = sessions.into_iter().collect();
-            ordered.sort_by_key(|(session_id, _)| *session_id);
-            ordered
+            self.shared.cv.notify_all();
+        }
+        pending
+    }
+
+    fn build_pending_batches(&self, pending: Vec<(u64, PendingSession)>) -> Vec<OutboundBatch> {
+        let (cleared, evicted): (HashMap<u64, u64>, HashSet<u64>) = {
+            let state = lock(&self.shared.state);
+            (
+                state.cleared_console_seq.clone(),
+                state.evicted_sessions.clone(),
+            )
         };
-        self.dispatch_pending(pending);
-    }
-
-    fn flush_all(&self) {
-        let _guard = lock(&self.flush_lock);
-        self.flush_pending_locked();
-    }
-
-    fn flush_session(&self, session_id: u64) {
-        let _guard = lock(&self.flush_lock);
-        let pending = {
-            let mut state = lock(&self.state);
-            let pending = state
-                .sessions
-                .remove(&session_id)
-                .map(|session| vec![(session_id, session)])
-                .unwrap_or_default();
-            if state.sessions.is_empty() {
-                state.deadline = None;
-            }
-            pending
-        };
-        self.dispatch_pending(pending);
-    }
-
-    fn dispatch_pending(&self, pending: Vec<(u64, PendingSession)>) {
+        let mut batches = Vec::new();
         for (session_id, mut session) in pending {
-            let cleared_seq = lock(&self.state)
-                .cleared_console_seq
-                .get(&session_id)
-                .copied()
-                .unwrap_or(0);
+            if evicted.contains(&session_id) {
+                continue;
+            }
+            let cleared_seq = cleared.get(&session_id).copied().unwrap_or(0);
             let oldest_seq = lock(&self.console_store).oldest_seq(session_id);
-            session
-                .console
-                .retain(|entry| entry.seq > cleared_seq && oldest_seq.is_none_or(|oldest| entry.seq >= oldest));
+            session.console.retain(|entry| {
+                entry.seq != 0
+                    && entry.seq > cleared_seq
+                    && oldest_seq.is_none_or(|oldest| entry.seq >= oldest)
+            });
+            session.timeline.retain(|event| event.id != 0);
             if !session.console.is_empty() {
                 let evicted_count = lock(&self.console_store).evicted_count(session_id);
                 let entries = std::mem::take(&mut session.console);
-                crate::events::dispatch(DebugConsoleBatchAppended {
+                batches.push(OutboundBatch::Console(DebugConsoleBatchAppended {
                     session_id,
                     entries,
                     evicted_count,
-                });
+                }));
             }
             if !session.timeline.is_empty() {
                 let evicted_count = lock(&self.timeline_store).session_evicted_count(session_id);
                 let entries = std::mem::take(&mut session.timeline);
-                crate::events::dispatch(DebugTimelineBatchAppended {
+                batches.push(OutboundBatch::Timeline(DebugTimelineBatchAppended {
                     session_id,
                     entries,
                     evicted_count,
-                });
+                }));
             }
+        }
+        batches
+    }
+
+    fn enqueue_outbound(&self, batches: Vec<OutboundBatch>) {
+        if batches.is_empty() {
+            return;
+        }
+        let mut state = lock(&self.shared.state);
+        if state.closed {
+            return;
+        }
+        state.outbound.extend(batches);
+        self.shared.cv.notify_all();
+    }
+
+    fn flush_all(&self) {
+        let build = lock(&self.build_lock);
+        let pending = self.take_pending_all();
+        let batches = self.build_pending_batches(pending);
+        self.enqueue_outbound(batches);
+        drop(build);
+        self.drain_outbound_wait();
+    }
+
+    fn flush_session(&self, session_id: u64) {
+        let build = lock(&self.build_lock);
+        let pending = self.take_pending_session(session_id);
+        let batches = self.build_pending_batches(pending);
+        self.enqueue_outbound(batches);
+        drop(build);
+        self.drain_outbound_wait();
+    }
+
+    fn drain_outbound_wait(&self) {
+        if IN_DRAINER.with(|flag| flag.get()) {
+            // Reentrant calls from a listener only enqueue; the active drainer
+            // delivers newly queued batches in order after the callback returns.
+            return;
+        }
+        loop {
+            let mut state = lock(&self.shared.state);
+            if state.draining {
+                state = self
+                    .shared
+                    .cv
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            }
+            if state.outbound.is_empty() {
+                return;
+            }
+            state.draining = true;
+            drop(state);
+            IN_DRAINER.with(|flag| flag.set(true));
+            let guard = DrainerGuard {
+                shared: Arc::clone(&self.shared),
+            };
+            loop {
+                let batch = {
+                    let mut state = lock(&self.shared.state);
+                    if state.closed {
+                        state.outbound.clear();
+                        None
+                    } else {
+                        let batch = state.outbound.pop_front();
+                        batch.filter(|batch| {
+                            !state.evicted_sessions.contains(&batch.session_id())
+                        })
+                    }
+                };
+                let Some(batch) = batch else {
+                    break;
+                };
+                batch.dispatch();
+            }
+            drop(guard);
         }
     }
 
@@ -137,56 +277,92 @@ impl BatcherInner {
         if entries.is_empty() {
             return;
         }
-        let _guard = lock(&self.flush_lock);
-        self.flush_pending_locked();
-        let cleared_seq = lock(&self.state)
-            .cleared_console_seq
-            .get(&session_id)
-            .copied()
-            .unwrap_or(0);
-        let entries: Vec<DebugConsoleEntry> = entries
-            .into_iter()
-            .filter(|entry| entry.seq > cleared_seq)
-            .collect();
-        if entries.is_empty() {
-            return;
+        let build = lock(&self.build_lock);
+        let pending = self.take_pending_all();
+        let mut batches = self.build_pending_batches(pending);
+        let (cleared_seq, evicted, oldest_seq) = {
+            let state = lock(&self.shared.state);
+            (
+                state.cleared_console_seq.get(&session_id).copied().unwrap_or(0),
+                state.evicted_sessions.contains(&session_id),
+                lock(&self.console_store).oldest_seq(session_id),
+            )
+        };
+        if !evicted {
+            let entries: Vec<DebugConsoleEntry> = entries
+                .into_iter()
+                .filter(|entry| {
+                    entry.seq != 0
+                        && entry.seq > cleared_seq
+                        && oldest_seq.is_none_or(|oldest| entry.seq >= oldest)
+                })
+                .collect();
+            if !entries.is_empty() {
+                let evicted_count = lock(&self.console_store).evicted_count(session_id);
+                batches.push(OutboundBatch::Console(DebugConsoleBatchAppended {
+                    session_id,
+                    entries,
+                    evicted_count,
+                }));
+            }
         }
-        let evicted_count = lock(&self.console_store).evicted_count(session_id);
-        crate::events::dispatch(DebugConsoleBatchAppended {
-            session_id,
-            entries,
-            evicted_count,
-        });
+        self.enqueue_outbound(batches);
+        drop(build);
+        self.drain_outbound_wait();
     }
 
     fn dispatch_immediate_console(&self, entry: DebugConsoleEntry) {
-        let _guard = lock(&self.flush_lock);
-        self.flush_pending_locked();
-        let cleared_seq = lock(&self.state)
-            .cleared_console_seq
-            .get(&entry.session_id)
-            .copied()
-            .unwrap_or(0);
-        if entry.seq <= cleared_seq {
+        if entry.seq == 0 {
             return;
         }
-        let evicted_count = lock(&self.console_store).evicted_count(entry.session_id);
-        crate::events::dispatch(DebugConsoleBatchAppended {
-            session_id: entry.session_id,
-            entries: vec![entry],
-            evicted_count,
-        });
+        let build = lock(&self.build_lock);
+        let pending = self.take_pending_all();
+        let mut batches = self.build_pending_batches(pending);
+        let (cleared_seq, evicted) = {
+            let state = lock(&self.shared.state);
+            (
+                state
+                    .cleared_console_seq
+                    .get(&entry.session_id)
+                    .copied()
+                    .unwrap_or(0),
+                state.evicted_sessions.contains(&entry.session_id),
+            )
+        };
+        if !evicted && entry.seq > cleared_seq {
+            let evicted_count = lock(&self.console_store).evicted_count(entry.session_id);
+            batches.push(OutboundBatch::Console(DebugConsoleBatchAppended {
+                session_id: entry.session_id,
+                entries: vec![entry],
+                evicted_count,
+            }));
+        }
+        self.enqueue_outbound(batches);
+        drop(build);
+        self.drain_outbound_wait();
     }
 
     fn dispatch_immediate_timeline(&self, event: DiagnosticTimelineEvent) {
-        let _guard = lock(&self.flush_lock);
-        self.flush_pending_locked();
-        let evicted_count = lock(&self.timeline_store).session_evicted_count(event.session_id);
-        crate::events::dispatch(DebugTimelineBatchAppended {
-            session_id: event.session_id,
-            entries: vec![event],
-            evicted_count,
-        });
+        if event.id == 0 {
+            return;
+        }
+        let build = lock(&self.build_lock);
+        let pending = self.take_pending_all();
+        let mut batches = self.build_pending_batches(pending);
+        let evicted = lock(&self.shared.state)
+            .evicted_sessions
+            .contains(&event.session_id);
+        if !evicted {
+            let evicted_count = lock(&self.timeline_store).session_evicted_count(event.session_id);
+            batches.push(OutboundBatch::Timeline(DebugTimelineBatchAppended {
+                session_id: event.session_id,
+                entries: vec![event],
+                evicted_count,
+            }));
+        }
+        self.enqueue_outbound(batches);
+        drop(build);
+        self.drain_outbound_wait();
     }
 }
 
@@ -195,9 +371,13 @@ impl DebugOutputBatcher {
         console_store: Arc<Mutex<DebugConsoleStore>>,
         timeline_store: Arc<Mutex<EventsTimelineStore>>,
     ) -> Self {
-        let inner = Arc::new(BatcherInner {
+        let shared = Arc::new(BatcherShared {
             state: Mutex::new(BatchState::default()),
-            flush_lock: Mutex::new(()),
+            cv: Condvar::new(),
+        });
+        let inner = Arc::new(BatcherInner {
+            shared: Arc::clone(&shared),
+            build_lock: Mutex::new(()),
             console_store,
             timeline_store,
         });
@@ -207,9 +387,10 @@ impl DebugOutputBatcher {
             registry.push(Arc::downgrade(&inner));
         }
         let weak = Arc::downgrade(&inner);
-        let _ = thread::Builder::new()
+        let timer_thread = thread::Builder::new()
             .name("mink-debug-batches".to_string())
-            .spawn(move || timer_loop(weak));
+            .spawn(move || timer_loop(weak, shared));
+        let _ = timer_thread;
         Self { inner }
     }
 
@@ -219,13 +400,20 @@ impl DebugOutputBatcher {
             let mut store = lock(&self.inner.console_store);
             store.append(entry)
         };
+        // Sequence 0 means a released/evicted session refused the write (#860).
+        if entry.seq == 0 {
+            return entry;
+        }
         let burst = is_burst_console_category(entry.category);
         if !burst {
             self.inner.dispatch_immediate_console(entry.clone());
             return entry;
         }
         let should_flush = {
-            let mut state = lock(&self.inner.state);
+            let mut state = lock(&self.inner.shared.state);
+            if state.evicted_sessions.contains(&entry.session_id) {
+                return entry;
+            }
             let pending = state.sessions.entry(entry.session_id).or_default();
             pending.console.push(entry.clone());
             let should_flush = pending.console.len() >= DEBUG_OUTPUT_FLUSH_MAX_ENTRIES
@@ -235,6 +423,7 @@ impl DebugOutputBatcher {
                     Instant::now() + Duration::from_millis(DEBUG_OUTPUT_FLUSH_INTERVAL_MS),
                 );
             }
+            self.inner.shared.cv.notify_all();
             should_flush
         };
         if should_flush {
@@ -283,12 +472,19 @@ impl DebugOutputBatcher {
                 elapsed_ms,
             )
         };
+        // Event ID 0 means a released/evicted session refused the write (#860).
+        if event.id == 0 {
+            return event;
+        }
         if !is_burst_timeline_category(category) {
             self.inner.dispatch_immediate_timeline(event.clone());
             return event;
         }
         let should_flush = {
-            let mut state = lock(&self.inner.state);
+            let mut state = lock(&self.inner.shared.state);
+            if state.evicted_sessions.contains(&session_id) {
+                return event;
+            }
             let pending = state.sessions.entry(session_id).or_default();
             pending.timeline.push(event.clone());
             let should_flush = pending.console.len() >= DEBUG_OUTPUT_FLUSH_MAX_ENTRIES
@@ -298,6 +494,7 @@ impl DebugOutputBatcher {
                     Instant::now() + Duration::from_millis(DEBUG_OUTPUT_FLUSH_INTERVAL_MS),
                 );
             }
+            self.inner.shared.cv.notify_all();
             should_flush
         };
         if should_flush {
@@ -309,18 +506,49 @@ impl DebugOutputBatcher {
     /// Clears the console store and filters any queued batch. Returns the last
     /// cleared console sequence number so late batches can be ignored.
     pub(crate) fn clear_console(&self, session_id: u64) -> u64 {
+        let build = lock(&self.inner.build_lock);
         let cleared_seq = {
             let mut store = lock(&self.inner.console_store);
             store.clear(session_id)
         };
-        let mut state = lock(&self.inner.state);
-        state
-            .cleared_console_seq
-            .insert(session_id, cleared_seq);
-        if let Some(pending) = state.sessions.get_mut(&session_id) {
-            pending.console.retain(|entry| entry.seq > cleared_seq);
+        let mut state = lock(&self.inner.shared.state);
+        if !state.evicted_sessions.contains(&session_id) {
+            state
+                .cleared_console_seq
+                .insert(session_id, cleared_seq);
+            if let Some(pending) = state.sessions.get_mut(&session_id) {
+                pending.console.retain(|entry| entry.seq > cleared_seq);
+                if pending.console.is_empty() && pending.timeline.is_empty() {
+                    state.sessions.remove(&session_id);
+                }
+            }
+            if state.sessions.is_empty() {
+                state.deadline = None;
+            }
+            self.inner.shared.cv.notify_all();
         }
+        drop(state);
+        drop(build);
         cleared_seq
+    }
+
+    /// Drops pending/outbound batches and clear tracking for an evicted session
+    /// (#860) so late entries from the released session are never delivered.
+    pub(crate) fn evict_session(&self, session_id: u64) {
+        let build = lock(&self.inner.build_lock);
+        let mut state = lock(&self.inner.shared.state);
+        state.evicted_sessions.insert(session_id);
+        state.sessions.remove(&session_id);
+        state.cleared_console_seq.remove(&session_id);
+        state
+            .outbound
+            .retain(|batch| batch.session_id() != session_id);
+        if state.sessions.is_empty() {
+            state.deadline = None;
+        }
+        self.inner.shared.cv.notify_all();
+        drop(state);
+        drop(build);
     }
 
     pub(crate) fn flush_all(&self) {
@@ -328,27 +556,34 @@ impl DebugOutputBatcher {
     }
 }
 
-fn timer_loop(weak: Weak<BatcherInner>) {
+fn timer_loop(weak: Weak<BatcherInner>, shared: Arc<BatcherShared>) {
+    let mut state = lock(&shared.state);
     loop {
-        let wait = {
-            let Some(inner) = weak.upgrade() else {
-                break;
-            };
-            let state = lock(&inner.state);
-            match state.deadline {
-                Some(deadline) => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        drop(state);
-                        inner.flush_all();
-                        continue;
-                    }
-                    deadline.saturating_duration_since(now)
-                }
-                None => TIMER_POLL_INTERVAL,
-            }
+        if state.closed {
+            return;
+        }
+        let Some(deadline) = state.deadline else {
+            state = shared
+                .cv
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            continue;
         };
-        thread::sleep(wait);
+        let now = Instant::now();
+        if now >= deadline {
+            drop(state);
+            if let Some(inner) = weak.upgrade() {
+                inner.flush_all();
+            }
+            state = lock(&shared.state);
+            continue;
+        }
+        let wait = deadline.saturating_duration_since(now);
+        let (guard, _) = shared
+            .cv
+            .wait_timeout(state, wait)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state = guard;
     }
 }
 
@@ -376,23 +611,26 @@ pub(crate) fn flush_before_control_event(event: &crate::events::Event) {
 }
 
 #[cfg(test)]
+pub(crate) fn debug_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::debug::model::{
         BreakpointUpdateEvent, DebugConsoleBatchAppended, DebugTimelineBatchAppended,
     };
     use crate::events::{Event, subscribe, unsubscribe};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-    static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     static NEXT_SESSION: AtomicU64 = AtomicU64::new(800_000);
 
     fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
-        TEST_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        debug_test_lock()
     }
 
     fn next_session() -> u64 {
@@ -701,7 +939,6 @@ mod tests {
             DebugConsoleCategory::Stdout,
             "a3",
         ));
-        // Store query sees entries before the batch event is flushed.
         let queried = lock(&console).query(first_session, None, None);
         assert_eq!(
             queried.iter().map(|entry| entry.message.as_str()).collect::<Vec<_>>(),
@@ -712,7 +949,10 @@ mod tests {
         let captured = events.lock().unwrap();
         let first_batches = console_batches(&captured, first_session);
         assert_eq!(first_batches.len(), 1);
-        assert_eq!(first_batches[0].entries, vec![a2, a3.clone()]);
+        assert_eq!(
+            first_batches[0].entries,
+            vec![a2.clone(), a3.clone()]
+        );
         assert_eq!(first_batches[0].evicted_count, 1);
         let second_batches = console_batches(&captured, second_session);
         assert_eq!(second_batches.len(), 1);
@@ -794,5 +1034,154 @@ mod tests {
         assert_eq!(result.evicted_count, 1);
         assert_eq!(store.output_capacity(), 2);
         assert_eq!(store.important_capacity(), 2);
+    }
+
+    #[test]
+    fn listener_can_reenter_batcher_without_deadlock() {
+        let _guard = lock_tests();
+        let console = Arc::new(Mutex::new(DebugConsoleStore::new()));
+        let timeline = Arc::new(Mutex::new(EventsTimelineStore::default()));
+        let batcher = DebugOutputBatcher::new(Arc::clone(&console), Arc::clone(&timeline));
+        let session = next_session();
+        let reentered = Arc::new(AtomicBool::new(false));
+        let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let events_cb = Arc::clone(&events);
+        let reentered_cb = Arc::clone(&reentered);
+        let batcher_cb = batcher.clone();
+        let subscription = subscribe(move |event| {
+            events_cb
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(event.clone());
+            if let Event::DebugConsoleBatchAppended(batch) = event
+                && batch.session_id == session
+                && !reentered_cb.swap(true, Ordering::SeqCst)
+            {
+                // Listener callback into Rust: append burst + immediate console
+                // entries and dispatch a control event that flushes batches.
+                let _ = batcher_cb.append_console(console_entry(
+                    session,
+                    DebugConsoleCategory::Stdout,
+                    "reentrant burst",
+                ));
+                let _ = batcher_cb.append_console(console_entry(
+                    session,
+                    DebugConsoleCategory::Pause,
+                    "reentrant control line",
+                ));
+                crate::events::dispatch(BreakpointUpdateEvent {
+                    workspace_path: "workspace".to_string(),
+                    session_id: Some(session),
+                    breakpoints: Vec::new(),
+                    bindings: Vec::new(),
+                    warning_message: None,
+                });
+            }
+        });
+        let _ = batcher.append_console(console_entry(
+            session,
+            DebugConsoleCategory::Stdout,
+            "initial batch line",
+        ));
+        batcher.flush_all();
+        wait_until(Duration::from_secs(2), || {
+            let events = events.lock().unwrap();
+            events.iter().any(|event| {
+                matches!(event, Event::DebugConsoleBatchAppended(batch) if batch.session_id == session && batch.entries.iter().any(|entry| entry.message == "reentrant control line"))
+            })
+        });
+        let captured = events.lock().unwrap();
+        let messages: Vec<String> = console_batches(&captured, session)
+            .into_iter()
+            .flat_map(|batch| batch.entries.into_iter().map(|entry| entry.message))
+            .collect();
+        assert!(messages.contains(&"initial batch line".to_string()));
+        assert!(messages.contains(&"reentrant burst".to_string()));
+        assert!(messages.contains(&"reentrant control line".to_string()));
+        assert!(
+            captured
+                .iter()
+                .any(|event| matches!(event, Event::DebugBreakpointsUpdated(_)))
+        );
+        unsubscribe(subscription);
+    }
+
+    #[test]
+    fn released_session_writes_are_not_queued_and_eviction_drops_pending_state() {
+        let _guard = lock_tests();
+        let console = Arc::new(Mutex::new(DebugConsoleStore::new()));
+        let timeline = Arc::new(Mutex::new(EventsTimelineStore::default()));
+        let batcher = DebugOutputBatcher::new(Arc::clone(&console), Arc::clone(&timeline));
+        let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let captured = Arc::clone(&events);
+        let subscription = subscribe(move |event| {
+            captured
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(event.clone());
+        });
+        let session = next_session();
+
+        // Pending output + clear tracking must be dropped when evicted.
+        let pending_console = batcher.append_console(console_entry(
+            session,
+            DebugConsoleCategory::Stdout,
+            "pending console",
+        ));
+        let pending_timeline = batcher.record_timeline_event(
+            session,
+            DiagnosticEventCategory::Output,
+            "Output",
+            "pending timeline",
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(pending_console.seq > 0);
+        assert!(pending_timeline.id > 0);
+        lock(&console).evict_session(session);
+        lock(&timeline).evict_session(session);
+        batcher.evict_session(session);
+
+        // Late writes from the released session return seq 0 / id 0 and are
+        // neither queued nor dispatched.
+        let late_console = batcher.append_console(console_entry(
+            session,
+            DebugConsoleCategory::Stdout,
+            "late console",
+        ));
+        let late_timeline = batcher.record_timeline_event(
+            session,
+            DiagnosticEventCategory::Output,
+            "Output",
+            "late timeline",
+            None,
+            None,
+            None,
+            None,
+        );
+        let late_control = batcher.record_timeline_event(
+            session,
+            DiagnosticEventCategory::Lifecycle,
+            "Lifecycle",
+            "late control",
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(late_console.seq, 0);
+        assert_eq!(late_timeline.id, 0);
+        assert_eq!(late_control.id, 0);
+        batcher.flush_all();
+        let captured = events.lock().unwrap();
+        assert!(console_batches(&captured, session).is_empty());
+        assert!(timeline_batches(&captured, session).is_empty());
+        let state = lock(&batcher.inner.shared.state);
+        assert!(!state.sessions.contains_key(&session));
+        assert!(!state.cleared_console_seq.contains_key(&session));
+        assert!(state.evicted_sessions.contains(&session));
+        unsubscribe(subscription);
     }
 }

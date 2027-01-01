@@ -6,10 +6,10 @@
 //! Wave 1.5 wires live DAP sessions to inspection, diagnostics, history,
 //! console, timeline, and Hot Reload state.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 
 use crate::tools::Inner;
@@ -306,6 +306,9 @@ fn new_shared<T>(value: T) -> Arc<Mutex<T>> {
     Arc::new(Mutex::new(value))
 }
 
+/// Ended sessions whose console, timeline, snapshots and profile stay readable.
+const RETAINED_ENDED_SESSIONS: usize = 1;
+
 /// Workspace-scoped debugger state stored on [`Inner`].
 #[derive(Clone)]
 pub(crate) struct DebugState {
@@ -328,7 +331,9 @@ pub(crate) struct DebugState {
     pub(crate) exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
     pub(crate) stop_cache: Arc<StopInspectionCache>,
     pub(crate) output_batcher: DebugOutputBatcher,
-    finished_sessions: Arc<Mutex<HashSet<u64>>>,
+    /// Ended sessions still kept for review, oldest first.
+    ended_sessions: Arc<Mutex<VecDeque<u64>>>,
+    finish_lock: Arc<Mutex<()>>,
     telemetry_pids: Arc<Mutex<HashMap<u64, u32>>>,
 }
 
@@ -359,7 +364,8 @@ impl DebugState {
             exception_settings,
             stop_cache: Arc::new(StopInspectionCache::new()),
             output_batcher,
-            finished_sessions: new_shared(HashSet::new()),
+            ended_sessions: new_shared(VecDeque::new()),
+            finish_lock: new_shared(()),
             telemetry_pids: new_shared(HashMap::new()),
         };
         let sink = Arc::new(state.sink());
@@ -380,6 +386,7 @@ impl DebugState {
             workspace_path: self.workspace_path.clone(),
             change_tracker: Arc::clone(&self.change_tracker),
             virtual_variables: Arc::clone(&self.virtual_variables),
+            console_store: Arc::clone(&self.console_store),
             perftip_tracker: Arc::clone(&self.perftip_tracker),
             history_store: Arc::clone(&self.history_store),
             timeline_store: Arc::clone(&self.timeline_store),
@@ -389,7 +396,10 @@ impl DebugState {
             exception_settings: Arc::clone(&self.exception_settings),
             stop_cache: Arc::clone(&self.stop_cache),
             output_batcher: self.output_batcher.clone(),
-            finished_sessions: Arc::clone(&self.finished_sessions),
+            sessions: Arc::downgrade(&self.sessions),
+            memory_snapshots: Arc::clone(&self.memory_snapshots),
+            ended_sessions: Arc::clone(&self.ended_sessions),
+            finish_lock: Arc::clone(&self.finish_lock),
             telemetry_pids: Arc::clone(&self.telemetry_pids),
         }
     }
@@ -695,8 +705,12 @@ fn collect_csharp_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 #[derive(Clone)]
 struct DebugEventSink {
     workspace_path: String,
+    /// Weak: the manager owns the listener that owns this sink.
+    sessions: Weak<DebugSessionManager>,
+    memory_snapshots: Arc<MemorySnapshotManager>,
     change_tracker: Arc<VariableChangeTracker>,
     virtual_variables: Arc<VirtualVariableStore>,
+    console_store: Arc<Mutex<DebugConsoleStore>>,
     perftip_tracker: Arc<Mutex<PerfTipTracker>>,
     history_store: Arc<Mutex<HistoricalSnapshotStore>>,
     timeline_store: Arc<Mutex<EventsTimelineStore>>,
@@ -706,7 +720,9 @@ struct DebugEventSink {
     exception_settings: Arc<Mutex<ExceptionSettingsStore>>,
     stop_cache: Arc<StopInspectionCache>,
     output_batcher: DebugOutputBatcher,
-    finished_sessions: Arc<Mutex<HashSet<u64>>>,
+    /// Ended sessions still kept for review, oldest first.
+    ended_sessions: Arc<Mutex<VecDeque<u64>>>,
+    finish_lock: Arc<Mutex<()>>,
     telemetry_pids: Arc<Mutex<HashMap<u64, u32>>>,
 }
 
@@ -924,6 +940,9 @@ impl DebugEventSink {
             }
             history.record_stop_snapshot(history_snapshot)
         };
+        if recorded.snapshot_id == 0 {
+            return;
+        }
         {
             let mut timeline = lock(&self.timeline_store);
             for evicted_snapshot_id in &recorded.evicted_snapshot_ids {
@@ -1084,8 +1103,9 @@ impl DebugEventSink {
     }
 
     fn finish_session(&self, session: &DebugSession, kind: &str) {
+        let _finish_guard = lock(&self.finish_lock);
         let session_id = session.session_id();
-        if !lock(&self.finished_sessions).insert(session_id) {
+        if !session.claim_finished() {
             return;
         }
         self.stop_session_services(session_id);
@@ -1106,16 +1126,44 @@ impl DebugEventSink {
             snapshot.elapsed_since_resume_ms,
         );
         self.output_batcher.flush_all();
+        self.retain_ended(session_id);
+    }
+
+    /// Keeps the most recently ended sessions for review and evicts older ones.
+    fn retain_ended(&self, session_id: u64) {
+        let evicted: Vec<u64> = {
+            let mut ended = lock(&self.ended_sessions);
+            ended.push_back(session_id);
+            let excess = ended.len().saturating_sub(RETAINED_ENDED_SESSIONS);
+            ended.drain(..excess).collect()
+        };
+        for session_id in evicted {
+            self.evict_session(session_id);
+        }
+    }
+
+    fn evict_session(&self, session_id: u64) {
+        self.output_batcher.evict_session(session_id);
+        lock(&self.console_store).evict_session(session_id);
+        lock(&self.timeline_store).evict_session(session_id);
+        lock(&self.history_store).evict_session(session_id);
+        self.telemetry.evict_session(session_id);
+        self.profiler.evict_session(session_id);
+        self.memory_snapshots.evict_session(session_id);
+        if let Some(sessions) = self.sessions.upgrade() {
+            sessions.remove_session(session_id);
+        }
+        crate::events::dispatch(DebugSessionEvicted { session_id });
     }
 
     fn stop_session_services(&self, session_id: u64) {
         self.telemetry.stop_collector(session_id);
         self.profiler.stop_recording(session_id);
         self.hot_reload.cleanup_session(session_id);
-        lock(&self.perftip_tracker).remove_session(session_id);
+        lock(&self.perftip_tracker).end_session(session_id);
         self.virtual_variables.clear_session(session_id);
-        self.change_tracker.clear_session(session_id);
-        self.stop_cache.clear_session(session_id);
+        self.change_tracker.end_session(session_id);
+        self.stop_cache.end_session(session_id);
         lock(&self.telemetry_pids).remove(&session_id);
     }
 
@@ -1245,15 +1293,11 @@ mod stop_inspection_tests {
     use serde_json::{Value, json};
     use std::fs;
     use std::io::{Read, Write, pipe};
-    use std::sync::OnceLock;
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     fn test_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        super::output::debug_test_lock()
     }
 
     fn write_frame(writer: &Arc<Mutex<Box<dyn Write + Send>>>, value: &Value) {
@@ -1820,5 +1864,133 @@ mod stop_inspection_tests {
         assert!(timeline.events.iter().any(|event| event.snapshot_id == Some(3)));
         unsubscribe(subscription);
         drop(state);
+    }
+
+    fn start_many(count: usize) -> (DebugState, PathBuf, Vec<MockDapServer>) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "mink-session-cleanup-{}-{nanos}",
+            std::process::id()
+        ));
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let mut servers = Vec::new();
+        let mut clients = Vec::new();
+        for _ in 0..count {
+            let (server, client) = MockDapServer::spawn("");
+            servers.push(server);
+            clients.push(client);
+        }
+        clients.reverse();
+        let state = DebugState::new(
+            workspace.to_string_lossy().into_owned(),
+            root.join("storage"),
+        );
+        let queue = Mutex::new(clients);
+        state.sessions.set_launch_launcher(move |_request, _cwd| {
+            queue
+                .lock()
+                .unwrap()
+                .pop()
+                .ok_or_else(|| "mock client unavailable".to_string())
+        });
+        (state, workspace, servers)
+    }
+
+    fn launch_running(state: &DebugState, workspace: &Path) -> u64 {
+        let result = state.launch(launch_request(workspace));
+        assert!(result.started, "launch failed: {}", result.message);
+        let session_id = result.session_id.expect("session id");
+        assert!(
+            state
+                .sessions
+                .get_session(session_id)
+                .unwrap()
+                .wait_for_snapshot(
+                    |snapshot| snapshot.stage == DebugSessionStage::Running,
+                    Duration::from_secs(3)
+                )
+                .is_some()
+        );
+        session_id
+    }
+
+    fn holds_anything(state: &DebugState, session_id: u64) -> bool {
+        state.sessions.get_session(session_id).is_some()
+            || !lock(&state.console_store)
+                .query(session_id, None, None)
+                .is_empty()
+            || !lock(&state.timeline_store)
+                .query(session_id, None, None, None)
+                .events
+                .is_empty()
+            || !lock(&state.history_store)
+                .list_snapshots(session_id)
+                .is_empty()
+    }
+
+    #[test]
+    fn fifty_cycles_retain_one_ended_session_and_ignore_late_writes() {
+        let _guard = test_lock();
+        let (state, workspace, _servers) = start_many(50);
+        let mut ids = Vec::new();
+        for _ in 0..50 {
+            let session_id = launch_running(&state, &workspace);
+            state.stop(session_id);
+            ids.push(session_id);
+        }
+        let (last, evicted) = ids.split_last().unwrap();
+        assert!(state.sessions.get_session(*last).is_some());
+        assert!(holds_anything(&state, *last), "ended session stays readable");
+        assert!(evicted.iter().all(|id| !holds_anything(&state, *id)));
+
+        let gone = evicted[0];
+        let sink = state.sink();
+        sink.append_console(
+            gone,
+            DebugConsoleCategory::Module,
+            "late".to_string(),
+            0,
+            false,
+            None,
+        );
+        sink.record_timeline(
+            gone,
+            DiagnosticEventCategory::Lifecycle,
+            "late",
+            "late",
+            None,
+            None,
+            None,
+            None,
+        );
+        let late = state
+            .memory_snapshots
+            .take_snapshot_with(gone, 1, 0, || Ok((Vec::new(), Vec::new(), Vec::new())));
+        assert_eq!(late.snapshot_id, 0);
+        assert!(state.memory_snapshots.list_snapshots(gone).is_empty());
+        assert!(!holds_anything(&state, gone));
+    }
+
+    #[test]
+    fn running_sessions_survive_another_ending() {
+        let _guard = test_lock();
+        let (state, workspace, _servers) = start_many(3);
+        let first = launch_running(&state, &workspace);
+        let second = launch_running(&state, &workspace);
+        let third = launch_running(&state, &workspace);
+
+        state.stop(first);
+        assert!(state.sessions.get_session(first).is_some());
+        state.stop(second);
+        assert!(state.sessions.get_session(first).is_none());
+        assert!(state.sessions.get_session(second).is_some());
+        assert_eq!(
+            state.sessions.get_session(third).unwrap().snapshot().stage,
+            DebugSessionStage::Running
+        );
     }
 }

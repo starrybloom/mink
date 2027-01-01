@@ -470,6 +470,13 @@ pub struct HistoricalNavigationState {
     pub live_reverse_explanation: String,
 }
 
+/// Payload for [`crate::events::Event::DebugSessionEvicted`]: the backend has
+/// released everything it kept for this ended session.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DebugSessionEvicted {
+    pub session_id: u64,
+}
+
 /// Payload for [`crate::events::Event::DebugHistoricalSnapshotRecorded`] (#850).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DebugHistoricalSnapshotRecorded {

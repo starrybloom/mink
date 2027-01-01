@@ -901,6 +901,8 @@ pub fn extract_autos_expressions(source_text: &str, paused_line: u32) -> Vec<Str
 #[derive(Debug, Default)]
 pub struct VariableChangeTracker {
     values: Mutex<HashMap<(u64, String, String), TrackedVariableValue>>,
+    /// Locked only while `values` is held.
+    ended: Mutex<HashSet<u64>>,
 }
 
 #[derive(Debug)]
@@ -932,6 +934,9 @@ impl VariableChangeTracker {
             variable_path.to_string(),
         );
         let mut values = super::lock(&self.values);
+        if super::lock(&self.ended).contains(&session_id) {
+            return false;
+        }
         let entry = values.entry(key).or_insert_with(|| TrackedVariableValue {
             last_stop_generation: stop_generation,
             previous_stop_value: None,
@@ -968,6 +973,13 @@ impl VariableChangeTracker {
                 _ => true,
             }
         });
+    }
+
+    /// Releases the session's values and refuses late writes from it.
+    pub fn end_session(&self, session_id: u64) {
+        let mut values = super::lock(&self.values);
+        super::lock(&self.ended).insert(session_id);
+        values.retain(|(id, _, _), _| *id != session_id);
     }
 
     pub fn clear_session(&self, session_id: u64) {
@@ -1225,6 +1237,8 @@ struct SessionInspectionCache {
 #[derive(Debug, Default)]
 pub struct StopInspectionCache {
     sessions: Mutex<HashMap<u64, Arc<SessionInspectionCache>>>,
+    /// Locked only while `sessions` is held.
+    ended: Mutex<HashSet<u64>>,
 }
 
 impl StopInspectionCache {
@@ -1234,6 +1248,10 @@ impl StopInspectionCache {
 
     fn session_cache(&self, session_id: u64) -> Arc<SessionInspectionCache> {
         let mut sessions = super::lock(&self.sessions);
+        if super::lock(&self.ended).contains(&session_id) {
+            // A late reader gets a cache that is dropped with it.
+            return Arc::default();
+        }
         Arc::clone(
             sessions
                 .entry(session_id)
@@ -1451,6 +1469,13 @@ impl StopInspectionCache {
 
     pub fn clear_session(&self, session_id: u64) {
         self.invalidate_session(session_id);
+    }
+
+    /// Releases the session's reads and stops caching new ones.
+    pub fn end_session(&self, session_id: u64) {
+        let mut sessions = super::lock(&self.sessions);
+        super::lock(&self.ended).insert(session_id);
+        sessions.remove(&session_id);
     }
 }
 
@@ -2757,6 +2782,7 @@ impl SessionConsole {
 pub struct DebugConsoleStore {
     max_entries: usize,
     sessions: HashMap<u64, SessionConsole>,
+    evicted_sessions: HashSet<u64>,
 }
 
 impl Default for DebugConsoleStore {
@@ -2773,6 +2799,7 @@ impl DebugConsoleStore {
     pub fn with_capacity(max_entries: usize) -> Self {
         Self {
             max_entries: max_entries.max(1),
+            evicted_sessions: HashSet::new(),
             sessions: HashMap::new(),
         }
     }
@@ -2780,6 +2807,11 @@ impl DebugConsoleStore {
     /// Appends an entry to the session's ring buffer, assigning the next
     /// monotonic `seq` and filling `timestamp_ms` when it is zero.
     pub fn append(&mut self, mut entry: DebugConsoleEntry) -> DebugConsoleEntry {
+        if self.evicted_sessions.contains(&entry.session_id) {
+            // Sequence 0 means nothing was stored.
+            entry.seq = 0;
+            return entry;
+        }
         let max_entries = self.max_entries;
         let session = self
             .sessions
@@ -2859,8 +2891,17 @@ impl DebugConsoleStore {
         self.sessions.remove(&session_id);
     }
 
+    /// Releases the session and refuses late writes from it.
+    pub fn evict_session(&mut self, session_id: u64) {
+        self.evicted_sessions.insert(session_id);
+        self.remove_session(session_id);
+    }
+
     /// Records a submitted command, collapsing consecutive duplicates.
     pub fn record_command(&mut self, session_id: u64, command: &str) {
+        if self.evicted_sessions.contains(&session_id) {
+            return;
+        }
         let command = command.trim();
         if command.is_empty() {
             return;

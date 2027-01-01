@@ -4535,6 +4535,60 @@ public func FfiConverterTypeDebugLaunchRequest_lift(_ buf: RustBuffer) throws ->
 
 
 /**
+ * Payload for [`crate::events::Event::DebugSessionEvicted`]: the backend has
+ * released everything it kept for this ended session.
+ */
+public struct DebugSessionEvicted: Equatable, Hashable {
+    public var sessionId: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: UInt64) {
+        self.sessionId = sessionId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DebugSessionEvicted: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDebugSessionEvicted: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DebugSessionEvicted {
+        return
+            try DebugSessionEvicted(
+                sessionId: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DebugSessionEvicted, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.sessionId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDebugSessionEvicted_lift(_ buf: RustBuffer) throws -> DebugSessionEvicted {
+    return try FfiConverterTypeDebugSessionEvicted.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDebugSessionEvicted_lower(_ value: DebugSessionEvicted) -> RustBuffer {
+    return FfiConverterTypeDebugSessionEvicted.lower(value)
+}
+
+
+/**
  * Immutable snapshot of the active debug session shown in the debug UI.
  */
 public struct DebugSessionSnapshot: Equatable, Hashable {
@@ -12671,6 +12725,8 @@ public enum Event: Equatable, Hashable {
     )
     case debugHistoricalSnapshotRecorded(DebugHistoricalSnapshotRecorded
     )
+    case debugSessionEvicted(DebugSessionEvicted
+    )
     case debugTelemetrySampled(DiagnosticTelemetrySample
     )
     case debugHotReloadUpdated(HotReloadApplyResult
@@ -12765,10 +12821,13 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
         case 23: return .debugHistoricalSnapshotRecorded(try FfiConverterTypeDebugHistoricalSnapshotRecorded.read(from: &buf)
         )
         
-        case 24: return .debugTelemetrySampled(try FfiConverterTypeDiagnosticTelemetrySample.read(from: &buf)
+        case 24: return .debugSessionEvicted(try FfiConverterTypeDebugSessionEvicted.read(from: &buf)
         )
         
-        case 25: return .debugHotReloadUpdated(try FfiConverterTypeHotReloadApplyResult.read(from: &buf)
+        case 25: return .debugTelemetrySampled(try FfiConverterTypeDiagnosticTelemetrySample.read(from: &buf)
+        )
+        
+        case 26: return .debugHotReloadUpdated(try FfiConverterTypeHotReloadApplyResult.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -12894,13 +12953,18 @@ public struct FfiConverterTypeEvent: FfiConverterRustBuffer {
             FfiConverterTypeDebugHistoricalSnapshotRecorded.write(v1, into: &buf)
             
         
-        case let .debugTelemetrySampled(v1):
+        case let .debugSessionEvicted(v1):
             writeInt(&buf, Int32(24))
+            FfiConverterTypeDebugSessionEvicted.write(v1, into: &buf)
+            
+        
+        case let .debugTelemetrySampled(v1):
+            writeInt(&buf, Int32(25))
             FfiConverterTypeDiagnosticTelemetrySample.write(v1, into: &buf)
             
         
         case let .debugHotReloadUpdated(v1):
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(26))
             FfiConverterTypeHotReloadApplyResult.write(v1, into: &buf)
             
         }
