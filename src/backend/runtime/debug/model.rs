@@ -137,7 +137,11 @@ pub struct DebugSessionSnapshot {
     pub current_line: Option<u32>,
     pub current_column: Option<u32>,
     pub elapsed_since_resume_ms: Option<u64>,
+    /// Request sent to the adapter and not yet accepted or rejected.
     pub in_flight_command: Option<String>,
+    /// Step or Run to Cursor still running; cleared by the next stop (#840).
+    #[uniffi(default = None)]
+    pub active_step: Option<String>,
     pub hot_reload_supported: bool,
     pub function_breakpoints_supported: bool,
     pub exception_filters_supported: bool,

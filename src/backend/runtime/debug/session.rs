@@ -91,6 +91,12 @@ struct SessionState {
     current_line: Option<u32>,
     current_column: Option<u32>,
     in_flight_command: Option<String>,
+    /// Identifies the latest command so a late response cannot clear or roll
+    /// back anything newer.
+    command_token: u64,
+    active_step: Option<String>,
+    /// A requested pause has not produced a stop yet.
+    pause_pending: bool,
     capabilities: DapCapabilities,
     capabilities_ready: bool,
     has_unseen_background_stop: bool,
@@ -172,6 +178,9 @@ impl DebugSession {
                 current_line: None,
                 current_column: None,
                 in_flight_command: None,
+                command_token: 0,
+                active_step: None,
+                pause_pending: false,
                 capabilities: DapCapabilities::default(),
                 capabilities_ready: false,
                 has_unseen_background_stop: false,
@@ -314,6 +323,7 @@ impl DebugSession {
             current_column: state.current_column,
             elapsed_since_resume_ms,
             in_flight_command: state.in_flight_command.clone(),
+            active_step: state.active_step.clone(),
             hot_reload_supported: state.hot_reload_supported,
             function_breakpoints_supported: state.capabilities.supports_function_breakpoints,
             exception_filters_supported: state.capabilities.supports_exception_filter_options
@@ -476,6 +486,8 @@ impl DebugSession {
             state.summary_message = summary;
             state.error_message = error;
             state.in_flight_command = None;
+            state.active_step = None;
+            state.pause_pending = false;
             state.stop_reason = None;
             state.active_thread_id = None;
             state.active_frame_id = None;
@@ -493,7 +505,29 @@ impl DebugSession {
         Some(snapshot)
     }
 
-    fn on_command_error(&self, previous_stage: DebugSessionStage, error: &DapError) {
+    /// Marks the command identified by `token` as accepted by the adapter. A
+    /// stop or a newer command may already have replaced it.
+    fn on_command_accepted(&self, token: u64) {
+        let snapshot = self.mutate(|state| {
+            if state.command_token != token {
+                return None;
+            }
+            let command = state.in_flight_command.take()?;
+            if command == "continue" && state.stage == Running {
+                state.summary_message = "Debugging session is running.".to_string();
+            }
+            Some(self.snapshot_from(state))
+        });
+        if let Some(snapshot) = snapshot {
+            crate::events::dispatch(snapshot);
+        }
+    }
+
+    fn pause_pending(&self) -> bool {
+        self.read(|state| state.pause_pending)
+    }
+
+    fn on_command_error(&self, token: u64, previous_stage: DebugSessionStage, error: &DapError) {
         if self.terminal_claimed.load(Ordering::SeqCst) {
             return;
         }
@@ -507,10 +541,17 @@ impl DebugSession {
             return;
         }
         let snapshot = self.mutate(|state| {
-            if matches!(state.stage, Stopping | Exited | Failed) {
+            if matches!(state.stage, Stopping | Exited | Failed) || state.command_token != token {
                 return None;
             }
-            state.in_flight_command = None;
+            // A stop clears the command, so a rejection that arrives after it
+            // must not roll the stage back.
+            let command = state.in_flight_command.take()?;
+            if command == "pause" {
+                state.pause_pending = false;
+            } else {
+                state.active_step = None;
+            }
             state.stage = previous_stage;
             state.error_message = Some(error.to_string());
             state.summary_message = "Execution command failed.".to_string();
@@ -1045,7 +1086,7 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
         for path in exhausted_paths {
             sync_source_file(session, &path);
         }
-        if !should_stop {
+        if !should_stop && !session.pause_pending() {
             let thread_id = top_frame
                 .as_ref()
                 .and_then(|frame| frame.0)
@@ -1086,7 +1127,7 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
                         && (record.condition.is_some() || record.hit_count_value.is_some())
                 })
         };
-        if skip_rejected {
+        if skip_rejected && !session.pause_pending() {
             if let Some(thread_id) = thread_id {
                 let _ = session.client.continue_execution(thread_id);
             }
@@ -1169,6 +1210,8 @@ fn handle_stopped(session: &Arc<DebugSession>, stopped: DapStoppedEvent) {
         state.current_line = current_line;
         state.current_column = current_column;
         state.in_flight_command = None;
+        state.active_step = None;
+        state.pause_pending = false;
         state.error_message = None;
         state.summary_message = summary;
         if is_background && marks_background {
@@ -1202,7 +1245,7 @@ fn handle_continued(session: &Arc<DebugSession>, continued: crate::debug::dap::D
         if let Some(thread_id) = continued.thread_id {
             state.active_thread_id = Some(thread_id);
         }
-        if state.in_flight_command.is_none() {
+        if state.in_flight_command.is_none() && state.active_step.is_none() {
             state.summary_message = "Debugging session is running.".to_string();
         }
         Some(session.snapshot_from(state))
@@ -2228,6 +2271,8 @@ impl DebugSessionManager {
                 return None;
             }
             state.stop_requested = true;
+            state.active_step = None;
+            state.pause_pending = false;
             state.stage = Stopping;
             state.in_flight_command = None;
             state.summary_message = format!("Stopping debug session{suffix}...");
@@ -2282,6 +2327,8 @@ impl DebugSessionManager {
                 return None;
             }
             state.stop_requested = true;
+            state.active_step = None;
+            state.pause_pending = false;
             state.stage = Stopping;
             state.in_flight_command = None;
             state.summary_message = format!("Detaching from process{suffix}...");
@@ -2336,7 +2383,7 @@ impl DebugSessionManager {
     pub fn continue_session(&self, session_id: u64) -> Result<bool, String> {
         let session = self.require_session(session_id)?;
         let previous_stage = session.stage();
-        let Some(thread_id) = begin_resume(&session, "continue")? else {
+        let Some((thread_id, token)) = begin_resume(&session, "continue")? else {
             return Ok(false);
         };
         let result = resolve_thread_id(&session, thread_id).and_then(|thread_id| {
@@ -2347,19 +2394,7 @@ impl DebugSessionManager {
         });
         match result {
             Ok(_) => {
-                let snapshot = session.mutate(|state| {
-                    if state.in_flight_command.as_deref() == Some("continue") {
-                        state.in_flight_command = None;
-                        if state.stage == Running {
-                            state.summary_message = "Debugging session is running.".to_string();
-                        }
-                        return Some(session.snapshot_from(state));
-                    }
-                    None
-                });
-                if let Some(snapshot) = snapshot {
-                    crate::events::dispatch(snapshot);
-                }
+                session.on_command_accepted(token);
                 Ok(true)
             }
             Err(message) => {
@@ -2367,7 +2402,7 @@ impl DebugSessionManager {
                     command: "continue".to_string(),
                     message: message.clone(),
                 };
-                session.on_command_error(previous_stage, &error);
+                session.on_command_error(token, previous_stage, &error);
                 Err(message)
             }
         }
@@ -2376,23 +2411,27 @@ impl DebugSessionManager {
     pub fn pause_session(&self, session_id: u64) -> Result<bool, String> {
         let session = self.require_session(session_id)?;
         let previous_stage = session.stage();
-        let thread_id = {
+        let (thread_id, token) = {
             let mut state = lock(&session.state);
             if state.stage != Running || state.in_flight_command.is_some() || state.stop_requested {
                 return Ok(false);
             }
             state.in_flight_command = Some("pause".to_string());
+            state.command_token += 1;
+            state.pause_pending = true;
             state.summary_message = "Pausing execution...".to_string();
             let thread_id = state.active_thread_id;
+            let token = state.command_token;
             drop(state);
             session.state_cv.notify_all();
             session.emit_current();
-            thread_id
+            (thread_id, token)
         };
         let thread_id = match resolve_thread_id(&session, thread_id) {
             Ok(thread_id) => thread_id,
             Err(message) => {
                 session.on_command_error(
+                    token,
                     previous_stage,
                     &DapError::RequestFailed {
                         command: "pause".to_string(),
@@ -2403,9 +2442,12 @@ impl DebugSessionManager {
             }
         };
         match session.client.pause(thread_id) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                session.on_command_accepted(token);
+                Ok(true)
+            }
             Err(error) => {
-                session.on_command_error(previous_stage, &error);
+                session.on_command_error(token, previous_stage, &error);
                 Err(error.to_string())
             }
         }
@@ -2431,13 +2473,14 @@ impl DebugSessionManager {
     ) -> Result<bool, String> {
         let session = self.require_session(session_id)?;
         let previous_stage = session.stage();
-        let Some(thread_id) = begin_resume(&session, in_flight_name)? else {
+        let Some((thread_id, token)) = begin_resume(&session, in_flight_name)? else {
             return Ok(false);
         };
         let thread_id = match resolve_thread_id(&session, thread_id) {
             Ok(thread_id) => thread_id,
             Err(message) => {
                 session.on_command_error(
+                    token,
                     previous_stage,
                     &DapError::RequestFailed {
                         command: wire_command.to_string(),
@@ -2453,9 +2496,12 @@ impl DebugSessionManager {
             _ => session.client.next(thread_id),
         };
         match result {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                session.on_command_accepted(token);
+                Ok(true)
+            }
             Err(error) => {
-                session.on_command_error(previous_stage, &error);
+                session.on_command_error(token, previous_stage, &error);
                 Err(error.to_string())
             }
         }
@@ -2510,7 +2556,7 @@ impl DebugSessionManager {
             drop(store);
             crate::events::dispatch(event);
         }
-        let Some(thread_id) = begin_resume(&session, "runToLocation")? else {
+        let Some((thread_id, token)) = begin_resume(&session, "runToLocation")? else {
             clear_transient_and_resync(&session);
             return Ok(false);
         };
@@ -2519,6 +2565,7 @@ impl DebugSessionManager {
             Err(message) => {
                 clear_transient_and_resync(&session);
                 session.on_command_error(
+                    token,
                     previous_stage,
                     &DapError::RequestFailed {
                         command: "continue".to_string(),
@@ -2529,10 +2576,13 @@ impl DebugSessionManager {
             }
         };
         match session.client.continue_execution(thread_id) {
-            Ok(_) => Ok(true),
+            Ok(_) => {
+                session.on_command_accepted(token);
+                Ok(true)
+            }
             Err(error) => {
                 clear_transient_and_resync(&session);
-                session.on_command_error(previous_stage, &error);
+                session.on_command_error(token, previous_stage, &error);
                 Err(error.to_string())
             }
         }
@@ -2747,7 +2797,11 @@ fn reassign_active_after_terminal_in(
     }
 }
 
-fn begin_resume(session: &DebugSession, in_flight: &str) -> Result<Option<Option<i64>>, String> {
+/// Returns the thread to resume and the token of this command.
+fn begin_resume(
+    session: &DebugSession,
+    in_flight: &str,
+) -> Result<Option<(Option<i64>, u64)>, String> {
     let mut state = lock(&session.state);
     if state.stage != Paused
         || state.in_flight_command.is_some()
@@ -2758,6 +2812,10 @@ fn begin_resume(session: &DebugSession, in_flight: &str) -> Result<Option<Option
     }
     let thread_id = state.active_thread_id;
     state.in_flight_command = Some(in_flight.to_string());
+    state.command_token += 1;
+    let token = state.command_token;
+    state.active_step = (in_flight != "continue").then(|| in_flight.to_string());
+    state.pause_pending = false;
     state.stage = Running;
     state.stop_generation += 1;
     state.last_resumed_at = Some(Instant::now());
@@ -2778,7 +2836,7 @@ fn begin_resume(session: &DebugSession, in_flight: &str) -> Result<Option<Option
     session.state_cv.notify_all();
     crate::events::dispatch(snapshot);
     session.emit_lifecycle(SessionLifecycleEvent::Running);
-    Ok(Some(thread_id))
+    Ok(Some((thread_id, token)))
 }
 
 // Keep compiler warnings quiet for fields retained for API surface.
