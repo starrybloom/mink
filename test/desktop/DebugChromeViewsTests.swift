@@ -167,6 +167,25 @@ extension DesktopAppKitTestSuite {
             #expect(DebugDiagnosticToolsView.selectedEventPaneWidth(panelWidth: 1080, hasSelection: false) == 300)
         }
 
+        @Test("The first Escape after a row click clears the selection from any focus (#849)")
+        func escapeAfterRowClick() throws {
+            func key(_ code: UInt16) throws -> NSEvent {
+                try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+            }
+            let monitor = DiagnosticEscapeMonitor()
+            defer { monitor.disarm() }
+            var cleared = 0
+            monitor.arm(in: nil) { cleared += 1; return true }
+            #expect(monitor.consumes(try key(53)))
+            #expect(cleared == 1)
+            #expect(!monitor.consumes(try key(53)))
+
+            monitor.arm(in: nil) { cleared += 1; return true }
+            #expect(!monitor.consumes(try key(0)))
+            #expect(!monitor.consumes(try key(53)))
+            #expect(cleared == 1)
+        }
+
         @Test("A short Debug Console folds Application Input into one row (#542)")
         func shortConsoleCompactsApplicationInput() async {
             let (controller, backend) = makeControllerWithBackend()

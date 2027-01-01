@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MinkDesignSystem
 import SwiftUI
@@ -407,6 +408,42 @@ public func diagnosticListSelection<ID: Equatable>(from selected: ID?, in ids: [
     return ids[min(max(0, index + step), ids.count - 1)]
 }
 
+/// Takes the next key or click after a row click: Escape runs the action, anything else
+/// ends the watch so Escape keeps its usual meaning there.
+@MainActor
+final class DiagnosticEscapeMonitor {
+    private var monitor: Any?
+    private weak var window: NSWindow?
+    private var action: (() -> Bool)?
+
+    func arm(in window: NSWindow?, action: @escaping () -> Bool) {
+        disarm()
+        self.window = window
+        self.action = action
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            nonisolated(unsafe) let event = event
+            let consumed = MainActor.assumeIsolated { self?.consumes(event) ?? false }
+            return consumed ? nil : event
+        }
+    }
+
+    /// Whether the event was the awaited Escape and the action took it.
+    func consumes(_ event: NSEvent) -> Bool {
+        let isPlainEscape = event.type == .keyDown && event.keyCode == 53
+            && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+            && event.window === window
+        let action = action
+        disarm()
+        return isPlainEscape && action?() == true
+    }
+
+    func disarm() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        action = nil
+    }
+}
+
 extension View {
     /// Makes a list one focus stop: arrows move the selection and Return opens it (#882).
     fileprivate func diagnosticKeyboardList<ID: Equatable>(
@@ -507,6 +544,7 @@ public struct DebugDiagnosticToolsView: View {
     @State private var expandedMemoryRootTypeNames: Set<String> = []
     @State private var hoveredRowID: String?
     @State private var selectedCpuRowID: String?
+    @State private var escapeAfterClick = DiagnosticEscapeMonitor()
     @FocusState private var focusedCpuRowID: String?
 
     public init(controller: DebugController) {
@@ -1189,14 +1227,17 @@ public struct DebugDiagnosticToolsView: View {
                                 .frame(width: paneWidth)
                         }
                     }
-                    .onKeyPress(.escape) {
-                        guard controller.selectedTimelineEventID != nil else { return .ignored }
-                        controller.clearTimelineSelection()
-                        return .handled
-                    }
                 }
             }
         }
+        // Covers the list, the pane and the search field.
+        .onKeyPress(.escape) {
+            guard controller.selectedTimelineEventID != nil else { return .ignored }
+            controller.clearTimelineSelection()
+            return .handled
+        }
+        .onExitCommand { controller.clearTimelineSelection() }
+        .onDisappear { escapeAfterClick.disarm() }
     }
 
     static let fullEventListMinimumWidth: CGFloat = 420
@@ -1397,11 +1438,27 @@ public struct DebugDiagnosticToolsView: View {
         .onHover { hovering in
             hoveredRowID = hovering ? "ev-\(event.id)" : (hoveredRowID == "ev-\(event.id)" ? nil : hoveredRowID)
         }
-        .onTapGesture { activateTimelineEvent(event) }
+        .onTapGesture {
+            activateTimelineEvent(event)
+            armEscape()
+        }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { activateTimelineEvent(event) }
+        .accessibilityAction {
+            activateTimelineEvent(event)
+            armEscape()
+        }
         .accessibilityIdentifier("debug.diagnostics.events.row.\(event.id)")
+    }
+
+    /// A clicked row may leave focus on the panel or in the editor its stop opened,
+    /// so the next Escape clears the selection from wherever focus is (#849).
+    private func armEscape() {
+        escapeAfterClick.arm(in: NSApp.keyWindow) { [controller] in
+            guard controller.selectedTimelineEventID != nil else { return false }
+            controller.clearTimelineSelection()
+            return true
+        }
     }
 
     private func activateTimelineEvent(_ event: DiagnosticTimelineEvent) {
